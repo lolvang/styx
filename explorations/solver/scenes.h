@@ -98,17 +98,26 @@ namespace solver {
         s.mirror->compare( s.w );
       }
     }
-    const int64   t1     = os::ticks();
-    const uint32 *island = nullptr;
-    const usize   mark   = scratch.pos();
+    const int64   t1      = os::ticks();
+    const uint32 *island  = nullptr;
+    const usize   mark    = scratch.pos();
+    const bool    slept   = s.mirror != nullptr && s.sleep.enabled && !s.frozen;
+    const uint32 *island2 = nullptr;
+    if( slept ) {
+      s.mirror->copy( s.w );
+      island2 = physics::wake_islands( s.mirror->w, scratch );
+    }
     if( s.sleep.enabled ) {
       island = wake_islands( s.w, scratch );
+    }
+    if( slept ) {
+      s.mirror->compare_sleep( s.w );
     }
     if( s.project_soft && s.solver.kind == solver_soft ) {
       project_before_soft( s, scratch );
     }
     const bool solved = s.mirror != nullptr && s.solver.kind == solver_soft && !s.frozen &&
-                        !s.project_soft && has_library_soft_step( s.w, s.solver.soft );
+                        !s.project_soft && has_library_soft_step( s.solver.soft );
     if( solved && s.steps % 2 == 0 ) {
       s.mirror->solve( s.w, s.solver.soft, s.dt, scratch );
     }
@@ -118,6 +127,8 @@ namespace solver {
     if( solved && s.steps % 2 != 0 ) {
       before.bodies = scratch.push_array<body>( s.w.count + 1 );
       std::memcpy( before.bodies, s.w.bodies, s.w.count * sizeof( body ) );
+      before.joints.items = scratch.push_array<joint>( s.w.joints.count );
+      std::memcpy( before.joints.items, s.w.joints.items, s.w.joints.count * sizeof( joint ) );
     }
     const int64 solve_start = os::ticks();
     solve_step( s.w, s.avbd_carried, s.dt, s.solver, scratch );
@@ -129,8 +140,18 @@ namespace solver {
       s.mirror->compare_solved( s.w );
     }
     scratch.pop( scratch.pos() - kept_at );
+    if( slept ) {
+      s.mirror->copy( s.w );
+      physics::sleep_options to;
+      to.speed = s.sleep.speed;
+      to.time  = s.sleep.time;
+      physics::sleep_islands( s.mirror->w, island2, s.dt, to, scratch );
+    }
     if( s.sleep.enabled ) {
       sleep_islands( s.w, island, s.dt, s.sleep, scratch );
+    }
+    if( slept ) {
+      s.mirror->compare_sleep( s.w );
     }
     scratch.pop( scratch.pos() - mark );
     const int64 t2 = os::ticks();

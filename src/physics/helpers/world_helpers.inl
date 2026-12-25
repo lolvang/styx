@@ -138,6 +138,38 @@ namespace styx {
         return b;
       }
 
+      // Gives a sleeping body its mass back; one that is awake starts over the time it has been
+      // slow.
+      inline void wake_body( body &b ) {
+        b.sleep_time = 0;
+        if( b.asleep ) {
+          b.asleep                = false;
+          b.inverse_mass          = b.awake_inverse_mass;
+          b.inverse_inertia_local = b.awake_inverse_inertia_local;
+          b.inverse_inertia       = world_inverse_inertia( b );
+        }
+      }
+
+      // Wakes the body in the slot, unless another one has it by now.
+      inline void wake_touched( world &w, uint32 slot, uint32 generation ) {
+        body &b = w.bodies[slot];
+        if( b.used && b.generation == generation ) {
+          wake_body( b );
+        }
+      }
+
+      // Static to the solvers until it wakes, its mass kept aside.
+      inline void sleep_body( body &b ) {
+        b.asleep                      = true;
+        b.awake_inverse_mass          = b.inverse_mass;
+        b.awake_inverse_inertia_local = b.inverse_inertia_local;
+        b.inverse_mass                = 0;
+        b.inverse_inertia_local       = mat3( 0.0 );
+        b.inverse_inertia             = mat3( 0.0 );
+        b.velocity                    = vec3( 0, 0, 0 );
+        b.angular_velocity            = vec3( 0, 0, 0 );
+      }
+
       // An unordered pair of slots as a key of world::joined.
       inline uint64 pair_key( uint32 a, uint32 b ) {
         return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
@@ -145,7 +177,9 @@ namespace styx {
 
       // Takes the joint out of its slot, which must be in use.
       inline void free_joint( world &w, uint32 slot ) {
-        joint       &j    = w.joints[slot];
+        joint &j = w.joints[slot];
+        wake_body( w.bodies[j.a] );
+        wake_body( w.bodies[j.b] );
         const uint64 pair = pair_key( j.a, j.b );
         uint32      *held = w.joined.find( pair );
         if( --*held == 0 ) {

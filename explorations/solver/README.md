@@ -115,7 +115,7 @@ jolt box3d               the second pick weighted by depth, on both manifolds (t
 deep deep=X              the cap's candidates from its deep part only
 unfit                    the manifold grown by the whole reach, its margin on top
 library                  every step's contacts found by the library's physics layer too, and compared to the bit;
-                         with hertzshare=X also the soft step, in scenes without joints
+                         with hertzshare=X also the soft step, and sleep; clang needs -ffp-contract=off
 trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S + 10: its row)
 ```
 

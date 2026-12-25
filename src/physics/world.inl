@@ -75,6 +75,15 @@ namespace styx {
           helpers::free_joint( w, i );
         }
       }
+      for( uint32 i = 0; i < w.contacts.count; ++i ) {
+        const contact_pair &c = w.contacts.items[i];
+        if( c.a == id.slot && c.generation_a == id.generation ) {
+          helpers::wake_touched( w, c.b, c.generation_b );
+        }
+        if( c.b == id.slot && c.generation_b == id.generation ) {
+          helpers::wake_touched( w, c.a, c.generation_a );
+        }
+      }
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
       return true;
@@ -91,6 +100,15 @@ namespace styx {
     inline body *find_body( world &w, body_id id ) {
       const world &same = w;
       return const_cast<body *>( find_body( same, id ) );
+    }
+
+    inline bool wake( world &w, body_id id ) {
+      body *b = find_body( w, id );
+      if( b == nullptr ) {
+        return false;
+      }
+      helpers::wake_body( *b );
+      return true;
     }
 
     inline body_id id_of_body( const world &w, uint32 slot ) {

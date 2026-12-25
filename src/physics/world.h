@@ -172,13 +172,19 @@ namespace styx {
     // used as by shape_mass_properties and given back.
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
 
-    // Removes the body and every joint to it. False for a stale id, which changes nothing. Looks
-    // at all the world's joints.
+    // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
+    // the last search. False for a stale id, which changes nothing. Looks at all the world's joints
+    // and contacts.
     bool remove_body( world &w, body_id id );
 
     // The body, or nullptr for a stale id. The pointer stays valid until the body is removed.
     body       *find_body( world &w, body_id id );
     const body *find_body( const world &w, body_id id );
+
+    // Wakes a body, before its pose, velocity, mass or shape is changed; the bodies it touches or
+    // is joined to wake with it at the next step (sleep.h). One that is awake stays so for a while
+    // yet. False for a stale id.
+    bool wake( world &w, body_id id );
 
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );

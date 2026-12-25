@@ -2,6 +2,7 @@
 
 #include "../../algo/algo.h"
 #include "motion_helpers.inl"
+#include "soft_joints_helpers.inl"
 #include "wide.inl"
 
 // The soft step's contacts in lanes: several pairs solved at once, one per lane. Pairs in one group
@@ -11,62 +12,6 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      // A spring as Box2D makes it from a frequency and a damping ratio, for a substep of h.
-      struct softness {
-        fp64 bias_rate;
-        fp64 mass_scale;
-        fp64 impulse_scale;
-      };
-
-      inline softness make_soft( fp64 hertz, fp64 zeta, fp64 h ) {
-        if( hertz == 0 ) {
-          return softness{ 0, 1, 0 };
-        }
-        const fp64 omega = 2 * 3.14159265358979323846 * hertz;
-        const fp64 a1    = 2 * zeta + h * omega;
-        const fp64 a2    = h * omega * a1;
-        const fp64 a3    = 1 / ( 1 + a2 );
-        return softness{ omega / a1, a2 * a3, a3 };
-      }
-
-      // Per body its pose as the step began, and how far it has moved and turned since, brought up
-      // to date once per substep. The motion has one place more than there are bodies: the empty
-      // lanes', which never move.
-      struct step_motion {
-        vec3 *start_position;
-        quat *start_rotation;
-        vec3 *moved;
-        quat *turned;
-      };
-
-      inline step_motion start_motion( const world &w, mem::arena_ref scratch ) {
-        const uint32 count = w.body_count;
-        step_motion  m;
-        m.start_position = scratch.push_array<vec3>( count );
-        m.start_rotation = scratch.push_array<quat>( count );
-        m.moved          = scratch.push_array<vec3>( count + 1 );
-        m.turned         = scratch.push_array<quat>( count + 1 );
-        for( uint32 i = 0; i < count; ++i ) {
-          m.start_position[i] = w.bodies[i].position;
-          m.start_rotation[i] = w.bodies[i].rotation;
-        }
-        for( uint32 i = 0; i <= count; ++i ) {
-          m.moved[i]  = vec3( 0, 0, 0 );
-          m.turned[i] = quat::identity();
-        }
-        return m;
-      }
-
-      inline void update_motion( const world &w, step_motion &m ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          if( b.inverse_mass > 0 ) {
-            m.moved[i]  = b.position - m.start_position[i];
-            m.turned[i] = b.rotation * conj( m.start_rotation[i] );
-          }
-        }
-      }
-
       // ---- One contact per lane ----
 
       // A contact point of each lane. The turns are each anchor x the normal, and the spins that by
@@ -690,19 +635,26 @@ namespace styx {
         const softness   static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
         wide_contacts<F> contacts =
           make_wide_contacts<F>( w, o.rolling > 0, soft, static_soft, share, scratch );
+        const softness joint_soft =
+          make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
         step_motion motion = start_motion( w, scratch );
+        soft_joints joints = make_soft_joints( w, motion, h, share, scratch );
         for( uint32 s = 0; s < n; ++s ) {
           integrate_velocities( w, h );
+          warm_start( w, joints );
           warm_start( contacts );
+          push_joints( w, joints, joint_soft, inv_h );
           push_contacts( contacts, inv_h, o );
           integrate_poses( w, h );
           update_motion( w, motion );
+          relax_joints( w, motion, joints, joint_soft, inv_h );
           relax_contacts( motion, contacts, inv_h, o );
         }
         for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
           bounce_contacts( contacts, o );
         }
         store_contacts( w, contacts, n );
+        store_joints( w, joints, n );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers

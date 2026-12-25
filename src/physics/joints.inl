@@ -3,7 +3,7 @@
 namespace styx {
   namespace physics {
     inline joint_id add_ball( world &w, body_id a, body_id b, const vec3 &point ) {
-      const body *ba = find_body( w, a ), *bb = find_body( w, b );
+      body *ba = find_body( w, a ), *bb = find_body( w, b );
       if( ba == nullptr || bb == nullptr || ba == bb ) {
         return joint_id{ 0, 0 };
       }
@@ -30,6 +30,8 @@ namespace styx {
       j.impulse                 = joint_impulse{ none, { 0, 0 }, 0 };
       j.generation              = generation;
       j.used                    = true;
+      helpers::wake_body( *ba );
+      helpers::wake_body( *bb );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
       return joint_id{ slot, generation };
     }

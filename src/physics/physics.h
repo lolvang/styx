@@ -2,8 +2,9 @@
 
 // styx::physics: rigid bodies on top of the shapes and contacts of styx::geometric.
 //
-// So far a world of bodies and joints that can be filled, changed, dumped and restored, the search
-// for its contacts, and a solver for them, the soft step. Joints are not solved yet.
+// A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
+// parts can be called on their own: the contact search (contacts.h), the solver (soft_step.h), and
+// waking and sleeping (sleep.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -17,7 +18,9 @@
 
 #include "contacts.h"
 #include "joints.h"
+#include "sleep.h"
 #include "soft_step.h"
+#include "step.h"
 
 #include "layout.h"
 

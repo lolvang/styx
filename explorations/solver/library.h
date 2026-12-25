@@ -9,9 +9,13 @@
 // the same bodies and the same impulses, and compared with the exploration's to the bit. The scene
 // goes on with the exploration's.
 //
-// Solved are the soft step's worlds without joints, where the options are ones the library has:
-// hertzshare=X, and four or eight lanes. Rolling resistance has no lanes here, so with lanes=1,
-// which solves in the lanes' order, the largest difference is reported in place of the bits.
+// Solved are the soft step's worlds where the options are ones the library has: hertzshare=X, and
+// four or eight lanes. Waking and falling asleep are compared too where a scene sleeps. Rolling
+// resistance has no lanes here, so with lanes=1, which solves in the lanes' order, the largest
+// difference is reported in place of the bits.
+//
+// The library never leaves it to the compiler which multiply-adds to fuse, and clang does so here
+// unless built with -ffp-contract=off. Without it the joints differ by rounding at v3 and v4.
 
 namespace solver {
   inline bool compare_library = false;
@@ -22,7 +26,8 @@ namespace solver {
   inline uint64 library_contacts = 0;
   inline uint64 library_wrong    = 0; // contacts, or whole steps, that differ
   inline uint64 solver_steps = 0, solver_bodies = 0, solver_contacts = 0;
-  inline uint64 solver_wrong = 0; // bodies and contacts that came out different
+  inline uint64 solver_joints = 0, sleep_checks = 0, sleep_seen = 0, sleep_wrong = 0;
+  inline uint64 solver_wrong = 0; // bodies, contacts and joints that came out different
   inline fp64   solver_most  = 0; // the largest difference in a velocity, m/s or rad/s
   inline int64  solver_ticks = 0, solver_ticks_here = 0;
   inline int64  library_pair_ticks = 0, library_ticks = 0, library_ticks_here = 0;
@@ -75,17 +80,12 @@ namespace solver {
     return same;
   }
 
-  inline bool has_library_soft_step( const world &w, const soft_options &o ) {
+  inline bool has_library_soft_step( const soft_options &o ) {
     if(
       !o.warm_start || !o.twist || o.slop != 0 || o.hertz_share <= 0 || o.lanes == 0 ||
       ( o.rolling > 0 && o.lanes != 1 )
     ) {
       return false;
-    }
-    for( uint32 i = 0; i < w.joints.count; ++i ) {
-      if( !both_fixed( w, w.joints.items[i].a, w.joints.items[i].b ) ) {
-        return false;
-      }
     }
     return true;
   }
@@ -153,23 +153,74 @@ namespace solver {
       scratch.pop( scratch.pos() - mark );
     }
 
+    // Everything of the bodies and joints but the bounds, which search takes over.
+    void copy( const world &from ) {
+      for( uint32 i = 0; i < from.count; ++i ) {
+        const body    &b               = from.bodies[i];
+        physics::body &to              = w.bodies[i];
+        to.position                    = b.position;
+        to.rotation                    = b.rotation;
+        to.velocity                    = b.velocity;
+        to.angular_velocity            = b.angular_velocity;
+        to.inverse_mass                = b.inverse_mass;
+        to.inertia_local               = b.inertia_local;
+        to.inverse_inertia_local       = b.inverse_inertia_local;
+        to.inverse_inertia             = b.inverse_inertia;
+        to.friction                    = b.friction;
+        to.restitution                 = b.restitution;
+        to.gyroscopic                  = b.gyroscopic;
+        to.asleep                      = b.asleep;
+        to.sleep_time                  = b.sleep_time;
+        to.awake_inverse_mass          = b.awake_inverse_mass;
+        to.awake_inverse_inertia_local = b.awake_inverse_inertia_local;
+      }
+      w.joint_count = from.joints.count;
+      for( uint32 i = 0; i < from.joints.count; ++i ) {
+        const joint    &j   = from.joints.items[i];
+        physics::joint &to  = w.joints[i];
+        to.a                = j.a;
+        to.b                = j.b;
+        to.local_a          = j.local_a;
+        to.local_b          = j.local_b;
+        to.hinge            = j.hinge;
+        to.axis_a           = j.axis_a;
+        to.axis_b           = j.axis_b;
+        to.perp_a[0]        = j.perp_a[0];
+        to.perp_a[1]        = j.perp_a[1];
+        to.ref_a            = j.ref_a;
+        to.ref_b            = j.ref_b;
+        to.limit            = j.limit;
+        to.lower            = j.lower;
+        to.upper            = j.upper;
+        to.hertz            = j.hertz;
+        to.damping_ratio    = j.damping_ratio;
+        to.impulse.force    = j.impulse.force;
+        to.impulse.align[0] = j.impulse.align[0];
+        to.impulse.align[1] = j.impulse.align[1];
+        to.impulse.limit    = j.impulse.limit;
+        to.generation       = 1;
+        to.used             = true;
+      }
+    }
+
+    // Whether the same bodies sleep, and have been slow for as long.
+    void compare_sleep( const world &from ) {
+      ++sleep_checks;
+      for( uint32 i = 0; i < from.count; ++i ) {
+        const body          &e = from.bodies[i];
+        const physics::body &l = w.bodies[i];
+        sleep_seen += e.asleep ? 1 : 0;
+        sleep_wrong += e.asleep == l.asleep && same_bits( e.inverse_mass, l.inverse_mass ) &&
+                           same_bits( e.sleep_time, l.sleep_time ) &&
+                           same_bits( e.velocity, l.velocity ) ?
+                         0 :
+                         1;
+      }
+    }
+
     // The library's soft step from where the scene's is about to start.
     void solve( const world &from, const soft_options &o, fp64 dt, mem::arena_ref scratch ) {
-      for( uint32 i = 0; i < from.count; ++i ) {
-        const body    &b         = from.bodies[i];
-        physics::body &to        = w.bodies[i];
-        to.position              = b.position;
-        to.rotation              = b.rotation;
-        to.velocity              = b.velocity;
-        to.angular_velocity      = b.angular_velocity;
-        to.inverse_mass          = b.inverse_mass;
-        to.inertia_local         = b.inertia_local;
-        to.inverse_inertia_local = b.inverse_inertia_local;
-        to.inverse_inertia       = b.inverse_inertia;
-        to.friction              = b.friction;
-        to.restitution           = b.restitution;
-        to.gyroscopic            = b.gyroscopic;
-      }
+      copy( from );
       w.gravity = from.gravity;
       physics::soft_options to;
       to.substeps                  = o.substeps;
@@ -180,6 +231,8 @@ namespace solver {
       to.tuning.contact_damping    = o.contact_damping;
       to.tuning.push_out           = o.push_out;
       to.tuning.restitution_passes = o.restitution_iterations;
+      to.tuning.joint_rate         = 2 * o.hertz_share;
+      to.tuning.joint_damping      = o.joint_damping;
       const int64 t0               = os::ticks();
       physics::soft_step( w, dt, to, scratch );
       solver_ticks += os::ticks() - t0;
@@ -212,6 +265,15 @@ namespace solver {
         }
         solver_wrong += same ? 0 : 1;
       }
+      solver_joints += from.joints.count;
+      for( uint32 i = 0; i < from.joints.count; ++i ) {
+        const joint_impulse          &e = from.joints.items[i].impulse;
+        const physics::joint_impulse &l = w.joints[i].impulse;
+        solver_wrong += same_bits( e.force, l.force ) && same_bits( e.align[0], l.align[0] ) &&
+                            same_bits( e.align[1], l.align[1] ) && same_bits( e.limit, l.limit ) ?
+                          0 :
+                          1;
+      }
     }
 
     void compare( const world &from ) {
@@ -238,11 +300,18 @@ namespace solver {
     );
     const fp64 each = os::tick_seconds() * 1e6 / fp64( solver_steps > 0 ? solver_steps : 1 );
     std::printf(
-      "library soft step: %llu steps, %llu bodies, %llu contacts, %llu different, by at most %.2g; "
+      "library soft step: %llu steps, %llu bodies, %llu contacts, %llu joints, %llu different, by "
+      "at most %.2g; "
       "us per step: exploration %.2f, library %.2f\n",
       (unsigned long long)solver_steps, (unsigned long long)solver_bodies,
-      (unsigned long long)solver_contacts, (unsigned long long)solver_wrong, solver_most,
-      fp64( solver_ticks_here ) * each, fp64( solver_ticks ) * each
+      (unsigned long long)solver_contacts, (unsigned long long)solver_joints,
+      (unsigned long long)solver_wrong, solver_most, fp64( solver_ticks_here ) * each,
+      fp64( solver_ticks ) * each
+    );
+    std::printf(
+      "library sleep: %llu checks, %llu bodies asleep, %llu different\n",
+      (unsigned long long)sleep_checks, (unsigned long long)sleep_seen,
+      (unsigned long long)sleep_wrong
     );
   }
 } // namespace solver

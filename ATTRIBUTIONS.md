@@ -119,7 +119,7 @@ styx's versions of these are its own code, written after reading how the others 
 | Engine | Licence | What styx has from it |
 |---|---|---|
 | [Box3D](https://github.com/erincatto/box3d), Erin Catto | MIT | the early stop when clipping a manifold, the pecking order that favours old contact points, a depth weight for the second point, the thin-face check on hulls; the soft step (see below) |
-| [Box2D](https://github.com/erincatto/box2d), Erin Catto | MIT | the soft step's springs, restitution pass and speculative distance, by way of Box3D; in the solver exploration also slop, islands and sleep |
+| [Box2D](https://github.com/erincatto/box2d), Erin Catto | MIT | the soft step's springs, restitution pass and speculative distance, by way of Box3D; islands and sleep; in the solver exploration also slop |
 | [Jolt Physics](https://github.com/jrouwe/JoltPhysics), Jorrit Rouwe | MIT | the depth weight that is the cap manifold's default for its second point, the hull's coplanar list; like Box3D, adding the furthest point of all first |
 | [PhysX](https://github.com/NVIDIA-Omniverse/PhysX), NVIDIA | BSD 3-clause | the covering hull (a box cut by the hull's planes), merging hull faces by angle; reusing a manifold while the bodies barely move, and starting queries from the last frame's state |
 | [Bullet](https://github.com/bulletphysics/bullet3), Erwin Coumans and others | zlib | the exact hull on an integer grid and its default resolution, and hulls from sampled support points (`btShapeHull`) |
@@ -139,7 +139,7 @@ Joining strings by adding up the lengths first and allocating once is the idea o
 
 ### The solvers
 
-These are in `explorations/solver`. The library's physics layer (`src/physics/`) has the soft step's contacts, the implicit gyroscopic step and the test for which bodies need it, and the joints' geometry, all after Box3D.
+These are in `explorations/solver`. The library's physics layer (`src/physics/`) has the soft step with its joints, the implicit gyroscopic step and the test for which bodies need it, all after Box3D, and islands and sleep after Box2D.
 
 The soft step follows Box3D, which carries Box2D v3's to 3D: the substeps, the soft contacts and joints, friction per manifold, the revolute and spherical joints, and the implicit gyroscopic step. Catto's talks and articles are at [box2d.org](https://box2d.org/publications/).
 

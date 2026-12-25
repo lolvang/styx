@@ -46321,8 +46321,9 @@ namespace styx {
 
 // styx::physics: rigid bodies on top of the shapes and contacts of styx::geometric.
 //
-// So far a world of bodies and joints that can be filled, changed, dumped and restored, the search
-// for its contacts, and a solver for them, the soft step. Joints are not solved yet.
+// A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
+// parts can be called on their own: the contact search (contacts.h), the solver (soft_step.h), and
+// waking and sleeping (sleep.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -46504,13 +46505,19 @@ namespace styx {
     // used as by shape_mass_properties and given back.
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
 
-    // Removes the body and every joint to it. False for a stale id, which changes nothing. Looks
-    // at all the world's joints.
+    // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
+    // the last search. False for a stale id, which changes nothing. Looks at all the world's joints
+    // and contacts.
     bool remove_body( world &w, body_id id );
 
     // The body, or nullptr for a stale id. The pointer stays valid until the body is removed.
     body       *find_body( world &w, body_id id );
     const body *find_body( const world &w, body_id id );
+
+    // Wakes a body, before its pose, velocity, mass or shape is changed; the bodies it touches or
+    // is joined to wake with it at the next step (sleep.h). One that is awake stays so for a while
+    // yet. False for a stale id.
+    bool wake( world &w, body_id id );
 
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );
@@ -46667,6 +46674,38 @@ namespace styx {
         return b;
       }
 
+      // Gives a sleeping body its mass back; one that is awake starts over the time it has been
+      // slow.
+      inline void wake_body( body &b ) {
+        b.sleep_time = 0;
+        if( b.asleep ) {
+          b.asleep                = false;
+          b.inverse_mass          = b.awake_inverse_mass;
+          b.inverse_inertia_local = b.awake_inverse_inertia_local;
+          b.inverse_inertia       = world_inverse_inertia( b );
+        }
+      }
+
+      // Wakes the body in the slot, unless another one has it by now.
+      inline void wake_touched( world &w, uint32 slot, uint32 generation ) {
+        body &b = w.bodies[slot];
+        if( b.used && b.generation == generation ) {
+          wake_body( b );
+        }
+      }
+
+      // Static to the solvers until it wakes, its mass kept aside.
+      inline void sleep_body( body &b ) {
+        b.asleep                      = true;
+        b.awake_inverse_mass          = b.inverse_mass;
+        b.awake_inverse_inertia_local = b.inverse_inertia_local;
+        b.inverse_mass                = 0;
+        b.inverse_inertia_local       = mat3( 0.0 );
+        b.inverse_inertia             = mat3( 0.0 );
+        b.velocity                    = vec3( 0, 0, 0 );
+        b.angular_velocity            = vec3( 0, 0, 0 );
+      }
+
       // An unordered pair of slots as a key of world::joined.
       inline uint64 pair_key( uint32 a, uint32 b ) {
         return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
@@ -46674,7 +46713,9 @@ namespace styx {
 
       // Takes the joint out of its slot, which must be in use.
       inline void free_joint( world &w, uint32 slot ) {
-        joint       &j    = w.joints[slot];
+        joint &j = w.joints[slot];
+        wake_body( w.bodies[j.a] );
+        wake_body( w.bodies[j.b] );
         const uint64 pair = pair_key( j.a, j.b );
         uint32      *held = w.joined.find( pair );
         if( --*held == 0 ) {
@@ -46768,6 +46809,15 @@ namespace styx {
           helpers::free_joint( w, i );
         }
       }
+      for( uint32 i = 0; i < w.contacts.count; ++i ) {
+        const contact_pair &c = w.contacts.items[i];
+        if( c.a == id.slot && c.generation_a == id.generation ) {
+          helpers::wake_touched( w, c.b, c.generation_b );
+        }
+        if( c.b == id.slot && c.generation_b == id.generation ) {
+          helpers::wake_touched( w, c.a, c.generation_a );
+        }
+      }
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
       return true;
@@ -46784,6 +46834,15 @@ namespace styx {
     inline body *find_body( world &w, body_id id ) {
       const world &same = w;
       return const_cast<body *>( find_body( same, id ) );
+    }
+
+    inline bool wake( world &w, body_id id ) {
+      body *b = find_body( w, id );
+      if( b == nullptr ) {
+        return false;
+      }
+      helpers::wake_body( *b );
+      return true;
     }
 
     inline body_id id_of_body( const world &w, uint32 slot ) {
@@ -47238,6 +47297,8 @@ namespace styx {
     // collide with each other, since they usually overlap at the joint; they do again when the
     // last joint between them is removed.
     //
+    // Adding or removing a joint wakes both bodies.
+    //
     // A stale body id, or the same body twice, gives a zeroed id and changes nothing. A full world
     // is reported through STYX_MEM_FAIL, then abort.
 
@@ -47272,7 +47333,7 @@ namespace styx {
 namespace styx {
   namespace physics {
     inline joint_id add_ball( world &w, body_id a, body_id b, const vec3 &point ) {
-      const body *ba = find_body( w, a ), *bb = find_body( w, b );
+      body *ba = find_body( w, a ), *bb = find_body( w, b );
       if( ba == nullptr || bb == nullptr || ba == bb ) {
         return joint_id{ 0, 0 };
       }
@@ -47299,6 +47360,8 @@ namespace styx {
       j.impulse                 = joint_impulse{ none, { 0, 0 }, 0 };
       j.generation              = generation;
       j.used                    = true;
+      helpers::wake_body( *ba );
+      helpers::wake_body( *bb );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
       return joint_id{ slot, generation };
     }
@@ -47369,6 +47432,119 @@ namespace styx {
 
 namespace styx {
   namespace physics {
+    // Bodies that touch or are joined form an island; static ones belong to none. When all the
+    // bodies of an island have been slow for a while it falls asleep, all of it: the solvers then
+    // take its bodies as static, which costs next to nothing. An island wakes, all of it, when a
+    // body that is awake touches it, or one of its bodies is woken (wake, world.h).
+    //
+    // Nothing else wakes it. Wake the bodies yourself after changing gravity, or after moving a
+    // static body away from under them.
+    struct sleep_options {
+      // Off, nothing falls asleep, and step wakes what is asleep.
+      bool enabled = true;
+      // m/s: a body is slow while its speed, and the spin's at the furthest its shape can reach,
+      // are together below this.
+      fp64 speed = 0.05;
+      fp64 time  = 0.5; // s, how long an island's bodies must all have been slow
+    };
+
+    // Between the contact search and the solver: finds the islands, and wakes those with a body
+    // that is awake.
+    //
+    // Returns each slot's island for sleep_islands: the lowest slot in it. The array lies in
+    // scratch, for the caller to give back, with 5 bytes per slot.
+    const uint32 *wake_islands( world &w, mem::arena_ref scratch );
+
+    // After the solver, dt being its step: puts the islands to sleep that have been slow for long
+    // enough. Scratch, 8 bytes per slot, is given back.
+    void sleep_islands(
+      world &w, const uint32 *island, fp64 dt, const sleep_options &o, mem::arena_ref scratch
+    );
+  } // namespace physics
+} // namespace styx
+
+
+
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Each body's island (the root of its set; static bodies their own), from the contact points
+      // and joints; statics join nothing, or the ground would make one island of everything.
+      inline const uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
+        const contact_set  &cs      = w.contacts;
+        algo::disjoint_sets islands = algo::make_disjoint_sets( w.body_count, scratch );
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c = cs.items[i];
+          if( c.m.count > 0 && !is_static( w.bodies[c.a] ) && !is_static( w.bodies[c.b] ) ) {
+            algo::join( islands, c.a, c.b );
+          }
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used && !is_static( w.bodies[j.a] ) && !is_static( w.bodies[j.b] ) ) {
+            algo::join( islands, j.a, j.b );
+          }
+        }
+        algo::flatten( islands );
+        return islands.root.data;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline const uint32 *wake_islands( world &w, mem::arena_ref scratch ) {
+      const uint32 *island = helpers::find_islands( w, scratch );
+      uint8        *awake  = scratch.push_array<uint8>( w.body_count );
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        awake[i] = 0;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        if( !is_static( w.bodies[i] ) && !w.bodies[i].asleep ) {
+          awake[island[i]] = 1;
+        }
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        if( w.bodies[i].asleep && awake[island[i]] ) {
+          helpers::wake_body( w.bodies[i] );
+        }
+      }
+      return island;
+    }
+
+    inline void sleep_islands(
+      world &w, const uint32 *island, fp64 dt, const sleep_options &o, mem::arena_ref scratch
+    ) {
+      const usize mark  = scratch.pos();
+      fp64       *least = scratch.push_array<fp64>( w.body_count );
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        least[i] = 1e300;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        body &b = w.bodies[i];
+        if( is_static( b ) || b.asleep ) {
+          continue;
+        }
+        const fp64 fastest = len( b.velocity ) + b.bound * len( b.angular_velocity );
+        b.sleep_time       = fastest < o.speed ? b.sleep_time + dt : 0;
+        least[island[i]]   = std::fmin( least[island[i]], b.sleep_time );
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        body &b = w.bodies[i];
+        if( !is_static( b ) && !b.asleep && least[island[i]] >= o.time ) {
+          helpers::sleep_body( b );
+        }
+      }
+      scratch.pop( scratch.pos() - mark );
+    }
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
     // What the soft step was tuned with. Few have a reason to change these.
     struct soft_tuning {
       // A contact is a spring, so bodies rest a little inside each other. Its frequency is this
@@ -47379,6 +47555,10 @@ namespace styx {
       fp64   contact_damping    = 10;
       fp64   push_out           = 3; // m/s, the most overlapping bodies are pushed apart with
       uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
+      // The springs that hold a joint's anchors and a hinge's axes together, as the contacts': a
+      // joint gives a little under a load. add_spring's joints have a frequency of their own.
+      fp64 joint_rate    = 0.25;
+      fp64 joint_damping = 2;
     };
 
     struct soft_options {
@@ -47397,18 +47577,18 @@ namespace styx {
     // Moves the world's bodies by dt seconds, above 0, with the contacts that find_contacts found
     // where they are now (contacts.h). One search serves the whole step.
     //
-    // It changes the bodies' poses and velocities, and the contacts' impulses, which the next step
-    // starts from. Static and sleeping bodies stay where they are, and contacts between two such
-    // keep the impulses they had.
+    // It changes the bodies' poses and velocities, and the contacts' and joints' impulses, which
+    // the next step starts from. Static and sleeping bodies stay where they are, and contacts and
+    // joints between two such keep the impulses they had. Nothing wakes or falls asleep here
+    // (sleep.h).
     //
-    // The world's joints are not solved yet: joined bodies move as if they weren't.
-    //
-    // This is Box3D's soft step (ATTRIBUTIONS.md): contacts are damped springs, and the step is cut
-    // into substeps that each solve every contact once with its spring and once without.
+    // This is Box3D's soft step (ATTRIBUTIONS.md): contacts and joints are damped springs, and the
+    // step is cut into substeps that each solve every one of them once with its spring and once
+    // without.
     //
     // The result depends only on the world and the options, not on addresses or on what scratch
-    // held. Meanwhile scratch holds about 140 bytes per body and 1.3 KB per contact of four points,
-    // more where few contacts can be solved together. It is given back.
+    // held. Meanwhile scratch holds about 140 bytes per body, 1 KB per joint and 1.3 KB per contact
+    // of four points, more where few contacts can be solved together. It is given back.
     void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch );
   } // namespace physics
 } // namespace styx
@@ -47479,6 +47659,387 @@ namespace styx {
           b.rotation = turned( b.rotation, b.angular_velocity, h );
         }
       }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+
+
+// What the soft step's contacts and joints share: the springs, and how far the bodies have moved.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // A spring as Box2D makes it from a frequency and a damping ratio, for a substep of h.
+      struct softness {
+        fp64 bias_rate;
+        fp64 mass_scale;
+        fp64 impulse_scale;
+      };
+
+      inline softness make_soft( fp64 hertz, fp64 zeta, fp64 h ) {
+        if( hertz == 0 ) {
+          return softness{ 0, 1, 0 };
+        }
+        const fp64 omega = 2 * 3.14159265358979323846 * hertz;
+        const fp64 a1    = 2 * zeta + h * omega;
+        const fp64 a2    = h * omega * a1;
+        const fp64 a3    = 1 / ( 1 + a2 );
+        return softness{ omega / a1, a2 * a3, a3 };
+      }
+
+      // Per body its pose as the step began, and how far it has moved and turned since, brought up
+      // to date once per substep. The motion has one place more than there are bodies: the empty
+      // lanes', which never move.
+      struct step_motion {
+        vec3 *start_position;
+        quat *start_rotation;
+        vec3 *moved;
+        quat *turned;
+      };
+
+      inline step_motion start_motion( const world &w, mem::arena_ref scratch ) {
+        const uint32 count = w.body_count;
+        step_motion  m;
+        m.start_position = scratch.push_array<vec3>( count );
+        m.start_rotation = scratch.push_array<quat>( count );
+        m.moved          = scratch.push_array<vec3>( count + 1 );
+        m.turned         = scratch.push_array<quat>( count + 1 );
+        for( uint32 i = 0; i < count; ++i ) {
+          m.start_position[i] = w.bodies[i].position;
+          m.start_rotation[i] = w.bodies[i].rotation;
+        }
+        for( uint32 i = 0; i <= count; ++i ) {
+          m.moved[i]  = vec3( 0, 0, 0 );
+          m.turned[i] = quat::identity();
+        }
+        return m;
+      }
+
+      inline void update_motion( const world &w, step_motion &m ) {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const body &b = w.bodies[i];
+          if( b.inverse_mass > 0 ) {
+            m.moved[i]  = b.position - m.start_position[i];
+            m.turned[i] = b.rotation * conj( m.start_rotation[i] );
+          }
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+// The soft step's joints, solved one at a time in the order of their slots: Box3D's spherical and
+// revolute joints, the anchors held by three rows solved together, a hinge's axes by two more, and
+// its limits by one each.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // A hinge's current angular rows: the two alignment rows' axes (b x p, for B's spin less A's)
+      // and values (p . b), and the limit's axis; per axis the spins a unit impulse gives, and
+      // mass.
+      struct hinge_rows {
+        vec3 axis[2];
+        fp64 value[2];
+        vec3 normal;
+        fp64 angle; // 0 without a limit
+        vec3 spin_a[3], spin_b[3];
+        fp64 mass[3];
+      };
+
+      // A symmetric 3 x 3 matrix.
+      struct sym3 {
+        fp64 xx, xy, xz, yy, yz, zz;
+      };
+
+      struct joint_row {
+        uint32 a, b;
+        vec3   frame_a, frame_b; // anchors from the centres of mass, world, at prepare
+        vec3   delta_centre;     // B's centre less A's at prepare
+        vec3   impulse;
+        // at the bodies' poses now (update_joint): the anchors, the gap and the inverse of the
+        // effective mass, and a hinge's rows
+        vec3        arm_a, arm_b, gap;
+        sym3        mass;
+        hinge_rows *rows;
+        // a hinge's rows: its joint, the alignment impulses (x, y) and the limits'
+        const joint *source;
+        vec3         hinge_impulse;
+        fp64         lower_impulse, upper_impulse;
+        softness     spring; // a soft joint's, at its own frequency
+      };
+
+      inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
+        a.velocity         = a.velocity - p * a.inverse_mass;
+        a.angular_velocity = a.angular_velocity - a.inverse_inertia * cross( ra, p );
+        b.velocity         = b.velocity + p * b.inverse_mass;
+        b.angular_velocity = b.angular_velocity + b.inverse_inertia * cross( rb, p );
+      }
+
+      inline vec3 velocity_at( const body &b, const vec3 &r ) {
+        return b.velocity + cross( b.angular_velocity, r );
+      }
+
+      // The joint's rows as the step begins, for substeps of h.
+      inline joint_row prepare_joint( const world &w, const joint &j, fp64 h, fp64 share ) {
+        const body &ba = w.bodies[j.a];
+        const body &bb = w.bodies[j.b];
+        joint_row   r;
+        r.a            = j.a;
+        r.b            = j.b;
+        r.frame_a      = rotate( j.local_a, ba.rotation );
+        r.frame_b      = rotate( j.local_b, bb.rotation );
+        r.delta_centre = bb.position - ba.position;
+        r.impulse      = j.impulse.force * -share;
+        r.source       = &j;
+        r.hinge_impulse =
+          j.hinge ? vec3( j.impulse.align[0], j.impulse.align[1], 0 ) * -share : vec3( 0, 0, 0 );
+        r.lower_impulse = j.limit ? std::fmax( -j.impulse.limit * share, 0.0 ) : 0;
+        r.upper_impulse = j.limit ? std::fmax( j.impulse.limit * share, 0.0 ) : 0;
+        r.spring        = make_soft( j.hertz, j.damping_ratio, h );
+        r.rows          = nullptr;
+        return r;
+      }
+
+      inline hinge_rows hinge_rows_of( const world &w, const joint &j ) {
+        hinge_rows  r;
+        const body &ba = w.bodies[j.a];
+        const body &bb = w.bodies[j.b];
+        const vec3  b  = rotate( j.axis_b, bb.rotation );
+        for( int i = 0; i < 2; ++i ) {
+          const vec3 p = rotate( j.perp_a[i], ba.rotation );
+          r.axis[i]    = cross( b, p );
+          r.value[i]   = dot( p, b );
+        }
+        r.normal = rotate( j.axis_a, ba.rotation );
+        r.angle  = j.limit ? hinge_angle( w, j ) : 0;
+        for( int i = 0; i < 3; ++i ) {
+          const vec3 &ax = i < 2 ? r.axis[i] : r.normal;
+          r.spin_a[i]    = ba.inverse_inertia * ax;
+          r.spin_b[i]    = bb.inverse_inertia * ax;
+          const fp64 k   = dot( ax, r.spin_a[i] ) + dot( ax, r.spin_b[i] );
+          r.mass[i]      = k > 0 ? 1 / k : 0;
+        }
+        return r;
+      }
+
+      // A hinge's alignment rows and limits, soft as the joint (use_bias) or not, the limits
+      // speculative while short of their bound.
+      inline void solve_hinge(
+        world &w, joint_row &r, const softness &soft, fp64 inv_h, bool use_bias
+      ) {
+        const joint      &j          = *r.source;
+        body             &ba         = w.bodies[r.a];
+        body             &bb         = w.bodies[r.b];
+        const hinge_rows &h          = *r.rows;
+        fp64              mass_scale = 1, impulse_scale = 0, rate = 0;
+        if( use_bias ) {
+          mass_scale    = soft.mass_scale;
+          impulse_scale = soft.impulse_scale;
+          rate          = soft.bias_rate;
+        }
+        fp64 *carried[2] = { &r.hinge_impulse.x, &r.hinge_impulse.y };
+        for( int i = 0; i < 2; ++i ) {
+          const vec3 &ax   = h.axis[i];
+          const fp64  cdot = dot( bb.angular_velocity - ba.angular_velocity, ax );
+          const fp64  dl = h.mass[i] > 0 ? -( cdot + rate * h.value[i] ) * h.mass[i] * mass_scale -
+                                             impulse_scale * *carried[i] :
+                                           0;
+          *carried[i] += dl;
+          ba.angular_velocity = ba.angular_velocity - h.spin_a[i] * dl;
+          bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * dl;
+        }
+        if( !j.limit ) {
+          return;
+        }
+        for( int side = 0; side < 2; ++side ) {
+          const fp64 sign = side == 0 ? 1 : -1;
+          const fp64 c    = side == 0 ? h.angle - j.lower : j.upper - h.angle;
+          fp64      &held = side == 0 ? r.lower_impulse : r.upper_impulse;
+          fp64       bias = 0, ms = 1, is = 0;
+          if( c > 0 ) {
+            bias = c * inv_h;
+          } else if( use_bias ) {
+            bias = rate * c;
+            ms   = mass_scale;
+            is   = impulse_scale;
+          }
+          const fp64 cdot     = sign * dot( bb.angular_velocity - ba.angular_velocity, h.normal );
+          const fp64 dl       = h.mass[2] > 0 ? -( cdot + bias ) * h.mass[2] * ms - is * held : 0;
+          const fp64 total    = std::fmax( held + dl, 0.0 );
+          const fp64 turn     = sign * ( total - held );
+          ba.angular_velocity = ba.angular_velocity - h.spin_a[2] * turn;
+          bb.angular_velocity = bb.angular_velocity + h.spin_b[2] * turn;
+          held                = total;
+        }
+      }
+
+      // Adds to k what a unit force at the arm r from a body with this inverse inertia moves the
+      // point by its turning: the columns are r x (inertia (e x r)) for each axis e.
+      inline void add_arm( sym3 &k, const mat3 &inertia, const vec3 &r ) {
+        const vec3 x( 0, r.z, -r.y ), y( -r.z, 0, r.x ), z( r.y, -r.x, 0 ); // r x each axis
+        const vec3 ix = inertia * x, iy = inertia * y, iz = inertia * z;
+        k.xx += dot( x, ix );
+        k.xy += dot( x, iy );
+        k.xz += dot( x, iz );
+        k.yy += dot( y, iy );
+        k.yz += dot( y, iz );
+        k.zz += dot( z, iz );
+      }
+
+      inline sym3 inverse( const sym3 &k ) {
+        const fp64 a = k.yy * k.zz - k.yz * k.yz, b = k.xz * k.yz - k.xy * k.zz;
+        const fp64 c = k.xy * k.yz - k.xz * k.yy, d = 1 / ( k.xx * a + k.xy * b + k.xz * c );
+        return sym3{
+          a * d,
+          b * d,
+          c * d,
+          ( k.xx * k.zz - k.xz * k.xz ) * d,
+          ( k.xy * k.xz - k.xx * k.yz ) * d,
+          ( k.xx * k.yy - k.xy * k.xy ) * d
+        };
+      }
+
+      inline vec3 mul( const sym3 &m, const vec3 &v ) {
+        return vec3(
+          m.xx * v.x + m.xy * v.y + m.xz * v.z, m.xy * v.x + m.yy * v.y + m.yz * v.z,
+          m.xz * v.x + m.yz * v.y + m.zz * v.z
+        );
+      }
+
+      // What the joint's rows read of the bodies' poses. A substep's relax pass and the next one's
+      // warm start and biased pass see the same poses, so this runs once for them.
+      inline void update_joint( const world &w, const step_motion &st, joint_row &r ) {
+        const body &ba = w.bodies[r.a];
+        const body &bb = w.bodies[r.b];
+        const fp64  m  = ba.inverse_mass + bb.inverse_mass;
+        r.arm_a        = rotate( r.frame_a, st.turned[r.a] );
+        r.arm_b        = rotate( r.frame_b, st.turned[r.b] );
+        r.gap          = ( st.moved[r.b] - st.moved[r.a] ) + ( r.arm_b - r.arm_a ) + r.delta_centre;
+        sym3 k         = { m, 0, 0, m, 0, m };
+        add_arm( k, ba.inverse_inertia, r.arm_a );
+        add_arm( k, bb.inverse_inertia, r.arm_b );
+        r.mass = inverse( k );
+        if( r.rows != nullptr ) {
+          *r.rows = hinge_rows_of( w, *r.source );
+        }
+      }
+
+      inline void warm_start_joint( world &w, const joint_row &r ) {
+        body &ba = w.bodies[r.a];
+        body &bb = w.bodies[r.b];
+        apply_impulse( ba, bb, r.arm_a, r.arm_b, r.impulse );
+        if( r.rows != nullptr ) {
+          const hinge_rows &h = *r.rows;
+          const fp64        l[3] =
+            { r.hinge_impulse.x, r.hinge_impulse.y, r.lower_impulse - r.upper_impulse };
+          for( int i = 0; i < 3; ++i ) {
+            ba.angular_velocity = ba.angular_velocity - h.spin_a[i] * l[i];
+            bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * l[i];
+          }
+        }
+      }
+
+      // The anchors' row. A spring is soft at its own frequency and solved in the biased pass only:
+      // the relax pass must not remove its stretch, and solving it there too would damp it twice
+      // over.
+      inline void solve_joint(
+        world &w, joint_row &r, const softness &joint_soft, bool use_bias_in
+      ) {
+        const bool      is_spring = r.source->hertz > 0;
+        const softness &soft      = is_spring ? r.spring : joint_soft;
+        const bool      use_bias  = use_bias_in || is_spring;
+        if( is_spring && !use_bias_in ) {
+          return;
+        }
+        body &ba = w.bodies[r.a];
+        body &bb = w.bodies[r.b];
+        vec3  bias( 0, 0, 0 );
+        fp64  mass_scale = 1, impulse_scale = 0;
+        if( use_bias ) {
+          bias          = r.gap * soft.bias_rate;
+          mass_scale    = soft.mass_scale;
+          impulse_scale = soft.impulse_scale;
+        }
+        const vec3 cdot    = velocity_at( bb, r.arm_b ) - velocity_at( ba, r.arm_a );
+        const vec3 b       = mul( r.mass, cdot + bias );
+        const vec3 impulse = -b * mass_scale - r.impulse * impulse_scale;
+        r.impulse          = r.impulse + impulse;
+        apply_impulse( ba, bb, r.arm_a, r.arm_b, impulse );
+      }
+
+      // ---- All of them ----
+
+      struct soft_joints {
+        joint_row *rows; // only of joints with a body to move
+        uint32     count;
+      };
+
+      inline soft_joints make_soft_joints(
+        const world &w, const step_motion &st, fp64 h, fp64 share, mem::arena_ref scratch
+      ) {
+        soft_joints out;
+        out.rows  = scratch.push_array<joint_row>( w.joint_count );
+        out.count = 0;
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( !j.used || ( w.bodies[j.a].inverse_mass == 0 && w.bodies[j.b].inverse_mass == 0 ) ) {
+            continue;
+          }
+          joint_row &r = out.rows[out.count++];
+          r            = prepare_joint( w, j, h, share );
+          if( j.hinge ) {
+            r.rows = scratch.push_array<hinge_rows>( 1 );
+          }
+          update_joint( w, st, r );
+        }
+        return out;
+      }
+
+      inline void warm_start( world &w, const soft_joints &joints ) {
+        for( uint32 i = 0; i < joints.count; ++i ) {
+          warm_start_joint( w, joints.rows[i] );
+        }
+      }
+
+      // The substep's first pass, with the soft bias.
+      inline void push_joints( world &w, soft_joints &joints, const softness &soft, fp64 inv_h ) {
+        for( uint32 i = 0; i < joints.count; ++i ) {
+          joint_row &r = joints.rows[i];
+          solve_joint( w, r, soft, true );
+          if( r.rows != nullptr ) {
+            solve_hinge( w, r, soft, inv_h, true );
+          }
+        }
+      }
+
+      // Its second, at the poses now and without the bias.
+      inline void relax_joints(
+        world &w, const step_motion &st, soft_joints &joints, const softness &soft, fp64 inv_h
+      ) {
+        for( uint32 i = 0; i < joints.count; ++i ) {
+          joint_row &r = joints.rows[i];
+          update_joint( w, st, r );
+          solve_joint( w, r, soft, false );
+          if( r.rows != nullptr ) {
+            solve_hinge( w, r, soft, inv_h, false );
+          }
+        }
+      }
+
+      // The impulses back to the world's joints, times the substeps n.
+      inline void store_joints( world &w, const soft_joints &joints, fp64 n ) {
+        for( uint32 i = 0; i < joints.count; ++i ) {
+          const joint_row &r  = joints.rows[i];
+          joint_impulse   &to = w.joints[r.source - w.joints].impulse;
+          to.force            = r.impulse * -n;
+          to.align[0]         = r.hinge_impulse.x * -n;
+          to.align[1]         = r.hinge_impulse.y * -n;
+          to.limit            = ( r.upper_impulse - r.lower_impulse ) * n;
+        }
+      }
+
     } // namespace helpers
   } // namespace physics
 } // namespace styx
@@ -48180,62 +48741,6 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      // A spring as Box2D makes it from a frequency and a damping ratio, for a substep of h.
-      struct softness {
-        fp64 bias_rate;
-        fp64 mass_scale;
-        fp64 impulse_scale;
-      };
-
-      inline softness make_soft( fp64 hertz, fp64 zeta, fp64 h ) {
-        if( hertz == 0 ) {
-          return softness{ 0, 1, 0 };
-        }
-        const fp64 omega = 2 * 3.14159265358979323846 * hertz;
-        const fp64 a1    = 2 * zeta + h * omega;
-        const fp64 a2    = h * omega * a1;
-        const fp64 a3    = 1 / ( 1 + a2 );
-        return softness{ omega / a1, a2 * a3, a3 };
-      }
-
-      // Per body its pose as the step began, and how far it has moved and turned since, brought up
-      // to date once per substep. The motion has one place more than there are bodies: the empty
-      // lanes', which never move.
-      struct step_motion {
-        vec3 *start_position;
-        quat *start_rotation;
-        vec3 *moved;
-        quat *turned;
-      };
-
-      inline step_motion start_motion( const world &w, mem::arena_ref scratch ) {
-        const uint32 count = w.body_count;
-        step_motion  m;
-        m.start_position = scratch.push_array<vec3>( count );
-        m.start_rotation = scratch.push_array<quat>( count );
-        m.moved          = scratch.push_array<vec3>( count + 1 );
-        m.turned         = scratch.push_array<quat>( count + 1 );
-        for( uint32 i = 0; i < count; ++i ) {
-          m.start_position[i] = w.bodies[i].position;
-          m.start_rotation[i] = w.bodies[i].rotation;
-        }
-        for( uint32 i = 0; i <= count; ++i ) {
-          m.moved[i]  = vec3( 0, 0, 0 );
-          m.turned[i] = quat::identity();
-        }
-        return m;
-      }
-
-      inline void update_motion( const world &w, step_motion &m ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          if( b.inverse_mass > 0 ) {
-            m.moved[i]  = b.position - m.start_position[i];
-            m.turned[i] = b.rotation * conj( m.start_rotation[i] );
-          }
-        }
-      }
-
       // ---- One contact per lane ----
 
       // A contact point of each lane. The turns are each anchor x the normal, and the spins that by
@@ -48859,19 +49364,26 @@ namespace styx {
         const softness   static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
         wide_contacts<F> contacts =
           make_wide_contacts<F>( w, o.rolling > 0, soft, static_soft, share, scratch );
+        const softness joint_soft =
+          make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
         step_motion motion = start_motion( w, scratch );
+        soft_joints joints = make_soft_joints( w, motion, h, share, scratch );
         for( uint32 s = 0; s < n; ++s ) {
           integrate_velocities( w, h );
+          warm_start( w, joints );
           warm_start( contacts );
+          push_joints( w, joints, joint_soft, inv_h );
           push_contacts( contacts, inv_h, o );
           integrate_poses( w, h );
           update_motion( w, motion );
+          relax_joints( w, motion, joints, joint_soft, inv_h );
           relax_contacts( motion, contacts, inv_h, o );
         }
         for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
           bounce_contacts( contacts, o );
         }
         store_contacts( w, contacts, n );
+        store_joints( w, joints, n );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers
@@ -48888,6 +49400,60 @@ namespace styx {
       }
 #endif
       helpers::soft_step_in_lanes<helpers::f64x4>( w, dt, o, scratch );
+    }
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
+    struct step_options {
+      contact_options contacts;
+      soft_options    soft;
+      sleep_options   sleep;
+    };
+
+    // Moves the world by dt seconds, above 0. The solvers are tuned for 1/60. It is
+    //
+    //   find_contacts( w, find_pairs( w, o.contacts.reach, scratch ), o.contacts, scratch );
+    //   const uint32 *island = wake_islands( w, scratch );
+    //   soft_step( w, dt, o.soft, scratch );
+    //   sleep_islands( w, island, dt, o.sleep, scratch );
+    //
+    // which can be called one by one instead, to do something of your own in between: change what
+    // two bodies' contact does before it is solved, or find the pairs in another way.
+    //
+    // There are no callbacks. Afterwards w.contacts holds what touches, what each point gave
+    // (contact_impulse::given) and what is new since the last step (contact_pair::from is
+    // no_contact).
+    //
+    // For a force on a body, add force x inverse_mass x dt to its velocity before the step, and
+    // wake it (wake, world.h). Scratch is given back.
+    void step( world &w, fp64 dt, const step_options &o, mem::arena_ref scratch );
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
+    inline void step( world &w, fp64 dt, const step_options &o, mem::arena_ref scratch ) {
+      const usize                 mark  = scratch.pos();
+      const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, scratch );
+      find_contacts( w, pairs, o.contacts, scratch );
+      scratch.pop( scratch.pos() - mark );
+      if( o.sleep.enabled ) {
+        const uint32 *island = wake_islands( w, scratch );
+        soft_step( w, dt, o.soft, scratch );
+        sleep_islands( w, island, dt, o.sleep, scratch );
+      } else {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( w.bodies[i].asleep ) {
+            helpers::wake_body( w.bodies[i] );
+          }
+        }
+        soft_step( w, dt, o.soft, scratch );
+      }
+      scratch.pop( scratch.pos() - mark );
     }
   } // namespace physics
 } // namespace styx

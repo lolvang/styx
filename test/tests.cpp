@@ -173,6 +173,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./physics/contacts_test.h"
 #include "./physics/wide_test.h"
 #include "./physics/soft_step_test.h"
+#include "./physics/step_test.h"
 
 #include "./random_test.h"
 #include "./trig_test.h"
