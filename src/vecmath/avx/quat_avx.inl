@@ -67,28 +67,20 @@ namespace styx {
 
   inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
   inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
-    sincos_res64 sc    = sin_cos( radians * 0.5 );
-    __m256d      vpart = _mm256_mul_pd( unit_axel.s, _mm256_set1_pd( sc.sin ) );
-    __m256d      rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_set1_pd( sc.cos ) );
-    return quat( _mm256_or_pd( vpart, rpart ) );
+    const sincos_res64 sc = sin_cos( radians * 0.5 );
+    return quat( unit_axel * sc.sin, sc.cos );
   }
   inline quat quat::rotation_x( fp64 radians ) {
-    sincos_res64 sc    = sin_cos( radians * 0.5 );
-    __m256d      vpart = _mm256_mul_pd( _mm256_set_pd( 0, 0, 0, 1 ), _mm256_set1_pd( sc.sin ) );
-    __m256d      rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_set1_pd( sc.cos ) );
-    return quat( _mm256_or_pd( vpart, rpart ) );
+    const sincos_res64 sc = sin_cos( radians * 0.5 );
+    return quat( sc.sin, 0, 0, sc.cos );
   }
   inline quat quat::rotation_y( fp64 radians ) {
-    sincos_res64 sc    = sin_cos( radians * 0.5 );
-    __m256d      vpart = _mm256_mul_pd( _mm256_set_pd( 0, 0, 1, 0 ), _mm256_set1_pd( sc.sin ) );
-    __m256d      rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_set1_pd( sc.cos ) );
-    return quat( _mm256_or_pd( vpart, rpart ) );
+    const sincos_res64 sc = sin_cos( radians * 0.5 );
+    return quat( 0, sc.sin, 0, sc.cos );
   }
   inline quat quat::rotation_z( fp64 radians ) {
-    sincos_res64 sc    = sin_cos( radians * 0.5 );
-    __m256d      vpart = _mm256_mul_pd( _mm256_set_pd( 0, 1, 0, 0 ), _mm256_set1_pd( sc.sin ) );
-    __m256d      rpart = _mm256_mul_pd( _mm256_set_pd( 1, 0, 0, 0 ), _mm256_set1_pd( sc.cos ) );
-    return quat( _mm256_or_pd( vpart, rpart ) );
+    const sincos_res64 sc = sin_cos( radians * 0.5 );
+    return quat( 0, 0, sc.sin, sc.cos );
   }
 
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.

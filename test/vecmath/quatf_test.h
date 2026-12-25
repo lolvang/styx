@@ -79,6 +79,29 @@ namespace styx {
       CHECK( len( v - vec3f( -2, 1, 0 ) ) < 4 * reps( len( v ) ) );
     }
 
+    // The generators over angles of both signs, past half a turn too: the vector part along the
+    // axis by the half angle's sine, the last element its cosine.
+    TEST_CASE( "quatf_rotation_by_any_angle" ) {
+      const vec3f axis = norm( vec3f( 1, -2, 3 ) );
+      for( int32 i = -24; i <= 24; ++i ) {
+        const fp32  angle = fp32( i ) / 4;
+        const fp32  s     = fp32( std::sin( fp64( angle ) / 2 ) ),
+                    c     = fp32( std::cos( fp64( angle ) / 2 ) );
+        const quatf expected[4] =
+          { quatf( axis.x * s, axis.y * s, axis.z * s, c ), quatf( s, 0, 0, c ),
+            quatf( 0, s, 0, c ), quatf( 0, 0, s, c ) };
+        const quatf got[4] =
+          { quatf::rotation( axis, angle ), quatf::rotation_x( angle ), quatf::rotation_y( angle ),
+            quatf::rotation_z( angle ) };
+        CAPTURE( angle );
+        for( uint32 k = 0; k < 4; ++k ) {
+          for( uint32 n = 0; n < 4; ++n ) {
+            CHECK( std::fabs( got[k]( n ) - expected[k]( n ) ) <= fp32( 5e-7f ) );
+          }
+        }
+      }
+    }
+
     TEST_CASE( "quatf_operator_test" ) {
       using xor_shift::Rng32;
       Rng32 rng = Rng32( (unsigned long)time( NULL ) );

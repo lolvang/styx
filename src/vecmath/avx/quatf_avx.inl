@@ -59,31 +59,20 @@ namespace styx {
 
   inline quatf quatf::identity() { return quatf( 0, 0, 0, 1 ); }
   inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
-    sincos_res32 sc    = sin_cos( radians * 0.5f );
-    __m128       vpart = _mm_mul_ps( unit_axel.s, _mm_set1_ps( sc.sin ) );
-    __m128       rpart = _mm_mul_ps( _mm_set_ps( 1.f, 0.f, 0.f, 0.f ), _mm_set1_ps( sc.cos ) );
-
-    // should not be needed as unit_axel should have 4th component = 0
-    // vpart = _mm_and_ps( vpart, helpers::mask_xyz_ps() );
-    return quatf( _mm_or_ps( vpart, rpart ) );
+    const sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( unit_axel * sc.sin, sc.cos );
   }
   inline quatf quatf::rotation_x( fp32 radians ) {
-    sincos_res32 sc    = sin_cos( radians * 0.5f );
-    __m128       vpart = _mm_mul_ps( _mm_set_ps( 0.f, 0.f, 0.f, 1.f ), _mm_set1_ps( sc.sin ) );
-    __m128       rpart = _mm_mul_ps( _mm_set_ps( 1.f, 0.f, 0.f, 0.f ), _mm_set1_ps( sc.cos ) );
-    return quatf( _mm_or_ps( vpart, rpart ) );
+    const sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( sc.sin, 0, 0, sc.cos );
   }
   inline quatf quatf::rotation_y( fp32 radians ) {
-    sincos_res32 sc    = sin_cos( radians * 0.5f );
-    __m128       vpart = _mm_mul_ps( _mm_set_ps( 0.f, 0.f, 1.f, 0.f ), _mm_set1_ps( sc.sin ) );
-    __m128       rpart = _mm_mul_ps( _mm_set_ps( 1.f, 0.f, 0.f, 0.f ), _mm_set1_ps( sc.cos ) );
-    return quatf( _mm_or_ps( vpart, rpart ) );
+    const sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( 0, sc.sin, 0, sc.cos );
   }
   inline quatf quatf::rotation_z( fp32 radians ) {
-    sincos_res32 sc    = sin_cos( radians * 0.5f );
-    __m128       vpart = _mm_mul_ps( _mm_set_ps( 0.f, 1.f, 0.f, 0.f ), _mm_set1_ps( sc.sin ) );
-    __m128       rpart = _mm_mul_ps( _mm_set_ps( 1.f, 0.f, 0.f, 0.f ), _mm_set1_ps( sc.cos ) );
-    return quatf( _mm_or_ps( vpart, rpart ) );
+    const sincos_res32 sc = sin_cos( radians * 0.5f );
+    return quatf( 0, 0, sc.sin, sc.cos );
   }
 
   // Comparison operators

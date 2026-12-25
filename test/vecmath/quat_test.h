@@ -78,6 +78,29 @@ namespace styx {
       CHECK( len( v - vec3( -2, 1, 0 ) ) < 4 * reps( len( v ) ) );
     }
 
+    // The generators over angles of both signs, past half a turn too: the vector part along the
+    // axis by the half angle's sine, the last element its cosine.
+    TEST_CASE( "quat_rotation_by_any_angle" ) {
+      const vec3 axis = norm( vec3( 1, -2, 3 ) );
+      for( int32 i = -24; i <= 24; ++i ) {
+        const fp64 angle = fp64( i ) / 4;
+        const fp64 s     = fp64( std::sin( fp64( angle ) / 2 ) ),
+                   c     = fp64( std::cos( fp64( angle ) / 2 ) );
+        const quat expected[4] =
+          { quat( axis.x * s, axis.y * s, axis.z * s, c ), quat( s, 0, 0, c ), quat( 0, s, 0, c ),
+            quat( 0, 0, s, c ) };
+        const quat got[4] =
+          { quat::rotation( axis, angle ), quat::rotation_x( angle ), quat::rotation_y( angle ),
+            quat::rotation_z( angle ) };
+        CAPTURE( angle );
+        for( uint32 k = 0; k < 4; ++k ) {
+          for( uint32 n = 0; n < 4; ++n ) {
+            CHECK( std::fabs( got[k]( n ) - expected[k]( n ) ) <= fp64( 1e-15 ) );
+          }
+        }
+      }
+    }
+
     TEST_CASE( "quat_operator_test" ) {
       using xor_shift::Rng64;
       Rng64 rnd = Rng64( (uint64)time( NULL ) );
