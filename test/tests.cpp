@@ -164,6 +164,12 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./memory/typed_arena_test.h"
 #include "./os/clock_test.h"
 #include "./os/memory_test.h"
+
+// After region_test.h, whose dumps they use, and the joints after the world.
+#include "./physics/world_test.h"
+
+#include "./physics/joints_test.h"
+
 #include "./random_test.h"
 #include "./trig_test.h"
 #include "./utils_test.h"

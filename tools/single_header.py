@@ -60,6 +60,7 @@ LAYERS: tuple[Layer, ...] = (
         ("geometric/geometric.h",),
         ("base", "os", "memory", "collections", "util", "vecmath", "batch", "algo"),
     ),
+    Layer("physics", ("physics/physics.h",), ("types", "memory", "collections", "vecmath", "algo", "geometric")),
 )
 
 # Each header and the parts it is for; it holds them and every layer they need.
@@ -73,6 +74,7 @@ HEADERS: dict[str, tuple[str, ...]] = {
     "styx_batch.h": ("batch",),
     "styx_algo.h": ("algo",),
     "styx_geometric.h": ("geometric",),
+    "styx_physics.h": ("physics",),
 }
 
 FOLDER_LAYER = {
@@ -86,6 +88,7 @@ FOLDER_LAYER = {
     "batch": "batch",
     "algo": "algo",
     "geometric": "geometric",
+    "physics": "physics",
 }
 
 INCLUDE = re.compile(r'^\s*#\s*include\s+"([^"]+)"')

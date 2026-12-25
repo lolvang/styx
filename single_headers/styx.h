@@ -1,7 +1,7 @@
 #pragma once
 // styx.h: generated from src/ by tools/single_header.py; edit src/, not this file.
 // Any mix of styx's single headers can be included together.
-// Layers: types, base, os, memory, collections, util, vecmath, batch, algo, geometric.
+// Layers: types, base, os, memory, collections, util, vecmath, batch, algo, geometric, physics.
 
 // STYX_INCLUDE_WINDOWS_H: include the real <windows.h> before any of styx, as code that includes
 // it first would (see os/helpers/win32.h). styx's tests define it.
@@ -46315,3 +46315,645 @@ namespace styx {
 #endif
 
 #endif // STYX_LAYER_GEOMETRIC
+
+#ifndef STYX_LAYER_PHYSICS
+#define STYX_LAYER_PHYSICS
+
+// styx::physics: rigid bodies on top of the shapes and contacts of styx::geometric.
+//
+// So far a world of bodies and joints that can be filled, changed, dumped and restored; the
+// contact search and the solvers are still to come.
+
+// No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
+// simulation must not change by the compiler's choice of what to fuse.
+#if defined( __clang__ ) && ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) )
+#pragma float_control( push )
+#pragma clang fp contract( off )
+#define STYX_PHYSICS_CONTRACT_OFF
+#endif
+
+
+
+#if defined( _MSC_VER )
+// MSVC warns of the padding that the alignment of mat3 and vec3 gives body and world.
+#pragma warning( push )
+#pragma warning( disable : 4324 )
+#endif
+
+namespace styx {
+  namespace physics {
+    // A body or a joint in a world. It keeps its slot for as long as it lives; the slot is then
+    // free for a new one, whose generation is higher, so an old id is recognised as stale. No slot
+    // ever has generation 0, so a zeroed id is always stale.
+    struct body_id {
+      uint32 slot, generation;
+    };
+    struct joint_id {
+      uint32 slot, generation;
+    };
+
+    // A rigid body: a shape with a mass. Its position is its shape's, and so its centre of mass.
+    //
+    // The fields are for the caller to read and write between steps: move a body, set its
+    // velocity or change its friction. The mass goes with the inertia: set them together or not at
+    // all. A sleeping body must be woken before it is changed.
+    struct body {
+      vec3 position; // of the centre of mass
+      quat rotation; // of length 1
+      vec3 velocity;
+      vec3 angular_velocity;
+      fp64 inverse_mass;          // 0 for a static body, and while asleep
+      mat3 inertia_local;         // about the centre of mass, in the body's frame
+      mat3 inverse_inertia_local; // 0 for a static body, and while asleep
+      mat3 inverse_inertia;       // in the world; each step sets it from the rotation
+      // the body's shape without its placement (shape_of gives the whole); a hull is borrowed and
+      // must outlive the body
+      geometric::shape_core core;
+      fp64                  friction;    // two bodies touch with the root of their product
+      fp64                  restitution; // and with the larger of these: 0 no bounce, 1 all of it
+      fp64                  bound;       // no point of the shape is further from the position
+      uint32                group;       // bodies of one group other than 0 don't collide
+      uint32                generation;  // the slot's (body_id)
+      bool                  used;        // false in a free slot, which then counts as static
+      bool                  gyroscopic;  // the inertia is uneven enough to need the gyroscopic step
+      // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
+      bool asleep;
+      fp64 sleep_time; // how long it has been slow, s
+      fp64 awake_inverse_mass;
+      mat3 awake_inverse_inertia_local;
+    };
+
+    // What a joint gave body A over the last step, in N s and N m s; B got the opposite.
+    struct joint_impulse {
+      vec3 force; // at the anchor, a world vector
+      // a hinge's: the turns that keep its axes aligned, each about B's axis x A's perpendicular
+      // (perp_a), and its limit's about the axis, below 0 from the lower bound, above from the
+      // upper
+      fp64 align[2];
+      fp64 limit;
+    };
+
+    // Two bodies held together at a point: a ball joint, a hinge or a spring. Made by add_ball,
+    // add_hinge and add_spring (joints.h). The limit, the spring's constants and what else a
+    // caller wants to change may be written between steps.
+    struct joint {
+      uint32 a, b;             // the bodies' slots; a joint is removed with either of them
+      vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
+      bool   hinge;            // turns about an axis only
+      vec3   axis_a, axis_b;   // the hinge axis in each body's frame
+      vec3   perp_a[2];        // two perpendiculars of the axis in A's frame
+      vec3   ref_a, ref_b;     // a perpendicular in each frame, the same in the world at angle 0
+      bool   limit;            // whether a hinge's angle is held within lower and upper
+      fp64   lower, upper;     // radians, lower no more than upper, both within -pi .. pi
+      // above 0 the anchors are joined by a spring of this frequency, Hz, and damping ratio, which
+      // the bodies' weight can stretch, instead of held together
+      fp64          hertz, damping_ratio;
+      joint_impulse impulse;
+      uint32        generation; // the slot's (joint_id)
+      bool          used;       // false in a free slot
+    };
+
+    // Bodies and joints, all in memory taken once from the caller's arena by make_world. A plain
+    // struct: to go through all bodies, look at bodies[0 .. body_count) and skip those not used.
+    //
+    // It points only into that arena and at the shapes' hulls, so a world in a mem::region can be
+    // dumped and restored if its hulls lie in the region too (layout_fingerprint, layout.h).
+    // Worlds share nothing, so separate ones can be used by separate threads. A world can be moved
+    // but not copied, and holds a reference to its arena, which must stay where it is.
+    struct world {
+      body  *bodies;
+      uint32 body_count; // slots used at some time, free ones included
+      uint32 body_capacity;
+      joint *joints;
+      uint32 joint_count; // as body_count
+      uint32 joint_capacity;
+      vec3   gravity; // m/s^2; ( 0, -10, 0 ) from make_world
+      // the free slots below the counts, the last freed at the end, which is the next one taken
+      uint32 *free_bodies;
+      uint32  free_body_count;
+      uint32 *free_joints;
+      uint32  free_joint_count;
+      // how many joints each pair of bodies with any has, by the lower slot in the high half and
+      // the other in the low half: they don't collide
+      col::fixed_unstable_map<uint64, uint32> joined;
+    };
+
+    // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
+    // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
+    // to 8/3 slots per joint of `joined`, and under 200 more: 836 bytes per body and at most 538
+    // per joint.
+    world make_world( uint32 bodies, uint32 joints, mem::arena_ref memory );
+
+    // Adds a body of the shape at the shape's placement, at rest, with friction 0.6 and
+    // restitution 0. density is in kg/m^3 for lengths in m; at 0 the body is static, and so is one
+    // whose shape has no volume, whatever its density.
+    //
+    // The shape's centre of mass must be at its core's origin, as the generators and hull builders
+    // put it. Rounding a lopsided hull moves it; hull_rounded_copy (hull.h) moves it back.
+    //
+    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Scratch is
+    // used as by shape_mass_properties and given back.
+    body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
+
+    // Removes the body and every joint to it. False for a stale id, which changes nothing. Looks
+    // at all the world's joints.
+    bool remove_body( world &w, body_id id );
+
+    // The body, or nullptr for a stale id. The pointer stays valid until the body is removed.
+    body       *find_body( world &w, body_id id );
+    const body *find_body( const world &w, body_id id );
+
+    // The id of the body in a slot in use, as joints name their bodies.
+    body_id id_of_body( const world &w, uint32 slot );
+
+    // The body's shape where it is now.
+    geometric::shape shape_of( const body &b );
+
+    // Whether nothing ever moves the body: it has no mass, and isn't merely asleep.
+    bool is_static( const body &b );
+  } // namespace physics
+} // namespace styx
+
+#if defined( _MSC_VER )
+#pragma warning( pop )
+#endif
+
+
+#include <cmath>
+#include <cstdio>
+
+// Internals of world.inl and joints.inl (namespace styx::physics::helpers, not part of the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // One body or joint too many: reported through STYX_MEM_FAIL, then abort.
+      [[noreturn]] inline void world_full( const char *what, uint32 capacity ) {
+        char msg[160];
+        std::snprintf(
+          msg, sizeof msg, "styx: world full: capacity %u %s", unsigned( capacity ), what
+        );
+        mem::helpers::fail( msg );
+      }
+
+      // A freed slot's next generation: 0 is left out, since zeroed ids have it.
+      inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
+
+      // The furthest of a hull's vertices from its origin.
+      template <class T>
+      inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
+        fp64 most = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 px = x[i], py = y[i], pz = z[i];
+          most = std::fmax( most, px * px + py * py + pz * pz );
+        }
+        return std::sqrt( most );
+      }
+
+      // The distance from the core's origin to its furthest point, without its rounding.
+      inline fp64 core_reach( const geometric::shape_core &core ) {
+        const geometric::shape_params &p = core.params;
+        switch( core.type ) {
+          case geometric::shape_point: {
+            return 0;
+          } break;
+          case geometric::shape_segment: {
+            return p.segment.half_length;
+          } break;
+          case geometric::shape_rectangle: {
+            return len( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ) );
+          } break;
+          case geometric::shape_disc: {
+            return p.disc.radius;
+          } break;
+          case geometric::shape_ellipse: {
+            return std::fmax( p.ellipse.radius_x, p.ellipse.radius_z );
+          } break;
+          case geometric::shape_box: {
+            return len( vec3( p.box.half_x, p.box.half_y, p.box.half_z ) );
+          } break;
+          case geometric::shape_ellipsoid: {
+            return std::fmax(
+              p.ellipsoid.radius_x, std::fmax( p.ellipsoid.radius_y, p.ellipsoid.radius_z )
+            );
+          } break;
+          case geometric::shape_cylinder: {
+            return len( vec3( p.cylinder.radius, p.cylinder.half_height, 0 ) );
+          } break;
+          case geometric::shape_frustum: {
+            return std::fmax(
+              len( vec3( p.frustum.bottom_radius, p.frustum.bottom_y, 0 ) ),
+              len( vec3( p.frustum.top_radius, p.frustum.top_y, 0 ) )
+            );
+          } break;
+          case geometric::shape_hull: {
+            const geometric::hull_data &h = *p.hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_polygon_hull: {
+            const geometric::polygon_hull &h = *p.polygon_hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_hullf: {
+            const geometric::hull_dataf &h = *p.hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_polygon_hullf: {
+            const geometric::polygon_hullf &h = *p.polygon_hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+        }
+        return 0;
+      }
+
+      // A radius about the core's origin that holds the whole shape, with a little to spare for
+      // rounding, here and in the supports it is compared with.
+      inline fp64 bound_of( const geometric::shape_core &core ) {
+        return ( core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
+      }
+
+      // Box3D's test for the gyroscopic step: whether the inertia's diagonal strays more than 0.2
+      // of its mean from it.
+      inline bool uneven_inertia( const mat3 &inertia ) {
+        const fp64 d[3] = { inertia( 0, 0 ), inertia( 1, 1 ), inertia( 2, 2 ) };
+        const fp64 mean = ( d[0] + d[1] + d[2] ) / 3;
+        for( uint32 i = 0; i < 3; ++i ) {
+          if( std::fabs( d[i] - mean ) > 0.2 * mean ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // The body's inverse inertia in the world, from its rotation R: R I^-1 R^T.
+      inline mat3 world_inverse_inertia( const body &b ) {
+        const mat3 r = mat3( b.rotation );
+        return r * b.inverse_inertia_local * transpose( r );
+      }
+
+      // What a slot holds while it is free: a static point, so a loop over all slots does nothing
+      // with it.
+      inline body free_body( uint32 generation ) {
+        body b;
+        b.position                    = vec3( 0, 0, 0 );
+        b.rotation                    = quat::identity();
+        b.velocity                    = vec3( 0, 0, 0 );
+        b.angular_velocity            = vec3( 0, 0, 0 );
+        b.inverse_mass                = 0;
+        b.inertia_local               = mat3( 0.0 );
+        b.inverse_inertia_local       = mat3( 0.0 );
+        b.inverse_inertia             = mat3( 0.0 );
+        b.core                        = geometric::make_point( b.position ).core;
+        b.friction                    = 0;
+        b.restitution                 = 0;
+        b.bound                       = 0;
+        b.group                       = 0;
+        b.generation                  = generation;
+        b.used                        = false;
+        b.gyroscopic                  = false;
+        b.asleep                      = false;
+        b.sleep_time                  = 0;
+        b.awake_inverse_mass          = 0;
+        b.awake_inverse_inertia_local = mat3( 0.0 );
+        return b;
+      }
+
+      // An unordered pair of slots as a key of world::joined.
+      inline uint64 pair_key( uint32 a, uint32 b ) {
+        return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
+      }
+
+      // Takes the joint out of its slot, which must be in use.
+      inline void free_joint( world &w, uint32 slot ) {
+        joint       &j    = w.joints[slot];
+        const uint64 pair = pair_key( j.a, j.b );
+        uint32      *held = w.joined.find( pair );
+        if( --*held == 0 ) {
+          w.joined.erase( pair );
+        }
+        j.used                              = false;
+        j.generation                        = next_generation( j.generation );
+        w.free_joints[w.free_joint_count++] = slot;
+      }
+
+      // A unit vector across the unit vector n.
+      inline vec3 any_perpendicular( const vec3 &n ) {
+        const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+        const vec3 u = cross( n, t );
+        return u / len( u );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline world make_world( uint32 bodies, uint32 joints, mem::arena_ref memory ) {
+      body   *body_slots  = memory.push_array<body>( bodies );
+      joint  *joint_slots = memory.push_array<joint>( joints );
+      uint32 *free_bodies = memory.push_array<uint32>( bodies );
+      uint32 *free_joints = memory.push_array<uint32>( joints );
+      return world{
+        body_slots,        0,           bodies,
+        joint_slots,       0,           joints,
+        vec3( 0, -10, 0 ), free_bodies, 0,
+        free_joints,       0,           col::fixed_unstable_map<uint64, uint32>( memory, joints )
+      };
+    }
+
+    inline body_id add_body(
+      world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
+    ) {
+      uint32 slot, generation = 1;
+      if( w.free_body_count > 0 ) {
+        slot       = w.free_bodies[--w.free_body_count];
+        generation = w.bodies[slot].generation;
+      } else if( w.body_count < w.body_capacity ) {
+        slot = w.body_count++;
+      } else {
+        helpers::world_full( "bodies", w.body_capacity );
+      }
+      body b     = helpers::free_body( generation );
+      b.used     = true;
+      b.position = s.position;
+      b.rotation = s.rotation;
+      b.core     = s.core;
+      b.friction = 0.6;
+      b.bound    = helpers::bound_of( s.core );
+      if( density > 0 ) {
+        const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
+        if( m.volume > 0 ) {
+          b.inverse_mass          = 1 / ( density * m.volume );
+          b.inertia_local         = m.inertia * density;
+          b.inverse_inertia_local = inverse( b.inertia_local );
+          b.inverse_inertia       = helpers::world_inverse_inertia( b );
+          b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
+        }
+      }
+      b.awake_inverse_mass          = b.inverse_mass;
+      b.awake_inverse_inertia_local = b.inverse_inertia_local;
+      w.bodies[slot]                = b;
+      return body_id{ slot, generation };
+    }
+
+    inline bool remove_body( world &w, body_id id ) {
+      if( find_body( w, id ) == nullptr ) {
+        return false;
+      }
+      for( uint32 i = 0; i < w.joint_count; ++i ) {
+        const joint &j = w.joints[i];
+        if( j.used && ( j.a == id.slot || j.b == id.slot ) ) {
+          helpers::free_joint( w, i );
+        }
+      }
+      w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
+      w.free_bodies[w.free_body_count++] = id.slot;
+      return true;
+    }
+
+    inline const body *find_body( const world &w, body_id id ) {
+      if( id.slot >= w.body_count ) {
+        return nullptr;
+      }
+      const body &b = w.bodies[id.slot];
+      return b.used && b.generation == id.generation ? &b : nullptr;
+    }
+
+    inline body *find_body( world &w, body_id id ) {
+      const world &same = w;
+      return const_cast<body *>( find_body( same, id ) );
+    }
+
+    inline body_id id_of_body( const world &w, uint32 slot ) {
+      return body_id{ slot, w.bodies[slot].generation };
+    }
+
+    inline geometric::shape shape_of( const body &b ) {
+      return geometric::shape{ b.position, b.rotation, b.core };
+    }
+
+    inline bool is_static( const body &b ) { return b.inverse_mass == 0 && !b.asleep; }
+  } // namespace physics
+} // namespace styx
+
+
+
+namespace styx {
+  namespace physics {
+    // Joints between two bodies at a world point, as the bodies stand now. Joined bodies don't
+    // collide with each other, since they usually overlap at the joint; they do again when the
+    // last joint between them is removed.
+    //
+    // A stale body id, or the same body twice, gives a zeroed id and changes nothing. A full world
+    // is reported through STYX_MEM_FAIL, then abort.
+
+    // Holds the bodies together at the point, free to turn any way about it.
+    joint_id add_ball( world &w, body_id a, body_id b, const vec3 &point );
+
+    // Pulls the bodies' points there together by a spring of rest length 0, by its frequency, Hz,
+    // and damping ratio (1 is critical) with the two bodies' masses.
+    joint_id add_spring(
+      world &w, body_id a, body_id b, const vec3 &point, fp64 hertz, fp64 damping_ratio
+    );
+
+    // Holds the bodies together at the point, free to turn about the world axis only. axis needs
+    // no unit length. The angle is 0 as they stand now. To hold it within bounds, set the joint's
+    // limit, lower and upper.
+    joint_id add_hinge( world &w, body_id a, body_id b, const vec3 &point, const vec3 &axis );
+
+    // Removes the joint. False for a stale id, which changes nothing.
+    bool remove_joint( world &w, joint_id id );
+
+    // The joint, or nullptr for a stale id. The pointer stays valid until the joint is removed.
+    joint       *find_joint( world &w, joint_id id );
+    const joint *find_joint( const world &w, joint_id id );
+
+    // The angle that B has turned against A about a hinge's axis since it was made, radians from
+    // -pi to pi.
+    fp64 hinge_angle( const world &w, const joint &j );
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
+    inline joint_id add_ball( world &w, body_id a, body_id b, const vec3 &point ) {
+      const body *ba = find_body( w, a ), *bb = find_body( w, b );
+      if( ba == nullptr || bb == nullptr || ba == bb ) {
+        return joint_id{ 0, 0 };
+      }
+      uint32 slot, generation = 1;
+      if( w.free_joint_count > 0 ) {
+        slot       = w.free_joints[--w.free_joint_count];
+        generation = w.joints[slot].generation;
+      } else if( w.joint_count < w.joint_capacity ) {
+        slot = w.joint_count++;
+      } else {
+        helpers::world_full( "joints", w.joint_capacity );
+      }
+      const vec3 none( 0, 0, 0 );
+      joint     &j = w.joints[slot];
+      j.a          = a.slot;
+      j.b          = b.slot;
+      j.local_a    = rotate( point - ba->position, conj( ba->rotation ) );
+      j.local_b    = rotate( point - bb->position, conj( bb->rotation ) );
+      j.hinge      = false;
+      j.axis_a = j.axis_b = j.perp_a[0] = j.perp_a[1] = j.ref_a = j.ref_b = none;
+      j.limit                                                             = false;
+      j.lower = j.upper = 0;
+      j.hertz = j.damping_ratio = 0;
+      j.impulse                 = joint_impulse{ none, { 0, 0 }, 0 };
+      j.generation              = generation;
+      j.used                    = true;
+      ++w.joined[helpers::pair_key( a.slot, b.slot )];
+      return joint_id{ slot, generation };
+    }
+
+    inline joint_id add_spring(
+      world &w, body_id a, body_id b, const vec3 &point, fp64 hertz, fp64 damping_ratio
+    ) {
+      const joint_id id = add_ball( w, a, b, point );
+      joint         *j  = find_joint( w, id );
+      if( j != nullptr ) {
+        j->hertz         = hertz;
+        j->damping_ratio = damping_ratio;
+      }
+      return id;
+    }
+
+    inline joint_id add_hinge(
+      world &w, body_id a, body_id b, const vec3 &point, const vec3 &axis
+    ) {
+      const joint_id id = add_ball( w, a, b, point );
+      joint         *j  = find_joint( w, id );
+      if( j != nullptr ) {
+        const quat qa = conj( w.bodies[j->a].rotation ), qb = conj( w.bodies[j->b].rotation );
+        const vec3 n  = norm( axis );
+        const vec3 p1 = helpers::any_perpendicular( n );
+        const vec3 p2 = cross( n, p1 );
+        j->hinge      = true;
+        j->axis_a     = rotate( n, qa );
+        j->axis_b     = rotate( n, qb );
+        j->perp_a[0]  = rotate( p1, qa );
+        j->perp_a[1]  = rotate( p2, qa );
+        j->ref_a      = rotate( p1, qa );
+        j->ref_b      = rotate( p1, qb );
+      }
+      return id;
+    }
+
+    inline bool remove_joint( world &w, joint_id id ) {
+      if( find_joint( w, id ) == nullptr ) {
+        return false;
+      }
+      helpers::free_joint( w, id.slot );
+      return true;
+    }
+
+    inline const joint *find_joint( const world &w, joint_id id ) {
+      if( id.slot >= w.joint_count ) {
+        return nullptr;
+      }
+      const joint &j = w.joints[id.slot];
+      return j.used && j.generation == id.generation ? &j : nullptr;
+    }
+
+    inline joint *find_joint( world &w, joint_id id ) {
+      const world &same = w;
+      return const_cast<joint *>( find_joint( same, id ) );
+    }
+
+    inline fp64 hinge_angle( const world &w, const joint &j ) {
+      const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
+      const vec3 n  = rotate( j.axis_a, qa );
+      const vec3 ra = rotate( j.ref_a, qa ), rb = rotate( j.ref_b, qb );
+      return std::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
+    }
+  } // namespace physics
+} // namespace styx
+
+#include <cstddef>
+#include <cstdint>
+
+
+
+namespace styx {
+  namespace physics {
+    // The layout fingerprint of the physics layer (region.h, "Layout fingerprints"): the geometric
+    // layer's and the members of a world and all it holds. Pass it for a region that holds a world.
+    constexpr uint64 layout_fingerprint() {
+      uint64 h = geometric::layout_fingerprint();
+      STYX_LAYOUT_TYPE( h, body_id );
+      STYX_LAYOUT_FIELD( h, body_id, slot );
+      STYX_LAYOUT_FIELD( h, body_id, generation );
+      STYX_LAYOUT_TYPE( h, joint_id );
+      STYX_LAYOUT_FIELD( h, joint_id, slot );
+      STYX_LAYOUT_FIELD( h, joint_id, generation );
+      STYX_LAYOUT_TYPE( h, joint_impulse );
+      STYX_LAYOUT_FIELD( h, joint_impulse, force );
+      STYX_LAYOUT_FIELD( h, joint_impulse, align );
+      STYX_LAYOUT_FIELD( h, joint_impulse, limit );
+      STYX_LAYOUT_TYPE( h, body );
+      STYX_LAYOUT_FIELD( h, body, position );
+      STYX_LAYOUT_FIELD( h, body, rotation );
+      STYX_LAYOUT_FIELD( h, body, velocity );
+      STYX_LAYOUT_FIELD( h, body, angular_velocity );
+      STYX_LAYOUT_FIELD( h, body, inverse_mass );
+      STYX_LAYOUT_FIELD( h, body, inertia_local );
+      STYX_LAYOUT_FIELD( h, body, inverse_inertia_local );
+      STYX_LAYOUT_FIELD( h, body, inverse_inertia );
+      STYX_LAYOUT_FIELD( h, body, core );
+      STYX_LAYOUT_FIELD( h, body, friction );
+      STYX_LAYOUT_FIELD( h, body, restitution );
+      STYX_LAYOUT_FIELD( h, body, bound );
+      STYX_LAYOUT_FIELD( h, body, group );
+      STYX_LAYOUT_FIELD( h, body, generation );
+      STYX_LAYOUT_FIELD( h, body, used );
+      STYX_LAYOUT_FIELD( h, body, gyroscopic );
+      STYX_LAYOUT_FIELD( h, body, asleep );
+      STYX_LAYOUT_FIELD( h, body, sleep_time );
+      STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
+      STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
+      STYX_LAYOUT_TYPE( h, joint );
+      STYX_LAYOUT_FIELD( h, joint, a );
+      STYX_LAYOUT_FIELD( h, joint, b );
+      STYX_LAYOUT_FIELD( h, joint, local_a );
+      STYX_LAYOUT_FIELD( h, joint, local_b );
+      STYX_LAYOUT_FIELD( h, joint, hinge );
+      STYX_LAYOUT_FIELD( h, joint, axis_a );
+      STYX_LAYOUT_FIELD( h, joint, axis_b );
+      STYX_LAYOUT_FIELD( h, joint, perp_a );
+      STYX_LAYOUT_FIELD( h, joint, ref_a );
+      STYX_LAYOUT_FIELD( h, joint, ref_b );
+      STYX_LAYOUT_FIELD( h, joint, limit );
+      STYX_LAYOUT_FIELD( h, joint, lower );
+      STYX_LAYOUT_FIELD( h, joint, upper );
+      STYX_LAYOUT_FIELD( h, joint, hertz );
+      STYX_LAYOUT_FIELD( h, joint, damping_ratio );
+      STYX_LAYOUT_FIELD( h, joint, impulse );
+      STYX_LAYOUT_FIELD( h, joint, generation );
+      STYX_LAYOUT_FIELD( h, joint, used );
+      STYX_LAYOUT_TYPE( h, world );
+      STYX_LAYOUT_FIELD( h, world, bodies );
+      STYX_LAYOUT_FIELD( h, world, body_count );
+      STYX_LAYOUT_FIELD( h, world, body_capacity );
+      STYX_LAYOUT_FIELD( h, world, joints );
+      STYX_LAYOUT_FIELD( h, world, joint_count );
+      STYX_LAYOUT_FIELD( h, world, joint_capacity );
+      STYX_LAYOUT_FIELD( h, world, gravity );
+      STYX_LAYOUT_FIELD( h, world, free_bodies );
+      STYX_LAYOUT_FIELD( h, world, free_body_count );
+      STYX_LAYOUT_FIELD( h, world, free_joints );
+      STYX_LAYOUT_FIELD( h, world, free_joint_count );
+      STYX_LAYOUT_FIELD( h, world, joined );
+      return h;
+    }
+  } // namespace physics
+} // namespace styx
+
+#if defined( STYX_PHYSICS_CONTRACT_OFF )
+#pragma float_control( pop )
+#undef STYX_PHYSICS_CONTRACT_OFF
+#endif
+
+#endif // STYX_LAYER_PHYSICS

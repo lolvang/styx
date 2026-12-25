@@ -1,0 +1,167 @@
+#pragma once
+#include <cmath>
+#include <cstdio>
+
+// Internals of world.inl and joints.inl (namespace styx::physics::helpers, not part of the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // One body or joint too many: reported through STYX_MEM_FAIL, then abort.
+      [[noreturn]] inline void world_full( const char *what, uint32 capacity ) {
+        char msg[160];
+        std::snprintf(
+          msg, sizeof msg, "styx: world full: capacity %u %s", unsigned( capacity ), what
+        );
+        mem::helpers::fail( msg );
+      }
+
+      // A freed slot's next generation: 0 is left out, since zeroed ids have it.
+      inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
+
+      // The furthest of a hull's vertices from its origin.
+      template <class T>
+      inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
+        fp64 most = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 px = x[i], py = y[i], pz = z[i];
+          most = std::fmax( most, px * px + py * py + pz * pz );
+        }
+        return std::sqrt( most );
+      }
+
+      // The distance from the core's origin to its furthest point, without its rounding.
+      inline fp64 core_reach( const geometric::shape_core &core ) {
+        const geometric::shape_params &p = core.params;
+        switch( core.type ) {
+          case geometric::shape_point: {
+            return 0;
+          } break;
+          case geometric::shape_segment: {
+            return p.segment.half_length;
+          } break;
+          case geometric::shape_rectangle: {
+            return len( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ) );
+          } break;
+          case geometric::shape_disc: {
+            return p.disc.radius;
+          } break;
+          case geometric::shape_ellipse: {
+            return std::fmax( p.ellipse.radius_x, p.ellipse.radius_z );
+          } break;
+          case geometric::shape_box: {
+            return len( vec3( p.box.half_x, p.box.half_y, p.box.half_z ) );
+          } break;
+          case geometric::shape_ellipsoid: {
+            return std::fmax(
+              p.ellipsoid.radius_x, std::fmax( p.ellipsoid.radius_y, p.ellipsoid.radius_z )
+            );
+          } break;
+          case geometric::shape_cylinder: {
+            return len( vec3( p.cylinder.radius, p.cylinder.half_height, 0 ) );
+          } break;
+          case geometric::shape_frustum: {
+            return std::fmax(
+              len( vec3( p.frustum.bottom_radius, p.frustum.bottom_y, 0 ) ),
+              len( vec3( p.frustum.top_radius, p.frustum.top_y, 0 ) )
+            );
+          } break;
+          case geometric::shape_hull: {
+            const geometric::hull_data &h = *p.hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_polygon_hull: {
+            const geometric::polygon_hull &h = *p.polygon_hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_hullf: {
+            const geometric::hull_dataf &h = *p.hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_polygon_hullf: {
+            const geometric::polygon_hullf &h = *p.polygon_hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+        }
+        return 0;
+      }
+
+      // A radius about the core's origin that holds the whole shape, with a little to spare for
+      // rounding, here and in the supports it is compared with.
+      inline fp64 bound_of( const geometric::shape_core &core ) {
+        return ( core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
+      }
+
+      // Box3D's test for the gyroscopic step: whether the inertia's diagonal strays more than 0.2
+      // of its mean from it.
+      inline bool uneven_inertia( const mat3 &inertia ) {
+        const fp64 d[3] = { inertia( 0, 0 ), inertia( 1, 1 ), inertia( 2, 2 ) };
+        const fp64 mean = ( d[0] + d[1] + d[2] ) / 3;
+        for( uint32 i = 0; i < 3; ++i ) {
+          if( std::fabs( d[i] - mean ) > 0.2 * mean ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // The body's inverse inertia in the world, from its rotation R: R I^-1 R^T.
+      inline mat3 world_inverse_inertia( const body &b ) {
+        const mat3 r = mat3( b.rotation );
+        return r * b.inverse_inertia_local * transpose( r );
+      }
+
+      // What a slot holds while it is free: a static point, so a loop over all slots does nothing
+      // with it.
+      inline body free_body( uint32 generation ) {
+        body b;
+        b.position                    = vec3( 0, 0, 0 );
+        b.rotation                    = quat::identity();
+        b.velocity                    = vec3( 0, 0, 0 );
+        b.angular_velocity            = vec3( 0, 0, 0 );
+        b.inverse_mass                = 0;
+        b.inertia_local               = mat3( 0.0 );
+        b.inverse_inertia_local       = mat3( 0.0 );
+        b.inverse_inertia             = mat3( 0.0 );
+        b.core                        = geometric::make_point( b.position ).core;
+        b.friction                    = 0;
+        b.restitution                 = 0;
+        b.bound                       = 0;
+        b.group                       = 0;
+        b.generation                  = generation;
+        b.used                        = false;
+        b.gyroscopic                  = false;
+        b.asleep                      = false;
+        b.sleep_time                  = 0;
+        b.awake_inverse_mass          = 0;
+        b.awake_inverse_inertia_local = mat3( 0.0 );
+        return b;
+      }
+
+      // An unordered pair of slots as a key of world::joined.
+      inline uint64 pair_key( uint32 a, uint32 b ) {
+        return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
+      }
+
+      // Takes the joint out of its slot, which must be in use.
+      inline void free_joint( world &w, uint32 slot ) {
+        joint       &j    = w.joints[slot];
+        const uint64 pair = pair_key( j.a, j.b );
+        uint32      *held = w.joined.find( pair );
+        if( --*held == 0 ) {
+          w.joined.erase( pair );
+        }
+        j.used                              = false;
+        j.generation                        = next_generation( j.generation );
+        w.free_joints[w.free_joint_count++] = slot;
+      }
+
+      // A unit vector across the unit vector n.
+      inline vec3 any_perpendicular( const vec3 &n ) {
+        const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+        const vec3 u = cross( n, t );
+        return u / len( u );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx

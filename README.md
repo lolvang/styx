@@ -35,6 +35,7 @@ part needs, so code that wants the arenas or the vectors alone doesn't compile t
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
 | `styx_algo.h` | algorithms on indices, keys and graphs (union-find, grouping by key, sorts) | types, base, os, memory, collections, util, algo |
 | `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, util, vecmath, batch, algo, geometric |
+| `styx_physics.h` | a world of rigid bodies and joints | types, base, os, memory, collections, util, vecmath, batch, algo, geometric, physics |
 
 The layers are styx's parts in the order they build on each other. types are the number types
 (int8 to uint64 of exactly their width, usize, isize, uintptr, fp32, fp64) and base the compiler
@@ -1574,6 +1575,43 @@ centres coincide. The points are on their shapes and agree with the normal and d
 normal only. When A - B has no volume (flat cores without radius), MPR can't cast its ray and GJK
 answers instead.
 
+## Physics
+
+`styx::physics` is a world of rigid bodies and joints. It is being built: so far a world can be
+filled, changed, dumped and restored, but nothing moves yet. The contact search and the solvers come
+next, and the types may still change.
+
+```cpp
+using namespace styx;
+
+physics::world w = physics::make_world( 1000, 100, arena ); // room for bodies and joints
+geometric::shape ground =
+  geometric::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 50, 1, 50 ) );
+geometric::shape ball = geometric::make_sphere( vec3( 0, 3, 0 ), 0.5 );
+
+physics::body_id  a = physics::add_body( w, ground, 0, scratch );    // no density: static
+physics::body_id  b = physics::add_body( w, ball, 700, scratch );    // kg/m^3
+physics::joint_id j = physics::add_ball( w, a, b, vec3( 0, 5, 0 ) ); // held at a world point
+
+physics::find_body( w, b )->velocity = vec3( 1, 0, 0 );
+physics::remove_body( w, b );                      // and its joints
+bool gone = physics::find_body( w, b ) == nullptr; // true, also when a new body takes its place
+```
+
+A body and a joint are plain structs with public fields, and `bodies` and `joints` are plain arrays.
+A body keeps its place for as long as it lives. An id is that place and a generation, which goes up
+each time the place is freed, so an old id finds nothing instead of someone else's body. In a loop
+over all of them, skip those whose `used` is false.
+
+The mass and the inertia come from the shape and the density. Besides `add_ball` there are
+`add_spring` and `add_hinge`, whose limits are fields of the joint. Two joined bodies don't collide,
+and neither do bodies of the same `group`.
+
+All memory is taken once, by `make_world`: 836 bytes for each body there is room for, and at most
+538 for each joint. A world can be moved but not copied. It points only into its arena and at the
+hulls of its shapes, so one in a `mem::region` can be dumped and restored if the hulls are there
+too. Pass `physics::layout_fingerprint()` as the layout.
+
 ## Building
 
 Two builds with the same steps and options: `zig.py` compiles with clang (zig's own) through
@@ -1952,7 +1990,7 @@ container; `zig build` on its own uses them as they are. The script needs only P
 library.
 
 It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch, algo,
-geometric) as a chunk inside its own `#ifndef STYX_LAYER_<NAME>` guard, with each file's quoted
+geometric, physics) as a chunk inside its own `#ifndef STYX_LAYER_<NAME>` guard, with each file's quoted
 includes inlined where they stand, and refuses an include it can't place: a file of a layer the
 including one doesn't build on, or a second include of a file outside the `#if` it was first
 inlined in, which would get nothing.
@@ -2010,6 +2048,9 @@ src/
                       contact.h contact; manifold.h contact manifolds; mpr.h MPR and
                       intersect; scene_file.h scenes as text, for a renderer)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
+  physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
+                      joints.h, layout.h; physics.h includes them all)
+    helpers/          its internals, namespace styx::physics::helpers
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;
                       memory.h includes them all; vecmath.h includes copy.h too, for the types'
@@ -2031,7 +2072,7 @@ single_headers/       generated from src/; don't edit
   styx.h              the whole library
   styx_<part>.h       one part and the layers it needs (see Single headers)
 test/                 Catch2 tests: tests.cpp includes the single header and the *_test.h
-                      files, which are grouped like src/ (vecmath/, memory/, collections/, os/)
+                      files, which are grouped like src/ (vecmath/, memory/, geometric/, physics/, ...)
   single_headers/     one program per single header and a few mixes (python zig.py test-headers)
 validations/          exhaustive checks: the tests' checks on large inputs, run by name
 benchmarks/           speed measurements, one folder per benchmark

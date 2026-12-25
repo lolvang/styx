@@ -1,0 +1,93 @@
+#pragma once
+
+#include "helpers/world_helpers.inl"
+
+namespace styx {
+  namespace physics {
+    inline world make_world( uint32 bodies, uint32 joints, mem::arena_ref memory ) {
+      body   *body_slots  = memory.push_array<body>( bodies );
+      joint  *joint_slots = memory.push_array<joint>( joints );
+      uint32 *free_bodies = memory.push_array<uint32>( bodies );
+      uint32 *free_joints = memory.push_array<uint32>( joints );
+      return world{
+        body_slots,        0,           bodies,
+        joint_slots,       0,           joints,
+        vec3( 0, -10, 0 ), free_bodies, 0,
+        free_joints,       0,           col::fixed_unstable_map<uint64, uint32>( memory, joints )
+      };
+    }
+
+    inline body_id add_body(
+      world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
+    ) {
+      uint32 slot, generation = 1;
+      if( w.free_body_count > 0 ) {
+        slot       = w.free_bodies[--w.free_body_count];
+        generation = w.bodies[slot].generation;
+      } else if( w.body_count < w.body_capacity ) {
+        slot = w.body_count++;
+      } else {
+        helpers::world_full( "bodies", w.body_capacity );
+      }
+      body b     = helpers::free_body( generation );
+      b.used     = true;
+      b.position = s.position;
+      b.rotation = s.rotation;
+      b.core     = s.core;
+      b.friction = 0.6;
+      b.bound    = helpers::bound_of( s.core );
+      if( density > 0 ) {
+        const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
+        if( m.volume > 0 ) {
+          b.inverse_mass          = 1 / ( density * m.volume );
+          b.inertia_local         = m.inertia * density;
+          b.inverse_inertia_local = inverse( b.inertia_local );
+          b.inverse_inertia       = helpers::world_inverse_inertia( b );
+          b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
+        }
+      }
+      b.awake_inverse_mass          = b.inverse_mass;
+      b.awake_inverse_inertia_local = b.inverse_inertia_local;
+      w.bodies[slot]                = b;
+      return body_id{ slot, generation };
+    }
+
+    inline bool remove_body( world &w, body_id id ) {
+      if( find_body( w, id ) == nullptr ) {
+        return false;
+      }
+      for( uint32 i = 0; i < w.joint_count; ++i ) {
+        const joint &j = w.joints[i];
+        if( j.used && ( j.a == id.slot || j.b == id.slot ) ) {
+          helpers::free_joint( w, i );
+        }
+      }
+      w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
+      w.free_bodies[w.free_body_count++] = id.slot;
+      return true;
+    }
+
+    inline const body *find_body( const world &w, body_id id ) {
+      if( id.slot >= w.body_count ) {
+        return nullptr;
+      }
+      const body &b = w.bodies[id.slot];
+      return b.used && b.generation == id.generation ? &b : nullptr;
+    }
+
+    inline body *find_body( world &w, body_id id ) {
+      const world &same = w;
+      return const_cast<body *>( find_body( same, id ) );
+    }
+
+    inline body_id id_of_body( const world &w, uint32 slot ) {
+      return body_id{ slot, w.bodies[slot].generation };
+    }
+
+    inline geometric::shape shape_of( const body &b ) {
+      return geometric::shape{ b.position, b.rotation, b.core };
+    }
+
+    inline bool is_static( const body &b ) { return b.inverse_mass == 0 && !b.asleep; }
+  } // namespace physics
+} // namespace styx
