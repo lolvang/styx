@@ -57,9 +57,10 @@
 <main id="panels"></main>
 <details>
   <summary>What the numbers mean</summary>
-  <p>CPU: the time the whole run took to compute, finding contacts and solving together (hover for
-  each), on one core with nothing else running; lower is better. The clock beside the slider shows how
-  many seconds of motion that bought.</p>
+  <p>Solver and contacts: the CPU time per frame (1/60 s) of solving and of finding the contacts, the mean over
+  the run, in microseconds, on one core with nothing else running; lower is better. A fine run takes 16 steps per
+  frame. Hover for the whole run's time. Contacts cost less for bodies that lie still, as a pair's points are
+  kept until it has moved, so the same scene can cost more with a solver that lets things creep.</p>
   <p>Gap: the biggest joint gap right now. Overlap: the deepest one right now. Moved: how far the body
   that crept furthest is from where it was after 2 s (4 s for the piles), in the scenes that should stand still. All in mm,
   lower is better. Energy is in % of what the scene started with (a box that starts sunk: of what it has
@@ -67,16 +68,19 @@
   springs, whose own energy isn't counted.</p>
   <p>Stacks built box by box: every 2 s a box drops from 3 cm above the one on top, until the stack collapses.
   Boxes: how many there are now. Once a stack has fallen, how many stood before the last drop; higher is better.
-  6 s later the picture stops. At most 50 boxes.</p>
-  <p>The two solvers at three levels of cost. Low is the soft step's default, 4 substeps, and AVBD with 2
-  iterations and without pushing overlaps apart before the step. High is AVBD's default, up to 6 iterations and
-  fewer for a group of bodies that has settled, and the soft step with 9 substeps. Middle is 7 substeps and 3
-  iterations. The two of a level cost about the same in "Everything at once"; in small scenes they can differ. The
-  soft step's springs get stiffer with its substeps. The fine runs, AVBD's with 10 iterations, take 960 steps a
-  second and are the best guides to the right motion; the others take 60.</p>
+  6 s later the picture stops. At most 75 boxes.</p>
+  <p>The two solvers at three levels of cost. A level is a budget for the whole step, contacts included, in
+  "Everything at once": about 0.5 ms (low), 0.8 (middle) and 1.0 (high). Low is the soft step alone, with 8
+  substeps, as AVBD takes about 0.75 ms there however few its iterations. Middle is 22 substeps and AVBD's default, up
+  to 6 iterations and fewer for a group of bodies that has settled. High is 32 substeps and up to 17 iterations.
+  In other scenes the two solvers of a level can cost differently. The soft step's springs get stiffer with its
+  substeps. Its own default, 4 substeps, isn't shown: it saves 10% on low, and a leaning pyramid of 30 rows falls. The
+  fine runs, AVBD's with 10 iterations, take 960 steps a second and are the best guides to the right motion; the
+  others take 60.</p>
   <p>Drag a panel to turn all of them, drag with shift held to move them, and use the mouse wheel to zoom
   in and out at the pointer. "Side view" turns and moves them back. Zoomed in, they follow the moving
-  bodies, except in scenes of 100 bodies or more.</p>
+  bodies, except in scenes of 100 bodies or more, so watch the marks on the ground: one for every metre, longer
+  for every fifth.</p>
   <p>Chains hanging free. Off: the links' average distance from the exact motion, in % of the chain's
   length (its longest branch's); lower is better. Chains are chaotic: after some seconds even a tiny
   difference grows large, so later on judge how the motion looks. After a while the exact motion itself
@@ -256,7 +260,8 @@ function build() {
     title.textContent = blind ? String.fromCharCode(65 + i) : run.name;
     read.className = "read";
     if (run.cost) {
-      read.title = `contacts ${run.cost[0].toFixed(2)} ms, solver ${run.cost[1].toFixed(2)} ms`;
+      const [contacts, solver] = run.cost;
+      read.title = `the whole run: contacts ${contacts.toFixed(2)} ms, solver ${solver.toFixed(2)} ms`;
     }
     canvas.classList.toggle("turns", scene !== null);
     section.append(title, read, canvas);
@@ -403,13 +408,37 @@ function drawScene(g, s, run, frame, w, h, colour) {
     }
     return out;
   };
+  // A line across a floor's top for every metre along it (every 5 where they'd be too close), and a mark
+  // down its front for the side view, longer for every fifth: the view follows what moves, and on a
+  // blank floor it would seem to stand still.
+  const marks = (centre, half, q, first) => {
+    const apart = scale < 8 ? 5 : 1;
+    const put = v => {
+      const d = turned(v, q);
+      return see([centre[0] + d[0], centre[1] + d[1], centre[2] + d[2]]);
+    };
+    g.strokeStyle = colour("--dim");
+    g.lineWidth = 1;
+    g.globalAlpha = 0.5;
+    g.beginPath();
+    for (let m = Math.ceil((first - half[0]) / apart) * apart; m <= first + half[0]; m += apart) {
+      const x = m - first, down = m % 5 === 0 ? 0.5 : 0.25;
+      const line = [put([x, half[1], -half[2]]), put([x, half[1], half[2]]), put([x, half[1] - down, half[2]])];
+      line.forEach((p, k) => k === 0 ? g.moveTo(p[0], p[1]) : g.lineTo(p[0], p[1]));
+    }
+    g.stroke();
+    g.globalAlpha = 1;
+  };
   if (s.ground) {
-    const reach = wide * 0.75;
-    fill(corners([s.view.mid[0], -0.05, s.view.mid[2]], [reach, 0.05, reach], [0, 0, 0, 1]), colour("--floor"), colour("--edge"));
+    const reach = wide * 0.75, centre = [s.view.mid[0], -0.05, s.view.mid[2]], half = [reach, 0.05, reach];
+    fill(corners(centre, half, [0, 0, 0, 1]), colour("--floor"), colour("--edge"));
+    marks(centre, half, [0, 0, 0, 1], centre[0]);
   }
   // long fixed boxes, the slopes, lie under all that moves on them
-  s.fixed.filter(f => f[3] >= 5).forEach(f =>
-    fill(corners(f, f.slice(3, 6), f.slice(6)), colour("--floor"), colour("--dim")));
+  s.fixed.filter(f => f[3] >= 5).forEach(f => {
+    fill(corners(f, f.slice(3, 6), f.slice(6)), colour("--floor"), colour("--dim"));
+    marks(f, f.slice(3, 6), f.slice(6), 0);
+  });
   const parts = s.fixed.filter(f => f[3] < 5).map(f => ({ depth: see(f)[2], paint: () =>
     fill(corners(f, f.slice(3, 6), f.slice(6)), colour("--floor"), colour("--dim")) }));
   const count = s.bodies.length;
@@ -477,13 +506,16 @@ function drawScene(g, s, run, frame, w, h, colour) {
   }
 }
 
-// The CPU time a whole run took, contacts and solver.
+// The CPU time a run took per frame, the solver's and finding the contacts'.
 function costOf(run) {
   if (!run.cost) {
-    return ["CPU", "-"];
+    return [["solver", "-"], ["contacts", "-"]];
   }
-  const ms = run.cost[0] + run.cost[1];
-  return ["CPU", `${ms < 10 ? ms.toFixed(2) : ms.toFixed(0)} ms`];
+  const each = ms => {
+    const us = 1000 * ms / (frames - 1);
+    return `${us < 10 ? us.toFixed(1) : us.toFixed(0)} us`;
+  };
+  return [["solver", each(run.cost[1])], ["contacts", each(run.cost[0])]];
 }
 
 // The readings, each a name and a value, in a panel's cells: the same cells in every frame, and empty
@@ -545,7 +577,7 @@ function draw() {
       if (scene.ground || !scene.group.startsWith("Sliding")) {
         parts.push(["energy", `${(energy / 10).toFixed(1)} %`]);
       }
-      showReadings(read, [...parts, costOf(run)]);
+      showReadings(read, [...parts, ...costOf(run)]);
       continue;
     }
     const scale = Math.min(w / 2.1, h / 1.68) / c.length;
@@ -581,7 +613,7 @@ function draw() {
       run === exact ? ["sure", sure ? `until ${c.sure.toFixed(1)} s` : "no longer"] :
         ["off", sure ? `${off.toFixed(1)} %` : "-"],
       ["energy", `${(run.reads[frame] / 10).toFixed(1)} %`],
-      costOf(run),
+      ...costOf(run),
     ]);
   }
 }

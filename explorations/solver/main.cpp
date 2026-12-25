@@ -274,30 +274,29 @@ namespace {
 
   // ---- The runs the page shows ----
 
-  // One of the page's runs. AVBD and the soft step are paired where they cost about the same in the
-  // mixed scene: at the soft step's default (low), at AVBD's (high), and between them (README,
-  // "Three levels of cost").
+  // One of the page's runs. A level is a budget for the whole step, contacts too, in the mixed
+  // scene with 4 lanes: about 0.5 ms (low), 0.8 (middle, AVBD's default) and 1.0 (high). A solver
+  // that has nothing at a budget is left out there: AVBD at low, as it takes about 0.75 ms however
+  // few its iterations (README, "Three levels of cost").
   struct page_run {
     const char *name;
     solver_kind solver;
     uint32      count; // substeps, or iterations at most; 0 leaves the options' own
     fp64        rate;
     bool        stiffer; // the soft step's springs follow its substep rate (hertz_share 1/8)
-    bool        project; // AVBD: overlaps and joint errors projected apart before the step
     bool        stops;   // AVBD: groups stop early, by the options' tolerances (stopat=X)
   };
 
   // The first two are the guides to the right motion; free chains have their exact motion instead of
   // the soft step's.
   const page_run page_runs[] = {
-    { "fine: soft step at 960 Hz", solver_soft, 4, 960, false, true, true },
-    { "fine: AVBD at 960 Hz", solver_avbd, 10, 960, false, true, false },
-    { "low: soft step", solver_soft, 4, 60, true, true, true },
-    { "low: AVBD", solver_avbd, 2, 60, false, false, true },
-    { "middle: soft step", solver_soft, 7, 60, true, true, true },
-    { "middle: AVBD", solver_avbd, 3, 60, false, true, true },
-    { "high: soft step", solver_soft, 9, 60, true, true, true },
-    { "high: AVBD", solver_avbd, 0, 60, false, true, true },
+    { "fine: soft step at 960 Hz", solver_soft, 4, 960, false, true },
+    { "fine: AVBD at 960 Hz", solver_avbd, 10, 960, false, false },
+    { "low: soft step", solver_soft, 8, 60, true, true },
+    { "middle: soft step", solver_soft, 22, 60, true, true },
+    { "middle: AVBD", solver_avbd, 0, 60, false, true },
+    { "high: soft step", solver_soft, 32, 60, true, true },
+    { "high: AVBD", solver_avbd, 17, 60, false, true },
   };
   const uint32 page_run_count = sizeof( page_runs ) / sizeof( page_runs[0] );
 
@@ -333,7 +332,6 @@ namespace {
       overrides.hertz_share = r.stiffer ? 0.125 : from.soft.hertz_share;
     } else {
       avbd_overrides.iterations = r.count > 0 ? r.count : from.avbd.iterations;
-      avbd_overrides.project.enabled    = r.project && from.avbd.project.enabled;
       if( !r.stops ) {
         avbd_overrides.stop_at = avbd_overrides.free_stop_at = 0;
       }
@@ -1246,7 +1244,7 @@ namespace {
 
   // What a run of the mixed scene did, per zone and in all.
   struct mixed_run {
-    fp64  ms;                // solver time per step, the least of a few runs
+    fp64  ms, contacts;      // ms per step, the solver's and the contacts', of the fastest run
     fp64  iterations[33];    // per step and moving body, the last one over all bodies
     fp64  creep[32];         // how far the zone's bodies moved at most after 6 s, mm
     fp64  depth, gap;        // the deepest overlap and widest joint gap after 6 s, mm
@@ -1307,7 +1305,10 @@ namespace {
           }
         }
       }
-      r.ms       = n == 0 ? solver_ms( s ) : std::fmin( r.ms, solver_ms( s ) );
+      if( n == 0 || solver_ms( s ) + contact_ms( s ) < r.ms + r.contacts ) {
+        r.ms       = solver_ms( s );
+        r.contacts = contact_ms( s );
+      }
       fp64 all   = 0, bodies = 0;
       for( uint32 z = 0; z < mixed_zone_count; ++z ) {
         fp64 sum = 0, moving = 0;
@@ -1334,13 +1335,11 @@ namespace {
     const mixed_setup setups[] = {
       { page_runs[2], 0 },
       { page_runs[3], 1 },
-      { page_runs[4], 2 },
+      { page_runs[4], 5 },
       { page_runs[5], 3 },
-      { page_runs[6], 4 },
-      { page_runs[7], 6 },
-      { { "high: AVBD, never stops", solver_avbd, 0, 60, false, true, false }, 6 },
-      { { "AVBD, 10 iterations", solver_avbd, 10, 60, false, true, true }, 8 },
-      { { "AVBD, 10, never stops", solver_avbd, 10, 60, false, true, false }, 8 },
+      { page_runs[6], 6 },
+      { { "middle: AVBD, never stops", solver_avbd, 0, 60, false, false }, 5 },
+      { { "high: AVBD, never stops", solver_avbd, 17, 60, false, false }, 6 },
     };
     const uint32       count = sizeof( setups ) / sizeof( setups[0] );
     mixed_run          runs[count];
@@ -1353,11 +1352,12 @@ namespace {
       "\n### Everything at once\n\n%u things of every kind in one world for %.0f s: the two "
       "solvers at three levels of cost, and AVBD's groups of touching bodies stopping early or "
       "not. "
-      "Solver ms per step, the least of %u runs. Iterations: per moving body and step. Overlap, "
+      "Solver, contacts and whole: ms per step, from the fastest of %u runs. "
+      "Iterations: per moving body and step. Overlap, "
       "joint gap: the largest after %.0f s, mm. Easy, hard moved: the mean distance over the run "
       "between the bodies here and with the same cap and no early stop, mm. Lower is better.\n\n"
-      "| run | solver ms | iterations used | overlap mm | joint gap mm | easy moved mm | hard "
-      "moved mm |\n|---|---:|---:|---:|---:|---:|---:|\n",
+      "| run | solver ms | contacts ms | whole ms | iterations used | overlap mm | "
+      "joint gap mm | easy moved mm | hard moved mm |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
       mixed_zones[mixed_zone_count - 1].to - 1, mixed_seconds, quick ? 1 : 3, mixed_rest
     );
     for( uint32 k = 0; k < count; ++k ) {
@@ -1374,8 +1374,8 @@ namespace {
         }
       }
       std::printf(
-        "| %s | %.3f | %.2f | %.2f | %.2f |", setups[k].run.name, r.ms,
-        r.iterations[mixed_zone_count], r.depth, r.gap
+        "| %s | %.3f | %.3f | %.3f | %.2f | %.2f | %.2f |", setups[k].run.name, r.ms, r.contacts,
+        r.ms + r.contacts, r.iterations[mixed_zone_count], r.depth, r.gap
       );
       if( setups[k].like == k ) {
         std::printf( " - | - |\n" );
@@ -3094,7 +3094,7 @@ namespace {
 
   struct grown {
     uint32 stood; // the boxes before the drop that ended the stack, at most `most`
-    fp64   us;    // the solver's time per step while the stack had at most 10 boxes
+    fp64   us;    // the whole step's time, contacts too, while the stack had at most 10 boxes
   };
 
   // Drops boxes until the stack collapses.
@@ -3113,13 +3113,13 @@ namespace {
         }
       }
       if( g.count <= 10 ) {
-        r.us = 1e6 * g.s.solver_seconds / g.s.steps;
+        r.us = 1e6 * ( g.s.solver_seconds + g.s.contact_seconds ) / g.s.steps;
       }
     }
     return r;
   }
 
-  // record=FILE with grow: stacks of the first seed for playback.py, at most 50 boxes. A run
+  // record=FILE with grow: stacks of the first seed for playback.py, at most 75 boxes. A run
   // stands still from 6 s after its collapse.
   void record_grow() {
     struct grow_scene {
@@ -3132,7 +3132,7 @@ namespace {
       { "uneven hulls, face manifold", tall_noisy, manifold_kind_face },
       { "uneven hulls, cap manifold", tall_noisy, manifold_kind_cap },
     };
-    const uint32       most   = quick ? 6 : 50;
+    const uint32       most   = quick ? 6 : 75;
     const uint32       frames = uint32( 60 * ( most * drop_wait + 6 ) );
     const run_settings before = settings_now();
     for( const grow_scene &w : scenes ) {
@@ -3222,8 +3222,8 @@ namespace {
     std::printf(
       "\n### A stack built by dropping boxes, at three levels of cost\n\nAs above, on the cap "
       "manifold, with the page's settings: the boxes that stood, the mean of %u stacks and the "
-      "fewest and most, higher is better; and the solver's time per step while the stack had at "
-      "most 10 boxes, us, lower is better.\n\n"
+      "fewest and most, higher is better; and the whole step's time, contacts too, while the "
+      "stack had at most 10 boxes, us, lower is better.\n\n"
       "| run | placed | uneven | us, placed | us, uneven |\n|---|---:|---:|---:|---:|\n",
       seeds
     );
@@ -3653,11 +3653,20 @@ int main( int argc, char **argv ) {
     if( std::strncmp( argv[i], "warmalpha=", 10 ) == 0 ) {
       avbd_overrides.warm_alpha = std::atof( argv[i] + 10 );
     }
+    if( std::strncmp( argv[i], "normalfade=", 11 ) == 0 ) {
+      avbd_overrides.normal_fade = std::atof( argv[i] + 11 );
+    }
+    if( std::strncmp( argv[i], "frictionfade=", 13 ) == 0 ) {
+      avbd_overrides.friction_fade = std::atof( argv[i] + 13 );
+    }
     if( std::strncmp( argv[i], "beta=", 5 ) == 0 ) {
       avbd_overrides.beta = std::atof( argv[i] + 5 );
     }
     if( std::strncmp( argv[i], "kstart=", 7 ) == 0 ) {
       avbd_overrides.start_scale = std::atof( argv[i] + 7 );
+    }
+    if( std::strncmp( argv[i], "knormal=", 8 ) == 0 ) {
+      avbd_overrides.normal_start = std::atof( argv[i] + 8 );
     }
     if( std::strncmp( argv[i], "kramp=", 6 ) == 0 ) {
       avbd_overrides.beta_scale = std::atof( argv[i] + 6 );

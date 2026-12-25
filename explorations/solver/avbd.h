@@ -167,22 +167,34 @@ namespace solver {
     // 20 s, 0.92 at 50 iterations).
     // The contact share is 0.95, not 0.9, for piles that lean by about 10 mm: correcting more of
     // the overlap a step kept them swaying. It doubles the overlap a load rests on (held_overlap)
-    fp64 contact_alpha = 0.95, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = 0.9;
-    // the carried share by the iteration count, 1 - 1 / iterations, and warm_alpha the most of it
-    // (below 0: no most): few iterations cannot rebuild a stale carried force. The weight not
-    // carried comes from the overlap the projection leaves (held_overlap)
-    bool warm_by_iterations = true;
+    fp64 contact_alpha = 0.95, friction_alpha = -1, joint_alpha = 0.8, warm_alpha = 0.86;
+    // true: the carried share by the iteration count, 1 - 1 / iterations, and warm_alpha the most
+    // of it (below 0: no most). It carried 0.67 of a pile's weight at 3 iterations, and the pile
+    // crept as it found the rest again every step. The weight not carried comes from the overlap
+    // the projection leaves (held_overlap)
+    bool warm_by_iterations = false;
     // the carried share for joints and hinges, apart from contacts' (below 0: as contacts'): with
     // overlaps projected apart a contact's carried force is mostly the weight it holds, while a
     // joint's still holds the correction of its gap
     fp64 joint_warm_alpha         = -1;
     bool joint_warm_by_iterations = true; // joints' share by 1 - 1 / iterations
     fp64 gamma                    = 0.99; // the decay of the carried multipliers and stiffnesses
-    fp64 beta                     = 1e5;  // the stiffness ramp, per metre of error (paper, demo)
+    // contacts' stiffnesses decay by their own shares (below 0: as gamma's). A normal's by this for
+    // each iteration, as it grows once an iteration but decays once a step: at gamma's 0.01 few
+    // iterations left contacts soft, and tall and leaning piles fell. Much slower isn't safe
+    // either: a straight pyramid then creeps sideways, faster and faster. 0.001 is gamma's at 10
+    fp64 normal_fade   = 0.001;
+    fp64 friction_fade = 0;   // friction's and rolling resistance's, a step; any lets heaps creep
+    fp64 beta          = 1e5; // the stiffness ramp, per metre of error (paper, demo)
     fp64 penalty_min = 1, penalty_max = 1e10;
     // the derived set: start stiffness, ramp and cap as multiples of the row's effective mass
     // over h^2 (the ramp per metre of error); tuned on the stack and the mass ratios
     fp64 start_scale = 1, beta_scale = 1000, max_scale = 1e6;
+    // the start of a contact's normal, in place of start_scale. From 1 a pile put down at rest sank
+    // while its stiffnesses ramped up, the top of 20 rows by 95 mm at 4 iterations; from 10 it
+    // sinks 62. Not higher, as boxes that should tip then fall too slowly at few iterations. Not
+    // friction's too: from 3 boxes slide too far
+    fp64 normal_start = 10;
     // the paper's zero-energy option: solve with alpha 1, then one pass with alpha 0 that moves
     // the bodies but not their velocities
     bool post_stabilise = false;
@@ -194,7 +206,10 @@ namespace solver {
     // and step 4's alternatives to the count: 3 over its neighbouring bodies, 4 over a share
     // weighted half by the rows' last multipliers and half by count, 5 the cap alone over the
     // row count, 6 as 3 with a neighbour lighter than the body counting only as much as it weighs
-    // beside it: else a large body follows the errors of the small ones lying on it and trembles
+    // beside it: else a large body follows the errors of the small ones lying on it and trembles.
+    // Not for a joint's neighbour, nor in the step of a hit (impact_speed): until the iterations
+    // converge, a row's stiffer side is pushed harder than the other. A heavy link on a light
+    // one gave its joint 5% of its stiffness, and hit a stack of boxes without moving it
     uint32 per_side = 6;
     // the overlap a contact keeps, as the soft step's
     fp64            slop = 0;
@@ -240,14 +255,22 @@ namespace solver {
     return alpha_or( o.warm_alpha, o ) * o.gamma;
   }
 
+  // What is left of a contact's normal stiffness, and of its friction's, after a step's decay.
+  inline fp64 normal_keep( const avbd_options &o ) {
+    return o.normal_fade < 0 ? o.gamma : std::fmax( 1 - o.normal_fade * o.iterations, 0.0 );
+  }
+  inline fp64 friction_keep( const avbd_options &o ) {
+    return o.friction_fade < 0 ? o.gamma : 1 - o.friction_fade;
+  }
+
   // The overlap that holds a contact still, as a multiple of its force over its stiffness. A step
   // starts with the share warm_keep of the last force, and the rest must come from the stiffness
-  // (decayed by gamma) times the share of the overlap a step corrects, 1 - contact_alpha:
-  //   ( 1 - warm ) f = gamma k ( 1 - contact_alpha ) overlap
+  // (decayed by normal_keep) times the share of the overlap a step corrects, 1 - contact_alpha:
+  //   ( 1 - warm ) f = decay k ( 1 - contact_alpha ) overlap
   // Projected away (project.h), a resting pile falls again every step to rebuild it. 0 when the
   // solve corrects no overlap, as nothing would come from it.
   inline fp64 held_overlap( const avbd_options &o ) {
-    const fp64 corrects = o.gamma * ( 1 - alphas_of( o, false ).contact );
+    const fp64 corrects = normal_keep( o ) * ( 1 - alphas_of( o, false ).contact );
     return corrects > 0 ? ( 1 - warm_keep( o ) ) / corrects : 0;
   }
 
@@ -261,6 +284,8 @@ namespace solver {
     o.warm_by_iterations       = false;
     o.joint_warm_alpha         = -1;
     o.joint_warm_by_iterations = false;
+    o.normal_fade              = -1;
+    o.friction_fade            = -1;
   }
 
   // Sets the parameters of a set, keeping the rest.
@@ -1227,19 +1252,20 @@ namespace solver {
   }
 
   // The share of a row between bodies a and b, by the count of rows or of neighbours at each, or
-  // by the neighbours' weights.
+  // by the neighbours' weights. With the weights a joint counts whole, and a hit takes the count.
   inline row_share share_of(
     const world &w, const avbd_options &o, const uint32 *shared, const uint32 *neighbours,
-    const fp64 *weights, uint32 a, uint32 b
+    const fp64 *weights, uint32 a, uint32 b, bool joint, bool hit
   ) {
     const uint32 at[2] = { a, b };
     row_share    share;
     for( int side = 0; side < 2; ++side ) {
-      const uint32 count = o.per_side == 3 ? neighbours[at[side]] : shared[at[side]];
+      const bool   equal = o.per_side == 3 || ( o.per_side == 6 && hit );
+      const uint32 count = equal ? neighbours[at[side]] : shared[at[side]];
       share.cap[side]    = count > 0 ? 1 / fp64( count ) : 1;
-      if( o.per_side == 6 && weights[at[side]] > 0 ) {
-        share.cap[side] =
-          neighbour_weight( w.bodies[at[side]], w.bodies[at[1 - side]] ) / weights[at[side]];
+      if( o.per_side == 6 && !hit && weights[at[side]] > 0 ) {
+        const fp64 own = joint ? 1 : neighbour_weight( w.bodies[at[side]], w.bodies[at[1 - side]] );
+        share.cap[side] = own / weights[at[side]];
       }
       share.start[side] = o.per_side == 5 ? 1 : share.cap[side];
     }
@@ -1269,7 +1295,7 @@ namespace solver {
   // of the two is the dynamic one's.
   inline line_stiffness stiffness_of(
     const body &ba, const body &bb, const vec3 &ja, const vec3 &jb, fp64 ll, const avbd_options &o,
-    fp64 h, const row_share &share, fp64 ramp
+    fp64 h, const row_share &share, fp64 begin, fp64 ramp
   ) {
     line_stiffness out;
     if( o.params != avbd_params_derived ) {
@@ -1300,7 +1326,7 @@ namespace solver {
       cap[1] = cap[1] > 0 ? cap[1] : cap[0];
     }
     for( int side = 0; side < 2; ++side ) {
-      out.start[side] = o.start_scale * s[side];
+      out.start[side] = begin * s[side];
       out.ramp[side]  = o.beta_scale * s[side] * ramp;
       out.most[side]  = o.max_scale * cap[side];
     }
@@ -1312,9 +1338,10 @@ namespace solver {
     avbd_row &r, const world &w, const avbd_options &o, fp64 h, const row_share &share
   ) {
     for( int i = 0; i < 3; ++i ) {
-      const line_stiffness k = stiffness_of(
+      const bool           normal = r.kind == avbd_row_contact && i == 0;
+      const line_stiffness k      = stiffness_of(
         w.bodies[r.a], w.bodies[r.b], r.ang[0][i], r.ang[1][i], dot( r.lin[i], r.lin[i] ), o, h,
-        share, 1
+        share, normal ? o.normal_start : o.start_scale, 1
       );
       for( int side = 0; side < 2; ++side ) {
         r.ramp[side][i]         = k.ramp[side];
@@ -1389,14 +1416,14 @@ namespace solver {
       r.axis[0], ( ba.velocity + cross( ba.angular_velocity, r.arm_a ) ) -
                    ( bb.velocity + cross( bb.angular_velocity, r.arm_b ) )
     );
-    const fp64 keep = warm_keep( o );
-    r.lambda[0]     = s.lambda_n * keep;
-    r.lambda[1]     = dot( f.lambda_t, r.axis[1] ) * keep;
-    r.lambda[2]     = dot( f.lambda_t, r.axis[2] ) * keep;
+    const fp64 keep = warm_keep( o ), rub = friction_keep( o );
+    r.lambda[0] = s.lambda_n * keep;
+    r.lambda[1] = dot( f.lambda_t, r.axis[1] ) * keep;
+    r.lambda[2] = dot( f.lambda_t, r.axis[2] ) * keep;
     for( int side = 0; side < 2; ++side ) {
-      r.penalty[side][0] = s.penalty[side] * o.gamma;
-      r.penalty[side][1] = f.penalty[side][0] * o.gamma;
-      r.penalty[side][2] = f.penalty[side][1] * o.gamma;
+      r.penalty[side][0] = s.penalty[side] * normal_keep( o );
+      r.penalty[side][1] = f.penalty[side][0] * rub;
+      r.penalty[side][2] = f.penalty[side][1] * rub;
     }
     return r;
   }
@@ -1421,16 +1448,16 @@ namespace solver {
     const body &ba   = w.bodies[p.a];
     const body &bb   = w.bodies[p.b];
     const vec3  n    = p.m.normal;
-    const fp64  keep = warm_keep( o );
-    c.a              = p.a;
-    c.b              = p.b;
-    c.count          = p.m.count;
-    c.pair           = pair;
-    c.friction       = std::sqrt( ba.friction * bb.friction );
-    c.restitution    = std::fmax( ba.restitution, bb.restitution );
-    c.normal         = n;
-    c.tangent[0]     = any_perpendicular( n );
-    c.tangent[1]     = cross( n, c.tangent[0] );
+    const fp64  keep = warm_keep( o ), push = normal_keep( o ), rub = friction_keep( o );
+    c.a           = p.a;
+    c.b           = p.b;
+    c.count       = p.m.count;
+    c.pair        = pair;
+    c.friction    = std::sqrt( ba.friction * bb.friction );
+    c.restitution = std::fmax( ba.restitution, bb.restitution );
+    c.normal      = n;
+    c.tangent[0]  = any_perpendicular( n );
+    c.tangent[1]  = cross( n, c.tangent[0] );
     vec3 mid[manifold_point_room], centre( 0, 0, 0 );
     for( uint32 k = 0; k < c.count; ++k ) {
       const manifold_point    &mp = points.p[k];
@@ -1446,7 +1473,7 @@ namespace solver {
                                     dot( c.turn[k][1], bb.angular_velocity );
       c.last[k]                   = s.push;
       c.push[k]                   = line_of(
-        mp.distance + o.slop, s.lambda_n * keep, s.penalty[0] * o.gamma, s.penalty[1] * o.gamma
+        mp.distance + o.slop, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push
       );
     }
     centre = centre / fp64( c.count );
@@ -1477,17 +1504,16 @@ namespace solver {
       c.slide[i][1] = -cross( c.centre_b, c.tangent[i] );
       c.drag[i]     = line_of(
         offset[i], dot( memory.friction.lambda_t, c.tangent[i] ) * keep,
-        memory.friction.penalty[0][i] * o.gamma, memory.friction.penalty[1][i] * o.gamma
+        memory.friction.penalty[0][i] * rub, memory.friction.penalty[1][i] * rub
       );
       c.roll[i] = line_of(
         0, dot( memory.friction.lambda_r, c.tangent[i] ) * keep,
-        memory.friction.rolling_penalty[0][i] * o.gamma,
-        memory.friction.rolling_penalty[1][i] * o.gamma
+        memory.friction.rolling_penalty[0][i] * rub, memory.friction.rolling_penalty[1][i] * rub
       );
     }
     c.twist = line_of(
-      0, memory.friction.lambda_w * keep, memory.friction.penalty[0][2] * o.gamma,
-      memory.friction.penalty[1][2] * o.gamma
+      0, memory.friction.lambda_w * keep, memory.friction.penalty[0][2] * rub,
+      memory.friction.penalty[1][2] * rub
     );
     set_friction_bounds( c, o );
   }
@@ -1602,6 +1628,19 @@ namespace solver {
 
   // ---- Joint trees that touch something ----
 
+  // Whether a pair, or a contact point's row, hits: it closes this step at more than impact_speed.
+  inline bool hits( const avbd_contact &c, fp64 impact_speed, fp64 h ) {
+    for( uint32 k = 0; k < c.count; ++k ) {
+      if( c.approach[k] < -impact_speed && c.push[k].c0 + c.approach[k] * h < 0 ) {
+        return true;
+      }
+    }
+    return false;
+  }
+  inline bool hits( const avbd_row &r, fp64 impact_speed, fp64 h ) {
+    return r.approach < -impact_speed && r.c0[0] + r.approach * h < 0;
+  }
+
   // Per body: 0 without a joint, 1 in a joint tree an impact reaches this step, 2 in one that
   // moves smoothly, touching or not. Trees are bodies joined by joints alone, so a contact
   // doesn't merge them; a static body doesn't either.
@@ -1618,16 +1657,14 @@ namespace solver {
     }
     for( uint32 i = 0; i < pair_count; ++i ) {
       const avbd_contact &c = pairs[i];
-      for( uint32 k = 0; k < c.count; ++k ) {
-        if( c.approach[k] < -impact_speed && c.push[k].c0 + c.approach[k] * h < 0 ) {
-          hit[c.a] = hit[c.b] = 1;
-        }
+      if( hits( c, impact_speed, h ) ) {
+        hit[c.a] = hit[c.b] = 1;
       }
     }
     for( uint32 i = 0; i < n; ++i ) {
       const avbd_row &r = rows[i];
       if( r.kind == avbd_row_contact ) {
-        if( r.approach < -impact_speed && r.c0[0] + r.approach * h < 0 ) {
+        if( hits( r, impact_speed, h ) ) {
           hit[r.a] = hit[r.b] = 1;
         }
         continue;
@@ -2523,14 +2560,17 @@ namespace solver {
       load[rows[i].b] += l;
     }
     for( uint32 i = 0; i < w.count; ++i ) {
-      for( int list = 0; list < 2; ++list ) {
+      // the rows first, as a neighbour on a joint counts whole even if it touches too
+      for( int list = 1; list >= 0; --list ) {
         for( uint32 k = lists[list].first[i]; k < lists[list].first[i + 1]; ++k ) {
-          const algo::edge e     = ends[list][lists[list].index[k]];
+          const uint32     at    = lists[list].index[k];
+          const algo::edge e     = ends[list][at];
           const uint32     other = e.a == i ? e.b : e.a;
+          const bool       joint = list == 1 && rows[at].kind != avbd_row_contact;
           if( seen[other] != i ) {
             seen[other] = i;
             neighbours[i] += 1;
-            weights[i] += neighbour_weight( w.bodies[i], w.bodies[other] );
+            weights[i] += joint ? 1 : neighbour_weight( w.bodies[i], w.bodies[other] );
           }
         }
       }
@@ -2605,7 +2645,8 @@ namespace solver {
       const bool    by_bdf2 = o.bdf2 || second[c.a] || second[c.b];
       const fp64    step    = by_bdf2 ? hm : h;
       const body   &ba = w.bodies[c.a], &bb = w.bodies[c.b];
-      row_share     share = share_of( w, o, shared, neighbours, weights, c.a, c.b );
+      const bool    hit   = hits( c, o.impact_speed, h );
+      row_share     share = share_of( w, o, shared, neighbours, weights, c.a, c.b, false, hit );
       if( o.lanes >= 4 && o.params == avbd_params_derived && o.per_side >= 2 && o.per_side != 4 ) {
         set_pair_stiffness( c, ba, bb, o, step, share );
         continue;
@@ -2613,24 +2654,30 @@ namespace solver {
       for( int k = 0; k < 2; ++k ) {
         set_line_stiffness(
           c.drag[k],
-          stiffness_of( ba, bb, c.slide[k][0], c.slide[k][1], 1, o, step, share, o.friction_ramp )
+          stiffness_of(
+            ba, bb, c.slide[k][0], c.slide[k][1], 1, o, step, share, o.start_scale, o.friction_ramp
+          )
         );
         set_line_stiffness(
-          c.roll[k], stiffness_of( ba, bb, c.tangent[k], c.tangent[k], 0, o, step, share, 1 )
+          c.roll[k],
+          stiffness_of( ba, bb, c.tangent[k], c.tangent[k], 0, o, step, share, o.start_scale, 1 )
         );
       }
       set_line_stiffness(
-        c.twist, stiffness_of( ba, bb, c.normal, c.normal, 0, o, step, share, o.friction_ramp )
+        c.twist, stiffness_of(
+                   ba, bb, c.normal, c.normal, 0, o, step, share, o.start_scale, o.friction_ramp
+                 )
       );
       for( uint32 k = 0; k < c.count; ++k ) {
         if( o.per_side == 4 ) {
           share = by_load(
-            share_of( w, o, shared, neighbours, weights, c.a, c.b ), load, c.a, c.b,
+            share_of( w, o, shared, neighbours, weights, c.a, c.b, false, hit ), load, c.a, c.b,
             std::fabs( c.push[k].lambda )
           );
         }
         set_line_stiffness(
-          c.push[k], stiffness_of( ba, bb, c.turn[k][0], c.turn[k][1], 1, o, step, share, 1 )
+          c.push[k],
+          stiffness_of( ba, bb, c.turn[k][0], c.turn[k][1], 1, o, step, share, o.normal_start, 1 )
         );
       }
     }
@@ -2641,7 +2688,9 @@ namespace solver {
       r.frozen    = o.shake && ( r.kind == avbd_row_ball || r.kind == avbd_row_hinge ) ?
                       ( o.shake_average ? 2 : 1 ) :
                       0;
-      row_share share = share_of( w, o, shared, neighbours, weights, r.a, r.b );
+      const bool touching = r.kind == avbd_row_contact;
+      const bool hit      = touching && hits( r, o.impact_speed, h );
+      row_share  share    = share_of( w, o, shared, neighbours, weights, r.a, r.b, !touching, hit );
       if( o.per_side == 4 && r.kind == avbd_row_contact ) {
         const fp64 l = std::sqrt(
           r.lambda[0] * r.lambda[0] + r.lambda[1] * r.lambda[1] + r.lambda[2] * r.lambda[2]

@@ -98,13 +98,15 @@ namespace solver {
     using F = f64x4;
     avbd_line  *line[manifold_point_room + 8];
     const vec3 *turn[2][manifold_point_room + 8];
-    fp64        moves[manifold_point_room + 8], ramp[manifold_point_room + 8];
-    uint32      count = 0;
+    fp64        moves[manifold_point_room + 8], begin[manifold_point_room + 8],
+      ramp[manifold_point_room + 8];
+    uint32 count = 0;
     for( uint32 k = 0; k < c.count; ++k, ++count ) {
       line[count]    = &c.push[k];
       turn[0][count] = &c.turn[k][0];
       turn[1][count] = &c.turn[k][1];
       moves[count]   = 1;
+      begin[count]   = o.normal_start;
       ramp[count]    = o.beta_scale;
     }
     for( int k = 0; k < 2; ++k, ++count ) {
@@ -112,6 +114,7 @@ namespace solver {
       turn[0][count] = &c.slide[k][0];
       turn[1][count] = &c.slide[k][1];
       moves[count]   = 1;
+      begin[count]   = o.start_scale;
       ramp[count]    = o.beta_scale * o.friction_ramp;
     }
     for( int k = 0; k < 3; ++k, ++count ) {
@@ -119,13 +122,14 @@ namespace solver {
       turn[0][count] = k == 0 ? &c.normal : &c.tangent[k - 1];
       turn[1][count] = turn[0][count];
       moves[count]   = 0;
+      begin[count]   = o.start_scale;
       ramp[count]    = o.beta_scale * ( k == 0 ? o.friction_ramp : 1 );
     }
     const body *bodies[2] = { &ba, &bb };
     const F     zero( 0.0 );
     for( uint32 from = 0; from < count; from += 4 ) {
       avbd_line   spare;
-      F           s[2], cap[2], ll, up;
+      F           s[2], cap[2], ll, low, up;
       vec3x<F>    ja[2];
       fp64       *at[2][4];
       const vec3 *turns[2][4];
@@ -140,6 +144,7 @@ namespace solver {
         turns[0][i] = turn[0][k];
         turns[1][i] = turn[1][k];
         set_lane( ll, i, moves[k] );
+        set_lane( low, i, begin[k] );
         set_lane( up, i, ramp[k] );
       }
       for( int side = 0; side < 2; ++side ) {
@@ -167,7 +172,7 @@ namespace solver {
         const F most = pick( above( cap[side], zero ), cap[side], cap[1 - side] );
         ramps[side]  = up * soft;
         caps[side]   = most * F( o.max_scale );
-        k[side]      = lower( higher( k[side], soft * F( o.start_scale ) ), caps[side] );
+        k[side]      = lower( higher( k[side], soft * low ), caps[side] );
       }
       give4( at[0], c0, lambda, k[0], k[1] );
       give4( at[1], ramps[0], ramps[1], caps[0], caps[1] );
