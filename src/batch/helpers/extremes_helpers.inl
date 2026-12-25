@@ -14,10 +14,12 @@ namespace styx {
         out[0] = z;
         out[1] = y;
         out[2] = x;
-        out[3] = Ops::sub( xm, z );
-        out[4] = Ops::add( xm, z );
-        out[5] = Ops::sub( xp, z );
-        out[6] = Ops::add( xp, z );
+        if( Pairs > 3 ) {
+          out[3] = Ops::sub( xm, z );
+          out[4] = Ops::add( xm, z );
+          out[5] = Ops::sub( xp, z );
+          out[6] = Ops::add( xp, z );
+        }
         if( Pairs > 7 ) {
           out[7]  = Ops::sub( y, z );
           out[8]  = Ops::add( y, z );
@@ -106,8 +108,11 @@ namespace styx {
       // value per direction with the index of the first point that reached it (strictly greater or
       // smaller replaces); then of the lanes that reach the overall largest (smallest), the
       // lowest index. A short last group repeats its first point under that point's own index.
+      //
+      // Not inlined: it fills the registers, and inlined in a hull build at v2 (clang) the build's
+      // speed changed with the code around it, by 8 to 15 % for a budget build of 1,024 points.
       template <int Pairs, class Points>
-      direction_extremes_res direction_extremes_lanes( const Points &pts, usize n ) {
+      STYX_NOINLINE direction_extremes_res direction_extremes_lanes( const Points &pts, usize n ) {
         lanes::reg hi[Pairs], lo[Pairs], hi_at[Pairs], lo_at[Pairs];
         {
           lanes::reg x, y, z;
@@ -137,22 +142,15 @@ namespace styx {
           r.along[k] = r.against[k] = 0;
         }
         for( int k = 0; k < Pairs; ++k ) {
-          fp64 h[lanes::width], ha[lanes::width], l[lanes::width], la[lanes::width];
-          lanes::store( h, hi[k] );
-          lanes::store( ha, hi_at[k] );
-          lanes::store( l, lo[k] );
-          lanes::store( la, lo_at[k] );
-          fp64 bh = h[0], bha = ha[0], bl = l[0], bla = la[0];
-          for( usize j = 1; j < lanes::width; ++j ) {
-            const bool hj = h[j] > bh || ( h[j] == bh && ha[j] < bha );
-            bh            = hj ? h[j] : bh;
-            bha           = hj ? ha[j] : bha;
-            const bool lj = l[j] < bl || ( l[j] == bl && la[j] < bla );
-            bl            = lj ? l[j] : bl;
-            bla           = lj ? la[j] : bla;
-          }
-          r.along[k]   = uint32( bha );
-          r.against[k] = uint32( bla );
+          // Without a branch: which lane holds the largest is random, so testing them one after
+          // another mispredicted, up to a quarter of a small hull's build.
+          const lanes::reg  big = lanes::set1( 4294967296.0 );
+          const lanes::mask top = lanes::eq( hi[k], lanes::hmax( hi[k] ) );
+          const lanes::mask low = lanes::eq( lo[k], lanes::hmin( lo[k] ) );
+          const fp64 along   = lanes::first( lanes::hmin( lanes::select( top, hi_at[k], big ) ) );
+          const fp64 against = lanes::first( lanes::hmin( lanes::select( low, lo_at[k], big ) ) );
+          r.along[k]         = along < 4294967296.0 ? uint32( along ) : 0; // none only with NaN
+          r.against[k]       = against < 4294967296.0 ? uint32( against ) : 0;
         }
         return r;
       }
@@ -225,6 +223,9 @@ namespace styx {
       // The level's choice by the number of points (extremes_level, from the level's folder).
       template <class Points>
       direction_extremes_res direction_extremes( const Points &pts, usize n, uint32 pairs ) {
+        if( pairs <= 3 ) {
+          return direction_extremes_lanes<3>( pts, n );
+        }
         if( pairs <= 7 ) {
           return n >= extremes_level::blocks_from_7 ? direction_extremes_blocks<7>( pts, n ) :
                                                       direction_extremes_lanes<7>( pts, n );

@@ -16,7 +16,7 @@ namespace styx {
       return best;
     }
 
-    // Both layouts against the dot products, for 7 and 13 pairs.
+    // Both layouts against the dot products, for 3, 7 and 13 pairs.
     inline bool matches( const vec3 *p, usize n, fp64 *x, fp64 *y, fp64 *z ) {
       for( usize i = 0; i < n; ++i ) {
         x[i] = p[i].x;
@@ -24,7 +24,7 @@ namespace styx {
         z[i] = p[i].z;
       }
       bool ok = true;
-      for( uint32 pairs : { 7u, 13u } ) {
+      for( uint32 pairs : { 3u, 7u, 13u } ) {
         const batch::direction_extremes_res a = batch::direction_extremes( p, n, pairs );
         const batch::direction_extremes_res s = batch::direction_extremes( x, y, z, n, pairs );
         for( uint32 k = 0; k < batch::direction_pairs; ++k ) {

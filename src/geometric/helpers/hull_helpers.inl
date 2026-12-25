@@ -2483,13 +2483,62 @@ namespace styx {
         bool   ok;
       };
 
+      // The points' bounding box: the first point smallest and the first largest along x, y and z
+      // (at: smallest x, largest x, smallest y ...), its corners, and the largest | x |, | y |
+      // and | z |.
+      struct qh_box {
+        uint32 at[6];
+        vec3   low, high, most;
+      };
+
+      inline qh_box qh_box_of( const vec3 *p, usize n ) {
+        // Pairs 0, 1 and 2 are z, y and x.
+        const batch::direction_extremes_res e = batch::direction_extremes( p, n, 3 );
+        qh_box                              r;
+        for( int a = 0; a < 3; ++a ) {
+          r.at[2 * a]     = e.against[2 - a];
+          r.at[2 * a + 1] = e.along[2 - a];
+        }
+        r.low  = vec3( p[r.at[0]].x, p[r.at[2]].y, p[r.at[4]].z );
+        r.high = vec3( p[r.at[1]].x, p[r.at[3]].y, p[r.at[5]].z );
+        r.most = emax( r.high, -r.low );
+        return r;
+      }
+
       // The full scan's first triangle, and each point's distance from its first two corners'
-      // line and from its plane, for the lean build's start to reuse.
+      // line and from its plane, for the lean build's start to reuse, with the largest of each
+      // (the plane's without the triangle's corners).
       struct qh_scan {
         uint32 i[3];
         fp64  *line;
         fp64  *plane;
+        fp64   line_top;
+        fp64   plane_top;
       };
+
+      // The point furthest from the plane of the points i0, i1 and i2, which are left out:
+      // rounding, or three corners almost in line, can put one of them furthest off. The distances
+      // go to `distances` where given, the three corners' as -1.
+      inline batch::furthest_point qh_fourth_corner(
+        const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, const vec3 &nrm,
+        fp64 *distances
+      ) {
+        batch::furthest_point r =
+          batch::furthest_from_plane( points, n, points[i0], nrm, distances );
+        if( r.index == i0 || r.index == i1 || r.index == i2 ) {
+          r = { i0, -1 };
+          for( usize i = 0; i < n; ++i ) {
+            const fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
+            if( d > r.distance && i != i0 && i != i1 && i != i2 ) {
+              r = { uint32( i ), d };
+            }
+          }
+        }
+        if( distances != nullptr ) {
+          distances[i0] = distances[i1] = distances[i2] = -1;
+        }
+        return r;
+      }
 
       // The lean build's start, for a solid input below the broad phase's size. A corner of the
       // first tetrahedron stays a vertex, and on a noisy flat side the extreme along an axis is
@@ -2505,7 +2554,6 @@ namespace styx {
         fp64 eps, fp64 size, const qh_scan &scan
       ) {
         qh_start   r = { { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), false };
-        uint32     ext[6];
         const vec3 mid =
           vec3(
             points[axis[0]].x + points[axis[1]].x, points[axis[2]].y + points[axis[3]].y,
@@ -2517,27 +2565,8 @@ namespace styx {
         const fp64 bound[6] = { points[axis[0]].x + sx, points[axis[1]].x - sx,
                                 points[axis[2]].y + sy, points[axis[3]].y - sy,
                                 points[axis[4]].z + sz, points[axis[5]].z - sz };
-        fp64       key[6];
-        for( int a = 0; a < 6; ++a ) {
-          ext[a]       = axis[a];
-          const vec3 d = points[ext[a]] - mid;
-          key[a]       = dot( d, d );
-        }
-        for( usize i = 0; i < n; ++i ) {
-          const vec3 &p     = points[i];
-          const bool  in[6] = { p.x <= bound[0], p.x >= bound[1], p.y <= bound[2],
-                                p.y >= bound[3], p.z <= bound[4], p.z >= bound[5] };
-          if( in[0] || in[1] || in[2] || in[3] || in[4] || in[5] ) {
-            const vec3 d = p - mid;
-            const fp64 k = dot( d, d );
-            for( int a = 0; a < 6; ++a ) {
-              if( in[a] && k > key[a] ) {
-                key[a] = k;
-                ext[a] = uint32( i );
-              }
-            }
-          }
-        }
+        const batch::side_points at = batch::furthest_at_sides( points, n, mid, bound, axis );
+        const uint32 *const      ext = at.index;
         uint32 i0 = ext[0], i1 = ext[0];
         fp64   best = -1;
         for( uint32 a = 0; a < 6; ++a ) {
@@ -2555,54 +2584,27 @@ namespace styx {
         }
         const bool same_line = i0 == scan.i[0] && i1 == scan.i[1];
         const vec3 u         = norm( points[i1] - points[i0] );
-        best                 = -1;
-        for( usize i = 0; i < n; ++i ) {
-          if( !same_line ) {
-            scan.line[i] = qh_line_distance( points[i], points[i0], u );
-          }
-          best = fmax( best, scan.line[i] );
-        }
-        uint32 i2   = i0;
-        fp64   high = 0, most = -1;
-        for( usize i = 0; i < n; ++i ) {
-          const fp64 d = scan.line[i];
-          if( d >= fmax( best - snap, 0.5 * best ) ) {
-            const vec3 e = points[i] - mid;
-            if( dot( e, e ) > most ) {
-              most = dot( e, e );
-              i2   = uint32( i );
-              high = d;
-            }
-          }
-        }
+        best =
+          same_line ? scan.line_top :
+                      batch::furthest_from_line( points, n, points[i0], u, scan.line ).distance;
+        const batch::furthest_point third = batch::furthest_from_point(
+          points, n, mid, scan.line, fmax( best - snap, 0.5 * best )
+        );
+        const uint32 i2   = third.distance < 0 ? i0 : third.index;
+        const fp64   high = third.distance < 0 ? 0 : scan.line[i2];
         if( high <= eps ) {
           return r;
         }
         const bool same_plane = same_line && i2 == scan.i[2];
         const vec3 nrm        = qh_plane_normal( points[i0], points[i1], points[i2] );
-        best                  = -1;
-        for( usize i = 0; i < n; ++i ) {
-          if( !same_plane ) {
-            scan.plane[i] = fabs( dot( points[i] - points[i0], nrm ) );
-          }
-          if( i != i0 && i != i1 && i != i2 ) {
-            best = fmax( best, scan.plane[i] );
-          }
-        }
-        uint32 i3  = i0;
-        fp64   off = 0;
-        most       = -1;
-        for( usize i = 0; i < n; ++i ) {
-          const fp64 d = scan.plane[i];
-          if( i != i0 && i != i1 && i != i2 && d >= fmax( best - snap, 0.5 * best ) ) {
-            const vec3 e = points[i] - mid;
-            if( dot( e, e ) > most ) {
-              most = dot( e, e );
-              i3   = uint32( i );
-              off  = d;
-            }
-          }
-        }
+        best = same_plane ? scan.plane_top :
+                            qh_fourth_corner( points, n, i0, i1, i2, nrm, scan.plane ).distance;
+        // The corners' distances are -1, below the floor.
+        const batch::furthest_point fourth = batch::furthest_from_point(
+          points, n, mid, scan.plane, fmax( best - snap, 0.5 * best )
+        );
+        const uint32 i3  = fourth.distance < 0 ? i0 : fourth.index;
+        const fp64   off = fourth.distance < 0 ? 0 : scan.plane[i3];
         if( off <= eps * ( 1 + 2 * size / high ) ) {
           return r;
         }
@@ -2624,7 +2626,7 @@ namespace styx {
         uint32 unique = 0;
         // The extremes would go in ahead of a count budget, so it builds without them.
         bool   broad  = prune && n >= broad_points && out.vertex_limit == 0 && out.face_limit == 0;
-        uint32 ext[6] = { 0, 0, 0, 0, 0, 0 };
+        qh_box box; // of all the points, below broad_points
         fp64   mx = 0, my = 0, mz = 0;
         vec3   range( 0, 0, 0 ); // the bounding box's sides
         if( broad ) {
@@ -2647,26 +2649,12 @@ namespace styx {
               extreme[unique++] = extreme[a];
             }
           }
-          ext[0] = extreme[0]; // for a point, below
         } else {
-          for( usize i = 0; i < n; ++i ) {
-            mx = fabs( points[i].x ) > mx ? fabs( points[i].x ) : mx;
-            my = fabs( points[i].y ) > my ? fabs( points[i].y ) : my;
-            mz = fabs( points[i].z ) > mz ? fabs( points[i].z ) : mz;
-          }
-          for( usize i = 1; i < n; ++i ) {
-            const vec3 &p = points[i];
-            ext[0]        = p.x < points[ext[0]].x ? uint32( i ) : ext[0];
-            ext[1]        = p.x > points[ext[1]].x ? uint32( i ) : ext[1];
-            ext[2]        = p.y < points[ext[2]].y ? uint32( i ) : ext[2];
-            ext[3]        = p.y > points[ext[3]].y ? uint32( i ) : ext[3];
-            ext[4]        = p.z < points[ext[4]].z ? uint32( i ) : ext[4];
-            ext[5]        = p.z > points[ext[5]].z ? uint32( i ) : ext[5];
-          }
-          range = vec3(
-            points[ext[1]].x - points[ext[0]].x, points[ext[3]].y - points[ext[2]].y,
-            points[ext[5]].z - points[ext[4]].z
-          );
+          box   = qh_box_of( points, n );
+          mx    = box.most.x;
+          my    = box.most.y;
+          mz    = box.most.z;
+          range = box.high - box.low;
         }
         fp64       eps  = 3 * ( mx + my + mz ) * DBL_EPSILON;
         const fp64 size = 0.5 * len( range ); // half the bounding box's diagonal
@@ -2675,7 +2663,7 @@ namespace styx {
         // the six axis extremes), the point furthest from their line, the point furthest from
         // their plane, among the extremes first. Each smaller than eps among all the points
         // means they are a point, a segment or flat.
-        const uint32 *cand  = broad ? extreme : ext;
+        const uint32 *cand  = broad ? extreme : box.at;
         const uint32  ncand = broad ? unique : 6;
         uint32        i0 = cand[0], i1 = cand[0];
         fp64          best = -1;
@@ -2736,24 +2724,16 @@ namespace styx {
         // The lean build's start reuses these passes' distances (qh_lean_start).
         const bool        lean_start = !broad && !out.full && out.tolerance > 0;
         const usize mark       = scratch.pos();
-        qh_scan           scan       = { { 0, 0, 0 }, nullptr, nullptr };
+        qh_scan           scan       = { { 0, 0, 0 }, nullptr, nullptr, 0, 0 };
         if( lean_start ) {
           scan.line  = scratch.push_array<fp64>( n );
           scan.plane = scratch.push_array<fp64>( n );
         }
         vec3   u  = norm( points[i1] - points[i0] );
-        uint32 i2 = i0;
-        best      = -1;
-        for( usize i = 0; i < n; ++i ) {
-          fp64 d = qh_line_distance( points[i], points[i0], u );
-          if( lean_start ) {
-            scan.line[i] = d;
-          }
-          if( d > best ) {
-            best = d;
-            i2   = uint32( i );
-          }
-        }
+        const batch::furthest_point third =
+          batch::furthest_from_line( points, n, points[i0], u, scan.line );
+        const uint32 i2 = third.index;
+        best            = third.distance;
         if( best <= eps ) {
           scratch.pop( scratch.pos() - mark );
           // A segment: its ends are the extremes along the line.
@@ -2773,18 +2753,10 @@ namespace styx {
         // the fourth corner.
         const vec3 nrm  = qh_plane_normal( points[i0], points[i1], points[i2] );
         const fp64 high = best;
-        uint32     i3   = i0;
-        best            = -1;
-        for( usize i = 0; i < n; ++i ) {
-          fp64 d = fabs( dot( points[i] - points[i0], nrm ) );
-          if( lean_start ) {
-            scan.plane[i] = d;
-          }
-          if( d > best && i != i0 && i != i1 && i != i2 ) {
-            best = d;
-            i3   = uint32( i );
-          }
-        }
+        const batch::furthest_point fourth =
+          qh_fourth_corner( points, n, i0, i1, i2, nrm, scan.plane );
+        const uint32 i3 = fourth.index;
+        best            = fourth.distance;
         if( best <= eps * ( 1 + 2 * size / high ) ) {
           scratch.pop( scratch.pos() - mark );
           return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
@@ -2793,8 +2765,10 @@ namespace styx {
           scan.i[0] = i0;
           scan.i[1] = i1;
           scan.i[2] = i2;
+          scan.line_top  = high;
+          scan.plane_top = best;
           const qh_start st =
-            qh_lean_start( points, n, ext, range, out.tolerance * size, eps, size, scan );
+            qh_lean_start( points, n, box.at, range, out.tolerance * size, eps, size, scan );
           scratch.pop( scratch.pos() - mark );
           if( st.ok ) {
             return quickhull_solid<Large, Small, Storage>(
@@ -4649,36 +4623,14 @@ namespace styx {
       // is taken. The first two corners are the two of the six furthest apart, then the point
       // furthest from their line and the one furthest from their plane.
       inline qh_plain_start qh_plain_first(
-        const vec3 *p, uint32 n, const vec3 &low, const vec3 &high, fp64 tol
+        const vec3 *p, uint32 n, const qh_box &box, fp64 tol
       ) {
-        qh_plain_start r       = { { 0, 0, 0, 0 }, false };
-        uint32         axis[6] = { 0, 0, 0, 0, 0, 0 };
-        for( uint32 i = 1; i < n; ++i ) {
-          axis[0] = p[i].x < p[axis[0]].x ? i : axis[0];
-          axis[1] = p[i].x > p[axis[1]].x ? i : axis[1];
-          axis[2] = p[i].y < p[axis[2]].y ? i : axis[2];
-          axis[3] = p[i].y > p[axis[3]].y ? i : axis[3];
-          axis[4] = p[i].z < p[axis[4]].z ? i : axis[4];
-          axis[5] = p[i].z > p[axis[5]].z ? i : axis[5];
-        }
-        const vec3 mid      = ( low + high ) * 0.5;
-        const fp64 bound[6] = { p[axis[0]].x + tol, p[axis[1]].x - tol, p[axis[2]].y + tol,
-                                p[axis[3]].y - tol, p[axis[4]].z + tol, p[axis[5]].z - tol };
-        fp64       key[6];
-        for( int x = 0; x < 6; ++x ) {
-          key[x] = len_sqr( p[axis[x]] - mid );
-        }
-        for( uint32 i = 0; i < n; ++i ) {
-          const bool in[6] = { p[i].x <= bound[0], p[i].x >= bound[1], p[i].y <= bound[2],
-                               p[i].y >= bound[3], p[i].z <= bound[4], p[i].z >= bound[5] };
-          const fp64 k     = len_sqr( p[i] - mid );
-          for( int x = 0; x < 6; ++x ) {
-            if( in[x] && k > key[x] ) {
-              key[x]  = k;
-              axis[x] = i;
-            }
-          }
-        }
+        qh_plain_start r        = { { 0, 0, 0, 0 }, false };
+        const vec3     mid      = ( box.low + box.high ) * 0.5;
+        const fp64     bound[6] = { box.low.x + tol, box.high.x - tol, box.low.y + tol,
+                                    box.high.y - tol, box.low.z + tol, box.high.z - tol };
+        const batch::side_points at   = batch::furthest_at_sides( p, n, mid, bound, box.at );
+        const uint32 *const      axis = at.index;
         uint32 a = axis[0], b = axis[0];
         fp64   best = 0;
         for( int x = 0; x < 6; ++x ) {
@@ -4694,15 +4646,9 @@ namespace styx {
         if( best <= 0 ) {
           return r;
         }
-        uint32 c = a;
-        best     = 0;
-        for( uint32 i = 0; i < n; ++i ) {
-          const fp64 d = len_sqr( cross( p[b] - p[a], p[i] - p[a] ) );
-          if( d > best ) {
-            best = d;
-            c    = i;
-          }
-        }
+        const batch::furthest_point third = batch::largest_triangle( p, n, p[a], p[b] );
+        const uint32                c     = third.index;
+        best                              = third.distance;
         // |ab x ac|^2: the third corner's distance from the line ab, squared, times |ab|^2
         if( best <= 32 * tol * 32 * tol * len_sqr( p[b] - p[a] ) ) {
           return r;
@@ -4712,20 +4658,13 @@ namespace styx {
         base.v[1] = b;
         base.v[2] = c;
         qh_plain_plane( base, p );
-        uint32 e = a;
-        best     = 0;
-        for( uint32 i = 0; i < n; ++i ) {
-          const fp64 h = fabs( qh_plain_height( base, p[i] ) );
-          if( h > best ) {
-            best = h;
-            e    = i;
-          }
-        }
+        const batch::furthest_point fourth =
+          batch::furthest_from_plane( p, n, base.n, base.d );
         r.v[0] = a;
         r.v[1] = b;
         r.v[2] = c;
-        r.v[3] = e;
-        r.ok   = best > 32 * tol;
+        r.v[3] = fourth.index;
+        r.ok   = fourth.distance > 32 * tol;
         return r;
       }
 
@@ -4744,20 +4683,12 @@ namespace styx {
         qh_plain_result r;
         r.built = false;
         // The rounding and the tolerance as the lean build's.
-        vec3 low = p[0], high = p[0];
-        fp64 mx = 0, my = 0, mz = 0;
-        for( uint32 i = 0; i < n; ++i ) {
-          low  = vec3( fmin( low.x, p[i].x ), fmin( low.y, p[i].y ), fmin( low.z, p[i].z ) );
-          high = vec3( fmax( high.x, p[i].x ), fmax( high.y, p[i].y ), fmax( high.z, p[i].z ) );
-          mx   = fmax( mx, fabs( p[i].x ) );
-          my   = fmax( my, fabs( p[i].y ) );
-          mz   = fmax( mz, fabs( p[i].z ) );
-        }
+        const qh_box box = qh_box_of( p, n );
         qh_plain_state b;
         b.p                    = p;
-        b.eps                  = 3 * ( mx + my + mz ) * DBL_EPSILON;
-        b.tol                  = fmax( out.tolerance * 0.5 * len( high - low ), b.eps );
-        const qh_plain_start t = qh_plain_first( p, n, low, high, b.tol );
+        b.eps                  = 3 * ( box.most.x + box.most.y + box.most.z ) * DBL_EPSILON;
+        b.tol = fmax( out.tolerance * 0.5 * len( box.high - box.low ), b.eps );
+        const qh_plain_start t = qh_plain_first( p, n, box, b.tol );
         if( !t.ok ) {
           return r;
         }

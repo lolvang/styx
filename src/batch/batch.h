@@ -20,6 +20,7 @@
 #define STYX_BATCH_CONTRACT_OFF
 #endif
 
+#include "distances.h"
 #include "extremes.h"
 #include "planes.h"
 #include "triangles.h"

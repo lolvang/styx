@@ -29,8 +29,8 @@ namespace styx {
       uint32 against[direction_pairs];
     };
 
-    // Point i is points[i], n > 0. Only the first `pairs` pairs are computed (7: the axes and
-    // corner diagonals, or 13); the others are left 0.
+    // Point i is points[i], n > 0. Only the first `pairs` pairs are computed (3: the axes, 7:
+    // with the corner diagonals, or 13); the others are left 0.
     direction_extremes_res direction_extremes(
       const vec3 *points, usize n, uint32 pairs = direction_pairs
     );
