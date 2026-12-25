@@ -2859,28 +2859,34 @@ One solver runs for 4 s or more, then the other takes over (`swap`). The table i
 moved is how far any body got from where it was, speed the fastest any went, gap the largest joint gap,
 energy the largest change in % of the swing's. The mean over 3 moments, 20 for the swinging chain; lower
 is better. "alone" is the solver without a change at the same moments, "cold" throws the impulses away
-at the change.
+at the change, and "asleep" changes while everything sleeps and wakes it a second later.
 
 | scene | into | change | moved mm | speed mm/s | gap mm | energy % |
 |---|---|---|---:|---:|---:|---:|
-| stack of 10 | soft | alone | 0.27 | 0.8 | | |
-| stack of 10 | soft | with impulses | 17.31 | 98.3 | | |
-| stack of 10 | soft | cold | 18.01 | 184.1 | | |
-| stack of 10 | AVBD | alone | 0.00 | 0.0 | | |
-| stack of 10 | AVBD | with impulses | 11.52 | 40.0 | | |
-| stack of 10 | AVBD | cold | 17.18 | 178.4 | | |
-| pyramid, 20 rows | soft | alone | 4.60 | 11.0 | | |
-| pyramid, 20 rows | soft | with impulses | 8.56 | 66.3 | | |
-| pyramid, 20 rows | soft | cold | 10.24 | 220.6 | | |
-| pyramid, 20 rows | AVBD | alone | 0.05 | 0.1 | | |
-| pyramid, 20 rows | AVBD | with impulses | 5.46 | 25.8 | | |
-| pyramid, 20 rows | AVBD | cold | 31.89 | 397.4 | | |
+| stack of 10 | soft | alone | 0.65 | 1.4 | | |
+| stack of 10 | soft | with impulses | 19.07 | 119.9 | | |
+| stack of 10 | soft | cold | 20.24 | 207.6 | | |
+| stack of 10 | soft | asleep | 19.08 | 119.5 | | |
+| stack of 10 | AVBD | alone | 0.27 | 9.9 | | |
+| stack of 10 | AVBD | with impulses | 13.31 | 57.9 | | |
+| stack of 10 | AVBD | cold | 18.78 | 87.5 | | |
+| stack of 10 | AVBD | asleep | 13.31 | 57.9 | | |
+| pyramid, 20 rows | soft | alone | 0.37 | 1.3 | | |
+| pyramid, 20 rows | soft | with impulses | 12.97 | 107.3 | | |
+| pyramid, 20 rows | soft | cold | 15.85 | 299.8 | | |
+| pyramid, 20 rows | soft | asleep | 12.97 | 107.4 | | |
+| pyramid, 20 rows | AVBD | alone | 0.10 | 0.3 | | |
+| pyramid, 20 rows | AVBD | with impulses | 6.46 | 28.5 | | |
+| pyramid, 20 rows | AVBD | cold | 34.70 | 439.8 | | |
+| pyramid, 20 rows | AVBD | asleep | 6.46 | 28.5 | | |
 | hanging chain of 10 | soft | alone | 0.00 | 0.0 | 1.27 | |
 | hanging chain of 10 | soft | with impulses | 2.20 | 41.9 | 1.35 | |
 | hanging chain of 10 | soft | cold | 4.07 | 103.9 | 1.68 | |
+| hanging chain of 10 | soft | asleep | 2.20 | 41.9 | 1.35 | |
 | hanging chain of 10 | AVBD | alone | 0.00 | 0.0 | 0.68 | |
 | hanging chain of 10 | AVBD | with impulses | 3.82 | 59.7 | 1.06 | |
 | hanging chain of 10 | AVBD | cold | 3.86 | 64.6 | 1.04 | |
+| hanging chain of 10 | AVBD | asleep | 3.82 | 59.7 | 1.06 | |
 | swinging chain of 10 | soft | alone | | | 10.74 | 3.82 |
 | swinging chain of 10 | soft | with impulses | | | 9.04 | 3.12 |
 | swinging chain of 10 | soft | cold | | | 9.09 | 3.21 |
@@ -2891,7 +2897,11 @@ at the change.
 The impulses take away the kick, not the distance. The solvers rest at different depths: the stack's
 top is 25.6 mm down under the soft step, whose springs need the overlap to carry the load, and 6.6 mm
 under AVBD. A change moves it those 19 mm in the end whatever it starts from, but with the impulses it
-goes there two to fifteen times slower.
+goes there one and a half to fifteen times slower.
+
+What sleeps through a change wakes as if it had been awake. At first it didn't: AVBD's starting stiffnesses come
+from the bodies' masses ("AVBD's stiffness at a takeover", below), and a sleeping body's is set to 0. A hanging chain woke at
+490 mm/s, not 60. Now they come from the mass that the body wakes with.
 
 ---
 

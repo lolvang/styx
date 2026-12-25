@@ -492,9 +492,12 @@ namespace solver {
   constexpr fp64 takeover_friction = 3;
   constexpr fp64 takeover_joint    = 100;
 
-  // The two bodies' mass over h^2, 0 between two without.
+  // The two bodies' mass over h^2, 0 between two static ones. An asleep body counts with the mass
+  // it wakes with (sleep.h): the memory made now is what it wakes to.
   inline fp64 pair_stiffness( const world &w, uint32 a, uint32 b, fp64 h ) {
-    const fp64 im = w.bodies[a].inverse_mass + w.bodies[b].inverse_mass;
+    const body &ba = w.bodies[a], &bb = w.bodies[b];
+    const fp64  im = ( ba.asleep ? ba.awake_inverse_mass : ba.inverse_mass ) +
+                     ( bb.asleep ? bb.awake_inverse_mass : bb.inverse_mass );
     return im > 0 ? 1 / ( im * h * h ) : 0;
   }
 

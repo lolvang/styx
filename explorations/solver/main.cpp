@@ -2696,6 +2696,7 @@ namespace {
     swap_never = 0,
     swap_warm  = 1,
     swap_cold  = 2,
+    swap_slept = 3, // changed while all sleep, and woken a second later
   };
 
   // The half second after a change (or after the same moment without one), the mean over the runs.
@@ -2760,6 +2761,17 @@ namespace {
       for( uint32 i = 0; i < s.w.joints.count && swaps == swap_cold; ++i ) {
         s.w.joints.items[i].impulse = no_joint_impulse();
       }
+      if( swaps == swap_slept ) {
+        for( uint32 i = 0; i < s.w.count; ++i ) {
+          if( !is_static( s.w.bodies[i] ) ) {
+            sleep_body( s.w.bodies[i] );
+          }
+        }
+        run_steps( s, steps_of( 1 ), scratch );
+        for( uint32 i = 0; i < s.w.count; ++i ) {
+          wake_body( s.w.bodies[i] );
+        }
+      }
       vec3 *from = arena.push_array<vec3>( s.w.count );
       for( uint32 i = 0; i < s.w.count; ++i ) {
         from[i] = s.w.bodies[i].position;
@@ -2791,15 +2803,17 @@ namespace {
       "over. The half second after: moved, how far any body got from where it was; speed, the "
       "fastest any went; gap, the largest joint gap; energy, the largest change, in %% of the "
       "swing's. The mean over 3 moments, 20 for the swinging chain; lower is better. none: the "
-      "solver alone at the same moments. cold: the impulses thrown away at the change.\n\n"
+      "solver alone at the same moments. cold: the impulses thrown away at the change. "
+      "slept: changed while all sleep, and woken a second later.\n\n"
       "| scene | into | change | moved mm | speed mm/s | gap mm | energy %% |\n"
       "|---|---|---|---:|---:|---:|---:|\n"
     );
     const char *names[4] = { "stack of 10", "pyramid", "chain hanging", "chain swinging" };
-    const char *kinds[3] = { "none", "warm", "cold" };
+    const char *kinds[4] = { "none", "warm", "cold", "slept" };
     for( int scene = 0; scene < 4; ++scene ) {
       for( int into = 0; into < 2; ++into ) {
-        for( uint32 k = 0; k < 3; ++k ) {
+        // a swinging chain never sleeps
+        for( uint32 k = 0; k < ( scene == 3 ? 3u : 4u ); ++k ) {
           const swap_jolt j = measure_swaps(
             scene, into == 0 ? solver_soft : solver_avbd, swap_kind( k ), scene == 3 ? 20 : 3
           );
