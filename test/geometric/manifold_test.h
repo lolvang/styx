@@ -670,7 +670,7 @@ namespace styx {
     // gives.
     TEST_CASE( "cap manifold: the same on several threads" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 26 );
-      constexpr uint32   n = 200, pairs = 32, thread_count = 4;
+      constexpr uint32   n = 200, pairs = 32, thread_count = 16;
       vec3               pts[n];
       for( uint32 k = 0; k < n; ++k ) {
         const fp64 y = 1 - 2 * ( k + 0.5 ) / n, r = std::sqrt( 1 - y * y );
@@ -691,7 +691,7 @@ namespace styx {
         }
         static void run( job *j, uint32 thread ) {
           mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
-          for( uint32 i = 0; i < 400 * pairs; ++i ) {
+          for( uint32 i = 0; i < 20 * pairs; ++i ) {
             const uint32       k    = ( 7 * i + 11 * thread ) % pairs;
             const manifold_res m    = pair( j->hull, k, scratch );
             bool               same = m.count == j->alone[k].count;

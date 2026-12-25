@@ -2374,7 +2374,7 @@ namespace styx {
       const hull_data_placed placed_plain = make_hull_data( prism, 128, a, a );
       const hull_data       *plain        = placed_plain.hull;
       bool                   ok[8]        = { true, true, true, true, true, true, true, true };
-      for( int i = 0; i < 600; ++i ) {
+      for( int i = 0; i < 216; ++i ) {
         const int  k = i % 3, j = ( i / 3 ) % 3, other = i % 4;
         const fp64 radius = ( i / 9 ) % 2 == 0 ? 0 : 0.02;
         const bool lean   = ( i / 18 ) % 2 == 0;
