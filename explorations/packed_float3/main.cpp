@@ -59,10 +59,14 @@ struct packed_3 {
 struct packed_16 {
   typedef float3     item;
   static const char *name() { return "packed 16"; }
-  static vec3f       load( const float3 *a, usize i ) {
-    return vec3f( _mm_loadu_ps( &a[i].x ) ); // the constructor masks the fourth lane
-  }
-  static void store( float3 *a, usize i, const vec3f &v ) { _mm_storeu_ps( &a[i].x, v.s ); }
+  // The constructor from a register masks the fourth lane.
+#if defined( VECMATH_HAS_NEON )
+  static vec3f load( const float3 *a, usize i ) { return vec3f( vld1q_f32( &a[i].x ) ); }
+  static void  store( float3 *a, usize i, const vec3f &v ) { vst1q_f32( &a[i].x, v.s ); }
+#else
+  static vec3f load( const float3 *a, usize i ) { return vec3f( _mm_loadu_ps( &a[i].x ) ); }
+  static void  store( float3 *a, usize i, const vec3f &v ) { _mm_storeu_ps( &a[i].x, v.s ); }
+#endif
 };
 
 // ---- the kernels ----

@@ -1580,6 +1580,10 @@ the programs.
   `explore`, `bench`, `bench-simd-paths`, `bench-mixed`, `bench-chains`, `simulate`) with Apple
   `clang++`, writing to `build/apple-clang/<step>/`, and defaults to `VECMATH_NEON` with
   `-mcpu=native` (or `-Dcpu=apple-m1` for portable Apple Silicon builds).
+- **ARM64 Linux and Windows:** `zig.py` builds the `neon` and `scalar` levels when the target is
+  ARM64, also from another machine: `python zig.py test-all -Dtarget=aarch64-linux-musl -Drun=false`.
+  These builds are compiled, not run, so far. MSVC can't compile the NEON code: its NEON types are
+  all one type, which the overloads need to tell apart.
 - **Both:** Python 3 regenerates the single headers with its standard library alone (see
   [below](#regenerating-the-single-header)).
 
@@ -1683,7 +1687,7 @@ python msvc.py test -Drun=false
 <!-- build:options -->
 | Option | Values | Default | What it does |
 |---|---|---|---|
-| `-Dlevel=<level>` | `scalar`, `v1`, `v2`, `avx`, `v3`, `v4` | the target CPU's highest | CPU level the tests build styx for (`VECMATH_<LEVEL>`); a level the target CPU lacks is an error |
+| `-Dlevel=<level>` | `scalar`, `v1`, `v2`, `avx`, `v3`, `v4`, `neon` | the target CPU's highest | CPU level the tests build styx for (`VECMATH_<LEVEL>`); a level the target CPU lacks is an error |
 | `-Dfast-trig`, `-Dfast-trig=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast trigonometry (`VECMATH_FAST_TRIG`) instead of quality; false defines it as 0, which keeps quality trigonometry with `-Dfast-simd` |
 | `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
 | `-Dmem-poison`, `-Dmem-poison=false` | `true`, `false` | false | Build the tests with `STYX_MEM_POISON`: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position |
@@ -1733,7 +1737,7 @@ on MSVC, so warnings fail them.
 | Step | What it does | Builds |
 |---|---|---|
 | `bench` | Run every benchmark in `benchmarks/` | bench-simd-paths, then bench-mixed, then bench-chains |
-| `bench-simd-paths` | Benchmark every SIMD level against scalar code (release builds) and compare them | v1 to v4 (those this machine has), each for its oldest CPU or `-Dbench-cpu`, next to scalar code for the same CPU or `-Dbench-scalar-cpu` |
+| `bench-simd-paths` | Benchmark every SIMD level against scalar code (release builds) and compare them | v1 to v4 (those this machine has; on ARM64 neon), each for its oldest CPU or `-Dbench-cpu`, next to scalar code for the same CPU or `-Dbench-scalar-cpu` |
 | `bench-mixed` | Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs | as bench-simd-paths |
 | `bench-chains` | Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs | as bench-simd-paths |
 | `simulate` | Benchmark the long-running simulations named (python `zig.py` simulate local-to-world `--runs` 5; all builds every one, all run runs them) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench | as bench-simd-paths |
@@ -1753,11 +1757,11 @@ on MSVC, so warnings fail them.
 | `region-dump` | A scene dumped from a region and restored or mapped in a new process: identical results, and the time against a rebuild, in `explorations/region_dump` | the target CPU |
 | `atan2-bench` | Speed of styx::atan2 against std::atan2 in `explorations/atan2` | the target CPU |
 | `float-shapes` | Shapes, contact queries, manifolds and hulls stored in float and computed in double, in `explorations/float_shapes` | the target CPU |
-| `mixed-precision` | A float hull's support scan computed in fp32: the widened fp64 scan against an fp32 scan and an exact fp32 filter decided in fp64, accuracy and speed per level, in `explorations/mixed_precision` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
+| `mixed-precision` | A float hull's support scan computed in fp32: the widened fp64 scan against an fp32 scan and an exact fp32 filter decided in fp64, accuracy and speed per level, in `explorations/mixed_precision` | v4, v3, avx, v2, v1, scalar, neon, each for its oldest CPU |
 | `packed-float3` | Packed 12-byte float3 arrays against vec3f's 16 bytes in `explorations/packed_float3` | the target CPU |
-| `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU |
-| `mat4-inverse-accuracy` | Accuracy of the mat4 inverse variants in `explorations/mat4_inverse` | the target CPU |
-| `mat4-determinant-accuracy` | Accuracy of the mat4 determinant variants in `explorations/mat4_determinant` | the target CPU |
+| `sincos-accuracy` | Accuracy of the `sin/cos` variants in `explorations/sincos` | the target CPU (needs v1 or higher, else left out) |
+| `mat4-inverse-accuracy` | Accuracy of the mat4 inverse variants in `explorations/mat4_inverse` | the target CPU (needs avx or higher, else left out) |
+| `mat4-determinant-accuracy` | Accuracy of the mat4 determinant variants in `explorations/mat4_determinant` | the target CPU (needs avx or higher, else left out) |
 | `quat-mul-order-accuracy` | Accuracy of the quat product's summation orders in `explorations/quat_mul_order` | the target CPU |
 | `fma-accuracy` | Accuracy of the plain and fused forms of the vector operations in `explorations/fma` | the target CPU |
 | `mat4-avx-paired-exact` | mat4 determinant and inverse variants against the former scalar (cofactor) formulas in `explorations/mat4_avx_paired` | v4, v3, avx, each for its oldest CPU |
@@ -1771,7 +1775,7 @@ on MSVC, so warnings fail them.
 | `mat3-mul-vec-exact` | SIMD mat3 * vec3 and vec3 * mat3 against the scalar formulas in `explorations/mat3_mul_vec` | v3, avx, v1, for the target CPU |
 | `avx-vec3-dot-exact` | avx / avx2 vec3 dot against the scalar formula in `explorations/avx_vec3_dot` | v3, avx, for the target CPU |
 | `avx-vec4-dot-exact` | avx / avx2 vec4 and quat dot, len and norm against the scalar formulas in `explorations/avx_vec4_dot` | v3, avx, for the target CPU |
-| `sse4-dot-exact` | sse4 dot / `len_sqr` against `_mm_dp_ps` in `explorations/sse4_dot` | the target CPU, with `VECMATH_V2` |
+| `sse4-dot-exact` | sse4 dot / `len_sqr` against `_mm_dp_ps` in `explorations/sse4_dot` | the target CPU (needs v2 or higher, else left out), with `VECMATH_V2` |
 | `sse-norm-exact` | sse4 / sse2 vec4f and quatf norm against the old formula in `explorations/sse_norm` | v2, v1, for the target CPU |
 | `sse-norm-speed` | dpps, `sqrt_ps` and `sqrt_ss` norms timed in one executable in `explorations/sse_norm` | the target CPU (needs v3 or higher, else left out) |
 | `fast-norm-variants` | Precision and speed of the norm variants in `explorations/fast_norm` | the target CPU (needs v3 or higher, else left out) |
@@ -1811,12 +1815,12 @@ on MSVC, so warnings fail them.
 | `hull-matrix` | Every implemented hull builder, option set and storage layout pair on the standard point sets: build time, memory, counts, error, support scan and climb, and manifold() against every implicit shape type, one table per measure, in `explorations/hull_matrix` | the target CPU |
 | `hull-plain` | The plain hull build (Quickhull on plain arrays, `quickhull_options::plain_points`) for few points, with Quickhull's furthest-face, extremes-first and filter tricks switchable, against Quickhull and the grid hull on simple, noisy and larger point sets: the same hulls, and ns per build (check: checks only), in `explorations/hull_plain` | the target CPU |
 | `hull-warm` | The support directions real contact() calls pass to hulls (resting, sliding, tumbling), replayed through hill climbing from vertex 0, the 26-direction table and the previous answer, in `explorations/hull_warm` | the target CPU |
-| `hull-climb` | The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on `make_hull_data's` hulls from 32 to 1,024 vertices, in `explorations/hull_climb` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
-| `hull-split` | EXPERIMENT: the library's split of hull faces of 5 or more corners into pieces of up to 4 corners with lowered corners, against the same hulls unsplit (`helpers::temp_split_faces` off): structure, build cost, convexity, the support's shortfall, the time of `gjk_epa_contact` and manifold, and their answers against the unsplit double hull with the face the manifold picks, in `explorations/hull_split` | v3, v1, each for its oldest CPU |
-| `hull-apex` | EXPERIMENT: an apex on every hull face of 5 or more corners (a fan of triangles, lifted until convex), the same on the double hull and the float hull: structure, build cost, convexity, the support against the furthest real vertex, query time, and `gjk_epa_contact`, manifold and `cap_manifold` against the double hull, in `explorations/hull_apex` | v3, v1, each for its oldest CPU |
-| `float-builds` | Float hulls from rounded vertices: today's converter against an exact rebuild (and the polygon layout's angle merge on it): structure, convexity, the climb against the scan, EPA's exits and the manifold, in `explorations/float_builds` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
+| `hull-climb` | The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on `make_hull_data's` hulls from 32 to 1,024 vertices, in `explorations/hull_climb` | v4, v3, avx, v2, v1, scalar, neon, each for its oldest CPU |
+| `hull-split` | EXPERIMENT: the library's split of hull faces of 5 or more corners into pieces of up to 4 corners with lowered corners, against the same hulls unsplit (`helpers::temp_split_faces` off): structure, build cost, convexity, the support's shortfall, the time of `gjk_epa_contact` and manifold, and their answers against the unsplit double hull with the face the manifold picks, in `explorations/hull_split` | v3, v1, neon, each for its oldest CPU |
+| `hull-apex` | EXPERIMENT: an apex on every hull face of 5 or more corners (a fan of triangles, lifted until convex), the same on the double hull and the float hull: structure, build cost, convexity, the support against the furthest real vertex, query time, and `gjk_epa_contact`, manifold and `cap_manifold` against the double hull, in `explorations/hull_apex` | v3, v1, neon, each for its oldest CPU |
+| `float-builds` | Float hulls from rounded vertices: today's converter against an exact rebuild (and the polygon layout's angle merge on it): structure, convexity, the climb against the scan, EPA's exits and the manifold, in `explorations/float_builds` | v4, v3, avx, v2, v1, scalar, neon, each for its oldest CPU |
 | `exception-lists` | EXPERIMENT: the exception faces' memory on the shapes the other explorations build, as built and turned: float hull vertices and faces, faces listed, their corners, fp32 copies, the largest face, the cones' share of directions and the size with the lists over without, in `explorations/exception_lists` | the target CPU |
-| `fp32-support` | EXPERIMENT: a float hull's support in fp32 only, with and without EPA allowing for its shortfall, in `gjk_epa_contact`, contact and manifold: time, support calls, and errors against a double hull of the same values, in `explorations/fp32_support` | v4, v3, avx, v2, v1, scalar, each for its oldest CPU |
+| `fp32-support` | EXPERIMENT: a float hull's support in fp32 only, with and without EPA allowing for its shortfall, in `gjk_epa_contact`, contact and manifold: time, support calls, and errors against a double hull of the same values, in `explorations/fp32_support` | v4, v3, avx, v2, v1, scalar, neon, each for its oldest CPU |
 | `support-scan` | The support scan on one array of vec3 against the library's on x, y and z arrays and the polygon hull's scalar loop, 8 to 16,384 points: avx strategies (transpose, hadd, blends, halves), AVX-512 ones (permutex2var, blend, gather, 8-wide arrays) and blocks without index lanes, in `explorations/support_scan` | v4, v3, avx, v2, v1, each for its oldest CPU |
 | `hull-faces` | How much of `hull_data` the contact manifold's face and the debug mesh need: faces with normals, faces alone, ordered or unordered neighbours alone, normals with ordered neighbours; time, answers against today's, build cost and memory per hull, in `explorations/hull_faces` | the target CPU |
 | `manifold-face` | The contact manifold's hull face: the scan of every normal against the face round the support vertex, and the simplified lean hull with the cut at the margin against the manifold before, in resting and hull-pair scenes, with the manifold's and the build's cost, in `explorations/manifold_face` | the target CPU |

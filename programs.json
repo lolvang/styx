@@ -3,7 +3,7 @@
     {
       "name": "level",
       "type": "enum",
-      "values": ["scalar", "v1", "v2", "avx", "v3", "v4"],
+      "values": ["scalar", "v1", "v2", "avx", "v3", "v4", "neon"],
       "default": "the target CPU's highest",
       "help": "CPU level the tests build styx for (VECMATH_<LEVEL>); a level the target CPU lacks is an error"
     },
@@ -180,7 +180,7 @@
       "step": "bench-simd-paths",
       "group": "benchmarks",
       "description": "Benchmark every SIMD level against scalar code (release builds) and compare them",
-      "builds": "v1 to v4 (those this machine has), each for its oldest CPU or -Dbench-cpu, next to scalar code for the same CPU or -Dbench-scalar-cpu",
+      "builds": "v1 to v4 (those this machine has; on ARM64 neon), each for its oldest CPU or -Dbench-cpu, next to scalar code for the same CPU or -Dbench-scalar-cpu",
       "kit": { "size": "small", "seconds": 9 }
     },
     {
@@ -243,7 +243,7 @@
       "step": "mixed-precision",
       "description": "A float hull's support scan computed in fp32: the widened fp64 scan against an fp32 scan and an exact fp32 filter decided in fp64, accuracy and speed per level, in explorations/mixed_precision",
       "source": "explorations/mixed_precision/main.cpp",
-      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar", "neon"],
       "cpu": "oldest"
     },
     {
@@ -254,17 +254,20 @@
     {
       "step": "sincos-accuracy",
       "description": "Accuracy of the sin/cos variants in explorations/sincos",
-      "source": "explorations/sincos/accuracy.cpp"
+      "source": "explorations/sincos/accuracy.cpp",
+      "min_level": "v1"
     },
     {
       "step": "mat4-inverse-accuracy",
       "description": "Accuracy of the mat4 inverse variants in explorations/mat4_inverse",
-      "source": "explorations/mat4_inverse/accuracy.cpp"
+      "source": "explorations/mat4_inverse/accuracy.cpp",
+      "min_level": "avx"
     },
     {
       "step": "mat4-determinant-accuracy",
       "description": "Accuracy of the mat4 determinant variants in explorations/mat4_determinant",
-      "source": "explorations/mat4_determinant/accuracy.cpp"
+      "source": "explorations/mat4_determinant/accuracy.cpp",
+      "min_level": "avx"
     },
     {
       "step": "quat-mul-order-accuracy",
@@ -351,6 +354,7 @@
       "step": "sse4-dot-exact",
       "description": "sse4 dot / len_sqr against _mm_dp_ps in explorations/sse4_dot",
       "source": "explorations/sse4_dot/exact.cpp",
+      "min_level": "v2",
       "macros": ["VECMATH_V2"]
     },
     {
@@ -602,28 +606,28 @@
       "step": "hull-climb",
       "description": "The size limit for the climbing hull support: the library's SIMD scan against its climb from the start table on make_hull_data's hulls from 32 to 1,024 vertices, in explorations/hull_climb",
       "source": "explorations/hull_climb/main.cpp",
-      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar", "neon"],
       "cpu": "oldest"
     },
     {
       "step": "hull-split",
       "description": "EXPERIMENT: the library's split of hull faces of 5 or more corners into pieces of up to 4 corners with lowered corners, against the same hulls unsplit (helpers::temp_split_faces off): structure, build cost, convexity, the support's shortfall, the time of gjk_epa_contact and manifold, and their answers against the unsplit double hull with the face the manifold picks, in explorations/hull_split",
       "source": "explorations/hull_split/main.cpp",
-      "levels": ["v3", "v1"],
+      "levels": ["v3", "v1", "neon"],
       "cpu": "oldest"
     },
     {
       "step": "hull-apex",
       "description": "EXPERIMENT: an apex on every hull face of 5 or more corners (a fan of triangles, lifted until convex), the same on the double hull and the float hull: structure, build cost, convexity, the support against the furthest real vertex, query time, and gjk_epa_contact, manifold and cap_manifold against the double hull, in explorations/hull_apex",
       "source": "explorations/hull_apex/main.cpp",
-      "levels": ["v3", "v1"],
+      "levels": ["v3", "v1", "neon"],
       "cpu": "oldest"
     },
     {
       "step": "float-builds",
       "description": "Float hulls from rounded vertices: today's converter against an exact rebuild (and the polygon layout's angle merge on it): structure, convexity, the climb against the scan, EPA's exits and the manifold, in explorations/float_builds",
       "source": "explorations/float_builds/main.cpp",
-      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar", "neon"],
       "cpu": "oldest"
     },
     {
@@ -635,7 +639,7 @@
       "step": "fp32-support",
       "description": "EXPERIMENT: a float hull's support in fp32 only, with and without EPA allowing for its shortfall, in gjk_epa_contact, contact and manifold: time, support calls, and errors against a double hull of the same values, in explorations/fp32_support",
       "source": "explorations/fp32_support/main.cpp",
-      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar"],
+      "levels": ["v4", "v3", "avx", "v2", "v1", "scalar", "neon"],
       "cpu": "oldest"
     },
     {

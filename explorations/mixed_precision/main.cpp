@@ -48,6 +48,8 @@ namespace {
   const char *level_name = "v2";
 #elif defined( VECMATH_V1 )
   const char *level_name = "v1";
+#elif defined( VECMATH_NEON )
+  const char *level_name = "neon";
 #else
   const char *level_name = "scalar";
 #endif

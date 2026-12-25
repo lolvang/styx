@@ -8,12 +8,17 @@
     python3 macos.py validate hull-grid,mem-copy       run validations
     python3 macos.py explore -l                        list explorations
     python3 macos.py explore address-space             build and run an exploration
+    python3 macos.py explore all                       build every exploration, run none
+    python3 macos.py explore all run                   build and run every exploration
     python3 macos.py bench-simd-paths                  run SIMD paths benchmark
     python3 macos.py bench-chains                      run kernels benchmark
     python3 macos.py bench-mixed                       run mixed programs benchmark
     python3 macos.py bench                             run all three suite benchmarks
     python3 macos.py simulate -l                       list simulations
     python3 macos.py simulate local-to-world --runs 3  run a simulation
+
+explore, validate and simulate take all as zig.py does: all builds without running, all run (or
+run all) builds and runs every one.
 
 Before building, the single headers in single_headers/ are regenerated from src/
 (tools/single_header.py); pass -Dsingle-header=false to skip regeneration.
@@ -185,6 +190,14 @@ def parse_args(argv: list[str]) -> tuple[str, dict[str, str], list[str]]:
         rest = shlex.split(opts["pargs"]) + rest
     if "names" in opts:
         rest = [opts["names"]] + rest
+    if step in NAMED_STEPS and rest:
+        if rest[:2] == ["run", "all"]:
+            rest[:2] = ["all", "run"]
+        if rest[0] == "all":
+            if rest[1:2] == ["run"]:
+                del rest[1]
+            else:
+                opts.setdefault("run", "false")
     if "program-cpu" in opts and "cpu" not in opts:
         opts["cpu"] = "apple-m1" if opts["program-cpu"] == "oldest" else "native"
     return step, opts, rest
@@ -297,6 +310,8 @@ def cmd_explore(spec: dict[str, Any], opts: dict[str, str], rest: list[str]) -> 
     if not rest:
         fail("explore needs a name or -l: python3 macos.py explore <name>[,<name>...] [args...]")
     names = [n.strip() for n in rest[0].split(",") if n.strip()]
+    if "all" in names:
+        names = list(explorations)
     pargs = rest[1:]
     cpu = opts.get("cpu", "native")
     mode = opts.get("optimize", "release")

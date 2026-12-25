@@ -39,6 +39,8 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "build" / "msvc"
 
 LEVELS: list[str] = ["scalar", "v1", "v2", "avx", "v3", "v4"]
+# ARM64's levels in programs.json, which only zig.py and macos.py build: MSVC builds for x64.
+ARM64_LEVELS: list[str] = ["neon"]
 OPTIMIZE_MODES: list[str] = ["debug", "safe", "fast", "small"]
 
 # The options both tools take, filled from programs.json by load_spec(): name -> (kind, help).
@@ -866,7 +868,7 @@ def load_spec() -> Spec:
             check_kit(entry)
     for p in spec["programs"]:
         for l in [*str_list(p, "levels"), *([p["min_level"]] if "min_level" in p else [])]:
-            if l not in LEVELS:
+            if l not in LEVELS + ARM64_LEVELS:
                 fail(f"{path.name}: {p['step']}: unknown level {l}")
         if p.get("cpu", "target") not in ("target", "oldest"):
             fail(f"{path.name}: {p['step']}: cpu must be target or oldest, not {p['cpu']} (min_level names a level the program needs)")
@@ -930,7 +932,7 @@ def run_programs(msvc: Msvc, opts: Options, entries: list[dict[str, object]], ar
             top_cpu = LEVEL_CPU[target_levels(target_cpu(opts))[-1]] if cpu == "oldest" else target_cpu(opts)
             builds.append((step, arch_flags(top_cpu) + macros))
         for l in levels:
-            if cpu == "oldest" and l not in host:
+            if l in ARM64_LEVELS or (cpu == "oldest" and l not in host):
                 continue
             level_cpu = LEVEL_CPU[l] if cpu == "oldest" else target_cpu(opts)
             level_macro = [f"-DVECMATH_{l.upper()}"] if p.get("level_macro", True) is not False else []
@@ -1055,7 +1057,7 @@ def program_builds(entries: list[dict[str, object]]) -> str:
     for p in entries:
         levels = str_list(p, "levels")
         if levels:
-            order = sorted(levels, key=LEVELS.index, reverse=True)
+            order = sorted(levels, key=(ARM64_LEVELS + LEVELS).index, reverse=True)
             cpu = "each for its oldest CPU" if p.get("cpu") == "oldest" else "for the target CPU"
             text = f"{', '.join(order)}, {cpu}"
         else:

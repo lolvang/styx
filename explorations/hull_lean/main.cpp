@@ -40,7 +40,6 @@
 
 #include "../../src/styx.h"
 #include "../compiler.h"
-#include <immintrin.h>
 
 using namespace styx;
 using namespace styx::geometric;
@@ -98,7 +97,7 @@ namespace {
   }
 
   // The reassignment of outside points to the new faces: 0 tests the planes one by one and stops
-  // at the first the point is above (a branch per plane), 1 tests 4 planes at a time with AVX and
+  // at the first the point is above (a branch per plane), 1 tests 4 planes at a time (above_4) and
   // keeps the first hit from a bit mask (one branch per point), with a branch-free furthest-point
   // update ("simd"). 2 tests 4 points at a time against each plane, across the gathered points
   // held as x, y and z arrays ("batch", first_plane_above). 3 keeps each face's outside points,
@@ -121,6 +120,28 @@ namespace {
   // and the new faces they are tested against.
   fp64 stat_steps = 0, stat_gathered = 0, stat_planes = 0;
 
+  // Which of 4 planes (normal x, y, z and offset arrays, aligned to 32) the point lies above by
+  // more than eps, plane k as bit k: in one AVX register, or one plane after another without AVX.
+  STYX_FORCE_INLINE uint32 above_4(
+    const fp64 *nx, const fp64 *ny, const fp64 *nz, const fp64 *off, fp64 x, fp64 y, fp64 z,
+    fp64 eps
+  ) {
+#if defined( VECMATH_HAS_AVX )
+    __m256d d = _mm256_mul_pd( _mm256_load_pd( nx ), _mm256_set1_pd( x ) );
+    d         = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( ny ), _mm256_set1_pd( y ) ) );
+    d         = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( nz ), _mm256_set1_pd( z ) ) );
+    d         = _mm256_sub_pd( d, _mm256_load_pd( off ) );
+    return uint32( _mm256_movemask_pd( _mm256_cmp_pd( d, _mm256_set1_pd( eps ), _CMP_GT_OQ ) ) );
+#else
+    uint32 bits = 0;
+    for( uint32 k = 0; k < 4; ++k ) {
+      const fp64 d = nx[k] * x + ny[k] * y + nz[k] * z - off[k];
+      bits |= uint32( d > eps ) << k;
+    }
+    return bits;
+#endif
+  }
+
   // A batch operation, a candidate for a future batch API: for each of `count` points (x, y and z
   // arrays, count padded to 4), the first of `planes` planes (normal x, y, z and offset arrays)
   // it lies above by more than eps, or -1, and its distance above that plane. Four points at a
@@ -130,6 +151,7 @@ namespace {
     const fp64 *x, const fp64 *y, const fp64 *z, uint32 count, const fp64 *nx, const fp64 *ny,
     const fp64 *nz, const fp64 *off, uint32 planes, fp64 eps, int32 *plane_out, fp64 *dist_out
   ) {
+#if defined( VECMATH_HAS_AVX )
     const __m256d e    = _mm256_set1_pd( eps );
     const __m256d none = _mm256_set1_pd( -1 );
     for( uint32 i = 0; i < count; i += 4 ) {
@@ -155,6 +177,20 @@ namespace {
         plane_out[i + k] = int32( f[k] );
       }
     }
+#else
+    for( uint32 i = 0; i < count; ++i ) {
+      plane_out[i] = -1;
+      dist_out[i]  = 0;
+      for( uint32 c = 0; c < planes; ++c ) {
+        const fp64 d = x[i] * nx[c] + y[i] * ny[c] + z[i] * nz[c] - off[c];
+        if( d > eps ) {
+          plane_out[i] = int32( c );
+          dist_out[i]  = d;
+          break;
+        }
+      }
+    }
+#endif
   }
 
   void add_outside_select( lean_hull &h, uint32 fi, uint32 p, fp64 d ) {
@@ -167,7 +203,7 @@ namespace {
   }
 
   // "bucket" mode: each of `count` points goes to the first of the faces it lies above by more
-  // than eps (4 faces at a time with AVX), then each face gets one contiguous bucket in the pool,
+  // than eps (4 faces at a time, above_4), then each face gets one contiguous bucket in the pool,
   // filled in order, with its furthest point.
   // Where distribute reads its points: a gathered bucket array, or the input itself for the first
   // pass (no copy; the starting tetrahedron's 4 points are skipped).
@@ -206,37 +242,28 @@ namespace {
     for( uint32 c = 0; c < nf; ++c ) {
       cnt[c] = 0;
     }
-    const __m256d e = _mm256_set1_pd( eps );
     for( uint32 i = 0; i < count; ++i ) {
       opoint q;
       if( !src.get( i, q ) ) {
         sel[i] = -1;
         continue;
       }
-      const __m256d qx = _mm256_set1_pd( q.x ), qy = _mm256_set1_pd( q.y ),
-                    qz = _mm256_set1_pd( q.z );
       // Every group tested and the masks combined, no early exit: a step has about 5 new faces,
       // 2 groups. More than 64 faces (rare) fall back to stopping at the first hit.
       int32 c = -1;
       if( ng <= 16 ) {
         uint64 bits = 0;
         for( uint32 g = 0; g < ng; ++g ) {
-          __m256d d = _mm256_mul_pd( _mm256_load_pd( px + 4 * g ), qx );
-          d         = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( py + 4 * g ), qy ) );
-          d         = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( pz + 4 * g ), qz ) );
-          d         = _mm256_sub_pd( d, _mm256_load_pd( po + 4 * g ) );
-          bits |= uint64( _mm256_movemask_pd( _mm256_cmp_pd( d, e, _CMP_GT_OQ ) ) ) << ( 4 * g );
+          const uint32 at = 4 * g;
+          bits |= uint64( above_4( px + at, py + at, pz + at, po + at, q.x, q.y, q.z, eps ) ) << at;
         }
         c = bits != 0 ? int32( CTZ( bits ) ) : -1;
       } else {
         for( uint32 g = 0; g < ng; ++g ) {
-          __m256d d   = _mm256_mul_pd( _mm256_load_pd( px + 4 * g ), qx );
-          d           = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( py + 4 * g ), qy ) );
-          d           = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( pz + 4 * g ), qz ) );
-          d           = _mm256_sub_pd( d, _mm256_load_pd( po + 4 * g ) );
-          const int m = _mm256_movemask_pd( _mm256_cmp_pd( d, e, _CMP_GT_OQ ) );
+          const uint32 at = 4 * g;
+          const uint32 m  = above_4( px + at, py + at, pz + at, po + at, q.x, q.y, q.z, eps );
           if( m != 0 ) {
-            c = int32( 4 * g + uint32( CTZ( unsigned( m ) ) ) );
+            c = int32( at + uint32( CTZ( m ) ) );
             break;
           }
         }
@@ -583,18 +610,13 @@ namespace {
           pz[c] = c < nc ? pl[4 * c + 2] : 0;
           po[c] = c < nc ? pl[4 * c + 3] : 1e300;
         }
-        const __m256d e = _mm256_set1_pd( eps );
         for( const uint32 p : gathered ) {
-          const vec3    q  = pts[p];
-          const __m256d qx = _mm256_set1_pd( q.x ), qy = _mm256_set1_pd( q.y ),
-                        qz   = _mm256_set1_pd( q.z );
-          uint64        bits = 0;
+          const vec3 q    = pts[p];
+          uint64     bits = 0;
           for( uint32 g = 0; g < ng; ++g ) {
-            __m256d d = _mm256_mul_pd( _mm256_load_pd( px + 4 * g ), qx );
-            d         = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( py + 4 * g ), qy ) );
-            d         = _mm256_add_pd( d, _mm256_mul_pd( _mm256_load_pd( pz + 4 * g ), qz ) );
-            d         = _mm256_sub_pd( d, _mm256_load_pd( po + 4 * g ) );
-            bits |= uint64( _mm256_movemask_pd( _mm256_cmp_pd( d, e, _CMP_GT_OQ ) ) ) << ( 4 * g );
+            const uint32 at = 4 * g;
+            bits |= uint64( above_4( px + at, py + at, pz + at, po + at, q.x, q.y, q.z, eps ) )
+                    << at;
           }
           if( bits != 0 ) {
             const uint32 c = uint32( CTZ( bits ) );

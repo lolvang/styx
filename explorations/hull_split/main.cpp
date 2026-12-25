@@ -623,6 +623,8 @@ namespace {
     const char *level = "v2";
 #elif defined( VECMATH_V1 )
     const char *level = "v1";
+#elif defined( VECMATH_NEON )
+    const char *level = "neon";
 #else
     const char *level = "scalar";
 #endif

@@ -197,6 +197,8 @@ def levels_of(features: list[str]) -> list[str]:
     f = set(features)
     tests = {"scalar": [], "v1": ["sse2"], "v2": ["sse4_2", "ssse3"], "avx": ["avx"], "v3": ["avx2", "fma"],
              "v4": ["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"]}
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        return ["scalar", "neon"] if "neon" in f else ["scalar"]
     return [l for l in LEVELS if all(t in f for t in tests[l])]
 
 

@@ -2,9 +2,9 @@ const std = @import("std");
 
 // CPU level (see src/vecmath/vecmath.h): which instruction sets the SIMD code may use. Float
 // types get the sse code from v1 up, double types the avx code from avx up; each level may use
-// the instructions of the levels below it.
-const Level = enum { scalar, v1, v2, avx, v3, v4 };
-const all_levels = [_]Level{ .scalar, .v1, .v2, .avx, .v3, .v4 };
+// the instructions of the levels below it. ARM64 has scalar and neon.
+const Level = enum { scalar, v1, v2, avx, v3, v4, neon };
+const all_levels = [_]Level{ .scalar, .v1, .v2, .avx, .v3, .v4, .neon };
 
 const cflags = [_][]const u8{
   "-Wc++11-extensions",
@@ -22,6 +22,7 @@ fn levelMacro(l: Level) []const u8 {
     .avx => "VECMATH_AVX",
     .v3 => "VECMATH_V3",
     .v4 => "VECMATH_V4",
+    .neon => "VECMATH_NEON",
   };
 }
 
@@ -34,7 +35,25 @@ fn cpuHasLevel(cpu: std.Target.Cpu, l: Level) bool {
     .avx => cpu.has(.x86, .avx),
     .v3 => cpu.hasAll(.x86, &.{ .avx2, .fma }),
     .v4 => cpu.hasAll(.x86, &.{ .avx512f, .avx512bw, .avx512cd, .avx512dq, .avx512vl }),
+    .neon => cpu.has(.aarch64, .neon),
   };
+}
+
+// Whether the level belongs to the architecture: scalar to every one, neon to ARM64, the others
+// to x86-64.
+fn archHasLevel(arch: std.Target.Cpu.Arch, l: Level) bool {
+  return switch (l) {
+    .scalar => true,
+    .neon => arch == .aarch64,
+    else => arch == .x86_64,
+  };
+}
+
+// Whether the level's programs may be built for the target: this machine has the level, or the
+// target is another architecture's, whose programs can't run here at all (-Drun=false).
+fn machineAllowsLevel(b: *std.Build, target: std.Build.ResolvedTarget, l: Level) bool {
+  const host = b.graph.host.result.cpu;
+  return target.result.cpu.arch != host.arch or cpuHasLevel(host, l);
 }
 
 // The highest level the CPU has.
@@ -50,7 +69,11 @@ fn topLevel(cpu: std.Target.Cpu) Level {
 
 // Fails unless this machine runs code built for the CPU that the -D<option> chose (owner
 // 2026-12-05: the defaults follow this machine, and an explicit CPU must run here).
+// A CPU of another architecture, chosen with -Dtarget, is only built for.
 fn checkRunsHere(b: *std.Build, option: []const u8, cpu: std.Target.Cpu) void {
+  if (cpu.arch != b.graph.host.result.cpu.arch) {
+    return;
+  }
   const host_top = topLevel(b.graph.host.result.cpu);
   const top = topLevel(cpu);
   if (@intFromEnum(top) > @intFromEnum(host_top)) {
@@ -68,9 +91,18 @@ fn checkRunsHere(b: *std.Build, option: []const u8, cpu: std.Target.Cpu) void {
 fn minCpuTarget(b: *std.Build, base: std.Build.ResolvedTarget, l: Level) std.Build.ResolvedTarget {
   const x86 = std.Target.x86;
   var q = base.query;
+  if (base.result.cpu.arch == .aarch64) {
+    // Every ARM64 CPU has NEON: the baseline (zig's CPU generic) runs both levels.
+    q.cpu_arch = .aarch64;
+    q.cpu_model = .baseline;
+    q.cpu_features_add = .empty;
+    q.cpu_features_sub = .empty;
+    return b.resolveTargetQuery(q);
+  }
   q.cpu_arch = .x86_64;
   q.cpu_model = switch (l) {
     .scalar, .v1 => .baseline,
+    .neon => unreachable, // ARM64, above
     .v2 => .{ .explicit = &x86.cpu.x86_64_v2 },
     .avx => .{ .explicit = &x86.cpu.sandybridge },
     .v3 => .{ .explicit = &x86.cpu.x86_64_v3 },
@@ -78,7 +110,7 @@ fn minCpuTarget(b: *std.Build, base: std.Build.ResolvedTarget, l: Level) std.Bui
   };
   q.cpu_features_add = .empty;
   q.cpu_features_sub = switch (l) {
-    .scalar, .v1 => .empty,
+    .scalar, .v1, .neon => .empty,
     .v2, .avx => x86.featureSet(&.{.slow_unaligned_mem_32}),
     .v3, .v4 => x86.featureSet(&.{.fast_variable_crosslane_shuffle}),
   };
@@ -126,15 +158,16 @@ fn addTests(
 // name such as x86_64_v2), or unchanged when no name is given.
 fn benchTarget(b: *std.Build, base: std.Build.ResolvedTarget, cpu: ?[]const u8) std.Build.ResolvedTarget {
   const name = cpu orelse return base;
+  const arch = base.result.cpu.arch;
   var q = base.query;
-  q.cpu_arch = .x86_64;
+  q.cpu_arch = arch;
   if (std.mem.eql(u8, name, "native")) {
     q.cpu_model = .native;
   } else if (std.mem.eql(u8, name, "baseline")) {
     q.cpu_model = .baseline;
   } else {
-    const model = std.Target.Cpu.Arch.parseCpuModel(.x86_64, name) orelse
-      std.debug.panic("unknown CPU '{s}' (see zig targets for the x86_64 CPU names)", .{name});
+    const model = std.Target.Cpu.Arch.parseCpuModel(arch, name) orelse
+      std.debug.panic("unknown CPU '{s}' (see zig targets for the {t} CPU names)", .{ name, arch });
     q.cpu_model = .{ .explicit = model };
   }
   q.cpu_features_add = .empty;
@@ -470,12 +503,12 @@ const Spec = struct {
 // (python zig.py explore <names> <arguments> and python zig.py explore -l write those). Each entry builds its source in release and runs it, once per level if it has levels
 // (with VECMATH_<LEVEL> unless level_macro is false, the program named <name>-<level>), else once
 // (named <name>). cpu: "target" builds for the target CPU (default: this machine), "oldest" for
-// each level's oldest CPU (levels this machine lacks are left out). -Dprogram-cpu sets cpu for
+// each level's oldest CPU (levels this machine lacks are left out, and always those of another
+// architecture than the target's). -Dprogram-cpu sets cpu for
 // every entry; with oldest, a program without levels is built for the oldest CPU of the target's
 // highest level. min_level: the level the program needs at least; the entry is left out when the
 // target CPU lacks it. Entries with the same name run together. The name all chooses every entry.
 fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedTarget, program_cpu: ?[]const u8, named: Named) void {
-  const host = b.graph.host.result.cpu;
   const explore = spec.step(b, "explore");
   if (program_cpu) |c| {
     if (!std.mem.eql(u8, c, "oldest") and !std.mem.eql(u8, c, "target")) {
@@ -540,7 +573,7 @@ fn addPrograms(b: *std.Build, spec: Spec, out: *Out, target: std.Build.ResolvedT
       continue;
     }
     for (p.levels) |l| {
-      if (oldest and !cpuHasLevel(host, l)) {
+      if (!archHasLevel(target.result.cpu.arch, l) or (oldest and !machineAllowsLevel(b, target, l))) {
         continue;
       }
       const t = if (oldest) minCpuTarget(b, target, l) else target;
@@ -599,6 +632,9 @@ pub fn build(b: *std.Build) void {
   const test_all = spec.step(b, "test-all");
   const test_min_cpu = spec.step(b, "test-min-cpu");
   for (all_levels) |l| {
+    if (!archHasLevel(target.result.cpu.arch, l)) {
+      continue;
+    }
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("test-{s}", .{@tagName(l)});
       out.add(test_all, "test-all", addTests(b, name, "test/tests.cpp", target, optimize, l, fast_trig, fast_simd, mem_poison));
@@ -662,7 +698,7 @@ pub fn build(b: *std.Build) void {
   const bench_step = spec.step(b, "bench");
 
   // zig build bench-simd-paths: every SIMD level's code timed against scalar code, in release
-  // builds, then compared. By default each level (v1, v2, avx, v3, v4) is built for the oldest
+  // builds, then compared. By default each level (v1, v2, avx, v3, v4; neon on ARM64) is built for the oldest
   // CPU it runs on, next to a scalar build (VECMATH_SCALAR) for the same CPU: the fair pair, where
   // the compiler has the same instructions for the scalar code as the level's code uses.
   // -Dbench-cpu builds every level for that CPU instead (levels it lacks are left out), and
@@ -707,7 +743,6 @@ pub fn build(b: *std.Build) void {
   // generator are always fast. -Doptimize=debug times debug builds.
   const optimize_given = b.graph.release_mode != .off or b.user_input_options.get("optimize") != null;
   const bench_optimize: std.builtin.Optimize = if (optimize_given) optimize else .fast;
-  const host_cpu = b.graph.host.result.cpu;
   var bench_macros = std.ArrayList([]const u8).empty;
   if (fast_trig) |on| {
     bench_macros.append(b.allocator, if (on) "VECMATH_FAST_TRIG" else "VECMATH_FAST_TRIG=0") catch @panic("OOM");
@@ -718,13 +753,16 @@ pub fn build(b: *std.Build) void {
   // The (level, scalar) pairs of builds, and the levels left out.
   var pairs = std.ArrayList(BenchPair).empty;
   var skipped = std.ArrayList(u8).empty;
-  for ([_]Level{ .v1, .v2, .avx, .v3, .v4 }) |l| {
+  for ([_]Level{ .v1, .v2, .avx, .v3, .v4, .neon }) |l| {
+    if (!archHasLevel(target.result.cpu.arch, l)) {
+      continue;
+    }
     const level_target = if (bench_cpu != null) benchTarget(b, target, bench_cpu) else minCpuTarget(b, target, l);
     if (!cpuHasLevel(level_target.result.cpu, l)) {
       skipped.appendSlice(b.allocator, b.fmt(" {s} (-Dbench-cpu lacks its instructions)", .{@tagName(l)})) catch @panic("OOM");
       continue;
     }
-    if (!cpuHasLevel(host_cpu, l)) {
+    if (!machineAllowsLevel(b, target, l)) {
       skipped.appendSlice(b.allocator, b.fmt(" {s} (this machine lacks its instructions)", .{@tagName(l)})) catch @panic("OOM");
       continue;
     }

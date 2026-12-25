@@ -20,11 +20,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <immintrin.h>
 #include <vector>
 
 #include "../../src/styx.h"
 #include "../compiler.h"
+#if defined( __AVX__ )
+#include <immintrin.h>
+#endif
 
 using namespace styx;
 using namespace styx::geometric;
@@ -806,7 +808,23 @@ namespace {
     f.count  = corners( on, q, face_m, eps * size, f.pts );
     return f;
   }
+  const char *const simd_name = "AVX";
+#else
+  // Without AVX the plain divide-free projection stands in, and the output says so.
+  const char *const simd_name = "no AVX, the divide-free again";
 #endif
+
+  // The AVX version of fast_feature where there is one. pts: h's points as vec3.
+  feature simd_or_fast_feature(
+    const hull_data &h, const vec3 *pts, uint32 n, const vec3 &d, fp64 size
+  ) {
+#if defined( __AVX__ )
+    (void)pts;
+    return simd_feature( h, n, d, size );
+#else
+    return fast_feature( h, pts, n, d, size );
+#endif
+  }
 
   // The exact feature: make_hull_data's face whose normal is closest to d, cornered the same way.
   feature exact_feature( const hull_data &h, const vec3 &d, fp64 size ) {
@@ -1029,7 +1047,7 @@ int main( int argc, char **argv ) {
         }
         t_fast += clock.tick();
         for( int i = 0; i < dirs; ++i ) {
-          si[i] = simd_feature( ph.data, n, ds[i], size );
+          si[i] = simd_or_fast_feature( ph.data, local, n, ds[i], size );
         }
         t_simd += clock.tick();
         for( int i = 0; i < dirs; ++i ) {
@@ -1097,8 +1115,8 @@ int main( int argc, char **argv ) {
       );
       std::printf(
         "%-12s %-7s   divide-free: %.0f ns per feature, %d differing from the pruned projection; "
-        "AVX: %.0f ns, %d differing from the divide-free\n",
-        "", "", 1e9 * t_fast / total, fast_diff, 1e9 * t_simd / total, simd_diff
+        "%s: %.0f ns, %d differing from the divide-free\n",
+        "", "", 1e9 * t_fast / total, fast_diff, simd_name, 1e9 * t_simd / total, simd_diff
       );
     }
     std::fprintf( stderr, "%s done\n", k.name );
@@ -1106,12 +1124,12 @@ int main( int argc, char **argv ) {
   // Profile of the divide-free projection on tilted directions: ns per feature when cut off
   // after each stage, and the differences.
   std::printf(
-    "\nAVX projection by stage, tilted directions: ns per feature, cumulative; lower is "
+    "\nThe projection (%s) by stage, tilted directions: ns per feature, cumulative; lower is "
     "better.\n"
     "support: v0; pass: w, z, furthest; bound: gift wrap + prune; hull: sort + 2D hull; face: the\n"
     "closest edge; rest: gather from the kept points + corners.\n\n%-12s | %8s %8s %8s %8s %8s "
     "%8s\n",
-    "kind", "support", "pass", "bound", "hull", "face", "rest"
+    simd_name, "kind", "support", "pass", "bound", "hull", "face", "rest"
   );
   for( const kind &k : kinds ) {
     const int         psets = small ? 3 : 100;
@@ -1142,7 +1160,7 @@ int main( int argc, char **argv ) {
         timer::Timer clock;
         for( int rep = 0; rep < 3; ++rep ) {
           for( int i = 0; i < dirs; ++i ) {
-            acc += simd_feature( ph.data, n, ds[i], size ).pts[0].x;
+            acc += simd_or_fast_feature( ph.data, local, n, ds[i], size ).pts[0].x;
           }
         }
         t[stage] += clock.tick() / ( 3.0 * dirs );

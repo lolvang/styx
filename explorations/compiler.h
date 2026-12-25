@@ -44,7 +44,13 @@ template <class T> NOINL void keep_value( T x ) {
 #define LIKELY( c )      __builtin_expect( !!( c ), 1 )
 #define POPCOUNT( u )    __builtin_popcount( (unsigned)( u ) )
 #define CTZ( u )         __builtin_ctzll( (unsigned long long)( u ) )
+// The register class a floating-point value or vector lives in: NEON's on ARM64, else SSE's.
+#if defined( __aarch64__ )
+#define KEEP_VALUE_REGISTER "w"
+#else
+#define KEEP_VALUE_REGISTER "x"
+#endif
 template <class T> inline void keep_value( T x ) {
-  __asm__ __volatile__( "" ::"x"( x ) );
+  __asm__ __volatile__( "" ::KEEP_VALUE_REGISTER( x ) );
 }
 #endif
