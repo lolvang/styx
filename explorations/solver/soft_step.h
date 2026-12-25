@@ -31,7 +31,7 @@ namespace solver {
     fp64 slop    = 0;
     // how many pairs are solved at once, in SIMD lanes (soft_wide.h): 0 for one at a time in the
     // order they were found, 1 for one at a time in the lanes' order, 4, or 8 at AVX-512. With
-    // rolling, which has no lanes, one at a time
+    // rolling, which has no lanes, one at a time unless this is 1
     uint32 lanes = 4;
   };
 
@@ -601,7 +601,7 @@ namespace solver {
   ) {
     const contact_set &cs = w.contacts;
     soft_contacts      out;
-    out.lanes  = o.rolling > 0 ? 0 : std::min( o.lanes, most_lanes );
+    out.lanes  = o.rolling > 0 && o.lanes != 1 ? 0 : std::min( o.lanes, most_lanes );
     out.source = scratch.push_array<uint32>( cs.count + 1 );
     out.count  = 0;
     out.rows   = nullptr;

@@ -1577,9 +1577,9 @@ answers instead.
 
 ## Physics
 
-`styx::physics` is a world of rigid bodies and joints. It is being built: so far a world can be
-filled, changed, dumped and restored, and its contacts found, but nothing moves yet. The solvers
-come next, and the types may still change.
+`styx::physics` is a world of rigid bodies and joints. It is being built: so far bodies fall,
+collide, slide, roll, stack and bounce, but the joints don't hold them yet. The types may still
+change.
 
 ```cpp
 using namespace styx;
@@ -1632,6 +1632,27 @@ gives the pairs in the same order.
 `find_contacts` makes a manifold for each pair. It keeps the contacts of the search before in
 `last_contacts`, and each new contact says which old one it continues, point by point, and starts with
 that one's impulses.
+
+`soft_step` then moves the bodies by a time step:
+
+```cpp
+physics::soft_options soft; // 22 substeps
+
+for( uint32 frame = 0; frame < 60; ++frame ) {
+  const usize start = scratch.pos();
+  physics::find_contacts( w, physics::find_pairs( w, o.reach, scratch ), o, scratch );
+  physics::soft_step( w, 1.0 / 60, soft, scratch );
+  scratch.pop( scratch.pos() - start );
+}
+```
+
+It is Box3D's soft step: contacts are damped springs, and the step is cut into substeps. More of
+them make contacts stiffer and take longer. Four contacts are solved at once, or eight with
+`soft.lanes = 8` at the v4 level. That is faster in piles, and solves the contacts in another
+order, so the results differ a little.
+
+After the step each contact's `impulse.given` holds what each of its points gave, bounces included, in
+N s. Together with contacts that just started, that is enough for sounds and damage.
 
 Bodies and joints take their memory once, in `make_world`: 836 bytes for each body there is room
 for, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
@@ -2077,8 +2098,9 @@ src/
                       intersect; scene_file.h scenes as text, for a renderer)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
-                      contacts.h, joints.h, layout.h; physics.h includes them all)
-    helpers/          its internals, namespace styx::physics::helpers
+                      contacts.h, joints.h, soft_step.h, layout.h; physics.h includes them all)
+    helpers/          its internals, namespace styx::physics::helpers; the solvers' lanes of four
+                      doubles are in avx, sse, neon and scalar, those of eight in avx512
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
                       (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;
                       memory.h includes them all; vecmath.h includes copy.h too, for the types'

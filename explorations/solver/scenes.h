@@ -107,7 +107,28 @@ namespace solver {
     if( s.project_soft && s.solver.kind == solver_soft ) {
       project_before_soft( s, scratch );
     }
+    const bool solved = s.mirror != nullptr && s.solver.kind == solver_soft && !s.frozen &&
+                        !s.project_soft && has_library_soft_step( s.w, s.solver.soft );
+    if( solved && s.steps % 2 == 0 ) {
+      s.mirror->solve( s.w, s.solver.soft, s.dt, scratch );
+    }
+    // the library's step comes second every other time, so it starts from a copy
+    const usize kept_at = scratch.pos();
+    world       before  = s.w;
+    if( solved && s.steps % 2 != 0 ) {
+      before.bodies = scratch.push_array<body>( s.w.count + 1 );
+      std::memcpy( before.bodies, s.w.bodies, s.w.count * sizeof( body ) );
+    }
+    const int64 solve_start = os::ticks();
     solve_step( s.w, s.avbd_carried, s.dt, s.solver, scratch );
+    if( solved ) {
+      solver_ticks_here += os::ticks() - solve_start;
+      if( s.steps % 2 != 0 ) {
+        s.mirror->solve( before, s.solver.soft, s.dt, scratch );
+      }
+      s.mirror->compare_solved( s.w );
+    }
+    scratch.pop( scratch.pos() - kept_at );
     if( s.sleep.enabled ) {
       sleep_islands( s.w, island, s.dt, s.sleep, scratch );
     }

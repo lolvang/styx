@@ -46321,8 +46321,8 @@ namespace styx {
 
 // styx::physics: rigid bodies on top of the shapes and contacts of styx::geometric.
 //
-// So far a world of bodies and joints that can be filled, changed, dumped and restored, and the
-// search for its contacts; the solvers are still to come.
+// So far a world of bodies and joints that can be filled, changed, dumped and restored, the search
+// for its contacts, and a solver for them, the soft step. Joints are not solved yet.
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -47362,6 +47362,1532 @@ namespace styx {
       const vec3 n  = rotate( j.axis_a, qa );
       const vec3 ra = rotate( j.ref_a, qa ), rb = rotate( j.ref_b, qb );
       return std::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
+    }
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
+    // What the soft step was tuned with. Few have a reason to change these.
+    struct soft_tuning {
+      // A contact is a spring, so bodies rest a little inside each other. Its frequency is this
+      // share of the substeps' rate, and twice that against a static body: more substeps make
+      // contacts stiffer. 1/8 held piles best of the shares tried.
+      fp64 contact_rate = 0.125;
+      // How much the springs are damped, 1 being critical, and half of it against a static body.
+      fp64   contact_damping    = 10;
+      fp64   push_out           = 3; // m/s, the most overlapping bodies are pushed apart with
+      uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
+    };
+
+    struct soft_options {
+      uint32 substeps = 22; // 1 or more; the step's time grows with them
+      // How many contacts are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at
+      // the others. It solves them in another order, so results differ a little between the two.
+      uint32 lanes = 4;
+      // Rolling resistance: how hard a contact holds against rolling, as a share of what it can
+      // hold against twisting about its normal. 0 is off. A contact of one point, such as a ball's,
+      // can hold neither.
+      fp64        rolling               = 0;
+      fp64        restitution_threshold = 1; // m/s, below which nothing bounces
+      soft_tuning tuning;
+    };
+
+    // Moves the world's bodies by dt seconds, above 0, with the contacts that find_contacts found
+    // where they are now (contacts.h). One search serves the whole step.
+    //
+    // It changes the bodies' poses and velocities, and the contacts' impulses, which the next step
+    // starts from. Static and sleeping bodies stay where they are, and contacts between two such
+    // keep the impulses they had.
+    //
+    // The world's joints are not solved yet: joined bodies move as if they weren't.
+    //
+    // This is Box3D's soft step (ATTRIBUTIONS.md): contacts are damped springs, and the step is cut
+    // into substeps that each solve every contact once with its spring and once without.
+    //
+    // The result depends only on the world and the options, not on addresses or on what scratch
+    // held. Meanwhile scratch holds about 140 bytes per body and 1.3 KB per contact of four points,
+    // more where few contacts can be solved together. It is given back.
+    void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch );
+  } // namespace physics
+} // namespace styx
+
+
+
+
+
+// How bodies move by themselves over a time h. Static and sleeping bodies, and free slots, have no
+// mass and stay as they are.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // The inverse inertias in the world, from the rotations now.
+      inline void update_inertia( world &w ) {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          body &b = w.bodies[i];
+          if( b.inverse_mass == 0 ) {
+            continue;
+          }
+          b.inverse_inertia = world_inverse_inertia( b );
+        }
+      }
+
+      // Box3D's implicit gyroscopic step: one Newton iteration on I ( w2 - w1 ) + h w2 x I w2 = 0
+      // in the body's frame.
+      inline vec3 gyroscopic_step( const body &b, fp64 h ) {
+        const quat  back = conj( b.rotation );
+        const vec3  w1   = rotate( b.angular_velocity, back );
+        const mat3 &in   = b.inertia_local;
+        const vec3  iw   = in * w1;
+        const vec3  f    = h * cross( w1, iw );
+        // J = I + h ( [w1]x I - [I w1]x )
+        const mat3 wx( vec3( 0, -w1.z, w1.y ), vec3( w1.z, 0, -w1.x ), vec3( -w1.y, w1.x, 0 ) );
+        const mat3 iwx( vec3( 0, -iw.z, iw.y ), vec3( iw.z, 0, -iw.x ), vec3( -iw.y, iw.x, 0 ) );
+        const mat3 j  = in + h * ( wx * in - iwx );
+        const vec3 w2 = w1 - inverse( j ) * f;
+        return rotate( w2, b.rotation );
+      }
+
+      // Velocities by gravity over h, and the gyroscopic step.
+      inline void integrate_velocities( world &w, fp64 h ) {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          body &b = w.bodies[i];
+          if( b.inverse_mass == 0 ) {
+            continue;
+          }
+          b.velocity = b.velocity + w.gravity * h;
+          if( b.gyroscopic ) {
+            b.angular_velocity = gyroscopic_step( b, h );
+          }
+        }
+      }
+
+      // The rotation q turned by the angular velocity w over h, renormalised.
+      inline quat turned( const quat &q, const vec3 &w, fp64 h ) {
+        return norm( q + quat( w * ( 0.5 * h ), 0 ) * q );
+      }
+
+      inline void integrate_poses( world &w, fp64 h ) {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          body &b = w.bodies[i];
+          if( b.inverse_mass == 0 ) {
+            continue;
+          }
+          b.position = b.position + b.velocity * h;
+          b.rotation = turned( b.rotation, b.angular_velocity, h );
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+
+// Doubles in lanes, for the solvers, whose kernels are written once over the lane type F: f64x4 at
+// every level, and f64x8 at v4 (namespace styx::physics::helpers, not part of the API).
+//
+// What a lane type gives, all of it lane by lane:
+//
+//   + - * /, root( a ), size_of( a )     size_of is the absolute value
+//   lower( a, b ), higher( a, b )        b where they are equal or either is NaN
+//   mul_add( a, b, c )                   a b + c, fused with VECMATH_HAS_FMA
+//   mul_take( a, b, c )                  c - a b, likewise
+//   above( a, b )                        a mask, set where a > b
+//   both, either, only_not( m, n )       masks: only_not is m and not n
+//   bits_of( m )                         the mask's lanes as bits, lane 0 lowest
+//   pick( m, a, b ), only( m, a )        a where set, else b, or 0
+//   take4, give4                         F::width runs of four doubles to four Fs, and back
+//
+// f64x4 also has take_run( p ), four doubles in a row, and total_of( a ), the sum of its lanes.
+
+#if defined( VECMATH_HAS_AVX )
+
+// The solvers' four lanes from the avx level up: one register (helpers/wide.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      struct f64x4 {
+        static constexpr uint32 width = 4;
+        using mask                    = __m256d;
+        __m256d v;
+
+        f64x4() = default;
+        f64x4( __m256d a ) : v( a ) {}
+        f64x4( fp64 a ) : v( _mm256_set1_pd( a ) ) {}
+      };
+
+      STYX_FORCE_INLINE f64x4 operator+( f64x4 a, f64x4 b ) { return _mm256_add_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x4 operator-( f64x4 a, f64x4 b ) { return _mm256_sub_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x4 operator*( f64x4 a, f64x4 b ) { return _mm256_mul_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x4 operator/( f64x4 a, f64x4 b ) { return _mm256_div_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x4 lower( f64x4 a, f64x4 b ) { return _mm256_min_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x4 higher( f64x4 a, f64x4 b ) { return _mm256_max_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x4 root( f64x4 a ) { return _mm256_sqrt_pd( a.v ); }
+      STYX_FORCE_INLINE f64x4 size_of( f64x4 a ) {
+        return _mm256_andnot_pd( _mm256_set1_pd( -0.0 ), a.v );
+      }
+      // a b + c and c - a b, fused where the level has it
+      STYX_FORCE_INLINE f64x4 mul_add( f64x4 a, f64x4 b, f64x4 c ) {
+#if defined( VECMATH_HAS_FMA )
+        return _mm256_fmadd_pd( a.v, b.v, c.v );
+#else
+        return a * b + c;
+#endif
+      }
+      STYX_FORCE_INLINE f64x4 mul_take( f64x4 a, f64x4 b, f64x4 c ) {
+#if defined( VECMATH_HAS_FMA )
+        return _mm256_fnmadd_pd( a.v, b.v, c.v );
+#else
+        return c - a * b;
+#endif
+      }
+      STYX_FORCE_INLINE __m256d above( f64x4 a, f64x4 b ) {
+        return _mm256_cmp_pd( a.v, b.v, _CMP_GT_OQ );
+      }
+      STYX_FORCE_INLINE __m256d both( __m256d a, __m256d b ) { return _mm256_and_pd( a, b ); }
+      STYX_FORCE_INLINE __m256d either( __m256d a, __m256d b ) { return _mm256_or_pd( a, b ); }
+      // a and not b
+      STYX_FORCE_INLINE __m256d only_not( __m256d a, __m256d b ) {
+        return _mm256_andnot_pd( b, a );
+      }
+      STYX_FORCE_INLINE uint32 bits_of( __m256d m ) { return uint32( _mm256_movemask_pd( m ) ); }
+      STYX_FORCE_INLINE f64x4  pick( __m256d m, f64x4 a, f64x4 b ) {
+        return _mm256_blendv_pd( b.v, a.v, m );
+      }
+      // a where the mask is set, else 0
+      STYX_FORCE_INLINE f64x4 only( __m256d m, f64x4 a ) { return _mm256_and_pd( m, a.v ); }
+
+      // Four doubles in a row, and the sum of the lanes.
+      STYX_FORCE_INLINE f64x4 take_run( const fp64 *p ) { return _mm256_loadu_pd( p ); }
+      STYX_FORCE_INLINE fp64  total_of( f64x4 a ) {
+        const __m128d two =
+          _mm_add_pd( _mm256_castpd256_pd128( a.v ), _mm256_extractf128_pd( a.v, 1 ) );
+        return _mm_cvtsd_f64( _mm_add_sd( two, _mm_unpackhi_pd( two, two ) ) );
+      }
+
+      // The vectors at p[0..3], each as styx lays out a vec3 or a quat, turned into lanes.
+      STYX_FORCE_INLINE void take4( const fp64 *const *p, f64x4 &x, f64x4 &y, f64x4 &z, f64x4 &w ) {
+        const __m256d a = _mm256_loadu_pd( p[0] ), b = _mm256_loadu_pd( p[1] );
+        const __m256d c = _mm256_loadu_pd( p[2] ), d = _mm256_loadu_pd( p[3] );
+        const __m256d ab0 = _mm256_unpacklo_pd( a, b ), ab1 = _mm256_unpackhi_pd( a, b );
+        const __m256d cd0 = _mm256_unpacklo_pd( c, d ), cd1 = _mm256_unpackhi_pd( c, d );
+        x.v = _mm256_permute2f128_pd( ab0, cd0, 0x20 );
+        y.v = _mm256_permute2f128_pd( ab1, cd1, 0x20 );
+        z.v = _mm256_permute2f128_pd( ab0, cd0, 0x31 );
+        w.v = _mm256_permute2f128_pd( ab1, cd1, 0x31 );
+      }
+      // And back.
+      STYX_FORCE_INLINE void give4( fp64 *const *p, f64x4 x, f64x4 y, f64x4 z, f64x4 w ) {
+        const __m256d xy0 = _mm256_unpacklo_pd( x.v, y.v ), xy1 = _mm256_unpackhi_pd( x.v, y.v );
+        const __m256d zw0 = _mm256_unpacklo_pd( z.v, w.v ), zw1 = _mm256_unpackhi_pd( z.v, w.v );
+        _mm256_storeu_pd( p[0], _mm256_permute2f128_pd( xy0, zw0, 0x20 ) );
+        _mm256_storeu_pd( p[1], _mm256_permute2f128_pd( xy1, zw1, 0x20 ) );
+        _mm256_storeu_pd( p[2], _mm256_permute2f128_pd( xy0, zw0, 0x31 ) );
+        _mm256_storeu_pd( p[3], _mm256_permute2f128_pd( xy1, zw1, 0x31 ) );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#else
+#if defined( VECMATH_HAS_SSE2 )
+
+// The solvers' four lanes at v1 and v2: two registers of two (helpers/wide.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      struct f64x4 {
+        static constexpr uint32 width = 4;
+        struct mask {
+          __m128d low, high;
+        };
+        __m128d low, high;
+
+        f64x4() = default;
+        f64x4( __m128d l, __m128d h ) : low( l ), high( h ) {}
+        f64x4( fp64 a ) : low( _mm_set1_pd( a ) ), high( _mm_set1_pd( a ) ) {}
+      };
+
+      STYX_FORCE_INLINE f64x4 operator+( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( _mm_add_pd( a.low, b.low ), _mm_add_pd( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 operator-( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( _mm_sub_pd( a.low, b.low ), _mm_sub_pd( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 operator*( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( _mm_mul_pd( a.low, b.low ), _mm_mul_pd( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 operator/( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( _mm_div_pd( a.low, b.low ), _mm_div_pd( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 lower( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( _mm_min_pd( a.low, b.low ), _mm_min_pd( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 higher( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( _mm_max_pd( a.low, b.low ), _mm_max_pd( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 root( const f64x4 &a ) {
+        return f64x4( _mm_sqrt_pd( a.low ), _mm_sqrt_pd( a.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 size_of( const f64x4 &a ) {
+        const __m128d sign = _mm_set1_pd( -0.0 );
+        return f64x4( _mm_andnot_pd( sign, a.low ), _mm_andnot_pd( sign, a.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 mul_add( const f64x4 &a, const f64x4 &b, const f64x4 &c ) {
+        return a * b + c;
+      }
+      STYX_FORCE_INLINE f64x4 mul_take( const f64x4 &a, const f64x4 &b, const f64x4 &c ) {
+        return c - a * b;
+      }
+      STYX_FORCE_INLINE f64x4::mask above( const f64x4 &a, const f64x4 &b ) {
+        return f64x4::mask{ _mm_cmpgt_pd( a.low, b.low ), _mm_cmpgt_pd( a.high, b.high ) };
+      }
+      STYX_FORCE_INLINE f64x4::mask both( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{ _mm_and_pd( a.low, b.low ), _mm_and_pd( a.high, b.high ) };
+      }
+      STYX_FORCE_INLINE f64x4::mask either( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{ _mm_or_pd( a.low, b.low ), _mm_or_pd( a.high, b.high ) };
+      }
+      STYX_FORCE_INLINE f64x4::mask only_not( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{ _mm_andnot_pd( b.low, a.low ), _mm_andnot_pd( b.high, a.high ) };
+      }
+      STYX_FORCE_INLINE uint32 bits_of( const f64x4::mask &m ) {
+        return uint32( _mm_movemask_pd( m.low ) | _mm_movemask_pd( m.high ) << 2 );
+      }
+      STYX_FORCE_INLINE __m128d pick( __m128d m, __m128d a, __m128d b ) {
+        return _mm_or_pd( _mm_and_pd( m, a ), _mm_andnot_pd( m, b ) );
+      }
+      STYX_FORCE_INLINE f64x4 pick( const f64x4::mask &m, const f64x4 &a, const f64x4 &b ) {
+        return f64x4( pick( m.low, a.low, b.low ), pick( m.high, a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 only( const f64x4::mask &m, const f64x4 &a ) {
+        return f64x4( _mm_and_pd( m.low, a.low ), _mm_and_pd( m.high, a.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 take_run( const fp64 *p ) {
+        return f64x4( _mm_loadu_pd( p ), _mm_loadu_pd( p + 2 ) );
+      }
+      STYX_FORCE_INLINE fp64 total_of( const f64x4 &a ) {
+        const __m128d two = _mm_add_pd( a.low, a.high );
+        return _mm_cvtsd_f64( _mm_add_sd( two, _mm_unpackhi_pd( two, two ) ) );
+      }
+      STYX_FORCE_INLINE void take4( const fp64 *const *p, f64x4 &x, f64x4 &y, f64x4 &z, f64x4 &w ) {
+        const __m128d a0 = _mm_loadu_pd( p[0] ), a1 = _mm_loadu_pd( p[0] + 2 );
+        const __m128d b0 = _mm_loadu_pd( p[1] ), b1 = _mm_loadu_pd( p[1] + 2 );
+        const __m128d c0 = _mm_loadu_pd( p[2] ), c1 = _mm_loadu_pd( p[2] + 2 );
+        const __m128d d0 = _mm_loadu_pd( p[3] ), d1 = _mm_loadu_pd( p[3] + 2 );
+        x = f64x4( _mm_unpacklo_pd( a0, b0 ), _mm_unpacklo_pd( c0, d0 ) );
+        y = f64x4( _mm_unpackhi_pd( a0, b0 ), _mm_unpackhi_pd( c0, d0 ) );
+        z = f64x4( _mm_unpacklo_pd( a1, b1 ), _mm_unpacklo_pd( c1, d1 ) );
+        w = f64x4( _mm_unpackhi_pd( a1, b1 ), _mm_unpackhi_pd( c1, d1 ) );
+      }
+      STYX_FORCE_INLINE void give4(
+        fp64 *const *p, const f64x4 &x, const f64x4 &y, const f64x4 &z, const f64x4 &w
+      ) {
+        _mm_storeu_pd( p[0], _mm_unpacklo_pd( x.low, y.low ) );
+        _mm_storeu_pd( p[0] + 2, _mm_unpacklo_pd( z.low, w.low ) );
+        _mm_storeu_pd( p[1], _mm_unpackhi_pd( x.low, y.low ) );
+        _mm_storeu_pd( p[1] + 2, _mm_unpackhi_pd( z.low, w.low ) );
+        _mm_storeu_pd( p[2], _mm_unpacklo_pd( x.high, y.high ) );
+        _mm_storeu_pd( p[2] + 2, _mm_unpacklo_pd( z.high, w.high ) );
+        _mm_storeu_pd( p[3], _mm_unpackhi_pd( x.high, y.high ) );
+        _mm_storeu_pd( p[3] + 2, _mm_unpackhi_pd( z.high, w.high ) );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#else
+#if defined( VECMATH_HAS_NEON )
+
+// The solvers' four lanes on ARM64 NEON: two registers of two (helpers/wide.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      struct f64x4 {
+        static constexpr uint32 width = 4;
+        struct mask {
+          uint64x2_t low, high;
+        };
+        float64x2_t low, high;
+
+        f64x4() = default;
+        f64x4( float64x2_t l, float64x2_t h ) : low( l ), high( h ) {}
+        f64x4( fp64 a ) : low( vdupq_n_f64( a ) ), high( vdupq_n_f64( a ) ) {}
+      };
+
+      STYX_FORCE_INLINE f64x4 operator+( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( vaddq_f64( a.low, b.low ), vaddq_f64( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 operator-( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( vsubq_f64( a.low, b.low ), vsubq_f64( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 operator*( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( vmulq_f64( a.low, b.low ), vmulq_f64( a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 operator/( const f64x4 &a, const f64x4 &b ) {
+        return f64x4( vdivq_f64( a.low, b.low ), vdivq_f64( a.high, b.high ) );
+      }
+      // Not vminq and vmaxq, so that zeros and NaN come out as on x86.
+      STYX_FORCE_INLINE f64x4 lower( const f64x4 &a, const f64x4 &b ) {
+        return f64x4(
+          vbslq_f64( vcltq_f64( a.low, b.low ), a.low, b.low ),
+          vbslq_f64( vcltq_f64( a.high, b.high ), a.high, b.high )
+        );
+      }
+      STYX_FORCE_INLINE f64x4 higher( const f64x4 &a, const f64x4 &b ) {
+        return f64x4(
+          vbslq_f64( vcgtq_f64( a.low, b.low ), a.low, b.low ),
+          vbslq_f64( vcgtq_f64( a.high, b.high ), a.high, b.high )
+        );
+      }
+      STYX_FORCE_INLINE f64x4 root( const f64x4 &a ) {
+        return f64x4( vsqrtq_f64( a.low ), vsqrtq_f64( a.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 size_of( const f64x4 &a ) {
+        return f64x4( vabsq_f64( a.low ), vabsq_f64( a.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 mul_add( const f64x4 &a, const f64x4 &b, const f64x4 &c ) {
+        return f64x4( vfmaq_f64( c.low, a.low, b.low ), vfmaq_f64( c.high, a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 mul_take( const f64x4 &a, const f64x4 &b, const f64x4 &c ) {
+        return f64x4( vfmsq_f64( c.low, a.low, b.low ), vfmsq_f64( c.high, a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4::mask above( const f64x4 &a, const f64x4 &b ) {
+        return f64x4::mask{ vcgtq_f64( a.low, b.low ), vcgtq_f64( a.high, b.high ) };
+      }
+      STYX_FORCE_INLINE f64x4::mask both( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{ vandq_u64( a.low, b.low ), vandq_u64( a.high, b.high ) };
+      }
+      STYX_FORCE_INLINE f64x4::mask either( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{ vorrq_u64( a.low, b.low ), vorrq_u64( a.high, b.high ) };
+      }
+      STYX_FORCE_INLINE f64x4::mask only_not( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{ vbicq_u64( a.low, b.low ), vbicq_u64( a.high, b.high ) };
+      }
+      STYX_FORCE_INLINE uint32 bits_of( const f64x4::mask &m ) {
+        return uint32(
+          ( vgetq_lane_u64( m.low, 0 ) & 1u ) | ( vgetq_lane_u64( m.low, 1 ) & 2u ) |
+          ( vgetq_lane_u64( m.high, 0 ) & 4u ) | ( vgetq_lane_u64( m.high, 1 ) & 8u )
+        );
+      }
+      STYX_FORCE_INLINE f64x4 pick( const f64x4::mask &m, const f64x4 &a, const f64x4 &b ) {
+        return f64x4( vbslq_f64( m.low, a.low, b.low ), vbslq_f64( m.high, a.high, b.high ) );
+      }
+      STYX_FORCE_INLINE f64x4 only( const f64x4::mask &m, const f64x4 &a ) {
+        return f64x4(
+          vreinterpretq_f64_u64( vandq_u64( m.low, vreinterpretq_u64_f64( a.low ) ) ),
+          vreinterpretq_f64_u64( vandq_u64( m.high, vreinterpretq_u64_f64( a.high ) ) )
+        );
+      }
+      STYX_FORCE_INLINE f64x4 take_run( const fp64 *p ) {
+        return f64x4( vld1q_f64( p ), vld1q_f64( p + 2 ) );
+      }
+      STYX_FORCE_INLINE fp64 total_of( const f64x4 &a ) {
+        return vaddvq_f64( vaddq_f64( a.low, a.high ) );
+      }
+      STYX_FORCE_INLINE void take4( const fp64 *const *p, f64x4 &x, f64x4 &y, f64x4 &z, f64x4 &w ) {
+        const float64x2_t a0 = vld1q_f64( p[0] ), a1 = vld1q_f64( p[0] + 2 );
+        const float64x2_t b0 = vld1q_f64( p[1] ), b1 = vld1q_f64( p[1] + 2 );
+        const float64x2_t c0 = vld1q_f64( p[2] ), c1 = vld1q_f64( p[2] + 2 );
+        const float64x2_t d0 = vld1q_f64( p[3] ), d1 = vld1q_f64( p[3] + 2 );
+        x = f64x4( vzip1q_f64( a0, b0 ), vzip1q_f64( c0, d0 ) );
+        y = f64x4( vzip2q_f64( a0, b0 ), vzip2q_f64( c0, d0 ) );
+        z = f64x4( vzip1q_f64( a1, b1 ), vzip1q_f64( c1, d1 ) );
+        w = f64x4( vzip2q_f64( a1, b1 ), vzip2q_f64( c1, d1 ) );
+      }
+      STYX_FORCE_INLINE void give4(
+        fp64 *const *p, const f64x4 &x, const f64x4 &y, const f64x4 &z, const f64x4 &w
+      ) {
+        vst1q_f64( p[0], vzip1q_f64( x.low, y.low ) );
+        vst1q_f64( p[0] + 2, vzip1q_f64( z.low, w.low ) );
+        vst1q_f64( p[1], vzip2q_f64( x.low, y.low ) );
+        vst1q_f64( p[1] + 2, vzip2q_f64( z.low, w.low ) );
+        vst1q_f64( p[2], vzip1q_f64( x.high, y.high ) );
+        vst1q_f64( p[2] + 2, vzip1q_f64( z.high, w.high ) );
+        vst1q_f64( p[3], vzip2q_f64( x.high, y.high ) );
+        vst1q_f64( p[3] + 2, vzip2q_f64( z.high, w.high ) );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#else
+
+// The solvers' four lanes at the scalar level: four doubles (helpers/wide.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      struct f64x4 {
+        static constexpr uint32 width = 4;
+        struct mask {
+          bool m[4];
+        };
+        fp64 v[4];
+
+        f64x4() = default;
+        f64x4( fp64 a ) {
+          for( int i = 0; i < 4; ++i ) {
+            v[i] = a;
+          }
+        }
+      };
+
+      inline f64x4 operator+( const f64x4 &a, const f64x4 &b ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = a.v[i] + b.v[i];
+        }
+        return r;
+      }
+      inline f64x4 operator-( const f64x4 &a, const f64x4 &b ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = a.v[i] - b.v[i];
+        }
+        return r;
+      }
+      inline f64x4 operator*( const f64x4 &a, const f64x4 &b ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = a.v[i] * b.v[i];
+        }
+        return r;
+      }
+      inline f64x4 operator/( const f64x4 &a, const f64x4 &b ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = a.v[i] / b.v[i];
+        }
+        return r;
+      }
+      inline f64x4 lower( const f64x4 &a, const f64x4 &b ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = a.v[i] < b.v[i] ? a.v[i] : b.v[i];
+        }
+        return r;
+      }
+      inline f64x4 higher( const f64x4 &a, const f64x4 &b ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = a.v[i] > b.v[i] ? a.v[i] : b.v[i];
+        }
+        return r;
+      }
+      inline f64x4 root( const f64x4 &a ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = std::sqrt( a.v[i] );
+        }
+        return r;
+      }
+      inline f64x4 size_of( const f64x4 &a ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = std::fabs( a.v[i] );
+        }
+        return r;
+      }
+      // Fused where the target has it, as vecmath's scalar code.
+      inline f64x4 mul_add( const f64x4 &a, const f64x4 &b, const f64x4 &c ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = styx::helpers::fmadd( a.v[i], b.v[i], c.v[i] );
+        }
+        return r;
+      }
+      inline f64x4 mul_take( const f64x4 &a, const f64x4 &b, const f64x4 &c ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = styx::helpers::fnmadd( a.v[i], b.v[i], c.v[i] );
+        }
+        return r;
+      }
+      inline f64x4 pick( const f64x4::mask &m, const f64x4 &a, const f64x4 &b ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = m.m[i] ? a.v[i] : b.v[i];
+        }
+        return r;
+      }
+      inline f64x4 only( const f64x4::mask &m, const f64x4 &a ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = m.m[i] ? a.v[i] : 0;
+        }
+        return r;
+      }
+      inline f64x4::mask above( const f64x4 &a, const f64x4 &b ) {
+        f64x4::mask r;
+        for( int i = 0; i < 4; ++i ) {
+          r.m[i] = a.v[i] > b.v[i];
+        }
+        return r;
+      }
+      inline f64x4::mask both( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{
+          { a.m[0] && b.m[0], a.m[1] && b.m[1], a.m[2] && b.m[2], a.m[3] && b.m[3] }
+        };
+      }
+      inline f64x4::mask either( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{
+          { a.m[0] || b.m[0], a.m[1] || b.m[1], a.m[2] || b.m[2], a.m[3] || b.m[3] }
+        };
+      }
+      inline f64x4::mask only_not( const f64x4::mask &a, const f64x4::mask &b ) {
+        return f64x4::mask{
+          { a.m[0] && !b.m[0], a.m[1] && !b.m[1], a.m[2] && !b.m[2], a.m[3] && !b.m[3] }
+        };
+      }
+      inline uint32 bits_of( const f64x4::mask &a ) {
+        return ( a.m[0] ? 1u : 0u ) | ( a.m[1] ? 2u : 0u ) | ( a.m[2] ? 4u : 0u ) |
+               ( a.m[3] ? 8u : 0u );
+      }
+      inline f64x4 take_run( const fp64 *p ) {
+        f64x4 r;
+        for( int i = 0; i < 4; ++i ) {
+          r.v[i] = p[i];
+        }
+        return r;
+      }
+      inline fp64 total_of( const f64x4 &a ) { return ( a.v[0] + a.v[2] ) + ( a.v[1] + a.v[3] ); }
+      inline void take4( const fp64 *const *p, f64x4 &x, f64x4 &y, f64x4 &z, f64x4 &w ) {
+        for( int i = 0; i < 4; ++i ) {
+          x.v[i] = p[i][0];
+          y.v[i] = p[i][1];
+          z.v[i] = p[i][2];
+          w.v[i] = p[i][3];
+        }
+      }
+      inline void give4(
+        fp64 *const *p, const f64x4 &x, const f64x4 &y, const f64x4 &z, const f64x4 &w
+      ) {
+        for( int i = 0; i < 4; ++i ) {
+          p[i][0] = x.v[i];
+          p[i][1] = y.v[i];
+          p[i][2] = z.v[i];
+          p[i][3] = w.v[i];
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#endif
+#endif
+#endif
+
+#if defined( VECMATH_HAS_AVX512 )
+
+// The solvers' eight lanes at v4 (helpers/wide.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      struct f64x8 {
+        static constexpr uint32 width = 8;
+        using mask                    = __mmask8;
+        __m512d v;
+
+        f64x8() = default;
+        f64x8( __m512d a ) : v( a ) {}
+        f64x8( fp64 a ) : v( _mm512_set1_pd( a ) ) {}
+      };
+
+      STYX_FORCE_INLINE f64x8 operator+( f64x8 a, f64x8 b ) { return _mm512_add_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x8 operator-( f64x8 a, f64x8 b ) { return _mm512_sub_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x8 operator*( f64x8 a, f64x8 b ) { return _mm512_mul_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x8 operator/( f64x8 a, f64x8 b ) { return _mm512_div_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x8 lower( f64x8 a, f64x8 b ) { return _mm512_min_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x8 higher( f64x8 a, f64x8 b ) { return _mm512_max_pd( a.v, b.v ); }
+      STYX_FORCE_INLINE f64x8 root( f64x8 a ) { return _mm512_sqrt_pd( a.v ); }
+      STYX_FORCE_INLINE f64x8 size_of( f64x8 a ) { return _mm512_abs_pd( a.v ); }
+      STYX_FORCE_INLINE f64x8 mul_add( f64x8 a, f64x8 b, f64x8 c ) {
+        return _mm512_fmadd_pd( a.v, b.v, c.v );
+      }
+      STYX_FORCE_INLINE f64x8 mul_take( f64x8 a, f64x8 b, f64x8 c ) {
+        return _mm512_fnmadd_pd( a.v, b.v, c.v );
+      }
+      STYX_FORCE_INLINE __mmask8 above( f64x8 a, f64x8 b ) {
+        return _mm512_cmp_pd_mask( a.v, b.v, _CMP_GT_OQ );
+      }
+      STYX_FORCE_INLINE __mmask8 both( __mmask8 a, __mmask8 b ) { return __mmask8( a & b ); }
+      STYX_FORCE_INLINE __mmask8 either( __mmask8 a, __mmask8 b ) { return __mmask8( a | b ); }
+      STYX_FORCE_INLINE __mmask8 only_not( __mmask8 a, __mmask8 b ) { return __mmask8( a & ~b ); }
+      STYX_FORCE_INLINE uint32   bits_of( __mmask8 m ) { return m; }
+      STYX_FORCE_INLINE f64x8    pick( __mmask8 m, f64x8 a, f64x8 b ) {
+        return _mm512_mask_blend_pd( m, b.v, a.v );
+      }
+      STYX_FORCE_INLINE f64x8 only( __mmask8 m, f64x8 a ) { return _mm512_maskz_mov_pd( m, a.v ); }
+
+      // Two vectors in one register: p[i], then p[i + 4].
+      STYX_FORCE_INLINE __m512d two_of( const fp64 *const *p, int i ) {
+        return _mm512_insertf64x4(
+          _mm512_castpd256_pd512( _mm256_loadu_pd( p[i] ) ), _mm256_loadu_pd( p[i + 4] ), 1
+        );
+      }
+      // The rows ( a b ) and ( c d ) of a 4 x 4 transpose in both halves at once.
+      STYX_FORCE_INLINE __m512d join_low( __m512d a, __m512d b ) {
+        return _mm512_permutex2var_pd( a, _mm512_setr_epi64( 0, 1, 8, 9, 4, 5, 12, 13 ), b );
+      }
+      STYX_FORCE_INLINE __m512d join_high( __m512d a, __m512d b ) {
+        return _mm512_permutex2var_pd( a, _mm512_setr_epi64( 2, 3, 10, 11, 6, 7, 14, 15 ), b );
+      }
+      STYX_FORCE_INLINE void take4( const fp64 *const *p, f64x8 &x, f64x8 &y, f64x8 &z, f64x8 &w ) {
+        const __m512d a = two_of( p, 0 ), b = two_of( p, 1 ), c = two_of( p, 2 ),
+                      d   = two_of( p, 3 );
+        const __m512d ab0 = _mm512_unpacklo_pd( a, b ), ab1 = _mm512_unpackhi_pd( a, b );
+        const __m512d cd0 = _mm512_unpacklo_pd( c, d ), cd1 = _mm512_unpackhi_pd( c, d );
+        x.v = join_low( ab0, cd0 );
+        y.v = join_low( ab1, cd1 );
+        z.v = join_high( ab0, cd0 );
+        w.v = join_high( ab1, cd1 );
+      }
+      STYX_FORCE_INLINE void give4( fp64 *const *p, f64x8 x, f64x8 y, f64x8 z, f64x8 w ) {
+        const __m512d xy0 = _mm512_unpacklo_pd( x.v, y.v ), xy1 = _mm512_unpackhi_pd( x.v, y.v );
+        const __m512d zw0 = _mm512_unpacklo_pd( z.v, w.v ), zw1 = _mm512_unpackhi_pd( z.v, w.v );
+        const __m512d out[4] = {
+          join_low( xy0, zw0 ), join_low( xy1, zw1 ), join_high( xy0, zw0 ), join_high( xy1, zw1 )
+        };
+        for( int i = 0; i < 4; ++i ) {
+          _mm256_storeu_pd( p[i], _mm512_castpd512_pd256( out[i] ) );
+          _mm256_storeu_pd( p[i + 4], _mm512_extractf64x4_pd( out[i], 1 ) );
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#endif
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // One lane read or written: for building the lanes and storing them back, not in the loops.
+      template <class F> inline fp64 lane( const F &a, uint32 i ) {
+        return reinterpret_cast<const fp64 *>( &a )[i];
+      }
+      template <class F> inline void set_lane( F &a, uint32 i, fp64 x ) {
+        reinterpret_cast<fp64 *>( &a )[i] = x;
+      }
+
+      // ---- Vectors in lanes ----
+
+      template <class F> struct vec3x {
+        F x, y, z;
+      };
+
+      template <class F>
+      STYX_FORCE_INLINE vec3x<F> operator+( const vec3x<F> &a, const vec3x<F> &b ) {
+        return vec3x<F>{ a.x + b.x, a.y + b.y, a.z + b.z };
+      }
+      template <class F>
+      STYX_FORCE_INLINE vec3x<F> operator-( const vec3x<F> &a, const vec3x<F> &b ) {
+        return vec3x<F>{ a.x - b.x, a.y - b.y, a.z - b.z };
+      }
+      template <class F> STYX_FORCE_INLINE vec3x<F> operator*( const vec3x<F> &a, const F &s ) {
+        return vec3x<F>{ a.x * s, a.y * s, a.z * s };
+      }
+      template <class F> STYX_FORCE_INLINE F dot( const vec3x<F> &a, const vec3x<F> &b ) {
+        return mul_add( a.x, b.x, mul_add( a.y, b.y, a.z * b.z ) );
+      }
+      template <class F> STYX_FORCE_INLINE vec3x<F> cross( const vec3x<F> &a, const vec3x<F> &b ) {
+        return vec3x<F>{
+          mul_take( a.z, b.y, a.y * b.z ), mul_take( a.x, b.z, a.z * b.x ),
+          mul_take( a.y, b.x, a.x * b.y )
+        };
+      }
+      // c + a s and c - a s
+      template <class F>
+      STYX_FORCE_INLINE vec3x<F> mul_add( const vec3x<F> &a, const F &s, const vec3x<F> &c ) {
+        return vec3x<F>{ mul_add( a.x, s, c.x ), mul_add( a.y, s, c.y ), mul_add( a.z, s, c.z ) };
+      }
+      template <class F>
+      STYX_FORCE_INLINE vec3x<F> mul_take( const vec3x<F> &a, const F &s, const vec3x<F> &c ) {
+        return vec3x<F>{
+          mul_take( a.x, s, c.x ), mul_take( a.y, s, c.y ), mul_take( a.z, s, c.z )
+        };
+      }
+
+      template <class F> STYX_FORCE_INLINE vec3x<F> take_vec3( const vec3 *const *p ) {
+        const fp64 *at[F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          at[i] = reinterpret_cast<const fp64 *>( p[i] );
+        }
+        vec3x<F> r;
+        F        w;
+        take4( at, r.x, r.y, r.z, w );
+        return r;
+      }
+      template <class F> STYX_FORCE_INLINE void give_vec3( vec3 *const *p, const vec3x<F> &a ) {
+        fp64 *at[F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          at[i] = reinterpret_cast<fp64 *>( p[i] );
+        }
+        give4( at, a.x, a.y, a.z, F( 0.0 ) );
+      }
+
+      template <class F> struct quatx {
+        F x, y, z, w;
+      };
+
+      template <class F> STYX_FORCE_INLINE quatx<F> take_quat( const quat *const *p ) {
+        const fp64 *at[F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          at[i] = reinterpret_cast<const fp64 *>( p[i] );
+        }
+        quatx<F> r;
+        take4( at, r.x, r.y, r.z, r.w );
+        return r;
+      }
+
+      // v turned back by the unit quaternion q.
+      template <class F>
+      STYX_FORCE_INLINE vec3x<F> rotate_back( const vec3x<F> &v, const quatx<F> &q ) {
+        // v + 2 w ( v x u ) + 2 u x ( u x v ), with t = 2 ( v x u )
+        const vec3x<F> u = { q.x, q.y, q.z };
+        const vec3x<F> c = cross( v, u );
+        const vec3x<F> t = c + c;
+        return mul_add( t, q.w, v ) + cross( t, u );
+      }
+
+      // 1 / a where a is above 0, else 0.
+      template <class F> STYX_FORCE_INLINE F inverse_or_0( const F &a ) {
+        const typename F::mask some = above( a, F( 0.0 ) );
+        return only( some, F( 1.0 ) / pick( some, a, F( 1.0 ) ) );
+      }
+
+      // A symmetric 3 x 3 matrix in lanes.
+      template <class F> struct sym3x {
+        F xx, xy, xz, yy, yz, zz;
+      };
+
+      template <class F> STYX_FORCE_INLINE vec3x<F> mul( const sym3x<F> &m, const vec3x<F> &v ) {
+        return vec3x<F>{
+          mul_add( m.xx, v.x, mul_add( m.xy, v.y, m.xz * v.z ) ),
+          mul_add( m.xy, v.x, mul_add( m.yy, v.y, m.yz * v.z ) ),
+          mul_add( m.xz, v.x, mul_add( m.yz, v.y, m.zz * v.z ) )
+        };
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+// The soft step's contacts in lanes: several pairs solved at once, one per lane. Pairs in one group
+// may not share a moving body, so the pairs are coloured first, and each colour is cut into groups.
+// Everything is a template over the lane type (wide.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // A spring as Box2D makes it from a frequency and a damping ratio, for a substep of h.
+      struct softness {
+        fp64 bias_rate;
+        fp64 mass_scale;
+        fp64 impulse_scale;
+      };
+
+      inline softness make_soft( fp64 hertz, fp64 zeta, fp64 h ) {
+        if( hertz == 0 ) {
+          return softness{ 0, 1, 0 };
+        }
+        const fp64 omega = 2 * 3.14159265358979323846 * hertz;
+        const fp64 a1    = 2 * zeta + h * omega;
+        const fp64 a2    = h * omega * a1;
+        const fp64 a3    = 1 / ( 1 + a2 );
+        return softness{ omega / a1, a2 * a3, a3 };
+      }
+
+      // Per body its pose as the step began, and how far it has moved and turned since, brought up
+      // to date once per substep. The motion has one place more than there are bodies: the empty
+      // lanes', which never move.
+      struct step_motion {
+        vec3 *start_position;
+        quat *start_rotation;
+        vec3 *moved;
+        quat *turned;
+      };
+
+      inline step_motion start_motion( const world &w, mem::arena_ref scratch ) {
+        const uint32 count = w.body_count;
+        step_motion  m;
+        m.start_position = scratch.push_array<vec3>( count );
+        m.start_rotation = scratch.push_array<quat>( count );
+        m.moved          = scratch.push_array<vec3>( count + 1 );
+        m.turned         = scratch.push_array<quat>( count + 1 );
+        for( uint32 i = 0; i < count; ++i ) {
+          m.start_position[i] = w.bodies[i].position;
+          m.start_rotation[i] = w.bodies[i].rotation;
+        }
+        for( uint32 i = 0; i <= count; ++i ) {
+          m.moved[i]  = vec3( 0, 0, 0 );
+          m.turned[i] = quat::identity();
+        }
+        return m;
+      }
+
+      inline void update_motion( const world &w, step_motion &m ) {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const body &b = w.bodies[i];
+          if( b.inverse_mass > 0 ) {
+            m.moved[i]  = b.position - m.start_position[i];
+            m.turned[i] = b.rotation * conj( m.start_rotation[i] );
+          }
+        }
+      }
+
+      // ---- One contact per lane ----
+
+      // A contact point of each lane. The turns are each anchor x the normal, and the spins that by
+      // the body's inverse inertia: the normal's part of a spin, and the spin a unit impulse gives.
+      template <class F> struct wide_point {
+        vec3x<F> anchor_a, anchor_b, turn_a, turn_b, spin_a, spin_b;
+        F        base_separation; // the separation less the anchors' offset along the normal
+        F        separation;      // at the bodies' poses now
+        F        normal_mass;
+        F        normal_impulse;
+        F        given;             // the impulses of all substeps so far, and the bounce
+        F        most_pushed;       // the largest impulse: above 0 if the point pushed at all
+        F        relative_velocity; // along the normal as the step began
+        F        lever;             // its distance from the friction centre
+      };
+
+      // Rolling resistance: a turn across the normal, held by its impulses along the two tangents.
+      template <class F> struct wide_rolling {
+        vec3x<F> spin_a[2], spin_b[2]; // what a unit turn about each tangent gives
+        F        mass[2], impulse[2];
+      };
+
+      // The contacts of several pairs, one per lane, held for the step: the points' springs along
+      // the normal, and at the friction centre two tangents and the twist. A lane without a pair is
+      // one between a still body, which is in no world, and itself, with every mass 0, so nothing
+      // it does moves anything.
+      template <class F> struct wide_contact {
+        body            *a[F::width], *b[F::width];
+        uint32           at_a[F::width], at_b[F::width]; // their slots
+        uint32           source[F::width];               // the pair, or no_contact in an empty lane
+        uint32           count;                          // the most points of its pairs
+        bool             bounces;                        // one of them has restitution
+        wide_point<F>   *p;
+        F                mass_a, mass_b; // inverse
+        vec3x<F>         normal;         // from A towards B
+        F                friction, restitution;
+        F                bias_rate, mass_scale, impulse_scale;
+        vec3x<F>         t1, t2;
+        vec3x<F>         turn_a[2], turn_b[2], spin_a[2], spin_b[2];
+        F                tangent_mass[3]; // the inverse's 00, 01 and 11
+        F                friction_impulse[2];
+        vec3x<F>         twist_a, twist_b;
+        F                twist_mass, twist_impulse;
+        wide_rolling<F> *rolling; // nullptr without it
+      };
+
+      template <class F> struct wide_velocities {
+        vec3x<F> va, wa, vb, wb;
+      };
+
+      template <class F>
+      STYX_FORCE_INLINE wide_velocities<F> take_velocities( const wide_contact<F> &r ) {
+        const vec3 *p[4][F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          const body &ba = *r.a[i], &bb = *r.b[i];
+          p[0][i] = &ba.velocity;
+          p[1][i] = &ba.angular_velocity;
+          p[2][i] = &bb.velocity;
+          p[3][i] = &bb.angular_velocity;
+        }
+        return wide_velocities<F>{
+          take_vec3<F>( p[0] ), take_vec3<F>( p[1] ), take_vec3<F>( p[2] ), take_vec3<F>( p[3] )
+        };
+      }
+
+      template <class F>
+      STYX_FORCE_INLINE void give_velocities(
+        const wide_contact<F> &r, const wide_velocities<F> &v
+      ) {
+        vec3 *p[4][F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          body &ba = *r.a[i], &bb = *r.b[i];
+          p[0][i] = &ba.velocity;
+          p[1][i] = &ba.angular_velocity;
+          p[2][i] = &bb.velocity;
+          p[3][i] = &bb.angular_velocity;
+        }
+        give_vec3( p[0], v.va );
+        give_vec3( p[1], v.wa );
+        give_vec3( p[2], v.vb );
+        give_vec3( p[3], v.wb );
+      }
+
+      template <class F> inline sym3x<F> take_inertia( body *const *b ) {
+        const vec3 *rows[3][F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          for( int k = 0; k < 3; ++k ) {
+            rows[k][i] = reinterpret_cast<const vec3 *>( &b[i]->inverse_inertia ) + k;
+          }
+        }
+        const vec3x<F> x = take_vec3<F>( rows[0] ), y = take_vec3<F>( rows[1] );
+        const vec3x<F> z = take_vec3<F>( rows[2] );
+        return sym3x<F>{ x.x, x.y, x.z, y.y, y.z, z.z };
+      }
+
+      // Fills in the rows of the pairs in r.source; their bodies, count and room are set.
+      template <class F>
+      inline void prepare_wide(
+        const world &w, wide_contact<F> &r, const softness &soft, const softness &static_soft,
+        fp64 share
+      ) {
+        const F            zero( 0.0 ), one( 1.0 );
+        const vec3         none( 0, 0, 0 );
+        const vec3        *at[2][F::width];
+        const sym3x<F>     ia = take_inertia<F>( r.a ), ib = take_inertia<F>( r.b );
+        alignas( 64 ) vec3 normal[F::width], t1[F::width], t2[F::width], pushed[F::width];
+        r.bounces = false;
+        for( uint32 i = 0; i < F::width; ++i ) {
+          const body &ba = *r.a[i], &bb = *r.b[i];
+          at[0][i] = &ba.position;
+          at[1][i] = &bb.position;
+          set_lane( r.mass_a, i, ba.inverse_mass );
+          set_lane( r.mass_b, i, bb.inverse_mass );
+          if( r.source[i] == no_contact ) {
+            normal[i] = t1[i] = t2[i] = pushed[i] = none;
+            set_lane( r.friction, i, 0 );
+            set_lane( r.restitution, i, 0 );
+            set_lane( r.bias_rate, i, 0 );
+            set_lane( r.mass_scale, i, 0 );
+            set_lane( r.impulse_scale, i, 0 );
+            set_lane( r.twist_impulse, i, 0 );
+            continue;
+          }
+          const contact_pair &c = w.contacts.items[r.source[i]];
+          const softness     &s = ba.inverse_mass == 0 || bb.inverse_mass == 0 ? static_soft : soft;
+          const fp64          bounce = std::fmax( ba.restitution, bb.restitution );
+          normal[i]                  = -c.m.normal;
+          t1[i]                      = any_perpendicular( normal[i] );
+          t2[i]                      = cross( normal[i], t1[i] );
+          pushed[i]                  = c.impulse.friction * -share;
+          r.bounces                  = r.bounces || bounce != 0;
+          set_lane( r.friction, i, std::sqrt( ba.friction * bb.friction ) );
+          set_lane( r.restitution, i, bounce );
+          set_lane( r.bias_rate, i, s.bias_rate );
+          set_lane( r.mass_scale, i, s.mass_scale );
+          set_lane( r.impulse_scale, i, s.impulse_scale );
+          set_lane( r.twist_impulse, i, c.impulse.twist * share );
+        }
+        const vec3 *list[4][F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          list[0][i] = &normal[i];
+          list[1][i] = &t1[i];
+          list[2][i] = &t2[i];
+          list[3][i] = &pushed[i];
+        }
+        const vec3x<F> pa = take_vec3<F>( at[0] ), pb = take_vec3<F>( at[1] );
+        const vec3x<F> fi              = take_vec3<F>( list[3] );
+        r.normal                       = take_vec3<F>( list[0] );
+        r.t1                           = take_vec3<F>( list[1] );
+        r.t2                           = take_vec3<F>( list[2] );
+        const vec3x<F>           n     = r.normal;
+        const F                  sum   = r.mass_a + r.mass_b;
+        const wide_velocities<F> v     = take_velocities( r );
+        const vec3x<F>           dv    = v.vb - v.va;
+        const F                  dvn   = dot( dv, n );
+        const fp64               reach = w.contacts.reach;
+        vec3x<F>                 centre{ zero, zero, zero };
+        F                        weights = zero;
+        for( uint32 k = 0; k < r.count; ++k ) {
+          wide_point<F> &q = r.p[k];
+          F              distance, there;
+          for( uint32 i = 0; i < F::width; ++i ) {
+            const contact_pair *c =
+              r.source[i] == no_contact ? nullptr : &w.contacts.items[r.source[i]];
+            const bool has = c != nullptr && k < c->m.count;
+            // a lane without this point reads its body's position, an anchor of 0
+            list[0][i] = has ? &c->m.points[k].point_a : at[0][i];
+            list[1][i] = has ? &c->m.points[k].point_b : at[0][i];
+            set_lane( distance, i, has ? c->m.points[k].distance : 0 );
+            set_lane( there, i, has ? 1 : 0 );
+            set_lane( q.normal_impulse, i, has ? c->impulse.normal[k] * share : 0 );
+          }
+          const vec3x<F> p    = ( take_vec3<F>( list[0] ) + take_vec3<F>( list[1] ) ) * F( 0.5 );
+          q.anchor_a          = p - pa;
+          q.anchor_b          = p - pb;
+          q.base_separation   = distance - dot( q.anchor_b - q.anchor_a, n );
+          q.turn_a            = cross( q.anchor_a, n );
+          q.turn_b            = cross( q.anchor_b, n );
+          q.spin_a            = mul( ia, q.turn_a );
+          q.spin_b            = mul( ib, q.turn_b );
+          const F kn          = sum + dot( q.turn_a, q.spin_a ) + dot( q.turn_b, q.spin_b );
+          q.normal_mass       = inverse_or_0( kn ) * there;
+          q.most_pushed       = zero;
+          q.given             = zero;
+          q.relative_velocity = dvn + dot( v.wb, q.turn_b ) - dot( v.wa, q.turn_a );
+          q.separation        = distance;
+          F weight            = there;
+          if( reach > 0 ) {
+            weight = there * lower( higher( F( 2.0 ) - distance / F( reach ), zero ), one );
+          }
+          centre  = mul_add( q.anchor_a, weight, centre );
+          weights = weights + weight;
+        }
+        const typename F::mask some  = above( weights, zero );
+        const F                by    = one / pick( some, weights, one );
+        const vec3x<F>         first = r.p[0].anchor_a;
+        const vec3x<F>         centre_a =
+          { pick( some, centre.x * by, first.x ), pick( some, centre.y * by, first.y ),
+            pick( some, centre.z * by, first.z ) };
+        const vec3x<F> centre_b = centre_a + ( pa - pb );
+        for( uint32 k = 0; k < r.count; ++k ) {
+          const vec3x<F> d    = r.p[k].anchor_a - centre_a;
+          const vec3x<F> flat = mul_take( n, dot( d, n ), d );
+          r.p[k].lever        = root( dot( flat, flat ) );
+        }
+        const vec3x<F> t[2] = { r.t1, r.t2 };
+        for( int i = 0; i < 2; ++i ) {
+          r.turn_a[i] = cross( centre_a, t[i] );
+          r.turn_b[i] = cross( centre_b, t[i] );
+          r.spin_a[i] = mul( ia, r.turn_a[i] );
+          r.spin_b[i] = mul( ib, r.turn_b[i] );
+        }
+        const F k00       = sum + dot( r.turn_a[0], r.spin_a[0] ) + dot( r.turn_b[0], r.spin_b[0] );
+        const F k01       = dot( r.turn_a[0], r.spin_a[1] ) + dot( r.turn_b[0], r.spin_b[1] );
+        const F k11       = sum + dot( r.turn_a[1], r.spin_a[1] ) + dot( r.turn_b[1], r.spin_b[1] );
+        const F id        = inverse_or_0( k00 * k11 - k01 * k01 );
+        r.tangent_mass[0] = k11 * id;
+        r.tangent_mass[1] = zero - k01 * id;
+        r.tangent_mass[2] = k00 * id;
+        r.friction_impulse[0] = dot( fi, r.t1 );
+        r.friction_impulse[1] = dot( fi, r.t2 );
+        r.twist_a             = mul( ia, n );
+        r.twist_b             = mul( ib, n );
+        r.twist_mass          = inverse_or_0( dot( n, r.twist_a ) + dot( n, r.twist_b ) );
+        if( r.rolling != nullptr ) {
+          wide_rolling<F> &roll = *r.rolling;
+          for( uint32 i = 0; i < F::width; ++i ) {
+            const bool has = r.source[i] != no_contact;
+            pushed[i]      = has ? w.contacts.items[r.source[i]].impulse.rolling * -share : none;
+            list[3][i]     = &pushed[i];
+          }
+          const vec3x<F> turn = take_vec3<F>( list[3] );
+          for( int i = 0; i < 2; ++i ) {
+            roll.spin_a[i] = mul( ia, t[i] );
+            roll.spin_b[i] = mul( ib, t[i] );
+            roll.mass[i] =
+              inverse_or_0( dot( t[i], roll.spin_a[i] ) + dot( t[i], roll.spin_b[i] ) );
+            roll.impulse[i] = dot( turn, t[i] );
+          }
+        }
+      }
+
+      // Gives the bodies what the last substep ended with.
+      template <class F> inline void warm_start( const wide_contact<F> &r ) {
+        wide_velocities<F> v  = take_velocities( r );
+        const F            f1 = r.friction_impulse[0], f2 = r.friction_impulse[1];
+        F                  push = F( 0.0 );
+        vec3x<F>           sa =
+          mul_add( r.spin_a[0], f1, mul_add( r.spin_a[1], f2, r.twist_a * r.twist_impulse ) );
+        vec3x<F> sb =
+          mul_add( r.spin_b[0], f1, mul_add( r.spin_b[1], f2, r.twist_b * r.twist_impulse ) );
+        for( uint32 k = 0; k < r.count; ++k ) {
+          const wide_point<F> &q = r.p[k];
+          push                   = push + q.normal_impulse;
+          sa                     = mul_add( q.spin_a, q.normal_impulse, sa );
+          sb                     = mul_add( q.spin_b, q.normal_impulse, sb );
+        }
+        if( r.rolling != nullptr ) {
+          const wide_rolling<F> &roll = *r.rolling;
+          for( int i = 0; i < 2; ++i ) {
+            sa = mul_add( roll.spin_a[i], roll.impulse[i], sa );
+            sb = mul_add( roll.spin_b[i], roll.impulse[i], sb );
+          }
+        }
+        const vec3x<F> p = mul_add( r.normal, push, mul_add( r.t1, f1, r.t2 * f2 ) );
+        v.va             = mul_take( p, r.mass_a, v.va );
+        v.vb             = mul_add( p, r.mass_b, v.vb );
+        v.wa             = v.wa - sa;
+        v.wb             = v.wb + sb;
+        give_velocities( r, v );
+      }
+
+      // The points' separations at the poses now: the normals turned back into each body's start,
+      // in place of every anchor forward.
+      template <class F>
+      STYX_FORCE_INLINE void update_separations( const step_motion &st, wide_contact<F> &r ) {
+        const vec3 *moved[2][F::width];
+        const quat *turned[2][F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          moved[0][i]  = &st.moved[r.at_a[i]];
+          moved[1][i]  = &st.moved[r.at_b[i]];
+          turned[0][i] = &st.turned[r.at_a[i]];
+          turned[1][i] = &st.turned[r.at_b[i]];
+        }
+        const F        along = dot( take_vec3<F>( moved[1] ) - take_vec3<F>( moved[0] ), r.normal );
+        const vec3x<F> na    = rotate_back( r.normal, take_quat<F>( turned[0] ) );
+        const vec3x<F> nb    = rotate_back( r.normal, take_quat<F>( turned[1] ) );
+        for( uint32 k = 0; k < r.count; ++k ) {
+          wide_point<F> &q = r.p[k];
+          q.separation = along + dot( q.anchor_b, nb ) - dot( q.anchor_a, na ) + q.base_separation;
+        }
+      }
+
+      // The normals, with the springs' push (use_bias) or only what keeps points still apart from
+      // passing through. The points share the normal, so the speed along it is one number and the
+      // push one sum.
+      template <class F>
+      STYX_FORCE_INLINE void solve_normals(
+        wide_velocities<F> &v, wide_contact<F> &r, fp64 inv_h, fp64 push_out, bool use_bias
+      ) {
+        const F  zero( 0.0 ), one( 1.0 ), rate( inv_h ), most( -push_out );
+        const F  mass  = r.mass_a + r.mass_b;
+        F        along = dot( v.vb - v.va, r.normal ), push = zero;
+        vec3x<F> wa = v.wa, wb = v.wb;
+        for( uint32 k = 0; k < r.count; ++k ) {
+          wide_point<F>         &q     = r.p[k];
+          const F                s     = q.separation;
+          const typename F::mask apart = above( s, zero );
+          // speculative while apart: close the gap this substep, no more
+          F bias = only( apart, s * rate ), mass_scale = one, impulse_scale = zero;
+          if( use_bias ) {
+            bias          = pick( apart, s * rate, higher( r.bias_rate * s, most ) );
+            mass_scale    = pick( apart, one, r.mass_scale );
+            impulse_scale = pick( apart, zero, r.impulse_scale );
+          }
+          const F vn    = along + dot( wb, q.turn_b ) - dot( wa, q.turn_a );
+          const F old   = q.normal_impulse;
+          const F total = higher(
+            mul_take( q.normal_mass * mass_scale, vn + bias, mul_take( impulse_scale, old, old ) ),
+            zero
+          );
+          const F applied  = total - old;
+          q.normal_impulse = total;
+          q.most_pushed    = higher( q.most_pushed, applied );
+          along            = mul_add( applied, mass, along );
+          push             = push + applied;
+          wa               = mul_take( q.spin_a, applied, wa );
+          wb               = mul_add( q.spin_b, applied, wb );
+        }
+        v.va = mul_take( r.normal, push * r.mass_a, v.va );
+        v.vb = mul_add( r.normal, push * r.mass_b, v.vb );
+        v.wa = wa;
+        v.wb = wb;
+      }
+
+      // The twist, the rolling and the friction at the centre, each held by the normal impulses.
+      template <class F>
+      STYX_FORCE_INLINE void solve_friction(
+        wide_velocities<F> &v, wide_contact<F> &r, fp64 rolling
+      ) {
+        const F  zero( 0.0 );
+        vec3x<F> wa = v.wa, wb = v.wb;
+        F        total_normal = zero, total_twist = zero;
+        for( uint32 k = 0; k < r.count; ++k ) {
+          total_normal = total_normal + r.p[k].normal_impulse;
+          total_twist  = mul_add( r.p[k].normal_impulse, r.p[k].lever, total_twist );
+        }
+        {
+          const F most    = r.friction * total_twist;
+          const F old     = r.twist_impulse;
+          const F next    = mul_take( r.twist_mass, dot( wb - wa, r.normal ), old );
+          r.twist_impulse = lower( higher( next, zero - most ), most );
+          const F dt      = r.twist_impulse - old;
+          wa              = mul_take( r.twist_a, dt, wa );
+          wb              = mul_add( r.twist_b, dt, wb );
+        }
+        if( r.rolling != nullptr ) {
+          wide_rolling<F>       &roll = *r.rolling;
+          const vec3x<F>         dw   = wb - wa;
+          const F                old1 = roll.impulse[0], old2 = roll.impulse[1];
+          const F                n1   = mul_take( roll.mass[0], dot( dw, r.t1 ), old1 );
+          const F                n2   = mul_take( roll.mass[1], dot( dw, r.t2 ), old2 );
+          const F                most = F( rolling ) * r.friction * total_twist;
+          const F                l2   = mul_add( n1, n1, n2 * n2 );
+          const typename F::mask over = above( l2, most * most );
+          const F held    = pick( over, most / root( pick( over, l2, F( 1.0 ) ) ), F( 1.0 ) );
+          roll.impulse[0] = n1 * held;
+          roll.impulse[1] = n2 * held;
+          const F d1 = roll.impulse[0] - old1, d2 = roll.impulse[1] - old2;
+          wa = mul_take( roll.spin_a[0], d1, mul_take( roll.spin_a[1], d2, wa ) );
+          wb = mul_add( roll.spin_b[0], d1, mul_add( roll.spin_b[1], d2, wb ) );
+        }
+        const vec3x<F> dv   = v.vb - v.va;
+        const F        v1   = dot( dv, r.t1 ) + dot( wb, r.turn_b[0] ) - dot( wa, r.turn_a[0] );
+        const F        v2   = dot( dv, r.t2 ) + dot( wb, r.turn_b[1] ) - dot( wa, r.turn_a[1] );
+        const F        old1 = r.friction_impulse[0], old2 = r.friction_impulse[1];
+        const F        f1   = old1 - mul_add( r.tangent_mass[0], v1, r.tangent_mass[1] * v2 );
+        const F        f2   = old2 - mul_add( r.tangent_mass[1], v1, r.tangent_mass[2] * v2 );
+        const F        most = r.friction * total_normal;
+        const F        l2   = mul_add( f1, f1, f2 * f2 );
+        const typename F::mask slips = above( l2, most * most );
+        const F held          = pick( slips, most / root( pick( slips, l2, F( 1.0 ) ) ), F( 1.0 ) );
+        r.friction_impulse[0] = f1 * held;
+        r.friction_impulse[1] = f2 * held;
+        const F        d1 = r.friction_impulse[0] - old1, d2 = r.friction_impulse[1] - old2;
+        const vec3x<F> p = mul_add( r.t1, d1, r.t2 * d2 );
+        v.va             = mul_take( p, r.mass_a, v.va );
+        v.vb             = mul_add( p, r.mass_b, v.vb );
+        v.wa             = mul_take( r.spin_a[0], d1, mul_take( r.spin_a[1], d2, wa ) );
+        v.wb             = mul_add( r.spin_b[0], d1, mul_add( r.spin_b[1], d2, wb ) );
+      }
+
+      // The bounce of the points that pushed and came in faster than the threshold.
+      template <class F> inline void solve_restitution( wide_contact<F> &r, fp64 threshold ) {
+        const F            zero( 0.0 );
+        wide_velocities<F> v     = take_velocities( r );
+        const F            mass  = r.mass_a + r.mass_b;
+        F                  along = dot( v.vb - v.va, r.normal ), push = zero;
+        for( uint32 k = 0; k < r.count; ++k ) {
+          wide_point<F>         &q = r.p[k];
+          const typename F::mask pushed =
+            both( above( q.most_pushed, zero ), above( r.restitution, zero ) );
+          const typename F::mask hit =
+            both( pushed, above( F( -threshold ), q.relative_velocity ) );
+          const F vn   = along + dot( v.wb, q.turn_b ) - dot( v.wa, q.turn_a );
+          const F next = mul_take(
+            q.normal_mass, mul_add( r.restitution, q.relative_velocity, vn ), q.normal_impulse
+          );
+          const F applied  = only( hit, higher( next, zero ) - q.normal_impulse );
+          q.normal_impulse = q.normal_impulse + applied;
+          q.most_pushed    = higher( q.most_pushed, applied );
+          q.given          = q.given + applied;
+          along            = mul_add( applied, mass, along );
+          push             = push + applied;
+          v.wa             = mul_take( q.spin_a, applied, v.wa );
+          v.wb             = mul_add( q.spin_b, applied, v.wb );
+        }
+        v.va = mul_take( r.normal, push * r.mass_a, v.va );
+        v.vb = mul_add( r.normal, push * r.mass_b, v.vb );
+        give_velocities( r, v );
+      }
+
+      // ---- The groups ----
+
+      constexpr uint32 colour_count = 64;
+
+      // The pairs' order in the groups: by colour, then by points, so pairs with as many points end
+      // up together; each colour's first entry in from.
+      struct coloured_pairs {
+        const uint32 *order;
+        uint32        from[colour_count + 2]; // the last colour holds what found none free
+        uint32        colours;
+      };
+
+      // Greedy: each pair takes the lowest colour that neither of its moving bodies has.
+      inline coloured_pairs colour_pairs(
+        const world &w, const uint32 *source, uint32 count, mem::arena_ref scratch
+      ) {
+        coloured_pairs out;
+        uint64        *taken = scratch.push_array<uint64>( w.body_count );
+        uint32        *key   = scratch.push_array<uint32>( count + 1 );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          taken[i] = 0;
+        }
+        const uint32 sizes = geometric::manifold_point_room + 1;
+        for( uint32 i = 0; i < count; ++i ) {
+          const contact_pair &c      = w.contacts.items[source[i]];
+          const bool          fixed  = w.bodies[c.a].inverse_mass == 0;
+          const bool          fixed2 = w.bodies[c.b].inverse_mass == 0;
+          const uint64        used   = ( fixed ? 0 : taken[c.a] ) | ( fixed2 ? 0 : taken[c.b] );
+          uint32              colour = 0;
+          if( ~used == 0 ) {
+            colour = colour_count;
+          } else {
+            while( ( used >> colour & 1 ) != 0 ) {
+              ++colour;
+            }
+          }
+          if( colour < colour_count ) {
+            taken[c.a] |= uint64( 1 ) << colour;
+            taken[c.b] |= uint64( 1 ) << colour;
+          }
+          key[i] = colour * sizes + ( sizes - 1 - c.m.count );
+        }
+        const algo::key_groups by =
+          algo::group_by_key( { key, count }, ( colour_count + 1 ) * sizes, scratch );
+        out.order   = by.index.data;
+        out.colours = 0;
+        for( uint32 c = 0; c <= colour_count + 1; ++c ) {
+          out.from[c] = by.first[usize( c ) * sizes];
+          out.colours += c > 0 && out.from[c] > out.from[c - 1] ? 1 : 0;
+        }
+        return out;
+      }
+
+      template <class F> struct wide_contacts {
+        wide_contact<F> *items;
+        uint32           count;
+      };
+
+      // The contacts with a body to move as groups, prepared.
+      template <class F>
+      inline wide_contacts<F> make_wide_contacts(
+        world &w, bool rolling, const softness &soft, const softness &static_soft, fp64 share,
+        mem::arena_ref scratch
+      ) {
+        uint32 *source = scratch.push_array<uint32>( w.contacts.count + 1 );
+        uint32  count  = 0;
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          const contact_pair &c = w.contacts.items[i];
+          if( w.bodies[c.a].inverse_mass != 0 || w.bodies[c.b].inverse_mass != 0 ) {
+            source[count++] = i;
+          }
+        }
+        const coloured_pairs by = colour_pairs( w, source, count, scratch );
+        wide_contacts<F>     out;
+        out.count = 0;
+        for( uint32 c = 0; c < colour_count; ++c ) {
+          out.count += ( by.from[c + 1] - by.from[c] + F::width - 1 ) / F::width;
+        }
+        out.count += by.from[colour_count + 1] - by.from[colour_count]; // alone, one to a group
+        out.items   = scratch.push_array<wide_contact<F>>( out.count + 1 );
+        body *still = scratch.push_array<body>( 1 ); // the empty lanes'
+        *still      = free_body( 0 );
+        uint32 g    = 0;
+        for( uint32 c = 0; c <= colour_count; ++c ) {
+          const uint32 lanes = c == colour_count ? 1 : F::width;
+          for( uint32 k = by.from[c]; k < by.from[c + 1]; k += lanes ) {
+            wide_contact<F> &r = out.items[g++];
+            r.count            = 0;
+            for( uint32 i = 0; i < F::width; ++i ) {
+              const bool some = i < lanes && k + i < by.from[c + 1];
+              r.source[i]     = some ? source[by.order[k + i]] : no_contact;
+              r.at_a[i]       = w.body_count;
+              r.at_b[i]       = w.body_count;
+              r.a[i]          = still;
+              r.b[i]          = still;
+              if( some ) {
+                const contact_pair &pair = w.contacts.items[r.source[i]];
+                r.at_a[i]                = pair.a;
+                r.at_b[i]                = pair.b;
+                r.a[i]                   = &w.bodies[pair.a];
+                r.b[i]                   = &w.bodies[pair.b];
+                r.count                  = pair.m.count > r.count ? pair.m.count : r.count;
+              }
+            }
+            r.p       = scratch.push_array<wide_point<F>>( r.count );
+            r.rolling = rolling ? scratch.push_array<wide_rolling<F>>( 1 ) : nullptr;
+            prepare_wide( w, r, soft, static_soft, share );
+          }
+        }
+        return out;
+      }
+
+      template <class F> inline void warm_start( const wide_contacts<F> &rows ) {
+        for( uint32 i = 0; i < rows.count; ++i ) {
+          warm_start( rows.items[i] );
+        }
+      }
+
+      // The substep's first pass: the normals with the soft bias.
+      template <class F>
+      inline void push_contacts( wide_contacts<F> &rows, fp64 inv_h, const soft_options &o ) {
+        for( uint32 i = 0; i < rows.count; ++i ) {
+          wide_contact<F>   &r = rows.items[i];
+          wide_velocities<F> v = take_velocities( r );
+          solve_normals( v, r, inv_h, o.tuning.push_out, true );
+          give_velocities( r, v );
+        }
+      }
+
+      // Its second: the normals at the poses now without the bias, then the friction.
+      template <class F>
+      inline void relax_contacts(
+        const step_motion &st, wide_contacts<F> &rows, fp64 inv_h, const soft_options &o
+      ) {
+        for( uint32 i = 0; i < rows.count; ++i ) {
+          wide_contact<F> &r = rows.items[i];
+          update_separations( st, r );
+          wide_velocities<F> v = take_velocities( r );
+          solve_normals( v, r, inv_h, o.tuning.push_out, false );
+          solve_friction( v, r, o.rolling );
+          give_velocities( r, v );
+          for( uint32 k = 0; k < r.count; ++k ) {
+            r.p[k].given = r.p[k].given + r.p[k].normal_impulse;
+          }
+        }
+      }
+
+      template <class F>
+      inline void bounce_contacts( wide_contacts<F> &rows, const soft_options &o ) {
+        for( uint32 i = 0; i < rows.count; ++i ) {
+          if( rows.items[i].bounces ) {
+            solve_restitution( rows.items[i], o.restitution_threshold );
+          }
+        }
+      }
+
+      // The impulses back to the world's pairs, times the substeps n.
+      template <class F>
+      inline void store_contacts( world &w, const wide_contacts<F> &rows, fp64 n ) {
+        for( uint32 g = 0; g < rows.count; ++g ) {
+          const wide_contact<F> &r = rows.items[g];
+          const vec3x<F>         f =
+            mul_add( r.t1, r.friction_impulse[0], r.t2 * r.friction_impulse[1] ) * F( -n );
+          vec3x<F> turn{ F( 0.0 ), F( 0.0 ), F( 0.0 ) };
+          if( r.rolling != nullptr ) {
+            turn = mul_add( r.t1, r.rolling->impulse[0], r.t2 * r.rolling->impulse[1] ) * F( -n );
+          }
+          for( uint32 i = 0; i < F::width; ++i ) {
+            if( r.source[i] == no_contact ) {
+              continue;
+            }
+            contact_pair &c = w.contacts.items[r.source[i]];
+            for( uint32 k = 0; k < c.m.count; ++k ) {
+              c.impulse.normal[k] = lane( r.p[k].normal_impulse, i ) * n;
+              c.impulse.given[k]  = lane( r.p[k].given, i );
+            }
+            c.impulse.friction = vec3( lane( f.x, i ), lane( f.y, i ), lane( f.z, i ) );
+            c.impulse.twist    = lane( r.twist_impulse, i ) * n;
+            c.impulse.rolling  = vec3( lane( turn.x, i ), lane( turn.y, i ), lane( turn.z, i ) );
+          }
+        }
+      }
+
+      // ---- The step ----
+
+      template <class F>
+      inline void soft_step_in_lanes(
+        world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch
+      ) {
+        const usize  mark = scratch.pos();
+        const uint32 n    = o.substeps;
+        const fp64   h = dt / n, inv_h = 1 / h;
+        // The rows hold the impulses of one substep, which the next one starts from, and the world
+        // those of the whole step.
+        const fp64 share = 1.0 / n;
+        update_inertia( w );
+        const fp64       hertz       = o.tuning.contact_rate * inv_h;
+        const softness   soft        = make_soft( hertz, o.tuning.contact_damping, h );
+        const softness   static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
+        wide_contacts<F> contacts =
+          make_wide_contacts<F>( w, o.rolling > 0, soft, static_soft, share, scratch );
+        step_motion motion = start_motion( w, scratch );
+        for( uint32 s = 0; s < n; ++s ) {
+          integrate_velocities( w, h );
+          warm_start( contacts );
+          push_contacts( contacts, inv_h, o );
+          integrate_poses( w, h );
+          update_motion( w, motion );
+          relax_contacts( motion, contacts, inv_h, o );
+        }
+        for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
+          bounce_contacts( contacts, o );
+        }
+        store_contacts( w, contacts, n );
+        scratch.pop( scratch.pos() - mark );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch ) {
+#if defined( VECMATH_HAS_AVX512 )
+      if( o.lanes >= 8 ) {
+        helpers::soft_step_in_lanes<helpers::f64x8>( w, dt, o, scratch );
+        return;
+      }
+#endif
+      helpers::soft_step_in_lanes<helpers::f64x4>( w, dt, o, scratch );
     }
   } // namespace physics
 } // namespace styx

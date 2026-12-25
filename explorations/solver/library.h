@@ -4,18 +4,27 @@
 #include <memory>
 
 #include "contacts.h"
-// "library": every step's contacts found by the library's physics layer as well, from the same
-// bodies and the same impulses, and compared with the exploration's to the bit (library plan, step
-// 3). The solvers go on with the exploration's.
+#include "soft_step.h"
+// "library": every step's contacts found and solved by the library's physics layer as well, from
+// the same bodies and the same impulses, and compared with the exploration's to the bit. The scene
+// goes on with the exploration's.
+//
+// Solved are the soft step's worlds without joints, where the options are ones the library has:
+// hertzshare=X, and four or eight lanes. Rolling resistance has no lanes here, so with lanes=1,
+// which solves in the lanes' order, the largest difference is reported in place of the bits.
 
 namespace solver {
   inline bool compare_library = false;
 
   // Over all the scenes run.
-  inline uint64 library_steps      = 0;
-  inline uint64 library_pairs      = 0; // that the bounding spheres let through
-  inline uint64 library_contacts   = 0;
-  inline uint64 library_wrong      = 0; // contacts, or whole steps, that differ
+  inline uint64 library_steps    = 0;
+  inline uint64 library_pairs    = 0; // that the bounding spheres let through
+  inline uint64 library_contacts = 0;
+  inline uint64 library_wrong    = 0; // contacts, or whole steps, that differ
+  inline uint64 solver_steps = 0, solver_bodies = 0, solver_contacts = 0;
+  inline uint64 solver_wrong = 0; // bodies and contacts that came out different
+  inline fp64   solver_most  = 0; // the largest difference in a velocity, m/s or rad/s
+  inline int64  solver_ticks = 0, solver_ticks_here = 0;
   inline int64  library_pair_ticks = 0, library_ticks = 0, library_ticks_here = 0;
 
   // The library has no switches for what never paid.
@@ -64,6 +73,21 @@ namespace solver {
              same_bits( e.impulse.normal[k], l.impulse.normal[k] );
     }
     return same;
+  }
+
+  inline bool has_library_soft_step( const world &w, const soft_options &o ) {
+    if(
+      !o.warm_start || !o.twist || o.slop != 0 || o.hertz_share <= 0 || o.lanes == 0 ||
+      ( o.rolling > 0 && o.lanes != 1 )
+    ) {
+      return false;
+    }
+    for( uint32 i = 0; i < w.joints.count; ++i ) {
+      if( !both_fixed( w, w.joints.items[i].a, w.joints.items[i].b ) ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // A library world that follows a scene's.
@@ -129,6 +153,67 @@ namespace solver {
       scratch.pop( scratch.pos() - mark );
     }
 
+    // The library's soft step from where the scene's is about to start.
+    void solve( const world &from, const soft_options &o, fp64 dt, mem::arena_ref scratch ) {
+      for( uint32 i = 0; i < from.count; ++i ) {
+        const body    &b         = from.bodies[i];
+        physics::body &to        = w.bodies[i];
+        to.position              = b.position;
+        to.rotation              = b.rotation;
+        to.velocity              = b.velocity;
+        to.angular_velocity      = b.angular_velocity;
+        to.inverse_mass          = b.inverse_mass;
+        to.inertia_local         = b.inertia_local;
+        to.inverse_inertia_local = b.inverse_inertia_local;
+        to.inverse_inertia       = b.inverse_inertia;
+        to.friction              = b.friction;
+        to.restitution           = b.restitution;
+        to.gyroscopic            = b.gyroscopic;
+      }
+      w.gravity = from.gravity;
+      physics::soft_options to;
+      to.substeps                  = o.substeps;
+      to.lanes                     = o.lanes == 8 ? 8 : 4;
+      to.rolling                   = o.rolling;
+      to.restitution_threshold     = o.restitution_threshold;
+      to.tuning.contact_rate       = o.hertz_share;
+      to.tuning.contact_damping    = o.contact_damping;
+      to.tuning.push_out           = o.push_out;
+      to.tuning.restitution_passes = o.restitution_iterations;
+      const int64 t0               = os::ticks();
+      physics::soft_step( w, dt, to, scratch );
+      solver_ticks += os::ticks() - t0;
+    }
+
+    void compare_solved( const world &from ) {
+      ++solver_steps;
+      solver_bodies += from.count;
+      solver_contacts += from.contacts.count;
+      for( uint32 i = 0; i < from.count; ++i ) {
+        const body          &e = from.bodies[i];
+        const physics::body &l = w.bodies[i];
+        solver_most            = std::fmax( solver_most, len( e.velocity - l.velocity ) );
+        solver_most = std::fmax( solver_most, len( e.angular_velocity - l.angular_velocity ) );
+        solver_wrong += same_bits( e.position, l.position ) &&
+                            same_bits( e.rotation, l.rotation ) &&
+                            same_bits( e.velocity, l.velocity ) &&
+                            same_bits( e.angular_velocity, l.angular_velocity ) ?
+                          0 :
+                          1;
+      }
+      for( uint32 i = 0; i < from.contacts.count; ++i ) {
+        const contact_impulse          &e = from.contacts.items[i].impulse;
+        const physics::contact_impulse &l = w.contacts.items[i].impulse;
+        bool same = same_bits( e.friction, l.friction ) && same_bits( e.twist, l.twist ) &&
+                    same_bits( e.rolling, l.rolling );
+        for( uint32 k = 0; k < from.contacts.items[i].m.count; ++k ) {
+          same =
+            same && same_bits( e.normal[k], l.normal[k] ) && same_bits( e.given[k], l.given[k] );
+        }
+        solver_wrong += same ? 0 : 1;
+      }
+    }
+
     void compare( const world &from ) {
       ++library_steps;
       library_contacts += from.contacts.count;
@@ -150,6 +235,14 @@ namespace solver {
       (unsigned long long)library_steps, (unsigned long long)library_pairs,
       (unsigned long long)library_contacts, (unsigned long long)library_wrong,
       fp64( library_ticks_here ) * us, fp64( library_ticks ) * us, fp64( library_pair_ticks ) * us
+    );
+    const fp64 each = os::tick_seconds() * 1e6 / fp64( solver_steps > 0 ? solver_steps : 1 );
+    std::printf(
+      "library soft step: %llu steps, %llu bodies, %llu contacts, %llu different, by at most %.2g; "
+      "us per step: exploration %.2f, library %.2f\n",
+      (unsigned long long)solver_steps, (unsigned long long)solver_bodies,
+      (unsigned long long)solver_contacts, (unsigned long long)solver_wrong, solver_most,
+      fp64( solver_ticks_here ) * each, fp64( solver_ticks ) * each
     );
   }
 } // namespace solver
