@@ -147,6 +147,11 @@ namespace solver {
     // only while both are within this of the friction centre; a rolling body's anchors turn away
     // from the contact, so it is released (0 always keeps them), m
     fp64 stick_reach = 0.01;
+    // friction per manifold: how far a pair has slid, twisted and rolled while its friction holds
+    // is remembered and pulled back, instead of the anchors (then stick_reach has no use). What the
+    // warm start loses of a force is only won back by moving, so rows that forget the move creep
+    // for as long as they carry a load
+    bool slip_memory = true;
     // with friction per manifold, rolling resistance as the soft step's (its `rolling`, 0 there),
     // but with each point's lever at most rolling_reach, about a contact patch's size: a longer
     // one brakes a box tipping about its edge, and none at all there lets round hulls roll away
@@ -363,6 +368,10 @@ namespace solver {
     vec3 lambda_r; // the rolling row's multipliers, a world vector across the normal
     fp64 rolling_penalty[2][2];
     vec3 anchor_a, anchor_b;
+    // with slip_memory, how far A has moved against B while the friction held: the slide and the
+    // roll as world vectors across the normal, the twist about it, radians
+    vec3 slid, rolled;
+    fp64 twisted;
     bool stuck;
   };
 
@@ -436,6 +445,9 @@ namespace solver {
     }
     c.friction.anchor_a = vec3( 0, 0, 0 );
     c.friction.anchor_b = vec3( 0, 0, 0 );
+    c.friction.slid     = vec3( 0, 0, 0 );
+    c.friction.rolled   = vec3( 0, 0, 0 );
+    c.friction.twisted  = 0;
     c.friction.stuck    = false;
     return c;
   }
@@ -1148,9 +1160,9 @@ namespace solver {
     for( int i = 0; i < 2; ++i ) {
       v.drag[i] = ( 1 - alpha.friction ) * c.drag[i].c0 + dot( c.tangent[i], m.moved ) +
                   dot( c.slide[i][0], m.turned_a ) + dot( c.slide[i][1], m.turned_b );
-      v.roll[i] = dot( c.tangent[i], turned );
+      v.roll[i] = ( 1 - alpha.friction ) * c.roll[i].c0 + dot( c.tangent[i], turned );
     }
-    v.twist = dot( c.normal, turned );
+    v.twist = ( 1 - alpha.friction ) * c.twist.c0 + dot( c.normal, turned );
     return v;
   }
 
@@ -1487,10 +1499,15 @@ namespace solver {
     // While the pair sticks, last step's anchors give the tangent offset and the arms, but only
     // while they are still near this step's centre: on a rolling body they have turned away from
     // the contact, and arms there would torque against the roll
-    fp64 offset[2] = { 0, 0 };
-    c.centre_a     = centre - ba.position;
-    c.centre_b     = centre - bb.position;
-    if( memory.friction.stuck && o.stick ) {
+    const avbd_friction_memory &held      = memory.friction;
+    const bool                  remembers = o.slip_memory && o.stick;
+    fp64                        offset[2] = { 0, 0 };
+    c.centre_a                            = centre - ba.position;
+    c.centre_b                            = centre - bb.position;
+    if( remembers ) {
+      offset[0] = dot( c.tangent[0], held.slid );
+      offset[1] = dot( c.tangent[1], held.slid );
+    } else if( memory.friction.stuck && o.stick ) {
       const vec3 pa    = ba.position + rotate( memory.friction.anchor_a, ba.rotation );
       const vec3 pb    = bb.position + rotate( memory.friction.anchor_b, bb.rotation );
       const bool holds = o.stick_reach <= 0 || ( len( pa - centre ) < o.stick_reach &&
@@ -1510,13 +1527,14 @@ namespace solver {
         memory.friction.penalty[0][i] * rub, memory.friction.penalty[1][i] * rub
       );
       c.roll[i] = line_of(
-        0, dot( memory.friction.lambda_r, c.tangent[i] ) * keep,
+        remembers ? dot( held.rolled, c.tangent[i] ) : 0,
+        dot( memory.friction.lambda_r, c.tangent[i] ) * keep,
         memory.friction.rolling_penalty[0][i] * rub, memory.friction.rolling_penalty[1][i] * rub
       );
     }
     c.twist = line_of(
-      0, memory.friction.lambda_w * keep, memory.friction.penalty[0][2] * rub,
-      memory.friction.penalty[1][2] * rub
+      remembers ? held.twisted : 0, memory.friction.lambda_w * keep,
+      memory.friction.penalty[0][2] * rub, memory.friction.penalty[1][2] * rub
     );
     set_friction_bounds( c, o );
   }
@@ -2379,6 +2397,28 @@ namespace solver {
   // the bound itself, so compared with all of it, rounding would decide.
   constexpr fp64 below_bound = 1 - 1e-9;
 
+  // How far a pair has slid, rolled and twisted by the step's end, each since its friction last
+  // gave way: a row at its bound slips, and starts again from nothing.
+  inline void store_slip( const avbd_contact &c, const pair_move &m, avbd_friction_memory &to ) {
+    row_alphas moved_only = {}; // the step's own move, without what it started from
+    moved_only.friction   = 1;
+    const slide_values v  = slide_of( c, m, moved_only );
+    const fp64         r  = std::hypot( c.roll[0].lambda, c.roll[1].lambda );
+    to.slid = to.rolled = vec3( 0, 0, 0 );
+    to.twisted          = 0;
+    if( to.stuck ) {
+      to.slid =
+        c.tangent[0] * ( c.drag[0].c0 + v.drag[0] ) + c.tangent[1] * ( c.drag[1].c0 + v.drag[1] );
+    }
+    if( r < c.bound_r * below_bound ) {
+      to.rolled =
+        c.tangent[0] * ( c.roll[0].c0 + v.roll[0] ) + c.tangent[1] * ( c.roll[1].c0 + v.roll[1] );
+    }
+    if( std::fabs( c.twist.lambda ) < c.bound_w * below_bound ) {
+      to.twisted = c.twist.c0 + v.twist;
+    }
+  }
+
   // Stores a pair back to its memory for the next step.
   inline void store_contact(
     const avbd_contact &c, avbd_contact_memory &to, const avbd_start &st, const avbd_options &o
@@ -2408,6 +2448,9 @@ namespace solver {
       to.friction.penalty[side][2] = c.twist.penalty[side];
     }
     to.friction.stuck = c.bound_t > 0 && std::sqrt( f0 * f0 + f1 * f1 ) < c.bound_t * below_bound;
+    if( o.slip_memory ) {
+      store_slip( c, m, to.friction );
+    }
     to.friction.anchor_a = rotate( c.centre_a, conj( st.rotation[c.a] ) );
     to.friction.anchor_b = rotate( c.centre_b, conj( st.rotation[c.b] ) );
   }

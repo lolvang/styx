@@ -72,7 +72,8 @@ perside=0..6             AVBD's stiffness per row (0), per side by mass (1), and
 rolling=X                rolling resistance on the per-manifold friction, both solvers; softrolling=X and
                          avbdrolling=X set one (default 0 in the soft step, off; 0.5 in AVBD)
 rollingreach=X           the longest lever a point counts with in AVBD's rolling bound, m (default 0.05)
-stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
+noslipmemory             AVBD's friction per manifold not remembering how far a pair has slid, twisted and rolled
+stickreach=X             with noslipmemory: how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
 size=X                   the hull scenes' lengths times X (default 1), gravity and the solvers as they are
 sizescene=N              one scene of `sizes`: a stack (3 noisy, 6 uneven), a row (16), the pit (20), small hulls
                          on a large one (22) and under it too (23), grown stacks (30 noisy, 31 uneven)
@@ -624,7 +625,7 @@ The furthest any hull got in 10 s, the mean over 40 sets (20 for the pits), mm, 
 | pit of 48 | AVBD | 111 | 272 | 260 | 257 | 227 |
 | pit of 48, uneven boxes | AVBD | 312 | 176 | 277 | 283 | 251 |
 
-One thing is worse: AVBD's pit of every kind creeps further. All its pits creep, from the friction (next section), and how
+One thing is worse: AVBD's pit of every kind creeps further. All its pits crept then, from the friction (next section), and how
 far changes with anything, but it was the lowest of all before. Six points do nearly as well as seven, five don't.
 
 About 40 % of the touching pairs in a pit of random hulls get more than 4 points, 4.5 a pair in the mean instead of 3.8. Looking
@@ -663,21 +664,35 @@ alone.
 
 ---
 
-### The pit creeps under AVBD's friction
+### The pit crept under AVBD's friction
 
-In 8 to 18 s after the drop every pit has a hull that moves more than 10 mm under AVBD, on both manifolds.
-It is the friction per manifold, AVBD's default. In the ten seconds from 38 s, over 10 pits of 48 hulls:
+Pits of random hulls never came to rest under AVBD's friction per manifold. Friction per point let them.
 
-| hulls that moved over 10 mm, of 480 | face | cap |
-|---|---:|---:|
-| AVBD, friction per manifold | 37 | 233 |
-| AVBD, friction per point (`pointfriction`) | 2 | 3 |
-| soft step, friction per manifold | 20 | 0 |
+The cause: the warm start carries 86 % of a force to the next step, and friction only wins the rest back by the
+bodies moving. That is harmless if the move is remembered and pulled back. The slide was, but only while the pair's anchors
+stayed within 1 cm of the friction centre, which in a pit they often don't. The twist and the roll weren't at all, so
+they crept for as long as they carried a load.
 
-The cap here is the cap alone. The default since gives 180, 3 and 1.
+Now a pair remembers how far it has slid, twisted and rolled since its friction last gave way (`slip_memory`, on by
+default; `noslipmemory` turns it off). All three are needed: any one
+alone leaves a third of the creep or more. The hulls
+that moved, of 4800 in 100 pits, during the ten seconds from 38 s; lower is better:
 
-Lower is better. 30 iterations help less, and rolling resistance or the projection off
-don't. The default was chosen on flat stacks, slides and spins; it needs looking at again.
+| pits | friction | over 1 mm | over 10 mm |
+|---|---|---:|---:|
+| random hulls | AVBD, before | 2297 | 168 |
+| random hulls | AVBD, with slip memory | 235 | 40 |
+| random hulls | AVBD, per point | 71 | 7 |
+| random hulls | soft step, 22 substeps | 15 | 3 |
+| uneven boxes | AVBD, before | 1274 | 112 |
+| uneven boxes | AVBD, with slip memory | 97 | 21 |
+| uneven boxes | AVBD, per point | 126 | 24 |
+
+What is left is a few hulls that still find a way down: 12 of the 40 are in one pit, and 83 pits have none. The count
+goes up and down with any change; per point it is 20, not 7, if AVBD never stops early.
+
+Stacks stand as high as before, slides, spins and rolling balls change by less than 0.5 %, and the time of a step
+doesn't change measurably.
 
 ---
 

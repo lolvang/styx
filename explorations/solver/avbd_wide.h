@@ -358,13 +358,13 @@ namespace solver {
         sum.add_move( p.tangent[x], kja, k[x], fx );
       }
       const F kw = only( grips, p.twist.own );
-      const F fw = mul_add( kw, dot( p.normal, turned ), p.twist.lambda );
+      const F fw = mul_add( kw, p.twist.start + dot( p.normal, turned ), p.twist.lambda );
       sum.add_turn( p.normal, p.normal * kw, lower( higher( fw, zero - p.bound_w ), p.bound_w ) );
       const typename F::mask rolls = both( grips, above( p.bound_r, zero ) );
       if( bits_of( rolls ) != 0 ) {
         for( int x = 0; x < 2; ++x ) {
           k[x] = only( rolls, p.roll[x].own );
-          f[x] = mul_add( k[x], dot( p.tangent[x], turned ), p.roll[x].lambda );
+          f[x] = mul_add( k[x], p.roll[x].start + dot( p.tangent[x], turned ), p.roll[x].lambda );
         }
         const F roll = held_share( f[0], f[1], p.bound_r ).share;
         for( int x = 0; x < 2; ++x ) {
@@ -538,11 +538,11 @@ namespace solver {
         for( int x = 0; x < 2; ++x ) {
           v[x] = p.drag[x].start + dot( p.tangent[x], m.moved ) + dot( p.slide_own[x], m.turned ) +
                  dot( p.slide_other[x], m.other );
-          r[x] = dot( p.tangent[x], turned );
+          r[x] = p.roll[x].start + dot( p.tangent[x], turned );
         }
         update_pair( p.drag, v, p.bound_t, grown );
         update_pair( p.roll, r, p.bound_r, grown );
-        const F w = dot( p.normal, turned );
+        const F w = p.twist.start + dot( p.normal, turned );
         const F f = mul_add( lower( p.twist.own, p.twist.other ), w, p.twist.lambda );
         grow( p.twist, w, both( grown, above( p.bound_w, size_of( f ) ) ) );
         p.twist.lambda =
@@ -709,9 +709,9 @@ namespace solver {
         p.slide_own[k]   = take_vec3<F>( own[k] );
         p.slide_other[k] = take_vec3<F>( other[k] );
         p.drag[k]        = take_line<F>( l[k], is_b, slid, slid );
-        p.roll[k]        = take_line<F>( l[3 + k], is_b, 0, 0 );
+        p.roll[k]        = take_line<F>( l[3 + k], is_b, slid, slid );
       }
-      p.twist = take_line<F>( l[2], is_b, 0, 0 );
+      p.twist = take_line<F>( l[2], is_b, slid, slid );
       p.push  = scratch.push_array<wide_push<F>>( p.count );
       for( uint32 k = 0; k < p.count; ++k ) {
         wide_push<F> &to = p.push[k];

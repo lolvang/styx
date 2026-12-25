@@ -3541,6 +3541,9 @@ int main( int argc, char **argv ) {
     if( std::strcmp( argv[i], "nomatchmoving" ) == 0 ) {
       contact_overrides.match_moving = false;
     }
+    if( std::strcmp( argv[i], "noslipmemory" ) == 0 ) {
+      avbd_overrides.slip_memory = false;
+    }
     if( std::strcmp( argv[i], "nostick" ) == 0 ) {
       avbd_overrides.stick = false;
     }
