@@ -79,7 +79,7 @@ manifold=face|cap        the manifold of the scenes that run on one only (defaul
 touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.003 and 0.01; touch=0 is off)
 points=N carry=X         the cap manifold's point_limit (default 7; 4 to 7) and carry_sink (default 0.0001);
                          points=4 touch=0.005 is the cap manifold the tables here were measured with
-rough=X                  the cap manifold's rough_limit (default 0.005): hulls give a face where it is smooth;
+rough=X                  the cap manifold's rough_limit (default 0.005): hulls and boxes give a face where it is smooth;
                          0 always the cap, as when the tables here were measured
 dropgap=X dropwait=X     `grow`: mm above the stack (default 30), and s between the boxes (default 2)
 budget=x                 the fair table at x seconds of solver time per simulated second only
@@ -532,6 +532,18 @@ step, lower is better:
 | random hulls in a pit | AVBD | 79 (17 %) | 1226 (75 %) | 675 (62 %) | 48 (12 %) | 650 (60 %) | 293 (42 %) |
 
 So hulls that move cost a little over half of what they did, and still 8 to 9 times the face manifold.
+
+Boxes give a plain face too since 2026-12-25, where they lie within about 11.5 degrees of flat. In a pit of 100 boxes of
+random sizes, us per step, the contact query included, before -> after, the mean of 3 pits, lower is better:
+
+| solver | contacts, moving | contacts, settled |
+|---|---:|---:|
+| soft step, 22 substeps | 216 -> 201 | 105 -> 104 |
+| AVBD | 236 -> 184 | 153 -> 116 |
+
+The piles rest as before: of 1000 pits on the soft step, 17 still had a box move more than 1 mm between the 8th and the 12th
+second, 25 before. Sending pairs of flat boxes to the face manifold is faster still but left 85, partly as it picks its
+points another way. Stacks reach the same height.
 
 How far the hulls drift, where the default differs from the cap; the furthest any got in 10 s, the mean over 40 sets (20
 for the pit) and the most in any, mm, lower is better:

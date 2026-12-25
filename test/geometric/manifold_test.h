@@ -1214,6 +1214,57 @@ namespace styx {
       CHECK( scratch.pos() == 0 );
     }
 
+    // A box gives its face where that lies flat, whatever the limit above 0, and holds the other
+    // shape as deep as its cap does; on an edge, or thinner than the slab, it gives its cap. Sunk
+    // 6 mm, as contact() rounds the edges by the margin.
+    TEST_CASE( "cap manifold: a flat box gives its face" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const shape        ground = make_box( vec3( 0, -5, 0 ), quat::identity(), vec3( 5, 5, 5 ) );
+      xor_shift::Rng32   rng( 96 );
+      uint32             flat = 0, tilted = 0;
+      fp64               worst = 0;
+      for( int i = 0; i < 400; ++i ) {
+        const bool  thin = i % 8 == 7;
+        const vec3  half( rng.drand( 0.2, 1 ), thin ? 0.002 : rng.drand( 0.2, 1 ), 0.5 );
+        const fp64  tilt = i % 2 == 1 ? 0 :
+                           i % 4 == 0 ? rng.drand( 0.001, 0.15 ) :
+                                        rng.drand( 0.25, 0.7 );
+        const quat  q  = turn( vec3( 0, 1, 0 ), rng.drand( 0, 6 ) ) * turn( vec3( 0, 0, 1 ), tilt );
+        const fp64  up = half.x * std::fabs( std::sin( tilt ) ) + half.y * std::cos( tilt );
+        const shape s =
+          make_box( vec3( rng.drand( -1, 1 ), up - 0.006, rng.drand( -1, 1 ) ), q, half );
+        cap_manifold_counts  counts;
+        cap_manifold_options options, cap_only;
+        options.counts       = &counts;
+        cap_only.rough_limit = 0;
+        const manifold_res m =
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        const manifold_res cap =
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), cap_only );
+        CHECK( m.count >= ( tilt == 0 ? 4u : 2u ) );
+        if( tilt < 0.2 && !thin ) {
+          CHECK( counts.planes_a == 1 );
+          worst     = std::fmax( worst, point_error( s, ground, m, 0.01, 2 ) );
+          fp64 deep = 1, deep_cap = 1;
+          for( uint32 k = 0; k < m.count; ++k ) {
+            deep = std::fmin( deep, m.points[k].distance );
+          }
+          for( uint32 k = 0; k < cap.count; ++k ) {
+            deep_cap = std::fmin( deep_cap, cap.points[k].distance );
+          }
+          CHECK( std::fabs( deep - deep_cap ) < 1e-9 );
+          ++flat;
+        } else {
+          CHECK( ( counts.planes_a > 1 || counts.points_a > 4 ) );
+          ++tilted;
+        }
+      }
+      CHECK( worst < 1e-6 );
+      CHECK( flat > 200 );
+      CHECK( tilted > 100 );
+      CHECK( scratch.pos() == 0 );
+    }
+
     // The facet over the place that lowered_facet finds, against every triple of the points:
     // of the triples round the place, the one lowest there.
     TEST_CASE( "cap manifold: the carrying points against every triple" ) {

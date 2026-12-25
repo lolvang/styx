@@ -234,8 +234,8 @@ namespace styx {
       // (face_gap, shape.h) and within the manifold's reach. A face costs far less than the cap of
       // a hull of many corners; a rough one alone, one of several nearly in a plane, holds the hull
       // badly. A higher limit gives more caps: slower and safer. A hull without gaps, the pieces
-      // of a split face and a face seen nearly edge on give the cap. 0 turns the choice off:
-      // always the cap.
+      // of a split face and a face seen nearly edge on give the cap. A box gives its face where it
+      // lies within about 11.5 degrees of the normal. 0 turns the choice off: always the cap.
       fp64 rough_limit = 0.005;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;

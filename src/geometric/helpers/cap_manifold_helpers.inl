@@ -922,11 +922,16 @@ namespace styx {
         }
       }
 
-      // The face of a solid hull core facing l (local, length 1), when that face alone can stand
-      // for the hull's cap; count is 0 when it can't: a corner outside the face lies nearer its
-      // plane than limit times the hull's mean width and within the slab's depth w (face_gap), l is
-      // steep to the face, the hull has no gaps, or the core is no hull. Its points are pushed to
-      // scratch.
+      // A box gives its face alone where l is within about 11.5 degrees of the face's normal.
+      // Tilted more it rests on an edge, where the cap's cut along both faces counts.
+      constexpr fp64 box_face_cos = 0.98;
+
+      // The face of a box or a solid hull core facing l (local, length 1), when that face alone can
+      // stand for the core's cap; count is 0 when it can't. A hull's: a corner outside the face
+      // lies nearer its plane than limit times the hull's mean width and within the slab's depth w
+      // (face_gap), l is steep to the face, or the hull has no gaps. A box's: l is more than
+      // box_face_cos off the face, or a corner outside the face lies within the slab. Its points
+      // are pushed to scratch.
       inline manifold_feature smooth_face(
         const shape &s, const vec3 &l, fp64 w, fp64 limit, mem::arena_ref scratch
       ) {
@@ -935,7 +940,21 @@ namespace styx {
         fp64             width = 0;
         manifold_feature f;
         f.count = 0;
+        f.ids   = nullptr;
         switch( s.core.type ) {
+          case shape_box: {
+            const shape_params &p  = s.core.params;
+            const fp64          ax = fabs( l.x ), ay = fabs( l.y ), az = fabs( l.z );
+            const fp64          most = std::fmax( ax, std::fmax( ay, az ) );
+            const fp64 half = ax == most ? p.box.half_x : ay == most ? p.box.half_y : p.box.half_z;
+            if( most >= box_face_cos && 2 * half * most > w ) {
+              f.points                  = scratch.push_array<vec3>( ring_vertices );
+              const local_feature_res r = local_feature( s.core, l, f.points );
+              f.count                   = r.count;
+              f.normal                  = r.normal;
+            }
+            return f;
+          }
           case shape_hull: {
             const hull_data &h = *s.core.params.hull.data;
             gap                = h.face_gap;

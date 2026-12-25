@@ -1416,7 +1416,9 @@ would do. So a hull gives its face along the contact normal in place of its cap,
 rough: another corner lies nearer the face's plane than `rough_limit` of the hull's mean width, and
 within the manifold's reach. Each of the two shapes is decided on its own, from `face_gap`, which
 the hull builders store per face. Pieces of a split face and hulls without `face_gap` always give
-the cap. A higher limit gives more caps, slower and safer; 0 always gives the cap.
+the cap. A higher limit gives more caps, slower and safer; 0 always gives the cap. A box needs no
+such data: it gives its face where that lies within about 11.5 degrees of the normal, and its cap
+where it rests on an edge or a corner.
 
 Four points chosen to span much can miss those that carry. On an uneven side they may hang in the
 air, and the shape then rocks from corner to corner and creeps. So the cap manifold also finds the
