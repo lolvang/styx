@@ -33,15 +33,18 @@ both contact modes. The scenes are `basics` (a free fall, a spin, a tumble and a
 spawned deep in the ground), `bounce`,
 `hulls` (stacks of hulls), `rows` (hulls side by side on the ground), AVBD's own `params` (its
 parameter sets) and `sweep` (its iterations), `fair` (both solvers at the same solver time),
-`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Nine run only when named: `manifolds` (both manifolds over many
+`swap` (one solver taking over from the other) and `tip` (boxes pushed over an edge). Ten run only when named: `manifolds` (both manifolds over many
 sets of random hulls), `tall` (how tall a stack stands), `grow` (a stack built by dropping boxes until
-it falls), `rough` (boxes with sides uneven by 1 and 4 mm: grown stacks, stacks of 5, rows and a pit), `levels` (the same at the page's three levels of cost), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
+it falls), `rough` (boxes with sides uneven by 1 and 4 mm: grown stacks, stacks of 5, rows and a pit), `sizes` (hulls
+of any size, with `size=X`), `levels` (the same at the page's three levels of cost), `mixed` (things of every kind in one world), `truth` (hanging chains against their exact motion), `branch` (the same with chains that
 branch) and `touch` (chains that touch things).
 Every other argument is an option:
 
 ```
 quick                    shorter runs and a smaller pyramid
 soft avbd                one solver only
+lanes=N                  both solvers in SIMD lanes, N at once: 4 (default), or 8 at AVX-512 (0: one at a time; 1: the
+                         soft step one at a time in the lanes' order)
 substeps=N hertz=X damping=X notwist     the soft step's options
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 stopat=X                 AVBD: a group of touching bodies stops before its last iteration once a sweep moved
@@ -49,9 +52,12 @@ stopat=X                 AVBD: a group of touching bodies stops before its last 
 freestopat=X             the same for joint trees that touch nothing (default 0.5)
 alpha=X beta=X kstart=X kramp=X kmax=X   AVBD's parameters (k...: the derived set's scales); alpha= one
                          alpha for all four jobs, as before the split
+knormal=X                kstart for contacts' normals alone (default 10; kstart's is 1)
 contactalpha=X frictionalpha=X jointalpha=X   AVBD's alpha per job (defaults 0.95, 0.95 and 0.8)
-warmalpha=X warmrule warmfixed   the share of contacts' forces carried over: 1 - 1/iterations, but at
-                         most X (default 0.9), the rule without a most, or X at every count
+warmalpha=X warmrule warmfixed   the share of contacts' forces carried over: X at every count (default
+                         0.86), or 1 - 1/iterations without a most
+normalfade=X frictionfade=X   what contacts' carried stiffness loses: a normal's X per iteration (default
+                         0.001), friction's X per step (default 0); below 0 as gamma
 jointwarm=X jointwarmrule  joints' and hinges' warm share apart from contacts' (default: the rule)
 noproject project avbdproject softproject   overlaps projected apart before the step: off, both
                          cores, one (default: AVBD's only)
@@ -60,16 +66,23 @@ projectshare=X projectkeep=X projectnospeed   the share of an overlap projected 
 projectnotrees           joint trees without contacts projected in passes too, not each solved whole
 projectnohold            the overlap that holds a contact's load projected away too
 post nostick             AVBD post stabilised; its points not keeping their anchors
-perside=0..5             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
-                         neighbouring bodies (3, default), a load-weighted share (4), the cap only (5)
+perside=0..6             AVBD's stiffness per row (0), per side by mass (1), and over: its row count (2), its
+                         neighbouring bodies (3), a load-weighted share (4), the cap only (5), its
+                         neighbours by their mass (6, default; a joint's counts whole, a hit takes 3)
 rolling=X                rolling resistance on the per-manifold friction, both solvers; softrolling=X and
                          avbdrolling=X set one (default 0 in the soft step, off; 0.5 in AVBD)
 rollingreach=X           the longest lever a point counts with in AVBD's rolling bound, m (default 0.05)
 stickreach=X             how near the friction centre AVBD's sticking anchors must stay, m (default 0.01)
+size=X                   the hull scenes' lengths times X (default 1), gravity and the solvers as they are
+sizescene=N              one scene of `sizes`: a stack (3 noisy, 6 uneven), a row (16), the pit (20), small hulls
+                         on a large one (22) and under it too (23), grown stacks (30 noisy, 31 uneven)
+stillangle=X             the turn, radians, up to which a resting pair keeps its points (default 0.1 degrees)
 seeds=N                  the sets of random hulls in `manifolds` (default 20, the pit half as many)
 manifold=face|cap        the manifold of the scenes that run on one only (default cap)
-touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.005 and 0.01; touch=0 is off)
-rough=X                  the cap manifold's rough_limit (default 0.005): hulls give a face where it is smooth;
+touch=X toucharea=X      the cap manifold's touch_tilt and touch_area (default 0.003 and 0.01; touch=0 is off)
+points=N carry=X         the cap manifold's point_limit (default 7; 4 to 7) and carry_sink (default 0.0001);
+                         points=4 touch=0.005 is the cap manifold the tables here were measured with
+rough=X                  the cap manifold's rough_limit (default 0.005): hulls and boxes give a face where it is smooth;
                          0 always the cap, as when the tables here were measured
 dropgap=X dropwait=X     `grow`: mm above the stack (default 30), and s between the boxes (default 2)
 budget=x                 the fair table at x seconds of solver time per simulated second only
@@ -111,7 +124,10 @@ trace face|cap N [S]     N frames of the box stack, or of hull kind S's stack (S
 | `joints.h` | making ball joints, springs and hinges |
 | `contacts.h` | the contact pairs: a bounding-sphere prefilter, the face or cap manifold with its history, the speculative reach, and matching each point to last frame's |
 | `soft_step.h` | the soft constraint coefficients and Box3D's soft step: contact rows, friction at a friction centre with a twist row, restitution, a ball joint, a spring and a hinge with limits |
+| `soft_wide.h` | the soft step's contacts in SIMD lanes: pairs coloured, and those of one colour solved several at once |
 | `avbd.h` | AVBD: its own memory from step to step, contact, ball-joint, spring and hinge rows, the per-body 6x6 solve and the joint tree's, BDF2 and the energy given back, the dual pass, colouring, warm starting, and its three parameter sets |
+| `avbd_wide.h` | AVBD's bodies in lanes: those of one colour solved several at once; and a pair's stiffnesses, four lines at once |
+| `wide.h` | four or eight doubles in lanes, and vectors of them; two SSE registers below AVX, plain doubles at the scalar level |
 | `solve_step.h` | the solvers' calls on the shared world: AVBD's step (its memory brought up to date, the projection, the solve), and one that runs either solver by its kind |
 | `scenes.h` | the stepping of a scene; the scenes: a stack, a pyramid, a chain, a light box under a heavy one, a slope, a bounce, and hulls stacked and in rows |
 | `sleep.h` | islands by union-find over contact points and joints, and sleep: an island slow for 0.5 s made static to the cores until an awake body joins it |
@@ -485,7 +501,8 @@ the older sections that say "face manifold" were measured on it; `manifold=face`
 
 Since later on 2026-12-23 the cap manifold decides for each hull: its face along the contact normal where that is
 smooth, its cap where another corner lies nearer the face's plane than 0.5 % of the hull's size (`rough_limit`,
-`rough=X` here). The tables above, and those of the stacks below, have every hull give its cap. Boxes, prisms and the
+`rough=X` here). This section and the next were measured with 4 points per manifold (`points=4 touch=0.005`); "The
+points that carry" has today's. The tables above, and those of the stacks below, have every hull give its cap. Boxes, prisms and the
 noisy boxes behave the same either way, and their stacks grow exactly as high.
 
 The limit is a trade between uneven sides and speed. Boxes with sides uneven by 1 and 4 mm (`rough`), dropped one at a
@@ -519,6 +536,18 @@ step, lower is better:
 
 So hulls that move cost a little over half of what they did, and still 8 to 9 times the face manifold.
 
+Boxes give a plain face too since 2026-12-25, where they lie within about 11.5 degrees of flat. In a pit of 100 boxes of
+random sizes, us per step, the contact query included, before -> after, the mean of 3 pits, lower is better:
+
+| solver | contacts, moving | contacts, settled |
+|---|---:|---:|
+| soft step, 22 substeps | 216 -> 201 | 105 -> 104 |
+| AVBD | 236 -> 184 | 153 -> 116 |
+
+The piles rest as before: of 1000 pits on the soft step, 17 still had a box move more than 1 mm between the 8th and the 12th
+second, 25 before. Sending pairs of flat boxes to the face manifold is faster still but left 85, partly as it picks its
+points another way. Stacks reach the same height.
+
 How far the hulls drift, where the default differs from the cap; the furthest any got in 10 s, the mean over 40 sets (20
 for the pit) and the most in any, mm, lower is better:
 
@@ -550,7 +579,87 @@ in brackets the sets where one moved over 10 mm; lower is better:
 
 On the soft step the face manifold drops every stack of five, and the cap holds them. But alone on flat ground the
 uneven boxes creep on the cap, 2 to 6 mm a second with the soft step, and much less on the face manifold. It is
-the cap that does it, not the choice between face and cap. Not looked into yet.
+the cap that does it, not the choice between face and cap.
+
+---
+
+### The points that carry
+
+The creep came from the choice of the four points. They were picked by area among all that count as touching, and on a box
+uneven by 4 mm nearly every corner of the side did, also those hanging 3 to 4 mm above the ground. When the corners that
+carry the box dropped out it tipped, sank about 2 mm, was pushed up again and landed a little to the side. The box that
+crept the furthest repeated the same six frames.
+
+Three ways were tried. Counting fewer points as touching (`touch=0.0015`) stops much of it, but the soft step's stacks fall
+earlier. Giving the places to the three points that carry stops the creep of single boxes, but stacks of uneven boxes fall
+at 6 to 9: the three often span only a narrow triangle. Keeping the four and adding the carrying ones they miss does both,
+and is the default since 2026-12-23: up to 7 points, with touch_tilt at 0.003.
+
+Stood: the boxes before the drop that ended the stack, the mean of 40, higher is better. "Before" is `points=4
+touch=0.005`; the next columns are the default with that many points at most:
+
+| stack | solver | before | 4 | 5 | 6 | 7, the default |
+|---|---|---:|---:|---:|---:|---:|
+| noisy boxes | soft step | 18.0 | 15.1 | 18.3 | 18.6 | 18.7 |
+| boxes, 1 mm | soft step | 15.2 | 11.2 | 14.2 | 17.9 | 17.4 |
+| boxes, 4 mm | soft step | 16.0 | 13.7 | 16.5 | 16.1 | 16.1 |
+| noisy boxes | AVBD | 34.5 | 34.7 | 34.8 | 34.8 | 34.8 |
+| boxes, 1 mm | AVBD | 17.5 | 19.8 | 17.0 | 22.8 | 23.1 |
+| boxes, 4 mm | AVBD | 12.4 | 16.4 | 14.7 | 18.1 | 18.3 |
+
+The furthest any hull got in 10 s, the mean over 40 sets (20 for the pits), mm, lower is better:
+
+| scene | solver | before | 4 | 5 | 6 | 7, the default |
+|---|---|---:|---:|---:|---:|---:|
+| stack of 5, 1 mm | soft step | 7.7 | 5.7 | 10 | 0.6 | 0.2 |
+| stack of 5, 4 mm | soft step | 33 | 8.1 | 9.1 | 1.4 | 1.7 |
+| row of 8, 1 mm | soft step | 24 | 24 | 14 | 1.0 | 0.7 |
+| row of 8, 4 mm | soft step | 56 | 30 | 14 | 0.8 | 0.8 |
+| pit of 48 | soft step | 7.3 | 4.9 | 65 | 1.2 | 1.6 |
+| pit of 48, uneven boxes | soft step | 148 | 45 | 62 | 1.0 | 3.8 |
+| stack of 5, 1 mm | AVBD | 27 | 6.8 | 6.6 | 1.3 | 0.6 |
+| stack of 5, 4 mm | AVBD | 44 | 9.7 | 7.2 | 1.5 | 1.4 |
+| row of 8, 1 mm | AVBD | 9.4 | 8.4 | 3.8 | 0.3 | 0.3 |
+| row of 8, 4 mm | AVBD | 11 | 7.0 | 2.7 | 0.2 | 0.2 |
+| pit of 48 | AVBD | 111 | 272 | 260 | 257 | 227 |
+| pit of 48, uneven boxes | AVBD | 312 | 176 | 277 | 283 | 251 |
+
+One thing is worse: AVBD's pit of every kind creeps further. All its pits creep, from the friction (next section), and how
+far changes with anything, but it was the lowest of all before. Six points do nearly as well as seven, five don't.
+
+About 40 % of the touching pairs in a pit of random hulls get more than 4 points, 4.5 a pair in the mean instead of 3.8. Looking
+only among the points that count as touching gives hardly fewer, and the soft step's stacks of uneven boxes then fall at 10.
+
+The touching limit, with 7 points. Stood as above, soft step and AVBD; recomputed: the pairs a frame that can't reuse last
+frame's points in settled pits of 100 random hulls, the mean of 40 pits, lower is better:
+
+| touch | noisy | 1 mm | 4 mm | recomputed, soft step | recomputed, AVBD |
+|---|---:|---:|---:|---:|---:|
+| 0.0015 | 16.4, 35.2 | 17.1, 24.3 | 17.1, 20.2 | 8.7 | 72 |
+| 0.002 | 16.9, 35.8 | 17.3, 23.6 | 17.0, 19.8 | 8.8 | 69 |
+| 0.003, the default | 18.7, 34.8 | 17.4, 23.1 | 16.1, 18.3 | 5.9 | 66 |
+| 0.004 | 19.1, 34.6 | 17.1, 23.4 | 15.3, 17.4 | 4.4 | 67 |
+| 0.005 | 18.5, 34.4 | 16.6, 23.4 | 14.7, 17.4 | 6.1 | 68 |
+| before: 4 points, 0.005 | 18.0, 34.5 | 15.2, 17.5 | 16.0, 12.4 | 7.0 | 67 |
+
+What it costs, with the 100 moving bodies of the sections before, before and with the default: us per step, the mean over 20
+pits on pinned cores, lower is better. Step is everything, the contact queries and the search for pairs too.
+
+| scene | solver | points | solver | step | step, change |
+|---|---|---:|---:|---:|---:|
+| boxes, moving | soft step | 104 -> 126 | 59 -> 62 | 272 -> 299 | +10 % |
+| boxes, moving | AVBD | 100 -> 124 | 143 -> 148 | 347 -> 380 | +9 % |
+| random hulls, moving | soft step | 766 -> 781 | 64 -> 74 | 1100 -> 1135 | +3 % |
+| random hulls, moving | AVBD | 698 -> 751 | 164 -> 178 | 1117 -> 1192 | +7 % |
+| boxes, settled | soft step | 29 -> 36 | 79 -> 82 | 188 -> 200 | +7 % |
+| boxes, settled | AVBD | 61 -> 78 | 176 -> 182 | 329 -> 356 | +8 % |
+| random hulls, settled | soft step | 51 -> 59 | 100 -> 116 | 278 -> 306 | +10 % |
+| random hulls, settled | AVBD | 328 -> 381 | 228 -> 246 | 756 -> 833 | +10 % |
+
+Five pits at a time the change goes from 0 to 19 %, so take it as 3 to 10 % and not closer.
+
+With `points=4 touch=0.005` in the new code the step takes 1 to 3 % more than before: the price of the room for 7 points
+alone.
 
 ---
 
@@ -569,6 +678,110 @@ The cap here is the cap alone. The default since gives 180, 3 and 1.
 
 Lower is better. 30 iterations help less, and rolling resistance or the projection off
 don't. The default was chosen on flat stacks, slides and spins; it needs looking at again.
+
+---
+
+### Hulls from 5 cm to 200 m
+
+2026-12-23, `sizes size=X`: every length of the scenes times X, gravity and the solvers' settings as they are, and the
+times longer by the root of X. The cap manifold with its defaults.
+
+Large hulls rest as well as those of 1 m. Stacks of 5 and rows of 8, 10 sets each, soft step and AVBD: how far the worst
+body moved, mm per metre of size, the mean of the sets, lower is better:
+
+| scene | 1 m | 5 m | 25 m | 100 m | 200 m |
+|---|---:|---:|---:|---:|---:|
+| stack, noisy | 0.0, 0.2 | 0.0, 0.0 | 0.4, 0.2 | 0.5, 0.7 | 0.6, 1.4 |
+| stack, 4 mm per metre | 0.5, 2.0 | 1.7, 2.1 | 0.9, 5.9 | 0.3, 1.4 | 0.1, 0.5 |
+| row, 4 mm per metre | 1.3, 0.2 | 0.4, 0.2 | 0.6, 0.5 | 0.3, 0.2 | 0.1, 0.1 |
+
+Overlaps hardly grow with the size: at 200 m 5 mm in the stacks and 8 in the pit with the soft step, 1.5 at most with AVBD.
+
+Grown stacks get taller with size, but for AVBD's noisy ones, which stand highest at 25 m. Boxes that stood, the mean of
+10 stacks of at most 60, soft step and AVBD, higher is better:
+
+| boxes | 1 m | 5 m | 25 m | 100 m | 200 m |
+|---|---:|---:|---:|---:|---:|
+| noisy | 19.1, 34.9 | 26.6, 57.7 | 42.6, 59.9 | 59.8, 47.3 | 60.0, 53.8 |
+| 4 mm per metre | 16.3, 18.1 | 20.1, 20.3 | 25.2, 23.0 | 28.8, 27.0 | 30.5, 30.3 |
+
+In a pit large hulls cost less than small ones. 20 hulls of 1 m on a box of 100 m cost a little more at rest than on one
+of 1 m, which most of them fall off. us per step on pinned cores, the mean of 6 sets, 1 m -> 100 m, lower is better:
+
+| scene | solver | contacts, at rest | contacts, landing | solver |
+|---|---|---:|---:|---:|
+| pit of 48 | soft step | 70 -> 65 | 188 -> 111 | 51 -> 33 |
+| pit of 48 | AVBD | 187 -> 119 | 259 -> 169 | 102 -> 80 |
+| small on a large | soft step | 7 -> 12 | 29 -> 15 | 13 -> 12 |
+| small on a large | AVBD | 7 -> 15 | 18 -> 19 | 21 -> 30 |
+
+Hulls of 0.05 and 0.2 m do about as well as on the cap before the face, the carrying points and the lower touching limit
+(`rough=0 points=4 touch=0.005`). Sets of 20 in which a body moved more than 1 % of its size, before -> now, lower is
+better:
+
+| scene | soft step, 0.2 m | AVBD, 0.2 m | soft step, 0.05 m | AVBD, 0.05 m |
+|---|---:|---:|---:|---:|
+| stack, noisy | 1 -> 6 | 0 -> 0 | 13 -> 18 | 3 -> 4 |
+| stack, 4 mm per metre | 12 -> 4 | 3 -> 0 | 17 -> 13 | 18 -> 17 |
+| row, 4 mm per metre | 4 -> 1 | 0 -> 0 | 3 -> 0 | 0 -> 0 |
+
+The noisy stacks lose from `touch_tilt` 0.003 instead of 0.005. A floor under the touching gap, a tenth of the contact
+margin, saves them, but AVBD's uneven stacks of 0.2 m then move in 12 sets of 40 instead of none, so it is left out.
+
+The turn up to which a pair keeps its points (`stillangle`) moves a hull's edge further the larger the hull is. Scaling it
+down with the size changes nothing: a real tilt moves the centre too, and that ends the reuse.
+
+---
+
+### Small hulls on a large one
+
+`sizescene=22` drops 20 hulls of 1 m on a box of X m. Under AVBD the large box trembled, and carried the small ones along.
+The stiffness was the reason: each body's was shared equally among its neighbours, so 20 small hulls took most of the
+large box's stiffness from the ground, which carries it. Now a neighbour lighter than the body counts only as much as it
+weighs beside it (`perside=6`, the default; `perside=3` is the equal share). A separate test on a box of 5, 25 and 100 m, with 5
+sets of small hulls, in the 20 s after they have settled, equal share -> by mass, lower is better:
+
+| box | speed of the box, mm/s | mean speed of the small, mm/s | furthest a small one moved, mm |
+|---|---:|---:|---:|
+| 5 m | 11.1 -> 0.01 | 1.0 to 9.3 -> 0.02 to 0.5 | 570 -> 48 |
+| 25 m | 12.4 -> 0.05 | 11 to 14 -> 0.07 to 0.5 | 111 -> 34 |
+| 100 m | 12.7 -> 0.02 | 11 to 15 -> 0.02 to 0.6 | 103 -> 33 |
+
+The range is over the five kinds of hull. More iterations without the early stop help too, but cost more.
+
+Where all bodies weigh about the same, little changes: the stack, pyramid, rows, chains and the light box under a heavy
+one are the same to the last digit shown, and grown stacks within one box. In 160 pits of 48 hulls the worst one moves
+275 +- 25 mm in 10 s with the equal share and 308 +- 23 by mass, no clear difference. The tables of pits above were made
+with the equal share.
+
+With small hulls under the large one too (`sizescene=23`) the soft step presses the ones beneath 330 mm into it from 25 m up:
+its known limit when a heavy body rests on light ones. AVBD keeps the overlap under 5 mm.
+
+---
+
+### Hits, and a heavy link on a light one
+
+A chain whose end weighs 20 times a link swings into a stack of 5 boxes. Under AVBD the stack was left standing at the
+page's start, at every level and at 960 Hz. It wasn't friction: too little of the hit reached the boxes.
+
+A contact's two sides have a stiffness each, and until the iterations converge the stiffer side is pushed harder than
+the other. Sharing by mass gave the heavy end's joint to its light link 5% of the end's stiffness and the contact 95%, so
+the end was stopped without the box being pushed as much. Starting the normals stiffer (`knormal=10`) made it matter more.
+
+Now a neighbour on a joint counts whole, and a pair that hits, closing at more than 0.5 m/s (`impact=`), takes the equal
+share in that step. Both are needed.
+
+| run | before | now | soft step at the same level |
+|---|---:|---:|---:|
+| middle | 3.0 | 3.8 | 3.6 |
+| high | 2.8 | 3.3 | 3.7 |
+| fine, 960 Hz | 2.8 | 3.2 | 3.8 |
+
+Legend: how many of the 5 boxes fall, the mean of 24 starts a little apart; closer to the soft step is better, and
+AVBD with 60 iterations at 960 Hz knocks boxes over from the page's start too.
+
+At 960 Hz with its 10 iterations the stack still stands from 4 of the 24 starts, so that run is no perfect guide for
+hits. Large boxes under small hulls stay as calm as in the table above, and stacks, pyramids and slides are unchanged.
 
 ---
 
@@ -608,25 +821,36 @@ For exact and placed boxes the manifolds are alike, and the solver sets the heig
 the manifold matters as much as the solver: the cap's stacks grow 1.6 to 2.3 times as high. An exact
 stack under AVBD stands at any height, as nothing in it ever points sideways, so it says little.
 
-### AVBD stacks higher for the same time
+### Stack height for the same time
 
-The page's three levels of cost, on the cap manifold (`levels`). Boxes that stood, the mean of 10 stacks and
-the fewest to most, higher is better; and the solver's us per step while a stack had at most 10 boxes, lower is
-better:
+The page's three levels of cost, on the cap manifold (`levels`), both solvers with 4 lanes. Boxes that stood, the mean of
+10 stacks and the fewest to most, higher is better; and the whole step's us, contacts too, while a stack had at most 10
+boxes, lower is better:
 
 | run | placed | noisy | us, placed | us, noisy |
 |---|---:|---:|---:|---:|
-| low: soft step | 19.3 (18-21) | 17.7 (16-19) | 3.1 | 3.4 |
-| low: AVBD | 22.5 (22-24) | 19.6 (17-22) | 3.5 | 4.0 |
-| middle: soft step | 26.8 (26-29) | 21.5 (20-23) | 4.7 | 5.3 |
-| middle: AVBD | 28.9 (28-30) | 22.4 (20-24) | 4.8 | 4.9 |
-| high: soft step | 31.0 (30-33) | 25.2 (24-27) | 6.0 | 6.5 |
-| high: AVBD | 42.5 (41-44) | 34.6 (32-37) | 7.2 | 7.4 |
-| 11 substeps: soft step | 34.6 (33-37) | 28.6 (26-32) | 6.8 | 7.8 |
+| low: soft step, 8 substeps | 28.5 (28-30) | 24.5 (23-26) | 3.5 | 5.7 |
+| middle: soft step, 22 | 52.9 (51-55) | 44.5 (41-49) | 7.2 | 10.2 |
+| middle: AVBD, up to 6 | 49.5 (47-53) | 40.6 (38-45) | 5.6 | 7.3 |
+| high: soft step, 32 | 66.4 (63-70) | 56.5 (52-60) | 9.7 | 13.8 |
+| high: AVBD, up to 17 | 57.1 (54-61) | 49.3 (46-53) | 8.3 | 10.7 |
 
-The levels were matched on the mixed scene, and at the high one AVBD takes more on a stack. The last row, measured before the second fix below,
-gives the soft step about its time, and AVBD still stacks a fifth higher. At the low and middle levels the lead is
-clear for placed boxes, and within the spread for noisy ones.
+The soft step stacks 7 to 10% higher at the middle level and about 15% higher at the high one. The levels are matched
+in the mixed scene; on so small a stack AVBD is 14 to 28% cheaper, as it gives the soft step's lanes little to do.
+
+The same stacks on the face manifold, boxes that stood, higher is better:
+
+| run | placed | noisy |
+|---|---:|---:|
+| low: soft step | 28.5 (28-30) | 15.8 (12-19) |
+| middle: soft step | 52.9 (51-55) | 15.8 (12-21) |
+| middle: AVBD | 49.5 (47-53) | 20.4 (17-24) |
+| high: soft step | 66.4 (63-70) | 14.3 (11-18) |
+| high: AVBD | 57.5 (54-62) | 21.1 (17-24) |
+
+Flat boxes stand as high on either manifold, so there the solver's stiffness sets the height. Noisy ones on the face
+manifold stop at 14 to 21 whatever the budget, so there the contact points do, and AVBD copes better with them. On the cap
+manifold the noisy boxes are held about as well as flat ones, and the order is that of the flat boxes again.
 
 The soft step's height is set by how stiff its contact springs are, not by how many steps it takes. Boxes that
 stood, at most 60, the mean of 4 stacks, higher is better:
@@ -1165,13 +1389,15 @@ effective mass along each row alone, with only the cap divided by the row count.
 Legend: the watched body's drift over 10 s in mm (1:1000: the light box's), lower is better; the
 chain row is its energy change in %, nearer 0 is better.
 
-The neighbour count is the default now: it holds the stack and the pyramid, halves the 1:1000
+The neighbour count became the default: it holds the stack and the pyramid, halves the 1:1000
 sag, and cuts the face hull stacks' creep 4 to 40 times. The chain is unchanged (each link has as
 many neighbours as joints). The cap-only share loses the pyramid, and the load share the prism
 stack. Two costs: the same-cost pyramid at x 0.03 fails at its 2 iterations (376 mm, from 9.9),
 and the spun box on point friction turns too far, 17 degrees at 10 rad/s (from 1.5): four
 points on one neighbour now each get the whole body's stiffness, and their cones stop the spin
 later.
+
+Since 2026-12-23 a lighter neighbour counts by its mass (`perside=6`): "Small hulls on a large one".
 
 ---
 
@@ -1756,8 +1982,11 @@ earlier low, in % of the start's; lower is better for all three; means over 24 s
 10 s each.
 
 There is no exact motion for these. The soft step and AVBD at 960 Hz agree with each other and are
-the reference: of the five boxes the heavy chain hits, they knock down 3.7 and 3.5, the soft step at
-60 Hz 3.6 and the default 2.6.
+the reference: of the five boxes the heavy chain hits, they knock down 3.7 and 3.9, the soft step at
+60 Hz 3.8 and the default 3.9.
+
+The default's figures for that scene are now 4.3 / 10 / 1.1: the energy rises more since a hit passes all
+its momentum on ("Hits, and a heavy link on a light one").
 
 ---
 
@@ -1872,15 +2101,15 @@ just enough for that. The projection removed that overlap before every step, so 
 rebuild it. Now the projection leaves it (`projectnohold` removes it as before):
 
 ```
-( 1 - warm ) * force = gamma * stiffness * ( 1 - contact alpha ) * overlap left
+( 1 - warm ) * force = faded stiffness * ( 1 - contact alpha ) * overlap left
 ```
 
 The force and the stiffness are the contact point's own from the last step. So this is not a
 threshold and has nothing to tune: it grows from zero with the load, and a new contact is projected as before.
 
-The carried share now follows the iterations as well, 1 - 1/iterations but at most 0.9. With the
-overlap left in place and a fixed 0.9, the pyramid slid sideways at 4 to 6 iterations. The most of 0.9
-is still needed, since the sway comes from carrying too much, not from the projection: 0.95 at 20
+The carried share then followed the iterations as well, 1 - 1/iterations but at most 0.9; it is a fixed
+0.86 now ("Few iterations"). With the overlap left in place and a fixed 0.9, the pyramid slid sideways at
+4 to 6 iterations. The share still has to stay below about 0.9, since the sway comes from carrying too much, not from the projection: 0.95 at 20
 iterations sways with the overlap left too.
 
 | AVBD, 10 iterations | before | now |
@@ -1910,6 +2139,59 @@ Bodies on joints
 keep the old projection: over 240 starts, leaving the overlap there changed neither their gaps
 nor the energy of the pile on ball joints, and the pile on hinges gained twice the energy (0.81% against
 0.40%, give or take 0.14).
+
+---
+
+## Few iterations
+
+With 3 iterations tall and leaning piles fell, and heaps crept. Three things were behind it.
+
+A contact's stiffness grows once an iteration but faded once a step, by the paper's 1%. So the fewer the
+iterations, the softer the contacts ended up. A normal's stiffness now fades by 0.1% for each iteration:
+0.3% at 3 and the paper's 1% at 10. A slower fade isn't safe at many iterations: 0.1% a step at 10 lets the
+straight pyramid of 20 rows creep 96 mm in a minute. Friction's stiffness doesn't fade at all, since any fade
+let heaps creep.
+
+The share of the force carried over was 1 - 1/iterations, so 0.67 at 3. The rest had to be found again every
+step. It is 0.86 at every count now. Joints keep the paper's fade and their own share.
+
+A new contact started with too little stiffness, 1 times the effective mass over h^2. A pile put down at rest
+sank while the stiffness grew, then rose again, and its contacts were found anew as it moved. A normal's
+starts at 10 times now, so the top of a straight pyramid of 20 rows sinks 62 mm at 4 iterations, not 95. Two
+limits keep it from going higher:
+
+- At 20 and 30 times, 3 stacked boxes that should tip fall 6 and 12% too slowly at 4 iterations.
+- Friction still starts at 1, as at 3 times boxes slide too far.
+
+| | 3: before | 3: now | 4: before | 4: now | 6: before | 6: now |
+|---|---:|---:|---:|---:|---:|---:|
+| placed boxes stacked | 28.7 | 42.7 | 33.7 | 45.0 | 42.0 | 48.3 |
+| noisy boxes stacked | 23.7 | 34.7 | 28.7 | 38.3 | 35.0 | 42.3 |
+| pyramid of 30 rows leaning 50 mm, moved mm | falls | 168 | 437 | 58 | 81 | 54 |
+| pyramid of 20 rows leaning 50 mm, moved mm | 62 | 25 | 4.7 | 16 | 7.6 | 5.8 |
+| straight pyramid of 20 rows, moved in 60 s, mm | 2.6 | 5.9 | 2.5 | 4.1 | 0.8 | 2.2 |
+
+Legend: AVBD with the cap manifold, by iterations. Boxes stacked: the mean of 3 stacks that grow until they fall, higher
+is better. Moved: how far the box that crept furthest is from where it was after 2 s, lower is better; the leaning
+ones after 15 s (20 rows) and 20 s (30 rows).
+
+It isn't better at everything. The leaning pyramid of 20 rows moves more at 4 iterations, and straight ones settle a
+little more. A stack of noisy boxes on the face manifold drifts 3 to 4 times as far with the stiffer start: 5.8 mm at
+4 iterations against 1.3 (means of 5 runs). On the cap manifold, the default, it drifts less: 0.6 mm against 0.75.
+
+Boxes slide closer to the law: one pushed at 10 m/s with friction 0.6 stops 125 mm short at 4 iterations, not
+158, of 8.33 m.
+
+Nor is it much faster:
+
+| us per step | 3: before | 3: now | 4: before | 4: now | 6: before | 6: now |
+|---|---:|---:|---:|---:|---:|---:|
+| mixed scene | 799 | 737 | 747 | 751 | 772 | 772 |
+| straight pyramid of 20 rows, first 6 s | 458 | 460 | 456 | 465 | 508 | 499 |
+| pyramid of 30 rows leaning 50 mm, first 6 s | 1306 | 1444 | 1275 | 1253 | 1262 | 1243 |
+
+Legend: us per step, solver and contacts together, 4 lanes, the least of 9 runs, lower is better. The mixed scene
+changes by up to 60 us with how it starts.
 
 ---
 
@@ -2305,69 +2587,233 @@ more than 4e-15 m from where it was after one step, over 193 runs, nor with nine
 
 ## Three levels of cost
 
-AVBD's default takes about twice the soft step's time, so comparing the two defaults says little. Instead they are paired
-at three costs: AVBD cut down to the soft step's default, the soft step brought up to AVBD's, and both in between.
+The two solvers' defaults don't cost the same, so they are compared at equal cost. A level is a budget for the
+whole step in the mixed scene, finding the contacts included: a pile that never quite rests costs little to
+solve and a lot in contacts, which the solver's time alone hides. A solver with nothing to offer at a budget is left out.
 
-| level | soft step | AVBD | soft step ms | AVBD ms |
-|---|---|---|---:|---:|
-| low | 4 substeps, its default | 2 iterations, no projection | 0.268 | 0.268 |
-| middle | 7 substeps | 3 iterations | 0.436 | 0.430 |
-| high | 9 substeps | up to 6 iterations, its default | 0.545 | 0.561 |
+| level | soft step | AVBD | soft: solver + contacts | whole | AVBD: solver + contacts | whole |
+|---|---|---|---:|---:|---:|---:|
+| low, 0.5 ms | 8 substeps | - | 0.18 + 0.32 | 0.50 | - | - |
+| middle, 0.8 ms | 22 substeps | up to 6 iterations, its default | 0.45 + 0.33 | 0.78 | 0.39 + 0.38 | 0.77 |
+| high, 1.0 ms | 32 substeps | up to 17 iterations | 0.65 + 0.30 | 0.95 | 0.58 + 0.35 | 0.93 |
 
-Legend: solver ms per step in the mixed scene, lower is better. "No projection" is `noproject`.
+Legend: ms per step of the mixed scene with 4 lanes, the mean of 3 timings, lower is better. The scene changes by up to 10%
+with how it starts.
 
 The soft step's springs are tuned for 4 substeps. With more they get stiffer in step with the substeps, `hertzshare=0.125`,
 which changes nothing at 4.
 
-AVBD can't reach the low cost by iterations alone: 2 take 0.34 ms, and at 1 it breaks down (the pyramid falls and boxes
-that should stick slide, even with the carried force tuned for it). Pushing overlaps apart before the step takes about
-0.08 ms, so the low level leaves that out.
+---
 
-Over the page's scenes, contacts included, the costs are even for boxes, hulls, joints and springs, but not for chains:
+### Where each solver starts
 
-| scenes | low | middle | high |
-|---|---:|---:|---:|
-| 40 with boxes, hulls, joints and springs | 1.14 | 1.00 | 0.92 |
-| 19 free chains | 1.6 to 1.8 | 1.2 to 1.35 | 1.1 to 1.2 |
-| 8 chains touching things | 1.25 | 2.1 | 1.5 |
+Fewer iterations stop paying off below AVBD's default. A step solves faster, but its piles settle longer and find
+their contacts anew, so the whole step stays at about 0.75 ms:
 
-Legend: AVBD's time over the soft step's, the median (for free chains, those of unbranched and branched ones), 1 is even,
-below 1 AVBD is faster. The furthest off is a loose chain of 20 dropped into a pile, at about 6 on every level.
+| AVBD iterations | 2 | 3 | 4 | 6 | 8 | 10 | 16 | 18 | 20 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| solver | 0.29 | 0.33 | 0.35 | 0.39 | 0.46 | 0.52 | 0.59 | 0.67 | 0.71 |
+| whole step | 0.71 | 0.79 | 0.77 | 0.82 | 0.86 | 0.91 | 0.97 | 1.05 | 1.11 |
+
+| soft step's substeps | 4 | 6 | 8 | 17 | 22 | 24 | 32 | 36 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| solver | 0.11 | 0.15 | 0.19 | 0.37 | 0.47 | 0.53 | 0.68 | 0.76 |
+| whole step | 0.48 | 0.50 | 0.53 | 0.72 | 0.79 | 0.88 | 1.02 | 1.11 |
+
+Legend: ms per step of the mixed scene, the mean of 3 or 6 starts, each its fastest of 2 to 4 runs, lower is better. The
+columns come from three sessions a few % apart, so small steps between neighbours mean nothing.
+
+So AVBD has no place at the low level. With 2 iterations it is less than 10% cheaper than the middle, and it breaks
+down: a box pushed at 10 m/s goes 0.7 m too far, and 3 boxes that should tip fall 16% too slowly.
+
+The soft step is at its floor there: 4 substeps, its default, save 10% on 8, but the pyramid of 30 rows that leans falls and
+a box under one 100 times heavier sinks 28 mm.
 
 ---
 
 ### What each buys
 
-| scene | low: soft | low: AVBD | middle: soft | middle: AVBD | high: soft | high: AVBD |
-|---|---:|---:|---:|---:|---:|---:|
-| stack of 10 boxes, drift mm | 2.0 | 2.2 | 0.37 | 1.5 | 0.15 | 0.40 |
-| pyramid of 20 rows, drift mm | 5.3 | 4.7 | 1.3 | 2.7 | 0.46 | 0.81 |
-| the same leaning 50 mm, moved mm | 14 | 266 | 2.3 | 62 | 0.17 | 7.7 |
-| pyramid of 30 rows leaning 50 mm, moved mm | falls | falls | 14 | falls | 12 | 58 |
-| box sliding from 10 m/s, off the law mm | 21 | 403 | 12 | 87 | 9 | 127 |
-| 3 boxes tipping, off the law % | 0.5 | 9.6 | 0.5 | 1.1 | 0.5 | 6.2 |
-| light box under one 100 times heavier, overlap mm | 28 | 3.0 | 9.2 | 2.1 | 5.5 | 1.9 |
-| the same, 1000 times heavier | falls | 3.1 | 94 | 2.1 | 56 | 2.0 |
-| chain of 20 links, worst gap mm | 58 | 8.1 | 22 | 7.0 | 13 | 2.2 |
-| the same, the end 100 times heavier | 72 | 28 | 36 | 16 | 20 | 9.1 |
-| the same, the end 1000 times heavier | 4261 | 42 | 131 | 28 | 96 | 16 |
+| scene | low: soft | middle: soft | middle: AVBD | high: soft | high: AVBD |
+|---|---:|---:|---:|---:|---:|
+| stack of 10 boxes, drift mm | 0.05 | 0.00 | 0.64 | 0.00 | 0.05 |
+| pyramid of 20 rows, moved in 60 s, mm | 0.1 | 0.0 | 2.2 | 0.0 | 0.7 |
+| the same leaning 50 mm, moved mm | 1.2 | 0.0 | 5.8 | 0.0 | 0.9 |
+| pyramid of 30 rows leaning 50 mm, moved mm | 11 | 0 | 54 | 0 | 8 |
+| box sliding from 10 m/s, off the law mm | 10 | 4 | 134 | 3 | 137 |
+| 3 boxes tipping, off the law % | 0.5 | 0.1 | 3.8 | 0.1 | 5.8 |
+| light box under one 100 times heavier, overlap mm | 7.0 | 0.9 | 1.9 | 0.4 | 2.2 |
+| the same, 1000 times heavier | 71 | 9.2 | 2.0 | 4.3 | 2.4 |
+| chain of 20 links, worst gap mm | 15 | 3.0 | 2.2 | 1.1 | 2.2 |
+| the same, the end 100 times heavier | 20 | 8.2 | 9.1 | 4.6 | 9.1 |
+| the same, the end 1000 times heavier | 121 | 17 | 16 | 8.2 | 16 |
+| chain of 20 links, energy lost % | 11 | 4.0 | 0.0 | 0.5 | 0.0 |
 
-Legend: face manifold, speculative contacts; lower is better for all. The leaning pyramids are the page's, how far the
-box that crept furthest is after 30 s from where it was after 2.
+Legend: cap manifold, speculative contacts; lower is better for all. Moved: how far the box that crept furthest is from
+where it was after 2 s, the leaning ones after 15 s (20 rows) and 20 s (30 rows).
 
-The pattern is the same at every level. The soft step is better at tall and leaning piles, sliding and tipping, and gains
-more from more time there. AVBD is better at joints and at heavy things on light ones, already at the low level: 2
-iterations hold what the soft step doesn't at 9 substeps. At the high level 3 boxes pushed 6% over the law tip as they
-should with the soft step and fall back with AVBD.
+At the same cost the soft step is better at everything that rests, slides or tips. AVBD is better under a box 1000
+times heavier, and its chains keep their energy.
 
-Free chains keep their energy with AVBD at every level, while the soft step
-loses 40 to 80% of an even chain's of 5 links or more within 30 s.
-In the first 4 s the soft step is often nearer the exact motion, though: a chain of 5 is off by 0.1 to 0.7% of its length
-against AVBD's 1.7 to 1.8.
+A larger budget helps the soft step everywhere. It helps AVBD only in piles: they creep about a third as far or less, and
+stacks grow 15 to 20% higher ("Stack height for the same time"). Sliding, tipping and heavy loads stay as they
+were or get slightly worse, and free chains stop at their own 6 iterations.
+
+The levels are even in the mixed scene only. Most other scenes are small, and there AVBD is cheaper, since bodies at rest
+stop early and the soft step's lanes need many contacts to fill them. Over the page's 51 scenes, free chains left out, AVBD's
+median whole step takes 0.56 of the soft step's time at the middle level and 0.42 at the high one, from 0.14 to 3.4.
 
 The fine runs are no perfect guides either. The fine soft step keeps its springs at 30 Hz, and the pyramid of 30 rows
 leaning 50 mm falls with it, while the fine AVBD's stands. On the chain on springs with an end 100 times heavier the two
 disagree by a factor of two on the gap, which is chaotic there ("Watching the scenes").
+
+---
+
+## In SIMD lanes
+
+Both solvers work on several contacts or bodies at once: 4 by default, 8 with `lanes=8` at AVX-512, and one at a time
+with `lanes=0`. The tables of the sections above were measured one at a time, except "Three levels of cost" and "Stack height
+for the same time". AVBD's results are the same to rounding, but its times and all of the soft step's numbers in the others
+are those of `lanes=0`.
+
+| scene | solver | one at a time | 4 lanes | 8 lanes | speedup, 4 | speedup, 8 |
+|---|---|---:|---:|---:|---:|---:|
+| pyramid of 20 rows | soft step | 311 | 96 | 76 | 3.2 | 4.1 |
+| pyramid of 20 rows | AVBD | 586 | 368 | 297 | 1.6 | 2.0 |
+| pit of 48 hulls | soft step | 48 | 17 | 14 | 2.8 | 3.4 |
+| pit of 48 hulls | AVBD | 92 | 58 | 58 | 1.6 | 1.6 |
+| mixed | soft step | 273 | 111 | 92 | 2.5 | 3.0 |
+| mixed | AVBD | 617 | 442 | 427 | 1.4 | 1.4 |
+
+Legend: solver us per step, lower is better, clang on a Zen 5 core, best of 3; speedup = one at a time / in lanes, above 1 =
+faster. The first two columns are built for AVX2 (x86-64-v3), 8 lanes for AVX-512 (v4). In the pit and the mixed scene the
+runs drift apart, so they don't solve quite the same contacts.
+
+Below AVX four lanes are two SSE registers. Four plain doubles, left to the compiler, were tried first. Clang makes SSE of
+much of that by itself, but MSVC doesn't, and there it was slower than no lanes at all:
+
+| scene | solver | MSVC, one at a time | MSVC, plain | MSVC, SSE | clang, one at a time | clang, plain | clang, SSE |
+|---|---|---:|---:|---:|---:|---:|---:|
+| pyramid of 20 rows | soft step | 347 | 367 | 169 | 313 | 171 | 149 |
+| pyramid of 20 rows | AVBD | 825 | 1248 | 669 | 743 | 634 | 583 |
+| pit of 48 hulls | soft step | 53 | 67 | 31 | 46 | 31 | 29 |
+| pit of 48 hulls | AVBD | 148 | 241 | 116 | 105 | 111 | 100 |
+| mixed | soft step | 309 | 350 | 179 | 295 | 200 | 164 |
+| mixed | AVBD | 861 | 1154 | 671 | 729 | 676 | 658 |
+
+Legend: solver us per step, lower is better, best of 2, built for SSE2 only (level v1). "Plain" and "SSE" are 4 lanes.
+
+---
+
+### The soft step: pairs across lanes
+
+Two pairs can be solved together when they share no moving body. So the pairs are coloured, each taking the lowest of 64
+colours that neither of its moving bodies has, and those of one colour are solved 4 or 8 at a time, with as many points
+together as possible. Joints still go one at a time.
+
+This changes the order pairs are solved in, and with it the result. The arithmetic is the same: against one pair at a time in
+the same order (`lanes=1`), no step of five scenes put a body more than 1e-14 m elsewhere. What the order changes is small:
+
+| measure | order found | by colour |
+|---|---:|---:|
+| stack of 10, top drift, mm | 1.8 | 2.3 |
+| pyramid of 20 rows, top drift, mm | 1.9 | 3.0 |
+| light box under one 100 times heavier, drift, mm | 0.009 | 0.038 |
+| 40 stacks of 5 boxes, 4 mm rough, mean drift, mm | 1.69 | 0.98 |
+| 20 pits of 48 hulls, mean drift, mm | 1.6 | 16.6 |
+| 20 pits of 48 rough boxes, mean drift, mm | 3.8 | 1.9 |
+| dropped stack of exact boxes, boxes when it falls | 19 | 21 |
+| dropped stack of noisy boxes, the same, mean | 19.1 | 18.8 |
+
+Legend: drift, lower is better; boxes in a dropped stack, higher is better. Cap manifold, speculative contacts. The pits' means
+hang on one or two bodies that roll away: at 16.6 one body had moved 305 mm.
+
+Box2D also solves the pairs with a static body last. Tried here, it was as fast, better on some sets of stacks and worse on
+others, and let the light box drift 0.4 mm, so the plain rule stays.
+
+---
+
+### AVBD: bodies across lanes
+
+AVBD already colours its bodies, so a colour's bodies go in lanes without changing the order, and the result is the same to
+rounding. Each lane has its own sum over contacts, 6x6 system and move. A body's contacts are laid out as that body sees them,
+so a sweep runs straight through memory. A pair between two bodies in lanes is held twice and its multipliers are worked out
+twice, which is cheaper than finding the other copy.
+
+One step differs by more, 7e-7 m: the pyramid's first, whose boxes touch at a gap of exactly 0. There a nudge of 1e-15 m
+moves the solver without lanes by 1e-5 m.
+
+Checking the lanes found an older fault. A contact that slides has its friction scaled to exactly the bound, and whether it
+stuck was asked as "below the bound", so rounding decided. A contact that slid then started the next step as a sticking one
+now and then. It has to be below the bound by a billionth now. Stacks, rows and tall stacks measure the same as before. A
+chain dropped loose on a pile slides further: 77 mm after the first 6 s against 11, the median of 24 runs, though single
+runs of either reach 450 mm and more.
+
+Bodies with joints still go one at a time, and so does everything with `pointfriction` or `post`.
+
+The other way is lanes across one body's own rows: its points four at a time, then its two friction and two rolling rows.
+It needs no two bodies alike, but fills its lanes worse and has to sum across them at the end:
+
+| scene | one at a time | across a body's rows | across bodies |
+|---|---:|---:|---:|
+| pyramid of 20 rows | 289 | 198 | 92 |
+| pit of 48 hulls | 42 | 35 | 15 |
+| mixed | 190 | 158 | 58 |
+
+Legend: us per step spent summing the bodies' rows, 4 lanes, lower is better. Timed inside the solver, whose clock adds a
+little to each.
+
+So bodies across lanes it is. That way the sums are 3 times as fast, but AVBD as a whole gains less than the soft step. Much
+of its step is not in the sweeps: building the contacts, their stiffnesses, the lanes themselves, the projection and the joint
+trees. The next section takes those.
+
+---
+
+### AVBD outside the sweeps
+
+A timer profile of the step alone showed two things. Much of the time went to moving records through memory: a
+contact's memory took 1,888 bytes, most of it friction per point that the default doesn't use, and a pair's record 2,208. For
+the pyramid's 590 pairs a step went through some 5 MB. And in the mixed scene a third of the time went to the joints.
+
+The friction per point now has arrays of its own, which only `pointfriction` touches, and a pair's record is built where it
+stays instead of being copied there. The record of what bounces is only kept when something can bounce.
+
+The passes that hold the joints while overlaps are pushed apart went over every joint until the worst was within 0.1 mm, and
+hit their limit of 20 passes in 73% of the mixed scene's steps, though 82% of the joints they looked at were within it.
+Bodies that touch or hang together now make an island, and an island stops when it is within the limit itself.
+
+Joint trees with loops through contacts are solved as one matrix. Its rows are now multiplied in lanes, and a body's six rows
+are taken side by side, so that one doesn't wait for the other.
+
+| scene | before | after | speedup |
+|---|---:|---:|---:|
+| pyramid of 20 rows | 342 | 315 | 1.09 |
+| pit of 48 hulls | 57.6 | 55.1 | 1.05 |
+| mixed | 440 | 376 | 1.17 |
+
+Legend: AVBD us per step, 4 lanes, lower is better, clang on a Zen 5 core, built for AVX2, best of 3; speedup = before /
+after, above 1 = faster. The first table of "In SIMD lanes" is from before this.
+
+The pyramid, the pit, a free chain and bouncing bodies move bit for bit as before. In the mixed scene three groups change,
+those where a chain hits something. Over 24 runs with starts nudged by up to a micrometre, the chain dropped on a pile moves
+7 mm after the first 6 s against 86 (medians), and the other two the same or a little less. The joints open as far as
+before, 0.31 mm on average.
+
+Fetching the pairs' records ahead of time gave nothing. What is left is mostly the sweeps and the multipliers, 55% of the
+pyramid's step.
+
+Other layouts were tried and dropped. The sweeps already read lanes of x, of y and of z, but the pairs' records before them
+are padded vectors, a point at a time. Three changes, each timed on one and the same step:
+
+| layout | pyramid of 20 rows | pit of 48 hulls | mixed |
+|---|---:|---:|---:|
+| four points' geometry in lanes, built and given stiffnesses that way | -1.6% | 0% | -0.2% |
+| a body's move and turn side by side | 0% | -0.5% | +0.6% |
+| what only the multipliers' update reads apart from the sweeps' data | 0% | +0.9% | +0.8% |
+
+Legend: change of AVBD's cycles per step, below 0 = faster, best of 4 to 6 rounds; differences under about 1% are noise.
+
+Memory costs little here. With every sweep taken, a pyramid takes about 510 cycles a point while it fits the 1 MB L2 cache
+(14 rows), and about 590 at 20 rows and more, up to 40. So no layout could gain more than some 15%, and only in large scenes.
 
 ---
 
@@ -2383,20 +2829,20 @@ python explorations/solver/playback.py --clock    takes the CPU times again, wri
 The page plays a scene's runs side by side: the free chains with the exact motion behind each, the
 chains that touch things beside runs at 960 Hz, and the rest: boxes and hulls at rest, sliding,
 rolling and tipping, hinges, doors and springs, on the cap manifold with speculative contacts. "Stacks built box by box" is
-`grow` for the first stack, up to 50 boxes, with uneven hulls on both manifolds. The mixed scene has a
+`grow` for the first stack, up to 75 boxes, with uneven hulls on both manifolds. The mixed scene has a
 category of its own, "Everything at once", and is the one the page opens on.
 
 Scenes that rest or keep moving run for 30 s, to show errors that build up; the ones that are over
 sooner stop after 3 to 10 s. The exact motion of a longer chain is only sure for part of that: the
 page says until when, which is where half the step puts the links 1% elsewhere.
 
-Every scene has 8 runs: both solvers at the low, middle and high cost ("Three levels of cost"), and two fine runs at 960 Hz
-to compare them with, the soft step's and AVBD's with 10 iterations. The free chains have their exact motion in place of
-the fine soft step. The runs are listed once, `page_runs` in `main.cpp`, which `mixed` uses too; the high AVBD is
+Every scene has 7 runs: the soft step at the low, middle and high cost and AVBD at the middle and high ones ("Three levels
+of cost"), and two fine runs at 960 Hz to compare them with, the soft step's and AVBD's with 10 iterations. The free chains have their exact motion in place of
+the fine soft step. The runs are listed once, `page_runs` in `main.cpp`, which `mixed` uses too; the middle AVBD is
 whatever `avbd.h` says. Other settings, such as slop, implicit Euler and 10 iterations, are only in
 the tables.
 
-Each run shows the CPU time it took, contacts and solver together, on one core. The motion is
+Each run shows its CPU time per frame on one core, the solver's and the contacts' apart. The motion is
 recorded several scenes at a time, which slows each by about half, so the times come from a second
 pass that runs alone.
 
@@ -2507,7 +2953,9 @@ integration    the soft step's in world.h, AVBD's in its solve
 stabilisation  the soft step's soft bias against AVBD's alpha
 restitution    the same Box2D pass in both, on impulses after the soft step's substeps and on
                velocities from poses after AVBD's solve
-scheduling     AVBD's colours of bodies; the soft step has no order of its own yet
+scheduling     AVBD's colours of bodies; the soft step's colours of pairs when in lanes, else the order found
+SIMD layouts   built inside each step from the shared world and stored back after: the soft step's
+               pairs across lanes, AVBD's bodies across lanes
 ```
 
 The world counts its contact searches, and AVBD's memory holds the count it last ran at. When it has

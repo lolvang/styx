@@ -74,9 +74,9 @@ namespace solver {
   inline void match_points(
     contact_pair &c, const contact_pair &old, bool moving, match_counts &counts
   ) {
-    bool taken[4]  = { false, false, false, false };
-    c.impulse      = old.impulse;
-    const fp64 *at = old.impulse.normal;
+    bool taken[manifold_point_room] = {};
+    c.impulse                       = old.impulse;
+    const fp64 *at                  = old.impulse.normal;
     for( uint32 i = 0; i < c.m.count; ++i ) {
       c.impulse.normal[i] = 0;
       c.impulse.given[i]  = 0;
@@ -181,7 +181,7 @@ namespace solver {
         }
         c.from    = last;
         c.impulse = no_impulse();
-        for( uint32 k = 0; k < 4; ++k ) {
+        for( uint32 k = 0; k < manifold_point_room; ++k ) {
           c.from_point[k] = no_point;
         }
         if( prev != nullptr ) {

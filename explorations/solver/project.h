@@ -25,7 +25,7 @@ namespace solver {
       return 0;
     }
     const avbd_point_memory &p     = memory[i].point[k];
-    const fp64               stiff = std::fmin( p.penalty[0], p.penalty_b[0] );
+    const fp64               stiff = std::fmin( p.penalty[0], p.penalty[1] );
     return stiff > 0 && p.lambda_n < 0 ? load_share * -p.lambda_n / stiff : 0;
   }
 
@@ -62,11 +62,10 @@ namespace solver {
   inline uint8 *held_trees(
     const world &w, const contact_set &cs, const joint_set &js, mem::arena_ref scratch
   ) {
-    uint8  *held = scratch.push_array<uint8>( w.count );
-    uint32 *root = scratch.push_array<uint32>( w.count );
+    uint8              *held  = scratch.push_array<uint8>( w.count );
+    algo::disjoint_sets trees = algo::make_disjoint_sets( w.count, scratch );
     for( uint32 i = 0; i < w.count; ++i ) {
       held[i] = 0;
-      root[i] = i;
     }
     for( uint32 i = 0; i < cs.count; ++i ) {
       if( cs.items[i].m.count > 0 ) {
@@ -79,28 +78,17 @@ namespace solver {
         held[j.a] = held[j.b] = 1;
       }
       if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-        uint32 x = j.a, y = j.b;
-        while( root[x] != x ) {
-          x = root[x];
-        }
-        while( root[y] != y ) {
-          y = root[y];
-        }
-        root[x] = y;
+        algo::join( trees, j.a, j.b );
       }
     }
+    algo::flatten( trees );
     for( uint32 i = 0; i < w.count; ++i ) {
-      uint32 x = i;
-      while( root[x] != x ) {
-        x = root[x];
-      }
-      root[i] = x;
       if( held[i] ) {
-        held[x] = 1;
+        held[trees.root[i]] = 1;
       }
     }
     for( uint32 i = 0; i < w.count; ++i ) {
-      held[i] = w.bodies[i].inverse_mass > 0 && held[root[i]] ? 1 : 0;
+      held[i] = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
     }
     return held;
   }
@@ -163,67 +151,47 @@ namespace solver {
     world &w, const contact_set &cs, const joint_set &js, const vec3 *gap, const vec3 *skew,
     fp64 close, mem::arena_ref scratch
   ) {
-    constexpr uint32 never  = 0xffffffffu;
-    const fp64       stiff  = 1e6; // times the tree's largest mass: errors left are about 1e-6
-    uint8           *closed = scratch.push_array<uint8>( js.count + 1 );
-    uint32          *root   = scratch.push_array<uint32>( w.count + 1 );
-    uint8           *skip   = scratch.push_array<uint8>( w.count + 1 );
-    uint32          *first  = scratch.push_array<uint32>( w.count + 2 );
-    uint32          *link   = scratch.push_array<uint32>( 2 * js.count + 1 );
+    constexpr uint32    never  = 0xffffffffu;
+    const fp64          stiff  = 1e6; // times the tree's largest mass: errors left are about 1e-6
+    uint8              *closed = scratch.push_array<uint8>( js.count + 1 );
+    algo::disjoint_sets trees  = algo::make_disjoint_sets( w.count, scratch );
+    uint8              *skip   = scratch.push_array<uint8>( w.count + 1 );
+    algo::edge         *ends   = scratch.push_array<algo::edge>( js.count );
     for( uint32 i = 0; i < w.count; ++i ) {
-      root[i]  = i;
-      skip[i]  = 0;
-      first[i] = 0;
+      skip[i] = 0;
     }
-    first[w.count] = first[w.count + 1] = 0;
     // the trees: joints that hold, between bodies that move
     for( uint32 i = 0; i < js.count; ++i ) {
       const joint &j = js.items[i];
       closed[i]      = 0;
+      ends[i]        = algo::edge{ algo::no_group, algo::no_group };
       if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
         continue;
       }
-      ++first[j.a + 2];
-      ++first[j.b + 2];
+      ends[i] = algo::edge{ j.a, j.b };
       if( w.bodies[j.a].inverse_mass == 0 || w.bodies[j.b].inverse_mass == 0 ) {
         continue;
       }
-      uint32 x = j.a, y = j.b;
-      while( root[x] != x ) {
-        x = root[x] = root[root[x]];
-      }
-      while( root[y] != y ) {
-        y = root[y] = root[root[y]];
-      }
-      if( x == y ) {
-        skip[x] = 1; // a loop
-      } else {
-        root[x] = y;
-        skip[y] = skip[y] | skip[x];
-      }
-    }
-    for( uint32 i = 0; i < w.count; ++i ) {
-      while( root[i] != root[root[i]] ) {
-        root[i] = root[root[i]];
+      if( !algo::join( trees, j.a, j.b ) ) {
+        skip[j.a] = 1; // a loop
       }
     }
     for( uint32 i = 0; i < cs.count; ++i ) {
       if( cs.items[i].m.count > 0 ) {
-        skip[root[cs.items[i].a]] = skip[root[cs.items[i].b]] = 1;
+        skip[cs.items[i].a] = skip[cs.items[i].b] = 1;
+      }
+    }
+    // a tree with one body to skip is skipped whole
+    algo::flatten( trees );
+    const uint32 *root = trees.root.data;
+    for( uint32 i = 0; i < w.count; ++i ) {
+      if( skip[i] ) {
+        skip[root[i]] = 1;
       }
     }
     // each body's joints
-    for( uint32 i = 0; i < w.count; ++i ) {
-      first[i + 2] += first[i + 1];
-    }
-    for( uint32 i = 0; i < js.count; ++i ) {
-      const joint &j = js.items[i];
-      if( j.hertz > 0 || both_fixed( w, j.a, j.b ) ) {
-        continue;
-      }
-      link[first[j.a + 1]++] = i;
-      link[first[j.b + 1]++] = i;
-    }
+    const algo::key_groups by_body = algo::edges_by_node( { ends, js.count }, w.count, scratch );
+    const uint32          *first = by_body.first.data, *link = by_body.index.data;
     uint32 *order = scratch.push_array<uint32>( w.count + 1 ); // a tree's bodies, parents first
     uint32 *place = scratch.push_array<uint32>( w.count + 1 );
     uint32 *up    = scratch.push_array<uint32>( w.count + 1 ); // the joint to the parent
@@ -339,6 +307,13 @@ namespace solver {
     return closed;
   }
 
+  // Joins two bodies' sets when both move.
+  inline void join_moving( algo::disjoint_sets &sets, const world &w, uint32 a, uint32 b ) {
+    if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
+      algo::join( sets, a, b );
+    }
+  }
+
   // Projects the overlaps of jointed bodies apart, their joints held: passes over their contacts,
   // then over the joints out and back. In a contact the lower body (by level) stands still, as in
   // the loose bodies' pass; a loose body only moves, a jointed one turns too.
@@ -351,15 +326,15 @@ namespace solver {
     const fp64         share  = o.share;
     const uint32       passes = o.joint_passes;
     // the distance each point must reach
-    fp64 *target = scratch.push_array<fp64>( usize( cs.count ) * 4 + 1 );
+    fp64 *target = scratch.push_array<fp64>( usize( cs.count ) * manifold_point_room + 1 );
     bool  any    = false;
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c = cs.items[i];
       for( uint32 k = 0; k < c.m.count && ( joined[c.a] || joined[c.b] ); ++k ) {
-        const fp64 distance = points[i].p[k].distance;
-        const fp64 over     = -distance - keep;
-        target[4 * i + k]   = over > 0 ? distance + over * share : -keep;
-        any                 = any || over > 0;
+        const fp64 distance                 = points[i].p[k].distance;
+        const fp64 over                     = -distance - keep;
+        target[manifold_point_room * i + k] = over > 0 ? distance + over * share : -keep;
+        any                                 = any || over > 0;
       }
     }
     // the errors the joints keep: whole, or in the held trees what joint_share leaves
@@ -387,16 +362,41 @@ namespace solver {
     const fp64   close = 1e-4;
     const uint8 *closed =
       o.joint_trees ? project_trees( w, cs, js, gap, skew, close, scratch ) : nullptr;
-    for( uint32 pass = 0; pass < passes; ++pass ) {
-      fp64 worst = 0;
-      for( uint32 i = 0; i < cs.count; ++i ) {
-        const contact_pair &c  = cs.items[i];
-        body               &ba = w.bodies[c.a];
-        body               &bb = w.bodies[c.b];
-        if( ( !joined[c.a] && !joined[c.b] ) || both_fixed( w, c.a, c.b ) ) {
-          continue;
-        }
-        const bool moves_a =
+    // The contacts and joints to pass over, and the islands they make: bodies that move and touch
+    // or hang together. An island is done when a pass finds it close; the others don't reach it.
+    uint32             *contacts      = scratch.push_array<uint32>( cs.count + 1 );
+    uint32             *links         = scratch.push_array<uint32>( js.count + 1 );
+    fp64               *worst         = scratch.push_array<fp64>( w.count );
+    algo::disjoint_sets islands       = algo::make_disjoint_sets( w.count, scratch );
+    uint32              contact_count = 0, link_count = 0;
+    for( uint32 i = 0; i < cs.count; ++i ) {
+      const contact_pair &c = cs.items[i];
+      if( c.m.count > 0 && ( joined[c.a] || joined[c.b] ) && !both_fixed( w, c.a, c.b ) ) {
+        contacts[contact_count++] = i;
+        join_moving( islands, w, c.a, c.b );
+      }
+    }
+    for( uint32 i = 0; i < js.count; ++i ) {
+      const joint &j = js.items[i];
+      if( j.hertz > 0 || both_fixed( w, j.a, j.b ) || ( closed != nullptr && closed[i] ) ) {
+        continue;
+      }
+      links[link_count++] = i;
+      join_moving( islands, w, j.a, j.b );
+    }
+    algo::flatten( islands );
+    const uint32 *root = islands.root.data;
+    for( uint32 pass = 0; pass < passes && contact_count + link_count > 0; ++pass ) {
+      for( uint32 i = 0; i < w.count; ++i ) {
+        worst[i] = 0;
+      }
+      for( uint32 at = 0; at < contact_count; ++at ) {
+        const uint32        i   = contacts[at];
+        const contact_pair &c   = cs.items[i];
+        body               &ba  = w.bodies[c.a];
+        body               &bb  = w.bodies[c.b];
+        fp64               &off = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
+        const bool          moves_a =
           ba.inverse_mass > 0 && ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
         const bool moves_b =
           bb.inverse_mass > 0 && ( ba.inverse_mass == 0 || level[c.b] >= level[c.a] );
@@ -405,11 +405,11 @@ namespace solver {
           const vec3 ra    = rotate( c.local_a[k], ba.rotation );
           const vec3 rb    = rotate( c.local_b[k], bb.rotation );
           const fp64 apart = dot( n, ( ba.position + ra ) - ( bb.position + rb ) );
-          const fp64 miss  = target[4 * i + k] - apart;
+          const fp64 miss  = target[manifold_point_room * i + k] - apart;
           if( miss <= 0 ) {
             continue;
           }
-          worst           = std::fmax( worst, miss );
+          off             = std::fmax( off, miss );
           const fp64 give = ( moves_a ? give_along( ba, n, ra, joined[c.a] ) : 0 ) +
                             ( moves_b ? give_along( bb, n, rb, joined[c.b] ) : 0 );
           const vec3 p    = n * ( miss / give );
@@ -421,21 +421,19 @@ namespace solver {
           }
         }
       }
-      for( uint32 q = 0; q < 2 * js.count; ++q ) {
-        const uint32 i = q < js.count ? q : 2 * js.count - 1 - q;
-        const joint &j = js.items[i];
-        if( j.hertz > 0 || both_fixed( w, j.a, j.b ) || ( closed != nullptr && closed[i] ) ) {
-          continue;
-        }
-        body &ba = w.bodies[j.a];
-        body &bb = w.bodies[j.b];
+      for( uint32 q = 0; q < 2 * link_count; ++q ) {
+        const uint32 i    = links[q < link_count ? q : 2 * link_count - 1 - q];
+        const joint &j    = js.items[i];
+        body        &ba   = w.bodies[j.a];
+        body        &bb   = w.bodies[j.b];
+        fp64        &most = worst[root[ba.inverse_mass > 0 ? j.a : j.b]];
         if( j.hinge ) {
           // the axes turned back onto each other
           const vec3 a    = rotate( j.axis_a, ba.rotation );
           const vec3 off  = cross( a, rotate( j.axis_b, bb.rotation ) ) - skew[i];
           const fp64 size = len( off );
           if( size > 1e-9 ) {
-            worst         = std::fmax( worst, size );
+            most          = std::fmax( most, size );
             const vec3 u  = off / size;
             const vec3 ia = ba.inverse_inertia * u, ib = bb.inverse_inertia * u;
             const fp64 l = size / ( dot( u, ia ) + dot( u, ib ) );
@@ -450,16 +448,30 @@ namespace solver {
         if( size < 1e-9 ) {
           continue;
         }
-        worst           = std::fmax( worst, size );
+        most            = std::fmax( most, size );
         const vec3 n    = off / size;
         const fp64 give = give_along( ba, n, ra, true ) + give_along( bb, n, rb, true );
         const vec3 p    = n * ( -size / give );
         push_body( ba, p, ra, true );
         push_body( bb, -p, rb, true );
       }
-      if( worst < close ) {
-        break;
+      // the islands that aren't close yet, in the same order
+      uint32 kept = 0;
+      for( uint32 at = 0; at < contact_count; ++at ) {
+        const contact_pair &c = cs.items[contacts[at]];
+        if( worst[root[w.bodies[c.a].inverse_mass > 0 ? c.a : c.b]] >= close ) {
+          contacts[kept++] = contacts[at];
+        }
       }
+      contact_count = kept;
+      kept          = 0;
+      for( uint32 at = 0; at < link_count; ++at ) {
+        const joint &j = js.items[links[at]];
+        if( worst[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] >= close ) {
+          links[kept++] = links[at];
+        }
+      }
+      link_count = kept;
     }
     // the points where their bodies are now
     for( uint32 i = 0; i < cs.count; ++i ) {
@@ -501,68 +513,39 @@ namespace solver {
         queue[tail++] = i;
       }
     }
-    // adjacency in compressed rows
-    uint32 *first = scratch.push_array<uint32>( w.count + 1 );
-    for( uint32 i = 0; i <= w.count; ++i ) {
-      first[i] = 0;
-    }
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      if( cs.items[i].m.count > 0 ) {
-        ++first[cs.items[i].a + 1];
-        ++first[cs.items[i].b + 1];
-      }
-    }
-    for( uint32 i = 0; i < w.count; ++i ) {
-      first[i + 1] += first[i];
-    }
-    uint32 *fill  = scratch.push_array<uint32>( w.count );
-    uint32 *other = scratch.push_array<uint32>( first[w.count] + 1 );
-    for( uint32 i = 0; i < w.count; ++i ) {
-      fill[i] = first[i];
-    }
+    // the contacts at each body
+    algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c = cs.items[i];
-      if( c.m.count > 0 ) {
-        other[fill[c.a]++] = c.b;
-        other[fill[c.b]++] = c.a;
-      }
+      ends[i] =
+        c.m.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
     }
+    const algo::key_groups by_body = algo::edges_by_node( { ends, cs.count }, w.count, scratch );
     while( head < tail ) {
       const uint32 i = queue[head++];
-      for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
-        const uint32 next = other[k];
+      for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
+        const algo::edge e    = ends[by_body.index[k]];
+        const uint32     next = e.a == i ? e.b : e.a;
         if( level[next] == never ) {
           level[next]   = level[i] + 1;
           queue[tail++] = next;
         }
       }
     }
-    // the contacts by their lower body's level (a counting sort; floating groups last)
+    // the contacts by their lower body's level, floating groups last
     uint32 most = 0;
     for( uint32 i = 0; i < w.count; ++i ) {
       if( level[i] != never && level[i] > most ) {
         most = level[i];
       }
     }
-    const uint32 buckets = most + 2;
-    uint32      *start   = scratch.push_array<uint32>( buckets + 1 );
-    for( uint32 i = 0; i <= buckets; ++i ) {
-      start[i] = 0;
-    }
-    uint32 *bucket = scratch.push_array<uint32>( cs.count + 1 );
+    uint32 *bucket = scratch.push_array<uint32>( cs.count );
     for( uint32 i = 0; i < cs.count; ++i ) {
       const contact_pair &c  = cs.items[i];
       const uint32        lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
       bucket[i]              = lo == never ? most + 1 : lo;
-      ++start[bucket[i] + 1];
     }
-    for( uint32 i = 0; i < buckets; ++i ) {
-      start[i + 1] += start[i];
-    }
-    uint32 *order = scratch.push_array<uint32>( cs.count + 1 );
-    for( uint32 i = 0; i < cs.count; ++i ) {
-      order[start[bucket[i]]++] = i;
-    }
+    const uint32 *order = algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
     // the bodies a joint holds, projected with their joints
     uint8 *joined = scratch.push_array<uint8>( w.count );
     vec3  *from   = scratch.push_array<vec3>( w.count );

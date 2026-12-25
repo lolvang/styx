@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../algo/algo.h"
 #include "../memory/memory.h"
 #include "../vecmath/vecmath.h"
 

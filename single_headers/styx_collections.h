@@ -4095,6 +4095,7 @@ namespace styx {
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
+//   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
 //   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
 //   fifo_queue<T>     first in, first out, on a ring_buffer
@@ -4550,6 +4551,120 @@ namespace styx {
     template <class T> slice<const T> view( const mem::typed_growing_arena<T> &a ) {
       return slice<const T>{ a.data(), a.count() };
     }
+  } // namespace col
+} // namespace styx
+#include <utility>
+
+#include <cstddef>
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // A heap in items[0 .. count): entry i's children are 2 i + 1 and 2 i + 2, and none comes
+      // before its parent. Items is anything with operator[]: a pointer or an array. The moved
+      // entry is held back and written once, at its place.
+
+      // Entry i down to its place, below every child that comes before it.
+      template <class T, class Items, class Order>
+      void sift_down( Items &items, usize i, usize count, const Order &order ) {
+        const T moved = items[i];
+        for( ;; ) {
+          usize c = 2 * i + 1;
+          if( c >= count ) {
+            break;
+          }
+          if( c + 1 < count && order.before( items[c + 1], items[c] ) ) {
+            ++c;
+          }
+          if( !order.before( items[c], moved ) ) {
+            break;
+          }
+          items[i] = items[c];
+          i        = c;
+        }
+        items[i] = moved;
+      }
+
+      // Entry i up to its place, above every parent it comes before.
+      template <class T, class Items, class Order>
+      void sift_up( Items &items, usize i, const Order &order ) {
+        const T moved = items[i];
+        while( i > 0 ) {
+          const usize up = ( i - 1 ) / 2;
+          if( !order.before( moved, items[up] ) ) {
+            break;
+          }
+          items[i] = items[up];
+          i        = up;
+        }
+        items[i] = moved;
+      }
+
+      // Any entries made a heap, in time linear in their count.
+      template <class T, class Items, class Order>
+      void make_heap( Items &items, usize count, const Order &order ) {
+        for( usize i = count / 2; i-- > 0; ) {
+          sift_down<T>( items, i, count, order );
+        }
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // A binary heap: the item that comes first by `order` is always at the top, and pushing or
+    // popping one takes about log2 n steps. For work taken best first: the face with the furthest
+    // point, the next event.
+    //
+    // Order says which of two items comes first, so the caller chooses what the top is:
+    //
+    //   struct furthest {
+    //     bool before( const candidate &a, const candidate &b ) const { return a.dist > b.dist; }
+    //   };
+    //   col::heap<candidate, furthest> h( col::block_array<candidate>( arena ) );
+    //   h.push( c );
+    //   const candidate best = h.pop();
+    //
+    // before() must be false for two equal items. An Order may hold what it compares by, such as a
+    // pointer to the keys of items that are indices. Which of several equal items comes out first
+    // depends on the order of the pushes, but is the same every time.
+    //
+    // The items sit in `items`, a block_array that grows or a fixed_array of a known capacity.
+    // Both fields are public: items can be pushed into it directly, or their keys changed, with
+    // settle() after.
+    template <class T, class Order, class Array = block_array<T>> struct heap {
+      Array items; // items[0] is the top
+      Order order;
+
+      explicit heap( Array &&empty, const Order &by = Order() )
+      : items( std::move( empty ) ), order( by ) {}
+
+      usize    count() const { return items.count; }
+      const T &top() const { return items[0]; }
+
+      void push( const T &value ) {
+        items.push( value );
+        helpers::sift_up<T>( items, items.count - 1, order );
+      }
+
+      // Takes the top out and returns it. The heap must not be empty.
+      T pop() {
+        const T first = items[0], last = items[items.count - 1];
+        items.pop();
+        if( items.count > 0 ) {
+          items[0] = last;
+          helpers::sift_down<T>( items, 0, items.count, order );
+        }
+        return first;
+      }
+
+      // The top moved down to its place, after its key changed to one that comes later.
+      void settle_top() { helpers::sift_down<T>( items, 0, items.count, order ); }
+
+      // Every item put in place, after any change: cheaper than pushing them one by one.
+      void settle() { helpers::make_heap<T>( items, items.count, order ); }
+    };
   } // namespace col
 } // namespace styx
 #include <cstddef>

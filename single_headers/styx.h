@@ -1,7 +1,7 @@
 #pragma once
 // styx.h: generated from src/ by tools/single_header.py; edit src/, not this file.
 // Any mix of styx's single headers can be included together.
-// Layers: types, base, os, memory, collections, util, vecmath, batch, geometric.
+// Layers: types, base, os, memory, collections, util, vecmath, batch, algo, geometric.
 
 // STYX_INCLUDE_WINDOWS_H: include the real <windows.h> before any of styx, as code that includes
 // it first would (see os/helpers/win32.h). styx's tests define it.
@@ -4095,6 +4095,7 @@ namespace styx {
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
+//   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
 //   ring_buffer<T>    slots of a power-of-two count, indexed by a position that wraps around
 //   fifo_queue<T>     first in, first out, on a ring_buffer
@@ -4550,6 +4551,120 @@ namespace styx {
     template <class T> slice<const T> view( const mem::typed_growing_arena<T> &a ) {
       return slice<const T>{ a.data(), a.count() };
     }
+  } // namespace col
+} // namespace styx
+#include <utility>
+
+#include <cstddef>
+
+namespace styx {
+  namespace col {
+    namespace helpers {
+      // A heap in items[0 .. count): entry i's children are 2 i + 1 and 2 i + 2, and none comes
+      // before its parent. Items is anything with operator[]: a pointer or an array. The moved
+      // entry is held back and written once, at its place.
+
+      // Entry i down to its place, below every child that comes before it.
+      template <class T, class Items, class Order>
+      void sift_down( Items &items, usize i, usize count, const Order &order ) {
+        const T moved = items[i];
+        for( ;; ) {
+          usize c = 2 * i + 1;
+          if( c >= count ) {
+            break;
+          }
+          if( c + 1 < count && order.before( items[c + 1], items[c] ) ) {
+            ++c;
+          }
+          if( !order.before( items[c], moved ) ) {
+            break;
+          }
+          items[i] = items[c];
+          i        = c;
+        }
+        items[i] = moved;
+      }
+
+      // Entry i up to its place, above every parent it comes before.
+      template <class T, class Items, class Order>
+      void sift_up( Items &items, usize i, const Order &order ) {
+        const T moved = items[i];
+        while( i > 0 ) {
+          const usize up = ( i - 1 ) / 2;
+          if( !order.before( moved, items[up] ) ) {
+            break;
+          }
+          items[i] = items[up];
+          i        = up;
+        }
+        items[i] = moved;
+      }
+
+      // Any entries made a heap, in time linear in their count.
+      template <class T, class Items, class Order>
+      void make_heap( Items &items, usize count, const Order &order ) {
+        for( usize i = count / 2; i-- > 0; ) {
+          sift_down<T>( items, i, count, order );
+        }
+      }
+    } // namespace helpers
+  } // namespace col
+} // namespace styx
+
+namespace styx {
+  namespace col {
+    // A binary heap: the item that comes first by `order` is always at the top, and pushing or
+    // popping one takes about log2 n steps. For work taken best first: the face with the furthest
+    // point, the next event.
+    //
+    // Order says which of two items comes first, so the caller chooses what the top is:
+    //
+    //   struct furthest {
+    //     bool before( const candidate &a, const candidate &b ) const { return a.dist > b.dist; }
+    //   };
+    //   col::heap<candidate, furthest> h( col::block_array<candidate>( arena ) );
+    //   h.push( c );
+    //   const candidate best = h.pop();
+    //
+    // before() must be false for two equal items. An Order may hold what it compares by, such as a
+    // pointer to the keys of items that are indices. Which of several equal items comes out first
+    // depends on the order of the pushes, but is the same every time.
+    //
+    // The items sit in `items`, a block_array that grows or a fixed_array of a known capacity.
+    // Both fields are public: items can be pushed into it directly, or their keys changed, with
+    // settle() after.
+    template <class T, class Order, class Array = block_array<T>> struct heap {
+      Array items; // items[0] is the top
+      Order order;
+
+      explicit heap( Array &&empty, const Order &by = Order() )
+      : items( std::move( empty ) ), order( by ) {}
+
+      usize    count() const { return items.count; }
+      const T &top() const { return items[0]; }
+
+      void push( const T &value ) {
+        items.push( value );
+        helpers::sift_up<T>( items, items.count - 1, order );
+      }
+
+      // Takes the top out and returns it. The heap must not be empty.
+      T pop() {
+        const T first = items[0], last = items[items.count - 1];
+        items.pop();
+        if( items.count > 0 ) {
+          items[0] = last;
+          helpers::sift_down<T>( items, 0, items.count, order );
+        }
+        return first;
+      }
+
+      // The top moved down to its place, after its key changed to one that comes later.
+      void settle_top() { helpers::sift_down<T>( items, 0, items.count, order ); }
+
+      // Every item put in place, after any change: cheaper than pushing them one by one.
+      void settle() { helpers::make_heap<T>( items, items.count, order ); }
+    };
   } // namespace col
 } // namespace styx
 #include <cstddef>
@@ -27373,6 +27488,499 @@ namespace styx {
 
 #endif // STYX_LAYER_BATCH
 
+#ifndef STYX_LAYER_ALGO
+#define STYX_LAYER_ALGO
+
+// styx::algo: algorithms on indices, keys and graphs, whose results are arrays from an arena the
+// caller gives. Work over the elements themselves by SIMD is styx::batch, and containers that
+// live on and change are styx::col.
+//
+//   disjoint_sets   union-find: which elements are connected, by pairs joined one at a time
+//   key_groups      items grouped or sorted by a small key, and the edges at each node of a graph
+//   insertion_sort, quick_sort, radix_sort, radix_sort_in_place
+//                   for items almost in order, in any order, and many of them by a number
+
+
+namespace styx {
+  namespace algo {
+    // Union-find: the elements 0 .. count - 1 in sets, each alone at first, joined two sets at a
+    // time. For bodies connected by joints or contacts, or faces across edges:
+    //
+    //   algo::disjoint_sets s = algo::make_disjoint_sets( body_count, scratch );
+    //   for( each joint ) {
+    //     algo::join( s, a, b );
+    //   }
+    //   algo::flatten( s ); // s.root[i] now names i's set
+    //
+    // A set is named by its root, the lowest index in it, so the names don't depend on the order
+    // of the joins.
+    struct disjoint_sets {
+      // An element of the same set with a lower index, or the element itself at the root. After
+      // flatten, and until the next join, the root of every element.
+      col::slice<uint32> root;
+    };
+
+    // `count` elements, each a set of its own, 4 bytes each from the arena.
+    disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena );
+
+    // The root of i's set. Shortens the way there for later calls, so it writes to s.
+    uint32 find( disjoint_sets &s, uint32 i );
+
+    // Joins the sets of a and b. False when they were one set already: the pair closes a loop.
+    bool join( disjoint_sets &s, uint32 a, uint32 b );
+
+    // Makes s.root[i] the root of i's set for every i, in one pass.
+    void flatten( disjoint_sets &s );
+  } // namespace algo
+} // namespace styx
+
+
+namespace styx {
+  namespace algo {
+    inline disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena ) {
+      disjoint_sets s = { { arena.push_array<uint32>( count ), count } };
+      for( uint32 i = 0; i < count; ++i ) {
+        s.root[i] = i;
+      }
+      return s;
+    }
+
+    // Path halving: every other element on the way is pointed at its grandparent, which keeps a
+    // way of n joins to about log n steps over many calls.
+    inline uint32 find( disjoint_sets &s, uint32 i ) {
+      const col::slice<uint32> root = s.root;
+      while( root[i] != i ) {
+        root[i] = root[root[i]];
+        i       = root[i];
+      }
+      return i;
+    }
+
+    inline bool join( disjoint_sets &s, uint32 a, uint32 b ) {
+      const uint32 ra = find( s, a ), rb = find( s, b );
+      if( ra == rb ) {
+        return false;
+      }
+      if( ra < rb ) {
+        s.root[rb] = ra;
+      } else {
+        s.root[ra] = rb;
+      }
+      return true;
+    }
+
+    // An element points at itself or a lower index, whose root is known by the time it is reached.
+    inline void flatten( disjoint_sets &s ) {
+      const col::slice<uint32> root = s.root;
+      for( uint32 i = 0; i < root.count; ++i ) {
+        root[i] = root[root[i]];
+      }
+    }
+  } // namespace algo
+} // namespace styx
+
+namespace styx {
+  namespace algo {
+    // The key of an item that goes in no group.
+    constexpr uint32 no_group = 0xffffffffu;
+
+    // Items grouped by a key: those of group g are index[first[g]] up to index[first[g + 1]], in
+    // increasing order.
+    //
+    //   const algo::key_groups by_vertex = algo::group_by_key( { corners, n }, vertices, scratch );
+    //   for( uint32 k = by_vertex.first[v]; k < by_vertex.first[v + 1]; ++k ) {
+    //     by_vertex.index[k]; // a corner at vertex v
+    //   }
+    //
+    // index is also the items sorted by key, equal keys in their own order.
+    struct key_groups {
+      col::slice<uint32> first; // one more than there are groups
+      col::slice<uint32> index; // every item but those in no group
+    };
+
+    // Groups the items 0 .. keys.count - 1 by a counting sort. Each key is below `groups`, or
+    // no_group to leave the item out. The arena holds 4 bytes per item in a group and per group.
+    key_groups group_by_key( col::slice<const uint32> keys, uint32 groups, mem::arena_ref arena );
+
+    // Two nodes that belong together: bodies in contact, vertices of an edge.
+    struct edge {
+      uint32 a, b;
+    };
+
+    // The edges at each node: every edge is listed at both its ends, twice at a node joined to
+    // itself. An end that is no_group is left out, the other one still listed.
+    key_groups edges_by_node( col::slice<const edge> edges, uint32 nodes, mem::arena_ref arena );
+  } // namespace algo
+} // namespace styx
+
+
+namespace styx {
+  namespace algo {
+    namespace helpers {
+      // The starts are counted two places on: summed, first[g + 1] is where group g begins, and
+      // filling moves it to where g ends, so that first needs no second array.
+      inline col::slice<uint32> make_counts( uint32 groups, mem::arena_ref arena ) {
+        const usize n = usize( groups ) + 2;
+        return { arena.push_array_zeroed<uint32>( n ), n };
+      }
+
+      inline col::slice<uint32> sum_counts( col::slice<uint32> counts, mem::arena_ref arena ) {
+        for( usize g = 2; g < counts.count; ++g ) {
+          counts[g] += counts[g - 1];
+        }
+        const uint32 total = counts[counts.count - 1];
+        return { arena.push_array<uint32>( total ), total };
+      }
+    } // namespace helpers
+
+    inline key_groups group_by_key(
+      col::slice<const uint32> keys, uint32 groups, mem::arena_ref arena
+    ) {
+      const col::slice<uint32> counts = helpers::make_counts( groups, arena );
+      for( usize i = 0; i < keys.count; ++i ) {
+        if( keys[i] != no_group ) {
+          ++counts[usize( keys[i] ) + 2];
+        }
+      }
+      const col::slice<uint32> index = helpers::sum_counts( counts, arena );
+      for( usize i = 0; i < keys.count; ++i ) {
+        if( keys[i] != no_group ) {
+          index[counts[usize( keys[i] ) + 1]++] = uint32( i );
+        }
+      }
+      return { { counts.data, counts.count - 1 }, index };
+    }
+
+    inline key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, mem::arena_ref arena
+    ) {
+      const col::slice<uint32> counts = helpers::make_counts( nodes, arena );
+      for( usize i = 0; i < edges.count; ++i ) {
+        const edge e = edges[i];
+        if( e.a != no_group ) {
+          ++counts[usize( e.a ) + 2];
+        }
+        if( e.b != no_group ) {
+          ++counts[usize( e.b ) + 2];
+        }
+      }
+      const col::slice<uint32> index = helpers::sum_counts( counts, arena );
+      for( usize i = 0; i < edges.count; ++i ) {
+        const edge e = edges[i];
+        if( e.a != no_group ) {
+          index[counts[usize( e.a ) + 1]++] = uint32( i );
+        }
+        if( e.b != no_group ) {
+          index[counts[usize( e.b ) + 1]++] = uint32( i );
+        }
+      }
+      return { { counts.data, counts.count - 1 }, index };
+    }
+  } // namespace algo
+} // namespace styx
+
+namespace styx {
+  namespace algo {
+    // Sorts, by what is known of the items:
+    //
+    //   insertion_sort        almost in order already, or few items (up to about 30)
+    //   quick_sort            anything else, by any comparison
+    //   radix_sort            many items by a number: time linear in the count
+    //   radix_sort_in_place   the same with no memory to spare
+    //
+    // For whole numbers below a small bound, group_by_key is a counting sort that also gives where
+    // each key starts. Only radix_sort takes memory, and gives it back.
+    //
+    // The first two compare items through a struct that the caller gives:
+    //
+    //   struct by_distance {
+    //     const fp64 *distance;
+    //     bool before( uint32 a, uint32 b ) const {
+    //       return distance[a] != distance[b] ? distance[a] < distance[b] : a < b;
+    //     }
+    //   };
+    //   algo::quick_sort( indices, count, by_distance{ distance } );
+    //
+    // before() must be false for two equal items, and no key may be NaN. All of them do the
+    // same steps on every machine, so the result is the same everywhere.
+
+    // Moves each item back past those it comes before. Linear when every item is close to its
+    // place, but quadratic for many items in no order. Equal items keep their order.
+    template <class T, class Order>
+    void insertion_sort( T *items, usize count, const Order &order );
+
+    // About n log2 n steps on average, in whatever order the items come: each pivot is the middle
+    // one of three picked by `random`, whose default starts the same every time, so runs repeat
+    // exactly. Short pieces go to insertion_sort. Equal items don't keep their order, so end the
+    // comparison with something that tells them apart where it matters, as the index above.
+    template <class T, class Order>
+    void quick_sort(
+      T *items, usize count, const Order &order, split_mix::Rng64 random = split_mix::Rng64( 1 )
+    );
+
+    // Sorts by a uint32 or uint64 key of each item, 8 bits at a time; equal keys keep their order:
+    //
+    //   struct distance_key {
+    //     const fp64 *distance;
+    //     uint64 key( uint32 i ) const { return algo::radix_key( distance[i] ); }
+    //   };
+    //   algo::radix_sort( indices, count, distance_key{ distance }, scratch );
+    //
+    // Only the bits from the lowest to the highest in which the keys differ count, so keys in a
+    // narrow range are cheaper. The key is asked for once per item and 8 bits, so keep it in the
+    // item where there are many. scratch holds a copy of the items while it runs.
+    //
+    // Items of 16 bytes by a random fp64, against quick_sort: 1.3 times as fast for 64 items, 4
+    // times for 1,000 and 7 for a million; a random uint32 in 8 bytes, 2.4, 9 and 19 times. Nearly
+    // in order, quick_sort is faster up to a few hundred (Zen 5, v3, clang).
+    template <class T, class ByKey>
+    void radix_sort( T *items, usize count, const ByKey &by, mem::arena_ref scratch );
+
+    // The same with no memory but up to 32 KB of stack, highest digit first: equal keys don't keep
+    // their order, and it takes 2 to 6 times as long as radix_sort from a few hundred items on.
+    // From about 1,000 items it is about twice as fast as quick_sort.
+    template <class T, class ByKey>
+    void radix_sort_in_place( T *items, usize count, const ByKey &by );
+
+    // A float as a whole number that sorts the same way, for the radix sorts: negative numbers
+    // first, and -0 just before 0.
+    uint32 radix_key( fp32 v );
+    uint64 radix_key( fp64 v );
+  } // namespace algo
+} // namespace styx
+
+
+namespace styx {
+  namespace algo {
+    template <class T, class Order>
+    void insertion_sort( T *items, usize count, const Order &order ) {
+      for( usize i = 1; i < count; ++i ) {
+        const T moved = items[i];
+        usize   j     = i;
+        while( j > 0 && order.before( moved, items[j - 1] ) ) {
+          items[j] = items[j - 1];
+          --j;
+        }
+        items[j] = moved;
+      }
+    }
+
+    namespace helpers {
+      // Pieces of at most this many items are sorted by insertion.
+      constexpr usize insertion_most = 32;
+
+      // The middle one of three items.
+      template <class T, class Order>
+      const T &middle_of( const T &a, const T &b, const T &c, const Order &order ) {
+        if( order.before( b, a ) ) {
+          return order.before( c, b ) ? b : order.before( c, a ) ? c : a;
+        }
+        return order.before( c, a ) ? a : order.before( c, b ) ? c : b;
+      }
+
+      template <class T, class Order>
+      void quick_sort_piece( T *items, usize count, const Order &order, split_mix::Rng64 &random ) {
+        while( count > insertion_most ) {
+          // Hoare's partition: items not after the pivot to the left, not before it to the right.
+          // Both scans stop at items equal to it, so many equal items still split in half.
+          // Picked one by one: compilers differ in the order they work out a call's arguments.
+          const usize a = usize( random.next() % count ), b = usize( random.next() % count );
+          const usize c     = usize( random.next() % count );
+          const T     pivot = middle_of( items[a], items[b], items[c], order );
+          isize       i = 0, j = isize( count ) - 1;
+          while( i <= j ) {
+            while( order.before( items[i], pivot ) ) {
+              ++i;
+            }
+            while( order.before( pivot, items[j] ) ) {
+              --j;
+            }
+            if( i <= j ) {
+              const T t  = items[i];
+              items[i++] = items[j];
+              items[j--] = t;
+            }
+          }
+          // the shorter piece by a call, the longer one here, so the calls nest log2 n deep
+          const usize left = usize( j + 1 ), right = count - usize( i );
+          if( left < right ) {
+            quick_sort_piece( items, left, order, random );
+            items += i;
+            count = right;
+          } else {
+            quick_sort_piece( items + i, right, order, random );
+            count = left;
+          }
+        }
+        insertion_sort( items, count, order );
+      }
+
+      template <class T, class ByKey> struct key_order {
+        const ByKey &by;
+        bool         before( const T &a, const T &b ) const { return by.key( a ) < by.key( b ); }
+      };
+
+      // In place, pieces of at most this many items are sorted by quick_sort: 256 buckets cost
+      // more.
+      constexpr usize quick_most = 256;
+
+      // Least digit first, over the bits in which the keys differ: each pass is a counting sort
+      // that keeps the order of the one before, from the items to the buffer and back.
+      template <class T, class ByKey, class Key>
+      void radix_sort_digits(
+        T *items, usize count, const ByKey &by, Key first, mem::arena_ref scratch
+      ) {
+        constexpr uint32 digit_bits = 8, buckets = 1u << digit_bits;
+        constexpr uint32 digits_most = ( 8 * sizeof( Key ) + digit_bits - 1 ) / digit_bits;
+        Key              differ      = 0;
+        for( usize i = 1; i < count; ++i ) {
+          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
+        }
+        if( differ == 0 ) {
+          return;
+        }
+        uint32 lowest = 0, digits = 0;
+        while( ( ( differ >> lowest ) & 1 ) == 0 ) {
+          ++lowest;
+        }
+        for( Key left = Key( differ >> lowest ); left != 0; left = Key( left >> digit_bits ) ) {
+          ++digits;
+        }
+        usize place[digits_most][buckets] = {};
+        for( usize i = 0; i < count; ++i ) {
+          Key k = Key( by.key( items[i] ) >> lowest );
+          for( uint32 d = 0; d < digits; ++d ) {
+            ++place[d][k & ( buckets - 1 )];
+            k = Key( k >> digit_bits );
+          }
+        }
+        const usize mark = scratch.pos();
+        T          *from = items, *to = scratch.push_array<T>( count );
+        for( uint32 d = 0; d < digits; ++d ) {
+          usize       *next  = place[d];
+          const uint32 shift = lowest + d * digit_bits;
+          if( next[( first >> shift ) & ( buckets - 1 )] == count ) {
+            continue; // every key has this digit
+          }
+          usize at = 0;
+          for( uint32 b = 0; b < buckets; ++b ) {
+            const usize here = next[b];
+            next[b]          = at;
+            at += here;
+          }
+          for( usize i = 0; i < count; ++i ) {
+            to[next[( by.key( from[i] ) >> shift ) & ( buckets - 1 )]++] = from[i];
+          }
+          T *t = from;
+          from = to;
+          to   = t;
+        }
+        if( from != items ) {
+          for( usize i = 0; i < count; ++i ) {
+            items[i] = from[i];
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Splits the items over 256 buckets by the highest 8 bits in which their keys differ, then
+      // sorts each bucket the same way. Each round settles 8 bits, so the calls nest at most
+      // sizeof( Key ) deep.
+      template <class T, class ByKey, class Key>
+      void radix_sort_buckets( T *items, usize count, const ByKey &by, Key first ) {
+        Key differ = 0;
+        for( usize i = 1; i < count; ++i ) {
+          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
+        }
+        if( differ == 0 ) {
+          return;
+        }
+        uint32 shift = 0;
+        while( ( differ >> shift ) > 255 ) {
+          ++shift;
+        }
+        usize next[256] = {}, end[256]; // where each bucket's next item goes, and where it ends
+        for( usize i = 0; i < count; ++i ) {
+          ++next[( by.key( items[i] ) >> shift ) & 255];
+        }
+        usize at = 0;
+        for( uint32 b = 0; b < 256; ++b ) {
+          const usize here = next[b];
+          next[b]          = at;
+          at += here;
+          end[b] = at;
+        }
+        // Each item not in its bucket is taken out and put in the next place of its own, whose item
+        // is taken in turn, until one comes that belongs where the first was.
+        for( uint32 b = 0; b < 256; ++b ) {
+          while( next[b] < end[b] ) {
+            T      item = items[next[b]];
+            uint32 to   = uint32( ( by.key( item ) >> shift ) & 255 );
+            while( to != b ) {
+              const T taken     = items[next[to]];
+              items[next[to]++] = item;
+              item              = taken;
+              to                = uint32( ( by.key( item ) >> shift ) & 255 );
+            }
+            items[next[b]++] = item;
+          }
+        }
+        if( shift == 0 ) {
+          return;
+        }
+        usize begin = 0;
+        for( uint32 b = 0; b < 256; ++b ) {
+          const usize n = end[b] - begin;
+          if( n > quick_most ) {
+            radix_sort_buckets( items + begin, n, by, by.key( items[begin] ) );
+          } else if( n > 1 ) {
+            quick_sort( items + begin, n, key_order<T, ByKey>{ by } );
+          }
+          begin = end[b];
+        }
+      }
+    } // namespace helpers
+
+    template <class T, class Order>
+    void quick_sort( T *items, usize count, const Order &order, split_mix::Rng64 random ) {
+      helpers::quick_sort_piece( items, count, order, random );
+    }
+
+    template <class T, class ByKey>
+    void radix_sort( T *items, usize count, const ByKey &by, mem::arena_ref scratch ) {
+      if( count > helpers::insertion_most ) {
+        helpers::radix_sort_digits( items, count, by, by.key( items[0] ), scratch );
+      } else {
+        insertion_sort( items, count, helpers::key_order<T, ByKey>{ by } );
+      }
+    }
+
+    template <class T, class ByKey>
+    void radix_sort_in_place( T *items, usize count, const ByKey &by ) {
+      if( count > helpers::quick_most ) {
+        helpers::radix_sort_buckets( items, count, by, by.key( items[0] ) );
+      } else {
+        quick_sort( items, count, helpers::key_order<T, ByKey>{ by } );
+      }
+    }
+
+    // A positive float's bits already sort as it does, below all with the sign bit set; a negative
+    // one's sort backwards.
+    inline uint32 radix_key( fp32 v ) {
+      uint32 bits;
+      mem::copy( &bits, &v, sizeof bits );
+      return bits >> 31 ? ~bits : bits | 0x80000000u;
+    }
+    inline uint64 radix_key( fp64 v ) {
+      uint64 bits;
+      mem::copy( &bits, &v, sizeof bits );
+      return bits >> 63 ? ~bits : bits | 0x8000000000000000ull;
+    }
+  } // namespace algo
+} // namespace styx
+
+#endif // STYX_LAYER_ALGO
+
 #ifndef STYX_LAYER_GEOMETRIC
 #define STYX_LAYER_GEOMETRIC
 
@@ -28325,19 +28933,9 @@ namespace styx {
           }
         }
         // Each vertex's corners (its outgoing edges), bucketed by vertex.
-        uint32 *first = scratch.push_array_zeroed<uint32>( usize( nv ) + 1 );
-        uint32 *from  = scratch.push_array<uint32>( total );
-        uint32 *fill  = scratch.push_array<uint32>( nv );
-        for( uint32 k = 0; k < total; ++k ) {
-          ++first[corners[k] + 1];
-        }
-        for( uint32 v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-          fill[v] = first[v];
-        }
-        for( uint32 k = 0; k < total; ++k ) {
-          from[fill[corners[k]]++] = k;
-        }
+        const algo::key_groups by_vertex =
+          algo::group_by_key( { corners, total }, nv, scratch );
+        const uint32 *first = by_vertex.first.data, *from = by_vertex.index.data;
         // Corner k's edge u -> v: its twin is v's corner whose edge goes to u.
         uint32 *twin = scratch.push_array<uint32>( total );
         for( uint32 k = 0; k < total; ++k ) {
@@ -31203,49 +31801,20 @@ namespace styx {
         return len_sqr( p - ( a + ab * t ) );
       }
 
-      // Sorts idx[0..n) by ( u[i], v[i] ) ascending, then index (heapsort: no recursion, no extra
-      // memory, the same order every time).
-      inline bool qh_less( const fp64 *u, const fp64 *v, uint32 a, uint32 b ) {
-        if( u[a] != u[b] ) {
-          return u[a] < u[b];
-        }
-        if( v[a] != v[b] ) {
-          return v[a] < v[b];
-        }
-        return a < b;
-      }
+      // Indices by ( u[i], v[i] ), then index.
+      struct qh_by_uv {
+        const fp64 *u, *v;
 
-      inline void qh_sift(
-        uint32 *idx, usize root, usize end, const fp64 *u, const fp64 *v
-      ) {
-        for( ;; ) {
-          usize child = 2 * root + 1;
-          if( child >= end ) {
-            return;
+        bool before( uint32 a, uint32 b ) const {
+          if( u[a] != u[b] ) {
+            return u[a] < u[b];
           }
-          if( child + 1 < end && qh_less( u, v, idx[child], idx[child + 1] ) ) {
-            ++child;
+          if( v[a] != v[b] ) {
+            return v[a] < v[b];
           }
-          if( !qh_less( u, v, idx[root], idx[child] ) ) {
-            return;
-          }
-          std::swap( idx[root], idx[child] );
-          root = child;
+          return a < b;
         }
-      }
-
-      inline void qh_sort( uint32 *idx, usize n, const fp64 *u, const fp64 *v ) {
-        if( n < 2 ) {
-          return;
-        }
-        for( usize start = n / 2; start-- > 0; ) {
-          qh_sift( idx, start, n, u, v );
-        }
-        for( usize end = n - 1; end > 0; --end ) {
-          std::swap( idx[0], idx[end] );
-          qh_sift( idx, 0, end, u, v );
-        }
-      }
+      };
 
       // How well a face's three corners define its plane: twice its area over its longest edge
       // squared, the sine of its smallest angle or more (0 for a sliver).
@@ -32953,7 +33522,7 @@ namespace styx {
           pw[i]  = dot( d, w );
           idx[i] = uint32( i );
         }
-        qh_sort( idx, n, pu, pw );
+        algo::quick_sort( idx, n, qh_by_uv{ pu, pw } );
 
         // Lower then upper chain, counter-clockwise seen from +nrm. A point that doesn't turn
         // left by more than eps (from the line through the last two) is dropped.
@@ -33826,44 +34395,15 @@ namespace styx {
         uint32 born;
       };
 
-      template <class Heap> void qh_heap_push( Heap &heap, const qh_waiting &w ) {
-        usize i = heap.count;
-        heap.push( w );
-        while( i > 0 ) {
-          const usize up = ( i - 1 ) / 2;
-          if( !( heap[up].dist < heap[i].dist ) ) {
-            break;
-          }
-          std::swap( heap[up], heap[i] );
-          i = up;
-        }
-      }
-
-      template <class Heap> qh_waiting qh_heap_pop( Heap &heap ) {
-        const qh_waiting top = heap[0];
-        heap[0]              = heap[heap.count - 1];
-        heap.pop();
-        const usize n = heap.count;
-        usize       i = 0;
-        for( ;; ) {
-          const usize l = 2 * i + 1, r = l + 1;
-          usize       b = i;
-          b                   = l < n && heap[b].dist < heap[l].dist ? l : b;
-          b                   = r < n && heap[b].dist < heap[r].dist ? r : b;
-          if( b == i ) {
-            break;
-          }
-          std::swap( heap[b], heap[i] );
-          i = b;
-        }
-        return top;
-      }
+      struct qh_furthest {
+        bool before( const qh_waiting &a, const qh_waiting &b ) const { return a.dist > b.dist; }
+      };
 
       template <class Mesh, class Heap> void qh_wait( const Mesh &m, uint32 f, Heap &heap ) {
         const fm_face &ff = m.faces[f];
         if( ff.bucket_count > 0 ) {
           const fp64 d = dot( ff.normal, m.points[ff.eye] ) - ff.offset;
-          qh_heap_push( heap, qh_waiting{ d, f, ff.born } );
+          heap.push( qh_waiting{ d, f, ff.born } );
         }
       }
 
@@ -33879,9 +34419,10 @@ namespace styx {
         Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
         const qh_target &out, mem::arena_ref scratch
       ) {
-        qh_point                          *taken = scratch.push_array<qh_point>( n );
-        col::block_array<qh_waiting, 1024> heap( scratch );
-        uint32                             faces = 0;
+        typedef col::block_array<qh_waiting, 1024> waiting;
+        qh_point *taken = scratch.push_array<qh_point>( n );
+        uint32    faces = 0;
+        col::heap<qh_waiting, qh_furthest, waiting> heap{ waiting( scratch ) };
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
           if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
@@ -33893,8 +34434,8 @@ namespace styx {
           out.vertex_limit == 0 ? 0 : ( out.vertex_limit < 4 ? 4 : out.vertex_limit );
         const uint32 face_limit =
           out.face_limit == 0 ? 0 : ( out.face_limit < 4 ? 4 : out.face_limit );
-        while( heap.count > 0 ) {
-          const qh_waiting w  = qh_heap_pop( heap );
+        while( heap.count() > 0 ) {
+          const qh_waiting w  = heap.pop();
           const fm_face   &ff = m.faces[w.face];
           if( ff.born != w.born || !ff.alive || ff.bucket_count == 0 ) {
             continue;
@@ -36421,22 +36962,12 @@ namespace styx {
         return d - offset;
       }
 
-      // A max-heap of indices into key: entry i moved down to its place.
-      inline void hull_heap_down( uint32 *heap, const fp64 *key, uint32 size, uint32 i ) {
-        for( ;; ) {
-          const uint32 l = 2 * i + 1, r = l + 1;
-          uint32       b = i;
-          b              = l < size && key[heap[l]] > key[heap[b]] ? l : b;
-          b              = r < size && key[heap[r]] > key[heap[b]] ? r : b;
-          if( b == i ) {
-            return;
-          }
-          const uint32 t = heap[i];
-          heap[i]        = heap[b];
-          heap[b]        = t;
-          i              = b;
-        }
-      }
+      // Planes, the one with the largest depth first.
+      struct hull_deepest {
+        const fp64 *depth;
+
+        bool before( uint32 a, uint32 b ) const { return depth[a] > depth[b]; }
+      };
 
       // The principal axes of the form's vertices (about its centroid): the eigenvectors of
       // their covariance, by cyclic Jacobi rotations. Columns of the returned basis; any
@@ -36572,39 +37103,38 @@ namespace styx {
         const fp64 within = options.tolerance * 0.5 * len( hi - lo );
         const fp64 flat   = within > 1e-12 * scale ? within : 1e-12 * scale;
         bool       full   = false; // a cut was refused for the budget
-        uint32    *heap   = scratch.push_array<uint32>( nf );
         fp64      *depth  = scratch.push_array<fp64>( nf );
-        uint32     size   = 0;
+        typedef col::fixed_array<uint32> planes_left;
+        col::heap<uint32, hull_deepest, planes_left> heap(
+          planes_left( scratch, nf ), hull_deepest{ depth }
+        );
         for( uint32 f = 0; f < nf; ++f ) {
           const fp64 d = hull_crop_depth( h.normals[f], offsets[f], corners, ncorners, h.centroid );
           if( d > flat ) {
-            depth[f]     = d;
-            heap[size++] = f;
+            depth[f] = d;
+            heap.items.push( f );
           }
         }
-        for( uint32 i = size / 2; i-- > 0; ) {
-          hull_heap_down( heap, depth, size, i );
-        }
-        while( count < plane_room && size > 0 ) {
-          const uint32 top = heap[0];
+        heap.settle();
+        while( count < plane_room && heap.count() > 0 ) {
+          const uint32 top = heap.top();
           const fp64   d =
             hull_crop_depth( h.normals[top], offsets[top], corners, ncorners, h.centroid );
           if( d <= flat ) {
-            heap[0] = heap[--size];
-            hull_heap_down( heap, depth, size, 0 );
+            heap.pop();
             continue;
           }
           // the next largest bound: the larger of the top's children
           fp64 next_bound = -DBL_MAX;
-          if( size > 1 ) {
-            next_bound = depth[heap[1]];
+          if( heap.count() > 1 ) {
+            next_bound = depth[heap.items[1]];
           }
-          if( size > 2 && depth[heap[2]] > next_bound ) {
-            next_bound = depth[heap[2]];
+          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
+            next_bound = depth[heap.items[2]];
           }
           if( d < next_bound ) {
             depth[top] = d;
-            hull_heap_down( heap, depth, size, 0 );
+            heap.settle_top();
             continue;
           }
           normals[count] = h.normals[top];
@@ -36615,8 +37145,7 @@ namespace styx {
             full = true;
             break;
           }
-          heap[0] = heap[--size];
-          hull_heap_down( heap, depth, size, 0 );
+          heap.pop();
           ++count;
           ncorners = c;
           vec3 *t  = corners;
@@ -39489,22 +40018,9 @@ namespace styx {
           fns[nk++] = n / nl;
         }
 
-        // Each merged point's triangles, as lists in one array: first[v] to first[v + 1].
-        uint32 *first  = scratch.push_array_zeroed<uint32>( nv + 1 );
-        uint32 *around = scratch.push_array<uint32>( 3 * nk );
-        for( usize i = 0; i < 3 * nk; ++i ) {
-          ++first[kept[i] + 1];
-        }
-        for( usize v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-        }
-        uint32 *fill = scratch.push_array<uint32>( nv );
-        for( usize v = 0; v < nv; ++v ) {
-          fill[v] = first[v];
-        }
-        for( usize i = 0; i < 3 * nk; ++i ) {
-          around[fill[kept[i]]++] = uint32( i / 3 );
-        }
+        // Each merged point's corners; corner k is one of triangle k / 3.
+        const algo::key_groups by_point =
+          algo::group_by_key( { kept, 3 * nk }, uint32( nv ), scratch );
 
         dm_out  o( scratch, 3 * nk );
         uint32 *shared = scratch.push_array<uint32>( nv );
@@ -39539,8 +40055,8 @@ namespace styx {
               continue;
             }
             vec3 sum( 0, 0, 0 );
-            for( uint32 k = first[v]; k < first[v + 1]; ++k ) {
-              const uint32 t = around[k];
+            for( uint32 k = by_point.first[v]; k < by_point.first[v + 1]; ++k ) {
+              const uint32 t = by_point.index[k] / 3;
               if( dot( fns[t], fn ) <= smooth_cos ) {
                 continue;
               }
@@ -39943,13 +40459,13 @@ namespace styx {
 
 namespace styx {
   namespace geometric {
-    // A contact manifold: up to four points that together hold two shapes resting on each other,
+    // A contact manifold: a few points that together hold two shapes resting on each other,
     // where contact() gives one. It starts from contact()'s normal, takes the feature of each core
     // that faces the other (a point, an edge, or a polygon: a box face, a cap, a hull face), clips
     // one feature against the other on the contact plane, and keeps the clipped points that are
     // within the margin of touching, reduced to four that keep the deepest and span the largest
-    // area. Round features (spheres, ellipsoids, a tilted cylinder's rim) give one point, the
-    // contact's.
+    // area; the cap manifold adds those that carry the weight. Round features (spheres, ellipsoids,
+    // a tilted cylinder's rim) give one point, the contact's.
     //
     // The reference feature, the one clipped against, is the polygon whose normal is closest to
     // the contact normal, A's unless B's is clearly closer, so equal faces don't swap between
@@ -39961,6 +40477,12 @@ namespace styx {
     // the clipped polygon is also cut where it leaves the margin, so a face tilted on a larger
     // one keeps the part of it within the margin, not only the corners there. Edges and steeper
     // faces keep only their points within the margin.
+
+    // The most points a manifold holds: the room in manifold_res and manifold_history. The face
+    // manifold gives up to 4. The cap manifold gives up to cap_manifold_options::point_limit: 4,
+    // and up to 3 more that carry the weight. 4 makes both structs smaller and turns those off.
+    constexpr uint32 manifold_point_room = 7;
+    static_assert( manifold_point_room >= 4, "a manifold holds at least 4 points" );
 
     // One point: point_a - point_b == normal * distance, except where two edges lie side by side
     // (capsules, a cylinder on its side against an edge), where the points are the edges'
@@ -39974,8 +40496,8 @@ namespace styx {
     struct manifold_res {
       contact_res    contact; // the contact it grew from
       vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
-      uint32         count;   // 0 when the shapes are apart, else 1 to 4
-      manifold_point points[4];
+      uint32         count;   // 0 when the shapes are apart, else 1 to manifold_point_room
+      manifold_point points[manifold_point_room];
       // A's position and rotation in B's space when the points were found: now, or, when the
       // pose shortcut reused last frame's points, then. For manifold_history_of().
       vec3 found_offset;
@@ -39997,9 +40519,9 @@ namespace styx {
     // both manifolds' pose shortcut reuses them.
     struct manifold_history {
       uint32 count = 0;
-      vec3   point_a[4]; // in A's own space
-      vec3   point_b[4]; // in B's
-      vec3   normal_b;   // in B's space
+      vec3   point_a[manifold_point_room]; // in A's own space
+      vec3   point_b[manifold_point_room]; // in B's
+      vec3   normal_b;                     // in B's space
       vec3   found_offset;
       quat   found_turn;
       uint32 still_frames = 0; // frames in a row the points were reused
@@ -40129,8 +40651,18 @@ namespace styx {
       // points' extent), go first: the four are chosen among them, and a fourth from the rest when
       // they are three. Only where they span at least touch_area of what all the points do. 0
       // turns it off.
-      fp64 touch_tilt = 0.005;
+      fp64 touch_tilt = 0.003;
       fp64 touch_area = 0.01;
+      // The most points to give, 4 to manifold_point_room. The first 4 are chosen to span much;
+      // past them come points that carry: of the three a shape pressed straight down would rest
+      // on, the ones the 4 need to hold it as high, the deepest first. Without them a shape with an
+      // uneven face rocks between corners and creeps (explorations/solver). More points cost the
+      // solver more. 4 turns it off.
+      uint32 point_limit = manifold_point_room;
+      // They are added when the 4 alone would let the shape sink further than all the points do
+      // by more than this share of how far the points reach. Lower adds them more often; below 0
+      // turns it off.
+      fp64 carry_sink = 0.0001;
       // With a history: each old point seeds the reduction with the nearest candidate within
       // warm_reach times the margin of it, in either shape's space; the seeded choice is kept if
       // its area is at least warm_keep of the choice without it.
@@ -40158,15 +40690,15 @@ namespace styx {
       // (face_gap, shape.h) and within the manifold's reach. A face costs far less than the cap of
       // a hull of many corners; a rough one alone, one of several nearly in a plane, holds the hull
       // badly. A higher limit gives more caps: slower and safer. A hull without gaps, the pieces
-      // of a split face and a face seen nearly edge on give the cap. 0 turns the choice off:
-      // always the cap.
+      // of a split face and a face seen nearly edge on give the cap. A box gives its face where it
+      // lies within about 11.5 degrees of the normal. 0 turns the choice off: always the cap.
       fp64 rough_limit = 0.005;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
     };
 
     // margin and direction as contact(); history from last frame, or none. Memory: scratch as
-    // contact(), plus the caps: about 100 bytes per hull vertex, all given back before returning.
+    // contact(), plus the caps: 1 to 3 KB per hull vertex, all given back before returning.
     manifold_res cap_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
@@ -40981,8 +41513,24 @@ namespace styx {
         return vec3( h.x[v], h.y[v], h.z[v] );
       }
 
+      // A point of hull_2d's work, with its index.
+      struct hull_2d_item {
+        fp64   u, v;
+        uint32 i;
+      };
+
+      // By u, then v, then index.
+      struct hull_2d_order {
+        bool before( const hull_2d_item &a, const hull_2d_item &b ) const {
+          return a.u != b.u ? a.u < b.u : a.v != b.v ? a.v < b.v : a.i < b.i;
+        }
+      };
+
+      // The convex hull of n points in the plane, counter-clockwise from the lowest u, then v, into
+      // hu and hv, with the points' indices in hi unless it is null; its count. work has room for
+      // 3 n items.
       inline uint32 hull_2d(
-        const fp64 *u, const fp64 *v, uint32 n, fp64 *hu, fp64 *hv, uint32 *hi
+        const fp64 *u, const fp64 *v, uint32 n, fp64 *hu, fp64 *hv, uint32 *hi, hull_2d_item *work
       ) {
         if( n < 3 ) {
           for( uint32 i = 0; i < n; ++i ) {
@@ -40995,29 +41543,18 @@ namespace styx {
           return n;
         }
         // Sorted by u, then v, as values with their index (no indirection in the sort).
-        struct item {
-          fp64   u, v;
-          uint32 i;
-        };
-        static item sorted[4096];
-        static item out[8200];
+        hull_2d_item *sorted = work, *out = work + n;
         for( uint32 i = 0; i < n; ++i ) {
-          const item t = { u[i], v[i], i };
-          uint32     j = i;
-          while( j > 0 && ( sorted[j - 1].u > t.u ||
-                            ( sorted[j - 1].u == t.u && sorted[j - 1].v > t.v ) ) ) {
-            sorted[j] = sorted[j - 1];
-            --j;
-          }
-          sorted[j] = t;
+          sorted[i] = hull_2d_item{ u[i], v[i], i };
         }
+        algo::quick_sort( sorted, n, hull_2d_order() );
         uint32 k = 0;
         for( int pass = 0; pass < 2; ++pass ) {
           const uint32 base = k;
           for( uint32 j = 0; j < n; ++j ) {
-            const item &c = sorted[pass == 0 ? j : n - 1 - j];
+            const hull_2d_item &c = sorted[pass == 0 ? j : n - 1 - j];
             while( k >= base + 2 ) {
-              const item &p = out[k - 2], &q = out[k - 1];
+              const hull_2d_item &p = out[k - 2], &q = out[k - 1];
               if( ( q.u - p.u ) * ( c.v - p.v ) - ( q.v - p.v ) * ( c.u - p.u ) > 1e-15 ) {
                 break;
               }
@@ -41141,7 +41678,9 @@ namespace styx {
       // straight on: convex. A corner of the cap outside it (a cap that reaches past the hull's
       // silhouette, as a box's bottom corners whose sides lean out) replaces the ring's edges it
       // sees.
-      inline uint32 ring_outline( const cap &c, fp64 *hu, fp64 *hv, uint32 *hi ) {
+      inline uint32 ring_outline(
+        const cap &c, fp64 *hu, fp64 *hv, uint32 *hi, mem::arena_ref scratch
+      ) {
         const uint32 f0 = c.ring_first;
         uint32       n  = c.ring_count;
         if( n < 3 ) {
@@ -41172,9 +41711,16 @@ namespace styx {
         if( !ok ) {
           return 0;
         }
-        static bool   sees[8200];
-        static fp64   tu[8200], tv[8200];
-        static uint32 ti[8200];
+        if( f0 == 0 ) {
+          return n;
+        }
+        // Each point before the ring adds at most one corner.
+        const usize  mark = scratch.pos();
+        const uint32 room = n + f0;
+        bool        *sees = scratch.push_array<bool>( room );
+        fp64        *tu   = scratch.push_array<fp64>( room );
+        fp64        *tv   = scratch.push_array<fp64>( room );
+        uint32      *ti   = scratch.push_array<uint32>( room );
         for( uint32 k = 0; k < f0; ++k ) {
           const fp64 qu = c.points[k].x, qv = c.points[k].y;
           bool       out = false;
@@ -41216,6 +41762,7 @@ namespace styx {
           }
           n = m;
         }
+        scratch.pop( scratch.pos() - mark );
         return n;
       }
 
@@ -41871,11 +42418,16 @@ namespace styx {
         }
       }
 
-      // The face of a solid hull core facing l (local, length 1), when that face alone can stand
-      // for the hull's cap; count is 0 when it can't: a corner outside the face lies nearer its
-      // plane than limit times the hull's mean width and within the slab's depth w (face_gap), l is
-      // steep to the face, the hull has no gaps, or the core is no hull. Its points are pushed to
-      // scratch.
+      // A box gives its face alone where l is within about 11.5 degrees of the face's normal.
+      // Tilted more it rests on an edge, where the cap's cut along both faces counts.
+      constexpr fp64 box_face_cos = 0.98;
+
+      // The face of a box or a solid hull core facing l (local, length 1), when that face alone can
+      // stand for the core's cap; count is 0 when it can't. A hull's: a corner outside the face
+      // lies nearer its plane than limit times the hull's mean width and within the slab's depth w
+      // (face_gap), l is steep to the face, or the hull has no gaps. A box's: l is more than
+      // box_face_cos off the face, or a corner outside the face lies within the slab. Its points
+      // are pushed to scratch.
       inline manifold_feature smooth_face(
         const shape &s, const vec3 &l, fp64 w, fp64 limit, mem::arena_ref scratch
       ) {
@@ -41884,7 +42436,21 @@ namespace styx {
         fp64             width = 0;
         manifold_feature f;
         f.count = 0;
+        f.ids   = nullptr;
         switch( s.core.type ) {
+          case shape_box: {
+            const shape_params &p  = s.core.params;
+            const fp64          ax = fabs( l.x ), ay = fabs( l.y ), az = fabs( l.z );
+            const fp64          most = std::fmax( ax, std::fmax( ay, az ) );
+            const fp64 half = ax == most ? p.box.half_x : ay == most ? p.box.half_y : p.box.half_z;
+            if( most >= box_face_cos && 2 * half * most > w ) {
+              f.points                  = scratch.push_array<vec3>( ring_vertices );
+              const local_feature_res r = local_feature( s.core, l, f.points );
+              f.count                   = r.count;
+              f.normal                  = r.normal;
+            }
+            return f;
+          }
           case shape_hull: {
             const hull_data &h = *s.core.params.hull.data;
             gap                = h.face_gap;
@@ -42405,12 +42971,13 @@ namespace styx {
       inline fp64 pick_area(
         const manifold_point *pts, const uint32 *pick, uint32 s, const cap_frame &f
       ) {
-        fp64 u[4], v[4], hu[8], hv[8];
+        fp64         u[4], v[4], hu[8], hv[8];
+        hull_2d_item work[12];
         for( uint32 k = 0; k < s; ++k ) {
           u[k] = dot( pts[pick[k]].point_b - f.o, f.e1 );
           v[k] = dot( pts[pick[k]].point_b - f.o, f.e2 );
         }
-        const uint32 h = hull_2d( u, v, s, hu, hv, nullptr );
+        const uint32 h = hull_2d( u, v, s, hu, hv, nullptr, work );
         return h < 3 ? 0 : std::fabs( area_2d( hu, hv, h ) );
       }
 
@@ -42457,9 +43024,10 @@ namespace styx {
         uint32 seed[4];
         uint32 s = 0;
         {
+          // The first 4 only: those after were added for the weight, not chosen to span.
           // Per old point the nearest candidate within the tolerance, in either shape's space: the
           // old point is put where it is now on each shape (a turn keeps distances).
-          for( uint32 j = 0; j < history.count; ++j ) {
+          for( uint32 j = 0; j < history.count && j < 4; ++j ) {
             const vec3 wa   = a.position + rotate( history.point_a[j], a.rotation );
             const vec3 wb   = b.position + rotate( history.point_b[j], b.rotation );
             fp64       best = reach * reach;
@@ -42535,6 +43103,8 @@ namespace styx {
         vec3                       *cand = nullptr;
         fp64                       *cza  = nullptr;
         const shape                *sa = nullptr, *sb = nullptr; // the shapes as given
+        uint32                      wide[4] = {}; // the points that span the most of all, when
+        uint32                      wides   = 0;  // touching_first() looked for them
         fp64                        margin  = 0;
         const manifold_history     *history = nullptr;
         const cap_manifold_options *options = nullptr;
@@ -42605,20 +43175,26 @@ namespace styx {
           u[k] = ca.points[k].x;
           v[k] = ca.points[k].y;
         }
-        na = wk.options->ring_outlines ? ring_outline( ca, au, av, ai ) : 0;
+        na = wk.options->ring_outlines ? ring_outline( ca, au, av, ai, scratch ) : 0;
         if( wk.counts != nullptr ) {
           wk.counts->ring_outlines += na > 0 ? 1 : 0;
         }
         if( na == 0 ) {
-          na = hull_2d( u, v, ca.count, au, av, ai );
+          const usize   mark = scratch.pos();
+          hull_2d_item *work = scratch.push_array<hull_2d_item>( 3 * usize( ca.count ) );
+          na                 = hull_2d( u, v, ca.count, au, av, ai, work );
+          scratch.pop( scratch.pos() - mark );
         }
         for( uint32 k = 0; k < cb.count; ++k ) {
           u[k] = cb.points[k].x;
           v[k] = cb.points[k].y;
         }
-        nb = wk.options->ring_outlines ? ring_outline( cb, bu, bv, bi ) : 0;
+        nb = wk.options->ring_outlines ? ring_outline( cb, bu, bv, bi, scratch ) : 0;
         if( nb == 0 ) {
-          nb = hull_2d( u, v, cb.count, bu, bv, bi );
+          const usize   mark = scratch.pos();
+          hull_2d_item *work = scratch.push_array<hull_2d_item>( 3 * usize( cb.count ) );
+          nb                 = hull_2d( u, v, cb.count, bu, bv, bi, work );
+          scratch.pop( scratch.pos() - mark );
         }
         if( wk.counts != nullptr ) {
           wk.counts->points_a += ca.count;
@@ -42929,7 +43505,7 @@ namespace styx {
       // further out, and its centre of mass had nothing under it. On a nearly flat side the points
       // in the air are a hair's tilt from touching, and count as touching.
       inline uint32 touching_first(
-        manifold_point *pts, uint32 np, const vec3 &n, const cap_frame &f, const cap_work &wk
+        manifold_point *pts, uint32 np, const vec3 &n, const cap_frame &f, cap_work &wk
       ) {
         if( wk.options->touch_tilt <= 0 || np < 4 ) {
           return np;
@@ -42957,8 +43533,9 @@ namespace styx {
         if( count < 3 || count == np ) {
           return np;
         }
-        uint32     all[4], touching[4];
-        const fp64 whole = pick_area( pts, all, fill_pick( pts, np, n, all, 0 ), f );
+        uint32 touching[4];
+        wk.wides         = fill_pick( pts, np, n, wk.wide, 0 );
+        const fp64 whole = pick_area( pts, wk.wide, wk.wides, f );
         const fp64 part  = pick_area( pts, touching, fill_pick( pts, count, n, touching, 0 ), f );
         return part >= wk.options->touch_area * whole ? count : np;
       }
@@ -42989,6 +43566,162 @@ namespace styx {
           );
         }
         return picked;
+      }
+
+      // The facet that carries a shape pressed straight down over a place on the contact plane:
+      // three points with the place inside, their distances as heights.
+      struct cap_facet {
+        fp64 u[3], v[3],
+          z[3];        // the corners from the place, in the contact frame, and their heights
+        uint32 at[3];  // which points they are, or cap_no_point
+        fp64   height; // over the place: how far the shape sinks
+        bool   found;  // whether all three are points: else the place is outside them
+      };
+
+      constexpr uint32 cap_no_point = 0xFFFFFFFFu;
+
+      // The facet to start from: a triangle far outside points that reach extent, and so high
+      // that every facet of theirs is lower.
+      inline cap_facet facet_above( fp64 extent ) {
+        const fp64 away = 1e4 * extent;
+        const fp64 high = 1e3 * away; // steeper than any facet that matters
+        cap_facet  t;
+        for( uint32 i = 0; i < 3; ++i ) {
+          t.u[i]  = i == 0 ? away : i == 1 ? -away : 0;
+          t.v[i]  = i == 2 ? away : -away;
+          t.z[i]  = high;
+          t.at[i] = cap_no_point;
+        }
+        t.height = high;
+        t.found  = false;
+        return t;
+      }
+
+      // The facet lowered onto pts[which[0 .. count)], or on the first count points when which is
+      // null: the point furthest below it takes the place of the corner that keeps the place
+      // (cu, cv in f) inside, until none is more than slack below. Those points then can't carry
+      // the shape more than slack lower.
+      inline cap_facet lowered_facet(
+        cap_facet t, const manifold_point *pts, const uint32 *which, uint32 count,
+        const cap_frame &f, fp64 cu, fp64 cv, fp64 extent, fp64 slack
+      ) {
+        const fp64 flat = 1e-12 * extent * extent;  // the area of three points in a line
+        for( uint32 step = 0; step < 64; ++step ) { // each step sinks; the count only guards
+          const fp64 u1 = t.u[1] - t.u[0], v1 = t.v[1] - t.v[0], z1 = t.z[1] - t.z[0];
+          const fp64 u2 = t.u[2] - t.u[0], v2 = t.v[2] - t.v[0], z2 = t.z[2] - t.z[0];
+          const fp64 area = u1 * v2 - u2 * v1;
+          if( std::fabs( area ) <= flat ) {
+            return t;
+          }
+          const fp64 slope_u = ( z1 * v2 - z2 * v1 ) / area;
+          const fp64 slope_v = ( u1 * z2 - u2 * z1 ) / area;
+          t.height           = t.z[0] - slope_u * t.u[0] - slope_v * t.v[0];
+          // the facet's height over a point p is base + dot( p, slope )
+          const vec3 slope  = f.e1 * slope_u + f.e2 * slope_v;
+          const fp64 base   = t.height - slope_u * cu - slope_v * cv - dot( f.o, slope );
+          fp64       lowest = -slack;
+          uint32     next   = cap_no_point;
+          for( uint32 i = 0; i < count; ++i ) {
+            const uint32 k     = which == nullptr ? i : which[i];
+            const fp64   above = pts[k].distance - ( base + dot( pts[k].point_b, slope ) );
+            next               = above < lowest ? k : next;
+            lowest             = above < lowest ? above : lowest;
+          }
+          if( next == cap_no_point ) {
+            t.found = t.at[0] != cap_no_point && t.at[1] != cap_no_point && t.at[2] != cap_no_point;
+            return t;
+          }
+          const vec3 e  = pts[next].point_b - f.o;
+          const fp64 nu = dot( e, f.e1 ) - cu;
+          const fp64 nv = dot( e, f.e2 ) - cv;
+          // the corner to give up: the one whose swap leaves the place furthest inside
+          uint32 out  = 0;
+          fp64   best = -1e300;
+          for( uint32 i = 0; i < 3; ++i ) {
+            fp64 tu[3] = { t.u[0], t.u[1], t.u[2] };
+            fp64 tv[3] = { t.v[0], t.v[1], t.v[2] };
+            tu[i]      = nu;
+            tv[i]      = nv;
+            const fp64 whole =
+              ( tu[1] - tu[0] ) * ( tv[2] - tv[0] ) - ( tu[2] - tu[0] ) * ( tv[1] - tv[0] );
+            if( std::fabs( whole ) <= flat ) {
+              continue;
+            }
+            const fp64 s0     = ( tu[1] * tv[2] - tu[2] * tv[1] ) / whole;
+            const fp64 s1     = ( tu[2] * tv[0] - tu[0] * tv[2] ) / whole;
+            const fp64 inside = std::fmin( s0, std::fmin( s1, 1 - s0 - s1 ) );
+            if( inside > best ) {
+              best = inside;
+              out  = i;
+            }
+          }
+          t.u[out]  = nu;
+          t.v[out]  = nv;
+          t.z[out]  = pts[next].distance;
+          t.at[out] = next;
+        }
+        return t;
+      }
+
+      // The points to add to the picked ones so the shape can't sink further than all the points
+      // let it, but for carry_sink: into extra, the deepest first; returns how many. None when
+      // the picked ones hold it already. One that lies within merge of a picked one on the contact
+      // plane takes its place instead when it is deeper: at a box's corner the region can have two
+      // corners a hair apart, one of them shallower. The place pressed on is the middle of the
+      // points that span the most: where the weight is, the manifold doesn't know.
+      inline uint32 add_carrying(
+        const manifold_point *pts, uint32 np, uint32 *pick, uint32 picked, const vec3 &n,
+        const cap_frame &f, const cap_work &wk, fp64 merge, uint32 extra[3]
+      ) {
+        uint32 wide[4] = { wk.wide[0], wk.wide[1], wk.wide[2], wk.wide[3] };
+        uint32 wides   = wk.wides;
+        if( wides == 0 ) {
+          wides = fill_pick( pts, np, n, wide, 0 );
+        }
+        if( wides < 3 ) {
+          return 0;
+        }
+        vec3 middle = pts[wide[0]].point_b;
+        for( uint32 k = 1; k < wides; ++k ) {
+          middle = middle + pts[wide[k]].point_b;
+        }
+        middle = middle * ( 1.0 / wides ) - f.o;
+        // The second pick is the one furthest from the first, the deepest.
+        const vec3 e      = pts[wide[1]].point_b - pts[wide[0]].point_b;
+        const fp64 extent = len( e - n * dot( e, n ) );
+        const fp64 cu     = dot( middle, f.e1 );
+        const fp64 cv     = dot( middle, f.e2 );
+        // First onto the picked ones, then on from there onto all, so most pairs take one pass.
+        const cap_facet held = lowered_facet(
+          facet_above( extent ), pts, pick, picked, f, cu, cv, extent, 1e-9 * extent
+        );
+        const cap_facet all = lowered_facet(
+          held, pts, nullptr, np, f, cu, cv, extent, wk.options->carry_sink * extent
+        );
+        if( !all.found ) {
+          return 0;
+        }
+        uint32 count = 0;
+        for( uint32 i = 0; i < 3; ++i ) {
+          const manifold_point &p   = pts[all.at[i]];
+          bool                  had = false;
+          for( uint32 k = 0; k < picked && !had; ++k ) {
+            const vec3 to = p.point_b - pts[pick[k]].point_b;
+            const vec3 t  = to - n * dot( to, n );
+            had           = dot( t, t ) <= merge * merge;
+            if( had && p.distance < pts[pick[k]].distance ) {
+              pick[k] = all.at[i];
+            }
+          }
+          if( !had ) {
+            uint32 at = count++;
+            for( ; at > 0 && pts[extra[at - 1]].distance > pts[all.at[i]].distance; --at ) {
+              extra[at] = extra[at - 1];
+            }
+            extra[at] = all.at[i];
+          }
+        }
+        return count;
       }
 
       STYX_NOINLINE inline void cap_stage_points( cap_work &wk, mem::arena_ref scratch ) {
@@ -43060,8 +43793,10 @@ namespace styx {
           wk.counts->points += np;
         }
         if( np > 0 ) {
-          uint32 pick[4];
-          uint32 picked = 0;
+          const uint32 limit = wk.options->point_limit;
+          const uint32 room  = limit < manifold_point_room ? limit : manifold_point_room;
+          uint32       pick[4], extra[3];
+          uint32       picked = 0, extras = 0;
           if( np <= 4 ) {
             for( uint32 k = 0; k < np; ++k ) {
               pick[k] = k;
@@ -43072,6 +43807,9 @@ namespace styx {
             picked                = choose_points( pts, touching, n, f, pick, wk, scratch );
             if( picked == 3 && touching < np ) {
               picked = fill_pick( pts, np, n, pick, picked );
+            }
+            if( room > 4 && wk.options->carry_sink >= 0 ) {
+              extras = add_carrying( pts, np, pick, picked, n, f, wk, merge, extra );
             }
           }
           uint32 out = 0;
@@ -43090,6 +43828,9 @@ namespace styx {
           }
           for( uint32 k = 0; k < picked; ++k ) {
             res.points[out++] = pts[pick[k]];
+          }
+          for( uint32 k = 0; k < extras && out < room; ++k ) {
+            res.points[out++] = pts[extra[k]];
           }
           res.count = out;
         }
@@ -43384,7 +44125,7 @@ namespace styx {
         if( count == 0 || res.points[deepest].distance > 0 ) {
           return false;
         }
-        for( uint32 k = count; k < 4; ++k ) {
+        for( uint32 k = count; k < manifold_point_room; ++k ) {
           res.points[k].point_a  = vec3( 0, 0, 0 );
           res.points[k].point_b  = vec3( 0, 0, 0 );
           res.points[k].distance = 0;
@@ -43440,7 +44181,7 @@ namespace styx {
         res.contact = manifold_query( a, b, scratch, margin, direction, warm_normal );
         res.normal  = res.contact.normal;
         res.count   = 0;
-        for( uint32 k = 0; k < 4; ++k ) {
+        for( uint32 k = 0; k < manifold_point_room; ++k ) {
           res.points[k].point_a  = vec3( 0, 0, 0 );
           res.points[k].point_b  = vec3( 0, 0, 0 );
           res.points[k].distance = 0;
@@ -43732,7 +44473,7 @@ namespace styx {
         wk.options            = &options;
         wk.counts             = options.counts;
         res.contact           = manifold_query( a, b, scratch, margin, direction, warm_normal );
-        for( uint32 k = 0; k < 4; ++k ) {
+        for( uint32 k = 0; k < manifold_point_room; ++k ) {
           res.points[k].point_a  = vec3( 0, 0, 0 );
           res.points[k].point_b  = vec3( 0, 0, 0 );
           res.points[k].distance = 0;

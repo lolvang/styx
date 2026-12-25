@@ -425,22 +425,9 @@ namespace styx {
           fns[nk++] = n / nl;
         }
 
-        // Each merged point's triangles, as lists in one array: first[v] to first[v + 1].
-        uint32 *first  = scratch.push_array_zeroed<uint32>( nv + 1 );
-        uint32 *around = scratch.push_array<uint32>( 3 * nk );
-        for( usize i = 0; i < 3 * nk; ++i ) {
-          ++first[kept[i] + 1];
-        }
-        for( usize v = 0; v < nv; ++v ) {
-          first[v + 1] += first[v];
-        }
-        uint32 *fill = scratch.push_array<uint32>( nv );
-        for( usize v = 0; v < nv; ++v ) {
-          fill[v] = first[v];
-        }
-        for( usize i = 0; i < 3 * nk; ++i ) {
-          around[fill[kept[i]]++] = uint32( i / 3 );
-        }
+        // Each merged point's corners; corner k is one of triangle k / 3.
+        const algo::key_groups by_point =
+          algo::group_by_key( { kept, 3 * nk }, uint32( nv ), scratch );
 
         dm_out  o( scratch, 3 * nk );
         uint32 *shared = scratch.push_array<uint32>( nv );
@@ -475,8 +462,8 @@ namespace styx {
               continue;
             }
             vec3 sum( 0, 0, 0 );
-            for( uint32 k = first[v]; k < first[v + 1]; ++k ) {
-              const uint32 t = around[k];
+            for( uint32 k = by_point.first[v]; k < by_point.first[v + 1]; ++k ) {
+              const uint32 t = by_point.index[k] / 3;
               if( dot( fns[t], fn ) <= smooth_cos ) {
                 continue;
               }

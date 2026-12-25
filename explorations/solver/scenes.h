@@ -6,6 +6,12 @@
 // simulation: the world, its joints and the bodies the measures watch.
 
 namespace solver {
+  // size=X: every length of the hull scenes times this (hulls, their unevenness, the ground, gaps),
+  // gravity and the solvers' settings as they are. Times grow by its root, as falls do.
+  inline fp64 scene_size = 1;
+
+  inline fp64 scene_time() { return scene_size > 1 ? std::sqrt( scene_size ) : 1; }
+
   // A world being stepped: its settings, AVBD's memory, and the time spent.
   struct sim {
     world           w;
@@ -99,7 +105,11 @@ namespace solver {
 
   inline uint32 add_ground( sim &s, mem::arena_ref scratch ) {
     return add_body(
-      s.w, make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 50, 0.5, 50 ) ), 0, scratch
+      s.w,
+      make_box(
+        vec3( 0, -0.5 * scene_size, 0 ), quat::identity(), vec3( 50, 0.5, 50 ) * scene_size
+      ),
+      0, scratch
     );
   }
 
@@ -351,13 +361,17 @@ namespace solver {
     return n;
   }
 
-  // A hull of the kind, its centre of mass at the origin, built in arena; seed picks the points.
+  // A hull of the kind, its centre of mass at the origin, built in arena; seed picks the points,
+  // size what they are multiplied by.
   inline const hull_data *make_kind_hull(
-    hull_kind k, uint32 seed, mem::arena_ref arena, mem::arena_ref scratch
+    hull_kind k, uint32 seed, mem::arena_ref arena, mem::arena_ref scratch, fp64 size = scene_size
   ) {
     xor_shift::Rng32 rng( 0x9E3779B9u ^ ( seed * 2654435761u + uint32( k ) * 40503u ) );
     vec3             pts[512];
     const uint32     n = hull_points( k, rng, pts );
+    for( uint32 i = 0; i < n; ++i ) {
+      pts[i] = pts[i] * size;
+    }
     return make_hull_data( pts, n, arena, scratch ).hull;
   }
 
@@ -439,8 +453,12 @@ namespace solver {
       const quat       q  = resting_turn( h, rng.drand( 0, 6.283185307179586 ) );
       const hull_span  sp = span_of( h, q );
       s.watch[s.watch_count++] = add_body(
-        s.w, make_hull( vec3( 1.5 * ( i - 0.5 * ( count - 1 ) ), 0.01 - sp.low, 0 ), q, h ), 1000,
-        scratch
+        s.w,
+        make_hull(
+          vec3( 1.5 * ( i - 0.5 * ( count - 1 ) ) * scene_size, 0.01 * scene_size - sp.low, 0 ), q,
+          h
+        ),
+        1000, scratch
       );
     }
   }
@@ -472,7 +490,7 @@ namespace solver {
       vec3 at( 0, 0, 0 );
       fp64 yaw = 0;
       if( kind != tall_exact ) {
-        at  = vec3( rng.drand( -0.01, 0.01 ), 0, rng.drand( -0.01, 0.01 ) );
+        at  = vec3( rng.drand( -0.01, 0.01 ), 0, rng.drand( -0.01, 0.01 ) ) * scene_size;
         yaw = rng.drand( -0.05, 0.05 );
       }
       if( kind >= tall_noisy ) {
@@ -483,9 +501,10 @@ namespace solver {
         base += sp.high - sp.low;
         add_body( s.w, make_hull( at, q, h ), 1000, scratch );
       } else {
-        at.y = 0.5 + i;
+        at.y = ( 0.5 + i ) * scene_size;
         add_body(
-          s.w, make_box( at, quat::rotation_y( yaw ), vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch
+          s.w, make_box( at, quat::rotation_y( yaw ), vec3( 0.5, 0.5, 0.5 ) * scene_size ), 1000,
+          scratch
         );
       }
     }
@@ -503,7 +522,7 @@ namespace solver {
       const fp64 side = i & 1 ? half + 0.5 : -half - 0.5;
       const vec3 at   = i < 2 ? vec3( side, 2.5, 0 ) : vec3( 0, 2.5, side );
       const vec3 size = i < 2 ? vec3( 0.5, 2.5, half + 1 ) : vec3( half + 1, 2.5, 0.5 );
-      add_body( s.w, make_box( at, quat::identity(), size ), 0, scratch );
+      add_body( s.w, make_box( at * scene_size, quat::identity(), size * scene_size ), 0, scratch );
     }
     xor_shift::Rng32 rng( 54321u + seed * 1000 );
     for( uint32 i = 0; i < 48; ++i ) {
@@ -513,7 +532,49 @@ namespace solver {
       const vec3       axis = random_unit( rng );
       const vec3 at( -1.8 + 1.2 * ( i % 4 ), 1 + 1.2 * ( i / 16 ), -1.8 + 1.2 * ( ( i / 4 ) % 4 ) );
       add_body(
-        s.w, make_hull( at, turn( axis, rng.drand( 0, 6.283185307179586 ) ), h ), 1000, scratch
+        s.w, make_hull( at * scene_size, turn( axis, rng.drand( 0, 6.283185307179586 ) ), h ), 1000,
+        scratch
+      );
+    }
+  }
+
+  // A 4 mm rough box of scene_size resting on the ground, or with `under` on 6 hulls of 1 m, and
+  // 20 hulls of 1 m of every kind dropped on its middle from 0.5 m; watches the small ones on it.
+  // The large box's unevenness grows with it: 4 mm times scene_size.
+  inline void scene_size_mix(
+    sim &s, mem::arena_ref arena, mem::arena_ref scratch, uint32 seed = 0, bool under = false
+  ) {
+    add_ground( s, scratch );
+    xor_shift::Rng32 rng( 24680u + seed * 1000 );
+    fp64             base = 0;
+    if( under ) {
+      for( uint32 i = 0; i < 6; ++i ) {
+        const hull_data *h =
+          make_kind_hull( hull_noisy_box, seed * 1000 + 300 + i, arena, scratch, 1 );
+        const quat      q  = resting_turn( h, rng.drand( 0, 6.283185307179586 ) );
+        const hull_span sp = span_of( h, q );
+        const vec3      at( ( fp64( i % 3 ) - 1 ) * 0.35, 0, ( fp64( i / 3 ) - 0.5 ) * 0.4 );
+        add_body(
+          s.w, make_hull( vec3( at.x * scene_size, -sp.low, at.z * scene_size ), q, h ), 1000,
+          scratch
+        );
+        base = std::fmax( base, sp.high - sp.low );
+      }
+    }
+    const hull_data *big = make_kind_hull( hull_rough_box_4, seed * 1000 + 299, arena, scratch );
+    const quat       lie = resting_turn( big, 0.3 );
+    const hull_span  sp  = span_of( big, lie );
+    add_body( s.w, make_hull( vec3( 0, base - sp.low, 0 ), lie, big ), 1000, scratch );
+    for( uint32 i = 0; i < 20; ++i ) {
+      const hull_data *h = make_kind_hull(
+        hull_kind( i % hull_kind_count ), seed * 1000 + 310 + i, arena, scratch, 1
+      );
+      const vec3 at(
+        ( fp64( i % 5 ) - 2 ) * 1.3, base + sp.high - sp.low + 1, ( fp64( i / 5 ) - 1.5 ) * 1.3
+      );
+      s.watch[s.watch_count++] = add_body(
+        s.w, make_hull( at, turn( random_unit( rng ), rng.drand( 0, 6.283185307179586 ) ), h ),
+        1000, scratch
       );
     }
   }

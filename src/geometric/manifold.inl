@@ -89,7 +89,7 @@ namespace styx {
         if( count == 0 || res.points[deepest].distance > 0 ) {
           return false;
         }
-        for( uint32 k = count; k < 4; ++k ) {
+        for( uint32 k = count; k < manifold_point_room; ++k ) {
           res.points[k].point_a  = vec3( 0, 0, 0 );
           res.points[k].point_b  = vec3( 0, 0, 0 );
           res.points[k].distance = 0;
@@ -145,7 +145,7 @@ namespace styx {
         res.contact = manifold_query( a, b, scratch, margin, direction, warm_normal );
         res.normal  = res.contact.normal;
         res.count   = 0;
-        for( uint32 k = 0; k < 4; ++k ) {
+        for( uint32 k = 0; k < manifold_point_room; ++k ) {
           res.points[k].point_a  = vec3( 0, 0, 0 );
           res.points[k].point_b  = vec3( 0, 0, 0 );
           res.points[k].distance = 0;
@@ -437,7 +437,7 @@ namespace styx {
         wk.options            = &options;
         wk.counts             = options.counts;
         res.contact           = manifold_query( a, b, scratch, margin, direction, warm_normal );
-        for( uint32 k = 0; k < 4; ++k ) {
+        for( uint32 k = 0; k < manifold_point_room; ++k ) {
           res.points[k].point_a  = vec3( 0, 0, 0 );
           res.points[k].point_b  = vec3( 0, 0, 0 );
           res.points[k].distance = 0;

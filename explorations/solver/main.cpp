@@ -7,7 +7,10 @@
 //   contacts.h   the contact source (every pair, face or cap manifold) and the matching of points
 //   soft_step.h  the soft step's rows (contact normals, friction at the centre, twist,
 //                restitution, ball joints) and core
+//   soft_wide.h  its contacts in SIMD lanes, several pairs at once
 //   avbd.h       AVBD's memory, rows and core (solver plan, step 3)
+//   avbd_wide.h  its bodies in lanes, several of one colour at once
+//   wide.h       doubles and vectors in lanes
 //   project.h    overlaps projected apart before AVBD's solve
 //   solve_step.h the solvers' calls on the shared world
 //   scenes.h     the scenes, and the simulation that steps them
@@ -67,6 +70,7 @@ namespace {
   // The solver cores the run compares, and the one running now.
   const solver_kind solvers[2]   = { solver_soft, solver_avbd };
   int               solver_first = 0, solver_end = 2;
+  int    size_scene     = -1; // sizescene=N, one scene of `sizes`
   uint32 manifold_seeds = 20; // the sets of random hulls in the manifolds scene
   solver_kind       solver_now = solver_soft;
 
@@ -270,30 +274,29 @@ namespace {
 
   // ---- The runs the page shows ----
 
-  // One of the page's runs. AVBD and the soft step are paired where they cost about the same in the
-  // mixed scene: at the soft step's default (low), at AVBD's (high), and between them (README,
-  // "Three levels of cost").
+  // One of the page's runs. A level is a budget for the whole step, contacts too, in the mixed
+  // scene with 4 lanes: about 0.5 ms (low), 0.8 (middle, AVBD's default) and 1.0 (high). A solver
+  // that has nothing at a budget is left out there: AVBD at low, as it takes about 0.75 ms however
+  // few its iterations (README, "Three levels of cost").
   struct page_run {
     const char *name;
     solver_kind solver;
     uint32      count; // substeps, or iterations at most; 0 leaves the options' own
     fp64        rate;
     bool        stiffer; // the soft step's springs follow its substep rate (hertz_share 1/8)
-    bool        project; // AVBD: overlaps and joint errors projected apart before the step
     bool        stops;   // AVBD: groups stop early, by the options' tolerances (stopat=X)
   };
 
   // The first two are the guides to the right motion; free chains have their exact motion instead of
   // the soft step's.
   const page_run page_runs[] = {
-    { "fine: soft step at 960 Hz", solver_soft, 4, 960, false, true, true },
-    { "fine: AVBD at 960 Hz", solver_avbd, 10, 960, false, true, false },
-    { "low: soft step", solver_soft, 4, 60, true, true, true },
-    { "low: AVBD", solver_avbd, 2, 60, false, false, true },
-    { "middle: soft step", solver_soft, 7, 60, true, true, true },
-    { "middle: AVBD", solver_avbd, 3, 60, false, true, true },
-    { "high: soft step", solver_soft, 9, 60, true, true, true },
-    { "high: AVBD", solver_avbd, 0, 60, false, true, true },
+    { "fine: soft step at 960 Hz", solver_soft, 4, 960, false, true },
+    { "fine: AVBD at 960 Hz", solver_avbd, 10, 960, false, false },
+    { "low: soft step", solver_soft, 8, 60, true, true },
+    { "middle: soft step", solver_soft, 22, 60, true, true },
+    { "middle: AVBD", solver_avbd, 0, 60, false, true },
+    { "high: soft step", solver_soft, 32, 60, true, true },
+    { "high: AVBD", solver_avbd, 17, 60, false, true },
   };
   const uint32 page_run_count = sizeof( page_runs ) / sizeof( page_runs[0] );
 
@@ -329,7 +332,6 @@ namespace {
       overrides.hertz_share = r.stiffer ? 0.125 : from.soft.hertz_share;
     } else {
       avbd_overrides.iterations = r.count > 0 ? r.count : from.avbd.iterations;
-      avbd_overrides.project.enabled    = r.project && from.avbd.project.enabled;
       if( !r.stops ) {
         avbd_overrides.stop_at = avbd_overrides.free_stop_at = 0;
       }
@@ -1242,7 +1244,7 @@ namespace {
 
   // What a run of the mixed scene did, per zone and in all.
   struct mixed_run {
-    fp64  ms;                // solver time per step, the least of a few runs
+    fp64  ms, contacts;      // ms per step, the solver's and the contacts', of the fastest run
     fp64  iterations[33];    // per step and moving body, the last one over all bodies
     fp64  creep[32];         // how far the zone's bodies moved at most after 6 s, mm
     fp64  depth, gap;        // the deepest overlap and widest joint gap after 6 s, mm
@@ -1303,7 +1305,10 @@ namespace {
           }
         }
       }
-      r.ms       = n == 0 ? solver_ms( s ) : std::fmin( r.ms, solver_ms( s ) );
+      if( n == 0 || solver_ms( s ) + contact_ms( s ) < r.ms + r.contacts ) {
+        r.ms       = solver_ms( s );
+        r.contacts = contact_ms( s );
+      }
       fp64 all   = 0, bodies = 0;
       for( uint32 z = 0; z < mixed_zone_count; ++z ) {
         fp64 sum = 0, moving = 0;
@@ -1330,13 +1335,11 @@ namespace {
     const mixed_setup setups[] = {
       { page_runs[2], 0 },
       { page_runs[3], 1 },
-      { page_runs[4], 2 },
+      { page_runs[4], 5 },
       { page_runs[5], 3 },
-      { page_runs[6], 4 },
-      { page_runs[7], 6 },
-      { { "high: AVBD, never stops", solver_avbd, 0, 60, false, true, false }, 6 },
-      { { "AVBD, 10 iterations", solver_avbd, 10, 60, false, true, true }, 8 },
-      { { "AVBD, 10, never stops", solver_avbd, 10, 60, false, true, false }, 8 },
+      { page_runs[6], 6 },
+      { { "middle: AVBD, never stops", solver_avbd, 0, 60, false, false }, 5 },
+      { { "high: AVBD, never stops", solver_avbd, 17, 60, false, false }, 6 },
     };
     const uint32       count = sizeof( setups ) / sizeof( setups[0] );
     mixed_run          runs[count];
@@ -1349,11 +1352,12 @@ namespace {
       "\n### Everything at once\n\n%u things of every kind in one world for %.0f s: the two "
       "solvers at three levels of cost, and AVBD's groups of touching bodies stopping early or "
       "not. "
-      "Solver ms per step, the least of %u runs. Iterations: per moving body and step. Overlap, "
+      "Solver, contacts and whole: ms per step, from the fastest of %u runs. "
+      "Iterations: per moving body and step. Overlap, "
       "joint gap: the largest after %.0f s, mm. Easy, hard moved: the mean distance over the run "
       "between the bodies here and with the same cap and no early stop, mm. Lower is better.\n\n"
-      "| run | solver ms | iterations used | overlap mm | joint gap mm | easy moved mm | hard "
-      "moved mm |\n|---|---:|---:|---:|---:|---:|---:|\n",
+      "| run | solver ms | contacts ms | whole ms | iterations used | overlap mm | "
+      "joint gap mm | easy moved mm | hard moved mm |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n",
       mixed_zones[mixed_zone_count - 1].to - 1, mixed_seconds, quick ? 1 : 3, mixed_rest
     );
     for( uint32 k = 0; k < count; ++k ) {
@@ -1370,8 +1374,8 @@ namespace {
         }
       }
       std::printf(
-        "| %s | %.3f | %.2f | %.2f | %.2f |", setups[k].run.name, r.ms,
-        r.iterations[mixed_zone_count], r.depth, r.gap
+        "| %s | %.3f | %.3f | %.3f | %.2f | %.2f | %.2f |", setups[k].run.name, r.ms, r.contacts,
+        r.ms + r.contacts, r.iterations[mixed_zone_count], r.depth, r.gap
       );
       if( setups[k].like == k ) {
         std::printf( " - | - |\n" );
@@ -2821,10 +2825,12 @@ namespace {
   }
 
 
-  const char *scene_names[] = { "watch", "mixed", "basics", "stack",  "pyramid", "truth", "branch", "touch", "chain",  "ratio",
-                                "slope",  "slide",  "whirl",   "tip",   "roll",   "hinge",
-                                "spring", "piles",  "overlap", "bounce", "hulls",
-                                "rows",   "params", "sweep",   "fair", "swap", "manifolds", "tall", "grow", "rough", "levels" };
+  const char *scene_names[] = {
+    "watch", "mixed", "basics", "stack", "pyramid", "truth", "branch", "touch", "chain", "ratio",
+    "slope", "slide", "whirl", "tip", "roll", "hinge", "spring", "piles", "overlap", "bounce",
+    "hulls", "rows", "params", "sweep", "fair", "swap", "manifolds", "tall", "grow", "rough",
+    "levels", "sizes"
+  };
 
   bool is_scene( const char *arg ) {
     for( const char *n : scene_names ) {
@@ -2959,8 +2965,8 @@ namespace {
       from[i] = s.w.bodies[i].position;
       up[i]   = rotate( vec3( 0, 1, 0 ), conj( s.w.bodies[i].rotation ) );
     }
-    const fp64 most = tall >= tall_noisy ? 0.3 : 0.5;
-    for( uint32 f = 0; f < steps_of( quick ? 5 : 20 ); ++f ) {
+    const fp64 most = ( tall >= tall_noisy ? 0.3 : 0.5 ) * scene_size;
+    for( uint32 f = 0; f < steps_of( ( quick ? 5 : 20 ) * scene_time() ); ++f ) {
       step( s, scratch );
       for( uint32 i = 0; i < s.w.count && f % 10 == 9; ++i ) {
         const vec3 d = s.w.bodies[i].position - from[i];
@@ -3044,11 +3050,11 @@ namespace {
 
   void drop_box( growing_stack &g, mem::growing_arena &arena, mem::growing_arena &scratch ) {
     vec3 at = g.count > 0 ? g.s.w.bodies[g.count].position : vec3( 0, 0, 0 );
-    at.y += g.half + drop_gap;
+    at.y += g.half + drop_gap * scene_size;
     fp64 yaw = 0;
     if( g.tall != tall_exact ) {
-      at.x += g.rng.drand( -0.01, 0.01 );
-      at.z += g.rng.drand( -0.01, 0.01 );
+      at.x += g.rng.drand( -0.01, 0.01 ) * scene_size;
+      at.z += g.rng.drand( -0.01, 0.01 ) * scene_size;
       yaw = g.rng.drand( -0.05, 0.05 );
     }
     quat q = quat::rotation_y( yaw );
@@ -3062,9 +3068,9 @@ namespace {
       g.half = sp.high;
       add_body( g.s.w, make_hull( at, q, h ), 1000, scratch );
     } else {
-      at.y += 0.5;
-      g.half = 0.5;
-      add_body( g.s.w, make_box( at, q, vec3( 0.5, 0.5, 0.5 ) ), 1000, scratch );
+      at.y += 0.5 * scene_size;
+      g.half = 0.5 * scene_size;
+      add_body( g.s.w, make_box( at, q, vec3( 0.5, 0.5, 0.5 ) * scene_size ), 1000, scratch );
     }
     g.up[g.count] = rotate( vec3( 0, 1, 0 ), conj( q ) );
   }
@@ -3072,7 +3078,7 @@ namespace {
   // Whether the stack has collapsed: a box is more than half a box beside the one below it, or
   // tips by more than 25 degrees.
   bool has_collapsed( const growing_stack &g ) {
-    const fp64 reach = g.tall >= tall_noisy ? 0.3 : 0.5;
+    const fp64 reach = ( g.tall >= tall_noisy ? 0.3 : 0.5 ) * scene_size;
     for( uint32 i = 1; i <= g.count; ++i ) {
       const body &b = g.s.w.bodies[i];
       const vec3  d = b.position - g.s.w.bodies[i > 1 ? i - 1 : 1].position;
@@ -3088,7 +3094,7 @@ namespace {
 
   struct grown {
     uint32 stood; // the boxes before the drop that ended the stack, at most `most`
-    fp64   us;    // the solver's time per step while the stack had at most 10 boxes
+    fp64   us;    // the whole step's time, contacts too, while the stack had at most 10 boxes
   };
 
   // Drops boxes until the stack collapses.
@@ -3099,7 +3105,7 @@ namespace {
     grown r = { most, 0 };
     while( g.count < most ) {
       drop_box( g, arena, scratch );
-      for( uint32 f = 0; f < steps_of( drop_wait ); ++f ) {
+      for( uint32 f = 0; f < steps_of( drop_wait * scene_time() ); ++f ) {
         step( g.s, scratch );
         if( f % 10 == 9 && has_collapsed( g ) ) {
           r.stood = g.count - 1;
@@ -3107,13 +3113,13 @@ namespace {
         }
       }
       if( g.count <= 10 ) {
-        r.us = 1e6 * g.s.solver_seconds / g.s.steps;
+        r.us = 1e6 * ( g.s.solver_seconds + g.s.contact_seconds ) / g.s.steps;
       }
     }
     return r;
   }
 
-  // record=FILE with grow: stacks of the first seed for playback.py, at most 50 boxes. A run
+  // record=FILE with grow: stacks of the first seed for playback.py, at most 75 boxes. A run
   // stands still from 6 s after its collapse.
   void record_grow() {
     struct grow_scene {
@@ -3126,7 +3132,7 @@ namespace {
       { "uneven hulls, face manifold", tall_noisy, manifold_kind_face },
       { "uneven hulls, cap manifold", tall_noisy, manifold_kind_cap },
     };
-    const uint32       most   = quick ? 6 : 50;
+    const uint32       most   = quick ? 6 : 75;
     const uint32       frames = uint32( 60 * ( most * drop_wait + 6 ) );
     const run_settings before = settings_now();
     for( const grow_scene &w : scenes ) {
@@ -3174,8 +3180,8 @@ namespace {
     put_back( before );
   }
 
-  void run_grow( tall_kind tall, bool header ) {
-    const uint32 most  = quick ? 12 : 150;
+  void run_grow( tall_kind tall, bool header, int first_kind = 0, uint32 highest_stack = 150 ) {
+    const uint32 most  = quick ? 12 : highest_stack;
     const uint32 seeds = tall == tall_exact ? 1 : quick ? 2 : 10;
     if( header ) {
       std::printf(
@@ -3191,7 +3197,7 @@ namespace {
     const char *names[] = { "exact", "placed", "noisy", "1 mm rough", "4 mm rough" };
     for( int v = solver_first; v < solver_end; ++v ) {
       solver_now = v == 0 ? solver_soft : solver_avbd;
-      for( int k = 0; k < 2; ++k ) {
+      for( int k = first_kind; k < 2; ++k ) {
         const manifold_kind kind   = k == 0 ? manifold_kind_face : manifold_kind_cap;
         uint32              fewest = ~0u, highest = 0, sum = 0;
         for( uint32 seed = 0; seed < seeds; ++seed ) {
@@ -3216,8 +3222,8 @@ namespace {
     std::printf(
       "\n### A stack built by dropping boxes, at three levels of cost\n\nAs above, on the cap "
       "manifold, with the page's settings: the boxes that stood, the mean of %u stacks and the "
-      "fewest and most, higher is better; and the solver's time per step while the stack had at "
-      "most 10 boxes, us, lower is better.\n\n"
+      "fewest and most, higher is better; and the whole step's time, contacts too, while the "
+      "stack had at most 10 boxes, us, lower is better.\n\n"
       "| run | placed | uneven | us, placed | us, uneven |\n|---|---:|---:|---:|---:|\n",
       seeds
     );
@@ -3259,7 +3265,7 @@ namespace {
   };
 
   // scene: a hull kind for its stack, ten more for its row, 20 for the pit, 21 for the pit of
-  // rough boxes.
+  // rough boxes, 22 for small hulls on a large one, 23 with small ones under it too.
   manifold_score score_manifold( manifold_kind kind, uint32 scene, uint32 seeds ) {
     manifold_score r = {};
     for( uint32 seed = 0; seed < seeds; ++seed ) {
@@ -3267,15 +3273,17 @@ namespace {
         scratch( 1 << 20, 1 << 20, 1ull << 30 );
       sim s = make_sim( 64, 1024, kind, arena );
       apply_mode( s );
-      if( scene >= 20 ) {
+      if( scene >= 22 ) {
+        scene_size_mix( s, arena, scratch, seed, scene == 23 );
+      } else if( scene >= 20 ) {
         scene_hull_pit( s, arena, scratch, seed, scene == 21 );
       } else if( scene >= 10 ) {
         scene_hull_row( s, hull_kind( scene - 10 ), 8, arena, scratch, seed );
       } else {
         scene_hull_stack( s, hull_kind( scene ), 5, arena, scratch, seed );
       }
-      const uint32 settle = steps_of( scene >= 20 ? 8 : settle_seconds );
-      const uint32 steps  = steps_of( quick ? 2 : rest_seconds_full );
+      const uint32 settle = steps_of( ( scene >= 20 ? 8 : settle_seconds ) * scene_time() );
+      const uint32 steps  = steps_of( ( quick ? 2 : rest_seconds_full ) * scene_time() );
       run_steps( s, settle, scratch );
       const fp64 contacts = s.contact_seconds, solving = s.solver_seconds;
       vec3      *from  = arena.push_array<vec3>( s.w.count );
@@ -3302,7 +3310,7 @@ namespace {
       }
       r.drift += drift / seeds;
       r.worst = std::fmax( r.worst, drift );
-      r.moved += drift > 10 ? 1 : 0;
+      r.moved += drift > 10 * scene_size ? 1 : 0;
       r.speed += speed / seeds;
       r.depth += depth / seeds;
       r.contact_us += 1e6 * ( s.contact_seconds - contacts ) / ( steps * seeds );
@@ -3313,7 +3321,7 @@ namespace {
     return r;
   }
 
-  void run_manifolds( uint32 scene, uint32 seeds, bool header ) {
+  void run_manifolds( uint32 scene, uint32 seeds, bool header, int first_kind = 0 ) {
     if( header ) {
       std::printf(
         "\n### The two manifolds over random hulls\n\nEach row over %u sets of random hulls "
@@ -3329,7 +3337,12 @@ namespace {
     }
     char name[64];
     if( scene >= 20 ) {
-      std::snprintf( name, sizeof( name ), scene == 21 ? "pit of 48, rough" : "pit of 48" );
+      std::snprintf( name, sizeof( name ),
+        scene == 23 ? "small on and under a large" :
+        scene == 22 ? "small on a large" :
+        scene == 21 ? "pit of 48, rough" :
+                      "pit of 48"
+      );
     } else {
       std::snprintf(
         name, sizeof( name ), "%s, %s", scene >= 10 ? "row" : "stack",
@@ -3339,7 +3352,7 @@ namespace {
     const manifold_kind kinds[2] = { manifold_kind_face, manifold_kind_cap };
     for( int v = solver_first; v < solver_end; ++v ) {
       solver_now = v == 0 ? solver_soft : solver_avbd;
-      for( int k = 0; k < 2; ++k ) {
+      for( int k = first_kind; k < 2; ++k ) {
         const manifold_score r =
           score_manifold( kinds[k], scene, scene >= 20 ? ( seeds + 1 ) / 2 : seeds );
         std::printf(
@@ -3356,6 +3369,16 @@ int main( int argc, char **argv ) {
   for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "quick" ) == 0 ) {
       quick = true;
+    }
+    if( std::strncmp( argv[i], "size=", 5 ) == 0 ) {
+      scene_size = std::atof( argv[i] + 5 );
+    }
+    if( std::strncmp( argv[i], "sizescene=", 10 ) == 0 ) {
+      size_scene = std::atoi( argv[i] + 10 );
+    }
+    if( std::strncmp( argv[i], "stillangle=", 11 ) == 0 ) {
+      contact_overrides.face.still_angle = std::atof( argv[i] + 11 );
+      contact_overrides.cap.still_angle  = std::atof( argv[i] + 11 );
     }
     if( std::strncmp( argv[i], "dropgap=", 8 ) == 0 ) {
       drop_gap = std::atof( argv[i] + 8 ) / 1000;
@@ -3380,6 +3403,9 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "damping=", 8 ) == 0 ) {
       overrides.contact_damping = std::atof( argv[i] + 8 );
+    }
+    if( std::strncmp( argv[i], "lanes=", 6 ) == 0 ) {
+      overrides.lanes = avbd_overrides.lanes = uint32( std::atoi( argv[i] + 6 ) );
     }
     if( std::strncmp( argv[i], "stopat=", 7 ) == 0 ) {
       avbd_overrides.stop_at = 1e-3 * std::atof( argv[i] + 7 );
@@ -3627,11 +3653,20 @@ int main( int argc, char **argv ) {
     if( std::strncmp( argv[i], "warmalpha=", 10 ) == 0 ) {
       avbd_overrides.warm_alpha = std::atof( argv[i] + 10 );
     }
+    if( std::strncmp( argv[i], "normalfade=", 11 ) == 0 ) {
+      avbd_overrides.normal_fade = std::atof( argv[i] + 11 );
+    }
+    if( std::strncmp( argv[i], "frictionfade=", 13 ) == 0 ) {
+      avbd_overrides.friction_fade = std::atof( argv[i] + 13 );
+    }
     if( std::strncmp( argv[i], "beta=", 5 ) == 0 ) {
       avbd_overrides.beta = std::atof( argv[i] + 5 );
     }
     if( std::strncmp( argv[i], "kstart=", 7 ) == 0 ) {
       avbd_overrides.start_scale = std::atof( argv[i] + 7 );
+    }
+    if( std::strncmp( argv[i], "knormal=", 8 ) == 0 ) {
+      avbd_overrides.normal_start = std::atof( argv[i] + 8 );
     }
     if( std::strncmp( argv[i], "kramp=", 6 ) == 0 ) {
       avbd_overrides.beta_scale = std::atof( argv[i] + 6 );
@@ -3650,6 +3685,12 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "toucharea=", 10 ) == 0 ) {
       contact_overrides.cap.touch_area = std::atof( argv[i] + 10 );
+    }
+    if( std::strncmp( argv[i], "points=", 7 ) == 0 ) {
+      contact_overrides.cap.point_limit = uint32( std::atoi( argv[i] + 7 ) );
+    }
+    if( std::strncmp( argv[i], "carry=", 6 ) == 0 ) {
+      contact_overrides.cap.carry_sink = std::atof( argv[i] + 6 );
     }
     if( std::strncmp( argv[i], "deep=", 5 ) == 0 ) {
       contact_overrides.cap.candidates = cap_candidates_deep;
@@ -3895,6 +3936,22 @@ int main( int argc, char **argv ) {
       };
       for( int i = 0; i < 5; ++i ) {
         run_manifolds( scenes[i], quick ? 2 : manifold_seeds, m == 0 && i == 0 );
+      }
+    }
+    if( m == 0 && named( argc, argv, "sizes" ) ) {
+      const uint32 scenes[6] = {
+        hull_noisy_box, hull_rough_box_4, 10 + hull_rough_box_4, 20, 22, 23
+      };
+      for( int i = 0; i < 6; ++i ) {
+        if( size_scene < 0 || uint32( size_scene ) == scenes[i] ) {
+          run_manifolds( scenes[i], quick ? 2 : manifold_seeds, i == 0, 1 );
+        }
+      }
+      if( size_scene < 0 || size_scene == 30 ) {
+        run_grow( tall_noisy, true, 1, 60 );
+      }
+      if( size_scene < 0 || size_scene == 31 ) {
+        run_grow( tall_rough_4, size_scene == 31, 1, 60 );
       }
     }
     if( named( argc, argv, "manifolds" ) ) {

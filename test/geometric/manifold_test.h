@@ -1,5 +1,6 @@
 #pragma once
 #include <cmath>
+#include <thread>
 
 namespace styx {
   namespace manifold_test {
@@ -427,8 +428,8 @@ namespace styx {
         c += m.points[k].point_b;
       }
       c = c / fp64( m.count );
-      fp64   ang[4];
-      uint32 order[4];
+      fp64   ang[manifold_point_room];
+      uint32 order[manifold_point_room];
       for( uint32 k = 0; k < m.count; ++k ) {
         ang[k]   = std::atan2( m.points[k].point_b.z - c.z, m.points[k].point_b.x - c.x );
         order[k] = k;
@@ -611,10 +612,110 @@ namespace styx {
       const shape        ball = make_hull( vec3( 0, -lowest - 0.001, 0 ), id, h );
       const manifold_res face = manifold( ball, ground, scratch );
       const manifold_res cap  = cap_manifold( ball, ground, scratch );
-      CHECK( cap.count == 4 );
+      CHECK( cap.count >= 4 );
       CHECK( point_error( ball, ground, cap, 0.01, 1 ) < 1e-8 );
-      CHECK( area_from_above( cap ) > 2 * area_from_above( face ) ); // 0.0277 against 0.0059
+      manifold_res wide = cap; // the 4 chosen to span
+      wide.count        = 4;
+      CHECK( area_from_above( wide ) > 2 * area_from_above( face ) ); // 0.0277 against 0.0059
       CHECK( scratch.pos() == 0 );
+    }
+
+    // Outlines of more points than any fixed buffer held: a circle's points in a shuffled order,
+    // with as many inside it, and a ring with points of the cap outside it.
+    TEST_CASE( "cap manifold: outlines of many points" ) {
+      mem::growing_arena                scratch( 1 << 20, 1 << 20, 1 << 26 );
+      const uint32                      m = 6000, n = 2 * m;
+      fp64                             *u  = scratch.push_array<fp64>( n );
+      fp64                             *v  = scratch.push_array<fp64>( n );
+      fp64                             *hu = scratch.push_array<fp64>( 2 * n );
+      fp64                             *hv = scratch.push_array<fp64>( 2 * n );
+      uint32                           *hi = scratch.push_array<uint32>( 2 * n );
+      geometric::helpers::hull_2d_item *work =
+        scratch.push_array<geometric::helpers::hull_2d_item>( 3 * n );
+      for( uint32 k = 0; k < n; ++k ) {
+        const uint32 at = uint32( uint64( k ) * 7919 % n ); // 7919 is prime, so every k once
+        const fp64   q = 6.283185307179586 * ( at % m ) / m, r = at < m ? 100 : 50;
+        u[k] = r * std::cos( q );
+        v[k] = r * std::sin( q );
+      }
+      CHECK( geometric::helpers::hull_2d( u, v, n, hu, hv, hi, work ) == m );
+      bool outer = true, turns = true;
+      for( uint32 k = 0; k < m; ++k ) {
+        const uint32 j = k + 1 < m ? k + 1 : 0;
+        outer          = outer && hu[k] == u[hi[k]] && hu[k] * hu[k] + hv[k] * hv[k] > 9999;
+        turns          = turns && hu[k] * hv[j] - hu[j] * hv[k] > 0;
+      }
+      CHECK( outer );
+      CHECK( turns );
+      // the ring with 4 points far outside, before it as a cap has them
+      geometric::helpers::cap c;
+      c.points     = scratch.push_array<vec3>( m + 4 );
+      c.ring_first = 4;
+      c.ring_count = m;
+      c.count      = m + 4;
+      for( uint32 k = 0; k < 4; ++k ) {
+        const fp64 q = 1.5707963267948966 * k + 0.7;
+        c.points[k]  = vec3( 1000 * std::cos( q ), 1000 * std::sin( q ), 0 );
+      }
+      for( uint32 k = 0; k < m; ++k ) {
+        const fp64 q    = 6.283185307179586 * k / m;
+        c.points[4 + k] = vec3( 100 * std::cos( q ), 100 * std::sin( q ), 0 );
+      }
+      const usize before = scratch.pos();
+      CHECK( geometric::helpers::ring_outline( c, hu, hv, hi, scratch ) == 4 );
+      CHECK( scratch.pos() == before );
+    }
+
+    // The same pairs on several threads at once, each with its own scratch, give what one thread
+    // gives.
+    TEST_CASE( "cap manifold: the same on several threads" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 26 );
+      constexpr uint32   n = 200, pairs = 32, thread_count = 4;
+      vec3               pts[n];
+      for( uint32 k = 0; k < n; ++k ) {
+        const fp64 y = 1 - 2 * ( k + 0.5 ) / n, r = std::sqrt( 1 - y * y );
+        const fp64 t = 2.399963229728653 * k; // the golden angle
+        pts[k]       = vec3( r * std::cos( t ), 0.3 * y, r * std::sin( t ) );
+      }
+      const hull_data *h = make_hull_data( pts, n, a, a ).hull;
+      struct job {
+        const hull_data *hull;
+        manifold_res     alone[pairs];
+        uint32           different[thread_count];
+      };
+      struct one {
+        static manifold_res pair( const hull_data *hull, uint32 k, mem::arena_ref scratch ) {
+          const shape x = make_hull( vec3( 0.01 * k, 0.59, 0 ), quat::rotation_y( 0.1 * k ), hull );
+          const shape y = make_hull( vec3( 0, 0, 0 ), quat::identity(), hull );
+          return cap_manifold( x, y, scratch );
+        }
+        static void run( job *j, uint32 thread ) {
+          mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+          for( uint32 i = 0; i < 400 * pairs; ++i ) {
+            const uint32       k    = ( 7 * i + 11 * thread ) % pairs;
+            const manifold_res m    = pair( j->hull, k, scratch );
+            bool               same = m.count == j->alone[k].count;
+            for( uint32 q = 0; same && q < m.count; ++q ) {
+              same = m.points[q].point_a.x == j->alone[k].points[q].point_a.x &&
+                     m.points[q].distance == j->alone[k].points[q].distance;
+            }
+            j->different[thread] += same ? 0 : 1;
+          }
+        }
+      };
+      job *j  = a.push_zeroed<job>();
+      j->hull = h;
+      for( uint32 k = 0; k < pairs; ++k ) {
+        j->alone[k] = one::pair( h, k, a );
+      }
+      std::thread threads[thread_count];
+      for( uint32 k = 0; k < thread_count; ++k ) {
+        threads[k] = std::thread( one::run, j, k );
+      }
+      for( uint32 k = 0; k < thread_count; ++k ) {
+        threads[k].join();
+        CHECK( j->different[k] == 0 );
+      }
     }
 
     // Every pair of kinds, overlapping at random: the cap's points are consistent and on the
@@ -626,8 +727,8 @@ namespace styx {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
       xor_shift::Rng32   rng( 53 );
-      fp64               worst         = 0;
-      uint32             counts[5]     = { 0, 0, 0, 0, 0 };
+      fp64               worst                           = 0;
+      uint32             counts[manifold_point_room + 1] = {};
       uint32             interval_same = 0, interval_tried = 0;
       uint32             face_same = 0, face_tried = 0;
       for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
@@ -641,7 +742,7 @@ namespace styx {
             cap_manifold_options seeded; // the warm seeding, without the pose shortcut
             seeded.still_move    = 0;
             const manifold_res m = cap_manifold( x, y, scratch, margin );
-            CHECK( m.count <= 4 );
+            CHECK( m.count <= manifold_point_room );
             CHECK( ( m.count == 0 ) == ( m.contact.status == contact_separated ) );
             ++counts[m.count];
             const manifold_res w = cap_manifold(
@@ -651,15 +752,18 @@ namespace styx {
             // The outlines intersected by interval clipping: the same points but for rounding,
             // which may tip a reduction now and then.
             cap_manifold_options interval;
+            interval.point_limit = 4; // those after follow from the first 4, tipped or not
+            const manifold_res plain =
+              cap_manifold( x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history(), interval );
             interval.interval_outlines = true;
             const manifold_res iv =
               cap_manifold( x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history(), interval );
-            CHECK( iv.count == m.count );
-            bool same = iv.count == m.count;
-            for( uint32 j = 0; same && j < m.count; ++j ) {
+            CHECK( iv.count == plain.count );
+            bool same = iv.count == plain.count;
+            for( uint32 j = 0; same && j < plain.count; ++j ) {
               bool found = false;
               for( uint32 q = 0; q < iv.count; ++q ) {
-                found = found || len( iv.points[q].point_a - m.points[j].point_a ) < 1e-9;
+                found = found || len( iv.points[q].point_a - plain.points[j].point_a ) < 1e-9;
               }
               same = found;
             }
@@ -684,7 +788,7 @@ namespace styx {
                   variants[v]
                 );
                 CHECK( ( o.count == 0 ) == ( m.count == 0 ) );
-                CHECK( o.count <= 4 );
+                CHECK( o.count <= manifold_point_room );
                 if( v > 0 && m.contact.converged ) {
                   const fp64 scale = 1 + len( x.position ) + len( y.position );
                   const fp64 eo    = point_error( x, y, o, margin, scale, v == 4 );
@@ -733,7 +837,11 @@ namespace styx {
         }
       }
       CHECK( worst < 1e-6 );
-      CHECK( counts[4] > uint32( 150 * per / 24 ) );
+      uint32 many = 0;
+      for( uint32 k = 4; k <= manifold_point_room; ++k ) {
+        many += counts[k];
+      }
+      CHECK( many > uint32( 150 * per / 24 ) );
       CHECK( interval_same >= interval_tried * 97 / 100 );
       CHECK( face_same >= face_tried * 97 / 100 );
       CHECK( scratch.pos() == 0 );
@@ -772,7 +880,9 @@ namespace styx {
               tv[k] = sv[k];
             }
           }
-          const uint32 h = gh::hull_2d( tu, tv, n, side == 0 ? su : cu, side == 0 ? sv : cv, ti );
+          gh::hull_2d_item work[3 * 16];
+          const uint32     h =
+            gh::hull_2d( tu, tv, n, side == 0 ? su : cu, side == 0 ? sv : cv, ti, work );
           ( side == 0 ? ns : nc ) = h;
         }
         if( ns < 3 || nc < 3 ) {
@@ -1101,6 +1211,179 @@ namespace styx {
           CHECK( counts.planes_a == 1 );
         }
       }
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // A box gives its face where that lies flat, whatever the limit above 0, and holds the other
+    // shape as deep as its cap does; on an edge, or thinner than the slab, it gives its cap. Sunk
+    // 6 mm, as contact() rounds the edges by the margin.
+    TEST_CASE( "cap manifold: a flat box gives its face" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const shape        ground = make_box( vec3( 0, -5, 0 ), quat::identity(), vec3( 5, 5, 5 ) );
+      xor_shift::Rng32   rng( 96 );
+      uint32             flat = 0, tilted = 0;
+      fp64               worst = 0;
+      for( int i = 0; i < 400; ++i ) {
+        const bool  thin = i % 8 == 7;
+        const vec3  half( rng.drand( 0.2, 1 ), thin ? 0.002 : rng.drand( 0.2, 1 ), 0.5 );
+        const fp64  tilt = i % 2 == 1 ? 0 :
+                           i % 4 == 0 ? rng.drand( 0.001, 0.15 ) :
+                                        rng.drand( 0.25, 0.7 );
+        const quat  q  = turn( vec3( 0, 1, 0 ), rng.drand( 0, 6 ) ) * turn( vec3( 0, 0, 1 ), tilt );
+        const fp64  up = half.x * std::fabs( std::sin( tilt ) ) + half.y * std::cos( tilt );
+        const shape s =
+          make_box( vec3( rng.drand( -1, 1 ), up - 0.006, rng.drand( -1, 1 ) ), q, half );
+        cap_manifold_counts  counts;
+        cap_manifold_options options, cap_only;
+        options.counts       = &counts;
+        cap_only.rough_limit = 0;
+        const manifold_res m =
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        const manifold_res cap =
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), cap_only );
+        CHECK( m.count >= ( tilt == 0 ? 4u : 2u ) );
+        if( tilt < 0.2 && !thin ) {
+          CHECK( counts.planes_a == 1 );
+          worst     = std::fmax( worst, point_error( s, ground, m, 0.01, 2 ) );
+          fp64 deep = 1, deep_cap = 1;
+          for( uint32 k = 0; k < m.count; ++k ) {
+            deep = std::fmin( deep, m.points[k].distance );
+          }
+          for( uint32 k = 0; k < cap.count; ++k ) {
+            deep_cap = std::fmin( deep_cap, cap.points[k].distance );
+          }
+          CHECK( std::fabs( deep - deep_cap ) < 1e-9 );
+          ++flat;
+        } else {
+          CHECK( ( counts.planes_a > 1 || counts.points_a > 4 ) );
+          ++tilted;
+        }
+      }
+      CHECK( worst < 1e-6 );
+      CHECK( flat > 200 );
+      CHECK( tilted > 100 );
+      CHECK( scratch.pos() == 0 );
+    }
+
+    // The facet over the place that lowered_facet finds, against every triple of the points:
+    // of the triples round the place, the one lowest there.
+    TEST_CASE( "cap manifold: the carrying points against every triple" ) {
+      const int                     sets = 3000;
+      xor_shift::Rng32              rng( 95 );
+      manifold_point                pts[24];
+      geometric::helpers::cap_frame f =
+        geometric::helpers::make_frame( vec3( 1, 2, 3 ), norm( vec3( 1, 5, 2 ) ) );
+      uint32 seen = 0;
+      for( int i = 0; i < sets; ++i ) {
+        const uint32 np     = 3 + uint32( rng.drand( 0, 21 ) );
+        const fp64   extent = i % 3 == 0 ? 0.01 : i % 3 == 1 ? 1 : 100;
+        fp64         u[24], v[24];
+        for( uint32 k = 0; k < np; ++k ) {
+          u[k]            = extent * rng.drand( -0.5, 0.5 );
+          v[k]            = extent * rng.drand( -0.5, 0.5 );
+          pts[k].distance = extent * ( i % 2 == 0 ? rng.drand( -0.01, 0.01 ) : 0 );
+          pts[k].point_b  = f.o + f.e1 * u[k] + f.e2 * v[k];
+          pts[k].point_a  = pts[k].point_b;
+        }
+        const fp64 cu = extent * rng.drand( -0.3, 0.3 ), cv = extent * rng.drand( -0.3, 0.3 );
+        fp64       lowest = 1e300;
+        for( uint32 a = 0; a < np; ++a ) {
+          for( uint32 b = a + 1; b < np; ++b ) {
+            for( uint32 c = b + 1; c < np; ++c ) {
+              const fp64 whole =
+                ( u[b] - u[a] ) * ( v[c] - v[a] ) - ( u[c] - u[a] ) * ( v[b] - v[a] );
+              const fp64 sa =
+                ( ( u[b] - cu ) * ( v[c] - cv ) - ( u[c] - cu ) * ( v[b] - cv ) ) / whole;
+              const fp64 sb =
+                ( ( u[c] - cu ) * ( v[a] - cv ) - ( u[a] - cu ) * ( v[c] - cv ) ) / whole;
+              const fp64 sc = 1 - sa - sb;
+              if( sa >= 0 && sb >= 0 && sc >= 0 ) {
+                const fp64 h = sa * pts[a].distance + sb * pts[b].distance + sc * pts[c].distance;
+                lowest       = std::fmin( lowest, h );
+              }
+            }
+          }
+        }
+        const geometric::helpers::cap_facet r = geometric::helpers::lowered_facet(
+          geometric::helpers::facet_above( extent ), pts, nullptr, np, f, cu, cv, extent,
+          1e-9 * extent
+        );
+        CHECK( r.found == ( lowest < 1e300 ) );
+        if( r.found && lowest < 1e300 ) {
+          ++seen;
+          CHECK( std::fabs( r.height - lowest ) <= 1e-7 * extent );
+          // from the facet of the first few, and stopped early: at most the slack too high
+          const uint32                        few[4] = { 0, 1, 2, np > 3 ? 3u : 0u };
+          const geometric::helpers::cap_facet from   = geometric::helpers::lowered_facet(
+            geometric::helpers::facet_above( extent ), pts, few, 4, f, cu, cv, extent, 1e-9 * extent
+          );
+          const geometric::helpers::cap_facet early = geometric::helpers::lowered_facet(
+            from, pts, nullptr, np, f, cu, cv, extent, 1e-3 * extent
+          );
+          if( early.found ) {
+            CHECK( early.height >= lowest - 1e-7 * extent );
+            CHECK( early.height <= lowest + 1.001e-3 * extent );
+          }
+        }
+      }
+      CHECK( int( seen ) > sets / 3 );
+    }
+
+    // Boxes with uneven sides on the ground: the points past the first 4 are added, never more
+    // than point_limit, and the first 4 don't depend on it, but for one that gives way to a deeper
+    // one in the same place. carry_sink below 0 adds none.
+    TEST_CASE( "cap manifold: points past the first 4 up to the limit" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const shape      ground = make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 5, 0.5, 5 ) );
+      xor_shift::Rng32 rng( 96 );
+      vec3             pts[64];
+      uint32           more = 0;
+      for( int i = 0; i < 100; ++i ) {
+        for( int j = 0; j < 64; ++j ) {
+          vec3 p = random_point( rng, 0.5 );
+          p.y    = ( j % 2 ? 0.5 : -0.5 ) + rng.drand( -0.002, 0.002 );
+          pts[j] = p;
+        }
+        const hull_data_placed made = make_hull_data( pts, 64, a, a );
+        fp64                   low  = 0;
+        for( uint32 v = 0; v < made.hull->vertex_count; ++v ) {
+          low = std::fmin( low, made.hull->y[v] );
+        }
+        const shape s = make_hull( vec3( 0, -low - 0.0005, 0 ), quat::identity(), made.hull );
+        cap_manifold_options options;
+        options.point_limit = 4;
+        const manifold_res four =
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        CHECK( four.count > 0 );
+        CHECK( four.count <= 4 );
+        options.point_limit = manifold_point_room;
+        options.carry_sink  = -1;
+        CHECK( same_manifold(
+          four,
+          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options )
+        ) );
+        options.carry_sink = cap_manifold_options().carry_sink;
+        for( uint32 limit = 5; limit <= manifold_point_room; ++limit ) {
+          options.point_limit = limit;
+          const manifold_res m =
+            cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+          CHECK( m.count >= four.count );
+          CHECK( m.count <= limit );
+          more += m.count > four.count ? 1 : 0;
+          for( uint32 k = 0; k < four.count; ++k ) {
+            const vec3 d = m.points[k].point_b - four.points[k].point_b;
+            CHECK( std::fabs( d.x ) + std::fabs( d.z ) < 1e-3 );
+            CHECK( m.points[k].distance <= four.points[k].distance );
+          }
+          for( uint32 k = 0; k < m.count; ++k ) {
+            for( uint32 q = 0; q < k; ++q ) {
+              const vec3 d = m.points[k].point_b - m.points[q].point_b;
+              CHECK( ( k < four.count || std::fabs( d.x ) + std::fabs( d.z ) > 4e-4 ) );
+            }
+          }
+        }
+      }
+      CHECK( ( manifold_point_room == 4 || more > 20 ) );
       CHECK( scratch.pos() == 0 );
     }
   } // namespace manifold_test

@@ -33,7 +33,8 @@ part needs, so code that wants the arenas or the vectors alone doesn't compile t
 | `styx_util.h` | random numbers, the timer, CPU detection | types, os, util |
 | `styx_vecmath.h` | vectors, quaternions, matrices, trigonometry | types, base, vecmath |
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
-| `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, vecmath, batch, geometric |
+| `styx_algo.h` | algorithms on indices, keys and graphs (union-find, grouping by key, sorts) | types, base, os, memory, collections, util, algo |
+| `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, util, vecmath, batch, algo, geometric |
 
 The layers are styx's parts in the order they build on each other. types are the number types
 (int8 to uint64 of exactly their width, usize, isize, uintptr, fp32, fp64) and base the compiler
@@ -571,6 +572,7 @@ template <class T, usize BlockBytes = 4096> struct block_array; // grows in bloc
 struct str_slice { const char *data; usize size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
+template <class T, class Order, class Array> struct heap;            // first by an order at the top
 template <class K, class V, usize EntriesPerBlock = 256> class hash_map;
 template <class T> struct ring_buffer;                              // index wraps around
 template <class T> struct fifo_queue;                               // first in, first out
@@ -721,6 +723,19 @@ is in [benchmarks/simulation](benchmarks/simulation/README.md#the-map-simulation
 and iteration is 3-5 times faster in cache and far more beyond it, where the std map follows a
 list of nodes scattered through memory.
 
+A `heap<T, Order>` keeps the item that comes first at the top, for work taken best first. The order
+is a struct with `before( a, b )`; the items sit in a `block_array`, or in a `fixed_array` given as
+the third parameter:
+
+```cpp
+struct furthest {
+  bool before( const candidate &a, const candidate &b ) const { return a.dist > b.dist; }
+};
+col::heap<candidate, furthest> h{ col::block_array<candidate>( arena ) };
+h.push( c );
+const candidate best = h.pop(); // the furthest one
+```
+
 **Moving.** The arrays, the map and the builder can be moved, so a function can build one and return it;
 the source is left empty, and no element moves, since they live in the arena. They can't be
 copied: two would push into one buffer. Each holds an `arena_ref`, so, like any ref, it must not
@@ -730,6 +745,64 @@ Under `STYX_MEM_CHECK`, indexing checks its bounds, a `str` made from a pointer 
 for the zero, and the arrays, the map and the builder check that their arena hasn't been reset
 under them. Besides the
 arenas, the collections need `<charconv>` (numbers) and `<cstring>` (searching and comparing).
+
+## Algorithms
+
+`styx::algo` holds algorithms on indices, keys and graphs. Their results are arrays from an arena
+the caller gives.
+
+`disjoint_sets` is union-find: it tells which elements are connected, from pairs joined one at a
+time, such as bodies connected by joints.
+
+```cpp
+algo::disjoint_sets s = algo::make_disjoint_sets( 6, scratch ); // 0 .. 5, each its own set
+algo::join( s, 1, 2 );                                          // true
+algo::join( s, 5, 2 );                                          // true
+algo::join( s, 5, 1 );                                          // false: one set already, a loop
+algo::find( s, 5 );                                             // 1, the set's root
+algo::flatten( s );                                             // s.root is now 0 1 1 3 4 1
+```
+
+A set is named by its root, the lowest index in it, so the names don't depend on the order of the
+joins. `find` shortens the way to the root as it goes, so long chains stay cheap. After `flatten`,
+and until the next `join`, `s.root[i]` is the root of `i` for every element.
+
+`group_by_key` groups items by a small key with a counting sort, in time linear in the items and
+groups:
+
+```cpp
+const uint32 keys[5] = { 2, 0, algo::no_group, 2, 0 }; // no_group leaves an item out
+algo::key_groups g = algo::group_by_key( { keys, 5 }, 3, scratch );
+// g.first is 0 2 2 4 and g.index is 1 4 0 3: group 2 is index[first[2]] up to index[first[3]]
+```
+
+Items of one group keep their order, so `index` is also the items sorted by key. `edges_by_node`
+does the same for the edges of a graph, each listed at both its ends: a body's contacts, or a
+vertex's edges.
+
+There are four sorts, by what is known of the items:
+
+| | for | equal items keep their order | memory |
+|---|---|---|---|
+| `insertion_sort` | items almost in order already, or few of them | yes | none |
+| `quick_sort` | anything else, by any comparison | no | none |
+| `radix_sort` | many items by a number, in linear time | yes | a copy of the items, given back |
+| `radix_sort_in_place` | the same with no memory to spare | no | none |
+
+```cpp
+struct by_distance {
+  const fp64 *distance;
+  bool   before( uint32 a, uint32 b ) const { return distance[a] < distance[b]; } // to compare
+  uint64 key( uint32 i ) const { return algo::radix_key( distance[i] ); }         // to sort by
+};
+algo::quick_sort( indices, count, by_distance{ distance } );
+algo::radix_sort( indices, count, by_distance{ distance }, scratch );
+```
+
+`quick_sort` picks its pivots at random, so no usual order of the input makes it slow. The generator
+is its last parameter; the default starts the same every time, so the result is the same on every
+machine. `radix_key` turns a
+float into a whole number that sorts the same way.
 
 ## Shapes
 
@@ -1243,6 +1316,8 @@ A resting box needs more than one point to stay flat. `manifold` grows `contact`
 to four that hold the shapes together, from the same normal.
 
 ```cpp
+constexpr uint32 manifold_point_room = 7; // the most points a manifold holds
+
 struct manifold_point {
   vec3 point_a;  // on A's surface
   vec3 point_b;  // on B's surface
@@ -1252,8 +1327,8 @@ struct manifold_point {
 struct manifold_res {
   contact_res    contact; // the contact it grew from
   vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
-  uint32         count;   // 0 when the shapes are apart, else 1 to 4
-  manifold_point points[4];
+  uint32         count;   // 0 when the shapes are apart, else 1 to manifold_point_room
+  manifold_point points[manifold_point_room];
   vec3           found_offset; // A's position and rotation in B's space when the points were
   quat           found_turn;   // found, for the history
   uint32         still_frames; // frames in a row the pose shortcut reused them; 0: found now
@@ -1261,7 +1336,7 @@ struct manifold_res {
 
 struct manifold_history { // last frame's points, each in its own shape's space
   uint32 count = 0;
-  vec3   point_a[4], point_b[4];
+  vec3   point_a[manifold_point_room], point_b[manifold_point_room];
   vec3   normal_b;                 // the normal in B's space
   vec3   found_offset;             // the pose the points were found at
   quat   found_turn;
@@ -1332,7 +1407,8 @@ that don't pay will be removed.
 part within a slab under its support plane, as deep as the margin less the cores' distance. The two
 caps' outlines are intersected on the contact plane, the region is cut where the gap between the
 caps' surfaces exceeds the margin, and the candidates (the region's corners, the caps' points in it
-and the crossings of their edges) are reduced to four as above. No face is picked and neither shape
+and the crossings of their edges) are reduced to four as above, with up to three more that carry the
+weight (below). No face is picked and neither shape
 is the reference, so a contact spread over several faces of a hull, such as a round hull lying flat
 or a box side with noise on it, keeps all of it. Points and spheres have no cap; with one of them
 the result is `manifold`'s.
@@ -1342,7 +1418,20 @@ would do. So a hull gives its face along the contact normal in place of its cap,
 rough: another corner lies nearer the face's plane than `rough_limit` of the hull's mean width, and
 within the manifold's reach. Each of the two shapes is decided on its own, from `face_gap`, which
 the hull builders store per face. Pieces of a split face and hulls without `face_gap` always give
-the cap. A higher limit gives more caps, slower and safer; 0 always gives the cap.
+the cap. A higher limit gives more caps, slower and safer; 0 always gives the cap. A box needs no
+such data: it gives its face where that lies within about 11.5 degrees of the normal, and its cap
+where it rests on an edge or a corner.
+
+Four points chosen to span much can miss those that carry. On an uneven side they may hang in the
+air, and the shape then rocks from corner to corner and creeps. So the cap manifold also finds the
+three points the shape would rest on if pressed straight down. When the four alone would let it sink
+further than that, by more than `carry_sink` of how far the points reach, it adds the ones needed to
+hold it, at most three.
+
+How many points come out is yours to set. `point_limit` says it per call: 4 gives the four alone,
+and each one above it lets one more in. `manifold_point_room` in `manifold.h` is the room in the
+result and the history: set it to 4 and both get smaller, with nothing past the four. A solver that
+sizes its arrays by it follows along. The face manifold never gives more than four.
 
 ```cpp
 struct cap_manifold_options {
@@ -1362,6 +1451,11 @@ struct cap_manifold_options {
                                               // of the warm choice
   fp64                 rough_limit   = 0.005; // a face with a corner nearer its plane than this
                                               // share of the hull's size gives the cap; 0: all do
+  fp64                 touch_tilt    = 0.003; // points that would touch after a tilt this large
+                                              // (radians) are chosen before the others
+  uint32               point_limit   = manifold_point_room; // the most points to give, from 4
+  fp64                 carry_sink    = 0.0001; // how much further the four may let it sink before
+                                              // the carrying points are added; below 0: never
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };
 
@@ -1827,7 +1921,7 @@ every run, which takes about 50 ms, and so does `tools/linux/linux.py` before it
 container; `zig build` on its own uses them as they are. The script needs only Python's standard
 library.
 
-It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch,
+It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch, algo,
 geometric) as a chunk inside its own `#ifndef STYX_LAYER_<NAME>` guard, with each file's quoted
 includes inlined where they stand, and refuses an include it can't place: a file of a layer the
 including one doesn't build on, or a second include of a file outside the `#if` it was first
@@ -1892,9 +1986,12 @@ src/
                       own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
   collections/        views, arrays, the hash map, text and the string builder on the arenas,
-                      namespace styx::col (slice.h, array.h, map.h, str.h, string_builder.h;
+                      namespace styx::col (slice.h, array.h, heap.h, map.h, str.h, string_builder.h;
                       collections.h includes them all)
     helpers/          their shared internals, namespace styx::col::helpers
+  algo/               algorithms on indices, keys and graphs, their results in arrays from an
+                      arena, namespace styx::algo (disjoint_sets.h, key_groups.h, sort.h;
+                      algo.h includes them all)
   os/                 the OS calls styx is built on, Windows and POSIX, namespace styx::os
                       (memory.h, clock.h; os.h includes both; helpers/win32.h declares
                       the Win32 calls instead of including windows.h)

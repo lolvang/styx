@@ -29,6 +29,10 @@ namespace solver {
     // normal impulses by their distance from the friction centre (as the twist's); 0 off
     fp64 rolling = 0;
     fp64 slop    = 0;
+    // how many pairs are solved at once, in SIMD lanes (soft_wide.h): 0 for one at a time in the
+    // order they were found, 1 for one at a time in the lanes' order, 4, or 8 at AVX-512. With
+    // rolling, which has no lanes, one at a time
+    uint32 lanes = 4;
   };
 
   // A spring as Box2D makes it from a frequency and a damping ratio for a substep of h.
@@ -49,6 +53,19 @@ namespace solver {
     return softness{ omega / a1, a2 * a3, a3 };
   }
 
+  // Per body over the step: its pose at the start, and how far it moved and turned since. The rows
+  // read the latter, brought up to date once per substep.
+  struct step_state {
+    vec3 *start_position;
+    quat *start_rotation;
+    vec3 *moved;
+    quat *turned;
+  };
+} // namespace solver
+
+#include "soft_wide.h"
+
+namespace solver {
   struct row_point {
     vec3 anchor_a, anchor_b; // from each centre of mass to the point, world, at prepare
     vec3 turn_a, turn_b;     // each anchor x the normal, and that by the body's inverse inertia:
@@ -67,7 +84,7 @@ namespace solver {
     uint32    a, b;
     vec3      normal; // from A towards B
     uint32    count;
-    row_point p[4];
+    row_point p[manifold_point_room];
     fp64      friction, restitution;
     softness  soft;
     // friction at the centre, Box3D's: its tangents, and as a point's per tangent
@@ -112,15 +129,6 @@ namespace solver {
     vec3         hinge_impulse;
     fp64         lower_impulse, upper_impulse;
     softness     spring; // a soft joint's, at its own frequency
-  };
-
-  // Per body over the step: its pose at the start, and how far it moved and turned since. The rows
-  // read the latter, brought up to date once per substep.
-  struct step_state {
-    vec3 *start_position;
-    quat *start_rotation;
-    vec3 *moved;
-    quat *turned;
   };
 
   inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
@@ -574,10 +582,179 @@ namespace solver {
     apply_impulse( ba, bb, r.arm_a, r.arm_b, impulse );
   }
 
+  // The step's contacts, one at a time or in lanes; only the kind `lanes` says is filled.
+  struct soft_contacts {
+    uint32               lanes;
+    contact_row         *rows;
+    uint32              *source; // each row's pair
+    uint32               count;
+    wide_contacts<f64x4> four;
+#if defined( VECMATH_HAS_AVX512 )
+    wide_contacts<f64x8> eight;
+#endif
+  };
+
+  // Only rows with a body to move (not between statics or asleep bodies, sleep.h).
+  inline soft_contacts prepare_contacts(
+    world &w, const soft_options &o, const softness &soft, const softness &static_soft, fp64 share,
+    mem::arena_ref scratch
+  ) {
+    const contact_set &cs = w.contacts;
+    soft_contacts      out;
+    out.lanes  = o.rolling > 0 ? 0 : std::min( o.lanes, most_lanes );
+    out.source = scratch.push_array<uint32>( cs.count + 1 );
+    out.count  = 0;
+    out.rows   = nullptr;
+    for( uint32 c = 0; c < cs.count; ++c ) {
+      if( !both_fixed( w, cs.items[c].a, cs.items[c].b ) ) {
+        out.source[out.count++] = c;
+      }
+    }
+    if( out.lanes == 1 ) {
+      const coloured_pairs by      = colour_pairs( w, out.source, out.count, scratch );
+      uint32              *ordered = scratch.push_array<uint32>( out.count + 1 );
+      for( uint32 i = 0; i < out.count; ++i ) {
+        ordered[i] = out.source[by.order[i]];
+      }
+      out.source = ordered;
+      out.lanes  = 0;
+    }
+    switch( out.lanes ) {
+      case 0: {
+        out.rows = scratch.push_array<contact_row>( out.count + 1 );
+        for( uint32 i = 0; i < out.count; ++i ) {
+          out.rows[i] = prepare_contact( w, cs.items[out.source[i]], o, soft, static_soft, share );
+        }
+      } break;
+#if defined( VECMATH_HAS_AVX512 )
+      case 8: {
+        out.eight = make_wide_contacts<f64x8>(
+          w, out.source, out.count, o, soft, static_soft, share, scratch
+        );
+      } break;
+#endif
+      default: {
+        out.lanes = 4;
+        out.four  = make_wide_contacts<f64x4>(
+          w, out.source, out.count, o, soft, static_soft, share, scratch
+        );
+      } break;
+    }
+    return out;
+  }
+
+  inline void warm_start_contacts( world &w, const soft_contacts &c, const soft_options &o ) {
+    switch( c.lanes ) {
+      case 0: {
+        for( uint32 i = 0; i < c.count; ++i ) {
+          warm_start_contact( w, c.rows[i], o.rolling );
+        }
+      } break;
+#if defined( VECMATH_HAS_AVX512 )
+      case 8: {
+        warm_start_wide( c.eight );
+      } break;
+#endif
+      default: {
+        warm_start_wide( c.four );
+      } break;
+    }
+  }
+
+  // The substep's first pass: the normals with the soft bias.
+  inline void push_contacts( world &w, soft_contacts &c, fp64 inv_h, const soft_options &o ) {
+    switch( c.lanes ) {
+      case 0: {
+        for( uint32 i = 0; i < c.count; ++i ) {
+          solve_normals( w, c.rows[i], inv_h, o.push_out, o.slop, true );
+        }
+      } break;
+#if defined( VECMATH_HAS_AVX512 )
+      case 8: {
+        push_wide( c.eight, inv_h, o );
+      } break;
+#endif
+      default: {
+        push_wide( c.four, inv_h, o );
+      } break;
+    }
+  }
+
+  // Its second: the normals at the poses now without the bias, then the friction.
+  inline void relax_contacts(
+    world &w, const step_state &st, soft_contacts &c, fp64 inv_h, const soft_options &o
+  ) {
+    switch( c.lanes ) {
+      case 0: {
+        for( uint32 i = 0; i < c.count; ++i ) {
+          contact_row &r = c.rows[i];
+          update_separations( st, r );
+          solve_normals( w, r, inv_h, o.push_out, o.slop, false );
+          solve_friction( w, r, o.twist, o.rolling );
+          for( uint32 k = 0; k < r.count; ++k ) {
+            r.p[k].given += r.p[k].normal_impulse;
+          }
+        }
+      } break;
+#if defined( VECMATH_HAS_AVX512 )
+      case 8: {
+        relax_wide( st, c.eight, inv_h, o );
+      } break;
+#endif
+      default: {
+        relax_wide( st, c.four, inv_h, o );
+      } break;
+    }
+  }
+
+  inline void bounce_contacts( world &w, soft_contacts &c, const soft_options &o ) {
+    switch( c.lanes ) {
+      case 0: {
+        for( uint32 i = 0; i < c.count; ++i ) {
+          solve_restitution( w, c.rows[i], o.restitution_threshold );
+        }
+      } break;
+#if defined( VECMATH_HAS_AVX512 )
+      case 8: {
+        bounce_wide( c.eight, o );
+      } break;
+#endif
+      default: {
+        bounce_wide( c.four, o );
+      } break;
+    }
+  }
+
+  // The impulses back to the world's pairs, times the substeps n.
+  inline void store_contacts( world &w, const soft_contacts &c, fp64 n ) {
+    switch( c.lanes ) {
+      case 0: {
+        for( uint32 i = 0; i < c.count; ++i ) {
+          const contact_row &r  = c.rows[i];
+          contact_impulse   &to = w.contacts.items[c.source[i]].impulse;
+          for( uint32 k = 0; k < r.count; ++k ) {
+            to.normal[k] = r.p[k].normal_impulse * n;
+            to.given[k]  = r.p[k].given;
+          }
+          to.friction = ( r.t1 * r.friction_impulse[0] + r.t2 * r.friction_impulse[1] ) * -n;
+          to.twist    = r.twist_impulse * n;
+          to.rolling  = r.rolling_impulse * -n;
+        }
+      } break;
+#if defined( VECMATH_HAS_AVX512 )
+      case 8: {
+        store_wide( w, c.eight, n );
+      } break;
+#endif
+      default: {
+        store_wide( w, c.four, n );
+      } break;
+    }
+  }
+
   // One step of dt over the world, its contacts and joints; the contacts' and joints' impulses
   // are stored back for the next step. Rows and deltas in scratch, given back after.
   inline void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch ) {
-    contact_set &cs   = w.contacts;
     joint_set   &js   = w.joints;
     const usize  mark = scratch.pos();
     const uint32 n    = o.substeps;
@@ -594,20 +771,11 @@ namespace solver {
     const softness soft        = make_soft( contact_hertz, o.contact_damping, h );
     const softness static_soft = make_soft( 2 * contact_hertz, o.contact_damping / 2, h );
     const softness joint_soft  = make_soft( joint_hertz, o.joint_damping, h );
-    contact_row   *rows        = scratch.push_array<contact_row>( cs.count + 1 );
     joint_row     *jrows       = scratch.push_array<joint_row>( js.count + 1 );
-    // only rows with a body to move (not between statics or asleep bodies, sleep.h); source maps
-    // each row back to its contact or joint
-    uint32 *source  = scratch.push_array<uint32>( cs.count + 1 );
-    uint32 *jsource = scratch.push_array<uint32>( js.count + 1 );
-    uint32  rc = 0, jc = 0;
-    for( uint32 c = 0; c < cs.count; ++c ) {
-      if( both_fixed( w, cs.items[c].a, cs.items[c].b ) ) {
-        continue;
-      }
-      source[rc] = c;
-      rows[rc++] = prepare_contact( w, cs.items[c], o, soft, static_soft, share );
-    }
+    // only rows with a body to move; jsource maps each back to its joint
+    soft_contacts contacts = prepare_contacts( w, o, soft, static_soft, share, scratch );
+    uint32       *jsource  = scratch.push_array<uint32>( js.count + 1 );
+    uint32        jc       = 0;
     for( uint32 c = 0; c < js.count; ++c ) {
       if( both_fixed( w, js.items[c].a, js.items[c].b ) ) {
         continue;
@@ -621,8 +789,11 @@ namespace solver {
     step_state st;
     st.start_position = scratch.push_array<vec3>( w.count );
     st.start_rotation = scratch.push_array<quat>( w.count );
-    st.moved          = scratch.push_array<vec3>( w.count );
-    st.turned         = scratch.push_array<quat>( w.count );
+    // one more than the bodies: the empty lanes' (soft_wide.h), which never moves
+    st.moved           = scratch.push_array<vec3>( w.count + 1 );
+    st.turned          = scratch.push_array<quat>( w.count + 1 );
+    st.moved[w.count]  = vec3( 0, 0, 0 );
+    st.turned[w.count] = quat::identity();
     for( uint32 i = 0; i < w.count; ++i ) {
       st.start_position[i] = w.bodies[i].position;
       st.start_rotation[i] = w.bodies[i].rotation;
@@ -637,18 +808,14 @@ namespace solver {
       for( uint32 i = 0; i < jc; ++i ) {
         warm_start_joint( w, jrows[i] );
       }
-      for( uint32 i = 0; i < rc; ++i ) {
-        warm_start_contact( w, rows[i], o.rolling );
-      }
+      warm_start_contacts( w, contacts, o );
       for( uint32 i = 0; i < jc; ++i ) {
         solve_joint( w, jrows[i], joint_soft, true );
         if( jrows[i].source->hinge ) {
           solve_hinge( w, jrows[i], joint_soft, inv_h, true );
         }
       }
-      for( uint32 i = 0; i < rc; ++i ) {
-        solve_normals( w, rows[i], inv_h, o.push_out, o.slop, true );
-      }
+      push_contacts( w, contacts, inv_h, o );
       integrate_poses( w, h );
       for( uint32 i = 0; i < w.count; ++i ) {
         const body &b = w.bodies[i];
@@ -664,32 +831,12 @@ namespace solver {
           solve_hinge( w, jrows[i], joint_soft, inv_h, false );
         }
       }
-      for( uint32 i = 0; i < rc; ++i ) {
-        update_separations( st, rows[i] );
-        solve_normals( w, rows[i], inv_h, o.push_out, o.slop, false );
-        solve_friction( w, rows[i], o.twist, o.rolling );
-        for( uint32 k = 0; k < rows[i].count; ++k ) {
-          rows[i].p[k].given += rows[i].p[k].normal_impulse;
-        }
-      }
+      relax_contacts( w, st, contacts, inv_h, o );
     }
     for( uint32 it = 0; it < o.restitution_iterations; ++it ) {
-      for( uint32 i = 0; i < rc; ++i ) {
-        solve_restitution( w, rows[i], o.restitution_threshold );
-      }
+      bounce_contacts( w, contacts, o );
     }
-    for( uint32 i = 0; i < rc; ++i ) {
-      contact_pair &c = cs.items[source[i]];
-      for( uint32 k = 0; k < rows[i].count; ++k ) {
-        c.impulse.normal[k] = rows[i].p[k].normal_impulse * n;
-        c.impulse.given[k]  = rows[i].p[k].given;
-      }
-      const contact_row &r = rows[i];
-      c.impulse.friction =
-        ( r.t1 * r.friction_impulse[0] + r.t2 * r.friction_impulse[1] ) * -fp64( n );
-      c.impulse.twist   = r.twist_impulse * n;
-      c.impulse.rolling = r.rolling_impulse * -fp64( n );
-    }
+    store_contacts( w, contacts, n );
     for( uint32 i = 0; i < jc; ++i ) {
       const joint_row &r  = jrows[i];
       joint_impulse   &to = js.items[jsource[i]].impulse;

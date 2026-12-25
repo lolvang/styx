@@ -52,6 +52,18 @@ The tests check GJK against the closest point on a triangle (section 5.1.5) and 
 
 ## Followed: algorithms in the library
 
+### Union-find
+
+`styx::algo::disjoint_sets` in `src/algo/disjoint_sets.inl` shortens its paths by halving, after Robert E. Tarjan and Jan van Leeuwen, "Worst-case Analysis of Set Union Algorithms", Journal of the ACM 31(2), 1984, [doi:10.1145/62.2160](https://doi.org/10.1145/62.2160).
+
+---
+
+### Sorting
+
+`quick_sort` in `src/algo/sort.inl` splits its pieces as C. A. R. Hoare, "Quicksort", The Computer Journal 5(1), 1962, [doi:10.1093/comjnl/5.1.10](https://doi.org/10.1093/comjnl/5.1.10), with random pivots as he suggests. `radix_sort_in_place` is the American flag sort of Peter M. McIlroy, Keith Bostic and M. Douglas McIlroy, "Engineering Radix Sort", Computing Systems 6(1), 1993. The input made against a pivot from three fixed places, in `test/algo/sort_test.h`, is after David R. Musser, "Introspective Sorting and Selection Algorithms", Software: Practice and Experience 27(8), 1997.
+
+---
+
 ### Random generators
 
 `styx::xor_shift` in `src/util/random.inl` builds on George Marsaglia's xorshift, "Xorshift RNGs", Journal of Statistical Software 8(14), 2003, [doi:10.18637/jss.v008.i14](https://doi.org/10.18637/jss.v008.i14).
