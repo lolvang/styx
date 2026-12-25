@@ -80,7 +80,11 @@ namespace styx {
 #error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
 #endif
 
+#if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#include <arm_neon.h>
+#endif
 
 // The CPU level and the instruction sets it allows, for every part of styx that has level code
 // (vecmath, mem::copy). Included by vecmath.h; include it alone where only the level is needed.
@@ -92,19 +96,22 @@ namespace styx {
 //   VECMATH_AVX     Sandy Bridge / Ivy Bridge: + AVX
 //   VECMATH_V3      x86-64-v3: + AVX2, FMA
 //   VECMATH_V4      x86-64-v4: + AVX-512 F, BW, CD, DQ, VL
-// otherwise the level the compiler targets is used. Each level includes the ones above it.
+//   VECMATH_NEON    ARM64 (Apple Silicon / AArch64): 128-bit NEON + FMA
+// otherwise the level the compiler targets is used. Each x86 level includes the ones above it.
 #if defined( VECMATH_SSE4 ) || defined( VECMATH_SSE2 ) || defined( VECMATH_FLOAT ) || \
   defined( VECMATH_AVX2 ) || defined( VECMATH_DOUBLE )
 #error \
-  "the per-type SIMD paths are replaced by CPU levels: define one of VECMATH_SCALAR, VECMATH_V1, VECMATH_V2, VECMATH_AVX, VECMATH_V3, VECMATH_V4"
+  "the per-type SIMD paths are replaced by CPU levels: define one of VECMATH_SCALAR, VECMATH_V1, VECMATH_V2, VECMATH_AVX, VECMATH_V3, VECMATH_V4, VECMATH_NEON"
 #endif
 #if defined( VECMATH_SCALAR ) + defined( VECMATH_V1 ) + defined( VECMATH_V2 ) + \
-    defined( VECMATH_AVX ) + defined( VECMATH_V3 ) + defined( VECMATH_V4 ) >    \
+    defined( VECMATH_AVX ) + defined( VECMATH_V3 ) + defined( VECMATH_V4 ) +    \
+    defined( VECMATH_NEON ) >                                                   \
   1
 #error "define at most one CPU level"
 #endif
 #if !defined( VECMATH_SCALAR ) && !defined( VECMATH_V1 ) && !defined( VECMATH_V2 ) && \
-  !defined( VECMATH_AVX ) && !defined( VECMATH_V3 ) && !defined( VECMATH_V4 )
+  !defined( VECMATH_AVX ) && !defined( VECMATH_V3 ) && !defined( VECMATH_V4 ) &&      \
+  !defined( VECMATH_NEON )
 #if defined( __AVX512F__ ) && defined( __AVX512VL__ ) && defined( __AVX512BW__ ) && \
   defined( __AVX512DQ__ ) && defined( __AVX512CD__ )
 #define VECMATH_V4
@@ -116,6 +123,8 @@ namespace styx {
 #define VECMATH_V2
 #elif defined( __SSE2__ ) || defined( _M_X64 ) || ( defined( _M_IX86_FP ) && _M_IX86_FP >= 2 )
 #define VECMATH_V1
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#define VECMATH_NEON
 #else
 #define VECMATH_SCALAR
 #endif
@@ -123,6 +132,9 @@ namespace styx {
 
 // Instruction sets the code may use, derived from the level. The code tests these, never the
 // level, so a branch for one instruction set serves every level that includes it.
+#if defined( VECMATH_NEON )
+#define VECMATH_HAS_NEON
+#endif
 #if defined( VECMATH_V4 )
 #define VECMATH_HAS_AVX512 // AVX-512 F, BW, CD, DQ, VL
 #endif
@@ -142,14 +154,14 @@ namespace styx {
 #if defined( VECMATH_HAS_SSE4 ) || defined( VECMATH_V1 )
 #define VECMATH_HAS_SSE2
 #endif
-// VECMATH_HAS_FMA: the code fuses multiply-adds (v3 and v4, and the scalar level when its target
-// has FMA: __FMA__ on clang and gcc, /arch:AVX2 on MSVC, which defines __AVX2__ but not __FMA__).
+// VECMATH_HAS_FMA: the code fuses multiply-adds (v3, v4, neon, and the scalar level when its
+// target has FMA: __FMA__ on x86 clang/gcc, __ARM_FEATURE_FMA on ARM64, /arch:AVX2 on MSVC).
 // Levels with it give one set of results, levels without it another; within each set every level
 // gives the same bits. The library fuses only where it says so (fmadd and the FMA intrinsics);
 // clang's own contraction is off for the library's code (pragma at the top of this file).
-#if defined( VECMATH_HAS_AVX2 ) || \
-  ( defined( VECMATH_SCALAR ) &&   \
-    ( defined( __FMA__ ) ||        \
+#if defined( VECMATH_HAS_AVX2 ) || defined( VECMATH_HAS_NEON ) || \
+  ( defined( VECMATH_SCALAR ) &&                                  \
+    ( defined( __FMA__ ) || defined( __ARM_FEATURE_FMA ) ||       \
       ( defined( _MSC_VER ) && !defined( __clang__ ) && defined( __AVX2__ ) ) ) )
 #define VECMATH_HAS_FMA
 #endif
@@ -167,6 +179,10 @@ namespace styx {
 #error "VECMATH_AVX needs a target with AVX (e.g. -march=sandybridge)"
 #elif defined( VECMATH_HAS_SSE4 ) && !( defined( __SSE4_2__ ) && defined( __SSSE3__ ) )
 #error "VECMATH_V2 needs a target with SSE4.2 (e.g. -march=x86-64-v2)"
+#elif defined( VECMATH_HAS_SSE2 ) && !defined( __SSE2__ )
+#error "VECMATH_V1 needs an x86-64 target with SSE2"
+#elif defined( VECMATH_HAS_NEON ) && !defined( __aarch64__ ) && !defined( _M_ARM64 )
+#error "VECMATH_NEON needs an ARM64 target"
 #endif
 #endif
 
@@ -225,7 +241,7 @@ namespace styx {
     constexpr usize copy_max_width = 64;
 #elif defined( VECMATH_HAS_AVX )
     constexpr usize copy_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize copy_max_width = 16;
 #else
     constexpr usize copy_max_width = 8;
@@ -281,6 +297,12 @@ namespace styx {
             reinterpret_cast<__m128i *>( d ),
             _mm_loadu_si128( reinterpret_cast<const __m128i *>( s ) )
           );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 ) {
+          vst1q_u8( d, vld1q_u8( s ) );
           return;
         }
 #endif
@@ -428,6 +450,16 @@ namespace styx {
           return;
         }
 #endif
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 ) {
+#if defined( __clang__ )
+          __builtin_nontemporal_store( vld1q_u8( s ), reinterpret_cast<uint8x16_t *>( d ) );
+#else
+          vst1q_u8( d, vld1q_u8( s ) );
+#endif
+          return;
+        }
+#endif
         if constexpr( W <= 8 ) {
           piece<W>( d, s );
         }
@@ -521,6 +553,8 @@ namespace styx {
         if constexpr( Stream ) {
 #if defined( VECMATH_HAS_SSE2 )
           _mm_sfence();
+#elif defined( VECMATH_HAS_NEON ) && ( defined( __clang__ ) || defined( __GNUC__ ) )
+          __asm__ volatile( "dmb ishst" ::: "memory" );
 #endif
         }
         if( n != 0 ) {
@@ -2561,7 +2595,7 @@ namespace styx {
     constexpr usize equal_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
     constexpr usize equal_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize equal_max_width = 16;
 #else
     constexpr usize equal_max_width = 8;
@@ -2603,6 +2637,16 @@ namespace styx {
           return _mm_movemask_epi8( _mm_cmpeq_epi8( x, _mm_setzero_si128() ) ) != 0xFFFF;
 #endif
         }
+      };
+#endif
+#if defined( VECMATH_HAS_NEON )
+      template <> struct lane<16> {
+        using reg = uint8x16_t;
+        static reg diff( const unsigned char *a, const unsigned char *b ) {
+          return veorq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        }
+        static reg  either( reg x, reg y ) { return vorrq_u8( x, y ); }
+        static bool any( reg x ) { return vmaxvq_u32( vreinterpretq_u32_u8( x ) ) != 0; }
       };
 #endif
 #if defined( VECMATH_HAS_AVX2 )
@@ -2761,7 +2805,7 @@ namespace styx {
     constexpr usize compare_max_width = 64;
 #elif defined( VECMATH_HAS_AVX2 )
     constexpr usize compare_max_width = 32;
-#elif defined( VECMATH_HAS_SSE2 )
+#elif defined( VECMATH_HAS_SSE2 ) || defined( VECMATH_HAS_NEON )
     constexpr usize compare_max_width = 16;
 #else
     constexpr usize compare_max_width = 8;
@@ -2856,6 +2900,19 @@ namespace styx {
         return u64( unsigned( _mm_movemask_epi8( _mm_cmpeq_epi8( x, y ) ) ) ^ 0xFFFFu );
       }
 #endif
+#if defined( VECMATH_HAS_NEON )
+      template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
+        static constexpr uint8_t bits[16] = {
+          1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+        };
+        uint8x16_t eq     = vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        uint8x16_t masked = vbicq_u8( vld1q_u8( bits ), eq );
+        uint8x16_t p1     = vpaddq_u8( masked, masked );
+        uint8x16_t p2     = vpaddq_u8( p1, p1 );
+        uint8x16_t p3     = vpaddq_u8( p2, p2 );
+        return u64( vgetq_lane_u16( vreinterpretq_u16_u8( p3 ), 0 ) );
+      }
+#endif
 #if defined( VECMATH_HAS_AVX2 )
       template <> inline u64 neq<32>( const unsigned char *a, const unsigned char *b ) {
         __m256i x = _mm256_loadu_si256( reinterpret_cast<const __m256i *>( a ) );
@@ -2872,6 +2929,23 @@ namespace styx {
       // The mask of the V <= 64 bytes that differ, in registers of W.
       template <usize V, usize W>
       inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
+#if defined( VECMATH_HAS_NEON )
+        if constexpr( W == 16 && V == 64 ) {
+          static constexpr uint8_t bits[16] = {
+            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
+          };
+          const uint8x16_t bv = vld1q_u8( bits );
+          uint8x16_t m0 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) ) );
+          uint8x16_t m1 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 16 ), vld1q_u8( b + 16 ) ) );
+          uint8x16_t m2 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 32 ), vld1q_u8( b + 32 ) ) );
+          uint8x16_t m3 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 48 ), vld1q_u8( b + 48 ) ) );
+          uint8x16_t p01   = vpaddq_u8( m0, m1 );
+          uint8x16_t p23   = vpaddq_u8( m2, m3 );
+          uint8x16_t q0123 = vpaddq_u8( p01, p23 );
+          uint8x16_t r     = vpaddq_u8( q0123, q0123 );
+          return vgetq_lane_u64( vreinterpretq_u64_u8( r ), 0 );
+        }
+#endif
         if constexpr( V == W ) {
           return neq<W>( a, b );
         } else {
@@ -6489,13 +6563,22 @@ namespace styx {
 } // namespace styx
 
 #include <cstdio>
+
+#if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
+#define STYX_CPUINFO_X86 1
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h>
 #else
 #include <cpuid.h>
 #endif
+#elif defined( __aarch64__ ) || defined( _M_ARM64 )
+#define STYX_CPUINFO_ARM64 1
+#if defined( __APPLE__ )
+#include <sys/sysctl.h>
+#endif
+#endif
 
-
+#if defined( STYX_CPUINFO_X86 )
 #ifndef _XCR_XFEATURE_ENABLED_MASK
 #define _XCR_XFEATURE_ENABLED_MASK 0
 #endif
@@ -6529,53 +6612,78 @@ inline unsigned long long styx_xgetbv( unsigned int xcr ) {
   return ( (unsigned long long)hi << 32 ) | lo;
 }
 #endif
+#elif defined( STYX_CPUINFO_ARM64 ) && defined( __APPLE__ )
+inline int styx_sysctl_int( const char *name ) {
+  int    v    = 0;
+  size_t size = sizeof( v );
+  if( sysctlbyname( name, &v, &size, nullptr, 0 ) != 0 ) {
+    return 0;
+  }
+  return v;
+}
+#endif
 
 
 struct cpuinfo {
-  //  Misc.
-  bool MMX;
-  bool x64;
-  bool ABM; // Advanced Bit Manipulation
-  bool RDRAND;
-  bool BMI1;
-  bool BMI2;
-  bool ADX;
-  bool PREFETCHWT1;
+  //  Misc. (x86-64)
+  bool MMX         = false;
+  bool x64         = false;
+  bool ABM         = false; // Advanced Bit Manipulation
+  bool RDRAND      = false;
+  bool BMI1        = false;
+  bool BMI2        = false;
+  bool ADX         = false;
+  bool PREFETCHWT1 = false;
 
 
-  //  SIMD: 128-bit
-  bool SSE;
-  bool SSE2;
-  bool SSE3;
-  bool SSSE3;
-  bool SSE41;
-  bool SSE42;
-  bool SSE4a;
-  bool AES;
-  bool SHA;
+  //  SIMD: 128-bit (x86-64)
+  bool SSE   = false;
+  bool SSE2  = false;
+  bool SSE3  = false;
+  bool SSSE3 = false;
+  bool SSE41 = false;
+  bool SSE42 = false;
+  bool SSE4a = false;
+  bool AES   = false;
+  bool SHA   = false;
 
 
-  //  SIMD: 256-bit
-  bool AVX;
-  bool XOP;
-  bool FMA3;
-  bool FMA4;
-  bool AVX2;
+  //  SIMD: 256-bit (x86-64)
+  bool AVX  = false;
+  bool XOP  = false;
+  bool FMA3 = false;
+  bool FMA4 = false;
+  bool AVX2 = false;
 
 
-  //  SIMD: 512-bit
-  bool AVX512F;    //  AVX512 Foundation
-  bool AVX512CD;   //  AVX512 Conflict Detection
-  bool AVX512PF;   //  AVX512 Prefetch
-  bool AVX512ER;   //  AVX512 Exponential + Reciprocal
-  bool AVX512VL;   //  AVX512 Vector Length Extensions
-  bool AVX512BW;   //  AVX512 Byte + Word
-  bool AVX512DQ;   //  AVX512 Doubleword + Quadword
-  bool AVX512IFMA; //  AVX512 Integer 52-bit Fused Multiply-Add
-  bool AVX512VBMI; //  AVX512 Vector Byte Manipulation Instructions
+  //  SIMD: 512-bit (x86-64)
+  bool AVX512F    = false; //  AVX512 Foundation
+  bool AVX512CD   = false; //  AVX512 Conflict Detection
+  bool AVX512PF   = false; //  AVX512 Prefetch
+  bool AVX512ER   = false; //  AVX512 Exponential + Reciprocal
+  bool AVX512VL   = false; //  AVX512 Vector Length Extensions
+  bool AVX512BW   = false; //  AVX512 Byte + Word
+  bool AVX512DQ   = false; //  AVX512 Doubleword + Quadword
+  bool AVX512IFMA = false; //  AVX512 Integer 52-bit Fused Multiply-Add
+  bool AVX512VBMI = false; //  AVX512 Vector Byte Manipulation Instructions
+
+
+  //  ARM64 (Apple Silicon / AArch64)
+  bool ARM64        = false;
+  bool NEON         = false;
+  bool ARM_FMA      = false;
+  bool ARM_FP16     = false;
+  bool ARM_DOTPROD  = false;
+  bool ARM_I8MM     = false;
+  bool ARM_BF16     = false;
+  bool ARM_SME      = false;
+  bool ARM_SME2     = false;
+  bool ARM_SME_F64  = false;
+  int  ARM_SME_SVL  = 0; // Streaming SVE vector length in bytes (0 if no SME)
 
 
   cpuinfo() {
+#if defined( STYX_CPUINFO_X86 )
     cpuid_res info = styx_cpuid( 0 );
     int       nIds = info.eax;
 
@@ -6661,9 +6769,39 @@ struct cpuinfo {
     AVX512DQ   = AVX512DQ && avx_512_sup;
     AVX512IFMA = AVX512IFMA && avx_512_sup;
     AVX512VBMI = AVX512VBMI && avx_512_sup;
+#elif defined( STYX_CPUINFO_ARM64 )
+    ARM64   = true;
+    NEON    = true; // Mandatory in AArch64
+    ARM_FMA = true; // Mandatory in AArch64
+#if defined( __APPLE__ )
+    NEON        = styx_sysctl_int( "hw.optional.arm.AdvSIMD" ) != 0 ||
+                  styx_sysctl_int( "hw.optional.neon" ) != 0;
+    ARM_FP16    = styx_sysctl_int( "hw.optional.arm.FEAT_FP16" ) != 0;
+    ARM_DOTPROD = styx_sysctl_int( "hw.optional.arm.FEAT_DotProd" ) != 0;
+    ARM_I8MM    = styx_sysctl_int( "hw.optional.arm.FEAT_I8MM" ) != 0;
+    ARM_BF16    = styx_sysctl_int( "hw.optional.arm.FEAT_BF16" ) != 0;
+    ARM_SME     = styx_sysctl_int( "hw.optional.arm.FEAT_SME" ) != 0;
+    ARM_SME2    = styx_sysctl_int( "hw.optional.arm.FEAT_SME2" ) != 0;
+    ARM_SME_F64 = styx_sysctl_int( "hw.optional.arm.FEAT_SME_F64F64" ) != 0;
+    ARM_SME_SVL = ARM_SME ? styx_sysctl_int( "hw.optional.arm.sme_max_svl_b" ) : 0;
+#endif
+#endif
   }
 
   void print_support() const {
+#if defined( STYX_CPUINFO_ARM64 )
+    printf( "ARM64        = %s\n", ARM64 ? "true" : "false" );
+    printf( "NEON         = %s\n", NEON ? "true" : "false" );
+    printf( "ARM_FMA      = %s\n", ARM_FMA ? "true" : "false" );
+    printf( "ARM_FP16     = %s\n", ARM_FP16 ? "true" : "false" );
+    printf( "ARM_DOTPROD  = %s\n", ARM_DOTPROD ? "true" : "false" );
+    printf( "ARM_I8MM     = %s\n", ARM_I8MM ? "true" : "false" );
+    printf( "ARM_BF16     = %s\n", ARM_BF16 ? "true" : "false" );
+    printf( "ARM_SME      = %s\n", ARM_SME ? "true" : "false" );
+    printf( "ARM_SME2     = %s\n", ARM_SME2 ? "true" : "false" );
+    printf( "ARM_SME_F64  = %s\n", ARM_SME_F64 ? "true" : "false" );
+    printf( "ARM_SME_SVL  = %d bytes\n", ARM_SME_SVL );
+#else
     printf( "MMX          = %s\n", MMX ? "true" : "false" );
     printf( "x64          = %s\n", x64 ? "true" : "false" );
     printf( "ABM          = %s\n", ABM ? "true" : "false" );
@@ -6701,8 +6839,12 @@ struct cpuinfo {
     printf( "AVX512DQ     = %s\n", AVX512DQ ? "true" : "false" );
     printf( "AVX512IFMA   = %s\n", AVX512IFMA ? "true" : "false" );
     printf( "AVX512VBMI   = %s\n", AVX512VBMI ? "true" : "false" );
+#endif
   }
 };
+
+#undef STYX_CPUINFO_X86
+#undef STYX_CPUINFO_ARM64
 
 namespace styx {
   namespace util {
