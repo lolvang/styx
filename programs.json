@@ -678,6 +678,11 @@
       "step": "broadphase",
       "description": "Structures for the physics layer's pair search against brute force: one axis, a grid, a kd-tree, binary and eight-wide trees of boxes, rebuilt each step or kept with a margin, from 400 to 100,000 bodies, at rest, moving, asleep and waking, in explorations/broadphase",
       "source": "explorations/broadphase/main.cpp"
+    },
+    {
+      "step": "scenes",
+      "description": "Larger scenes on the physics layer, a house under a wrecking ball, trucks, a bridge, a landslide and more, with both solvers and a fine run: what each step takes, and a recording to watch on a page, in explorations/scenes",
+      "source": "explorations/scenes/main.cpp"
     }
   ]
 }

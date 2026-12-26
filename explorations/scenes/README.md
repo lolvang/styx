@@ -1,0 +1,73 @@
+# Scenes
+
+Eight larger scenes on the physics layer, each run by the soft step, by AVBD and by a fine soft step
+to compare with. They are there to look at: a page plays the runs side by side.
+
+Everything goes through the library as a caller would use it, with the default options. The solver
+exploration's scenes are small and ask one question each; these mix joints, motors, many shapes and
+sleeping bodies.
+
+```
+python explorations/scenes/playback.py
+```
+
+This records every scene and writes `build/scenes.html`, one file that opens in any browser. It takes
+two to four minutes. `--only hills,bridge` records just those and keeps the rest, `--clock` takes the
+times again, and `--page` writes the page from the last recording.
+
+```
+python zig.py explore scenes
+python zig.py explore scenes wrecking mixer
+```
+
+This prints a table instead: what each part of a step took, the widest joint gap, the deepest overlap
+and the scene's count.
+
+## The scenes
+
+| Name | Moving bodies | What happens |
+|---|---:|---|
+| `wrecking` | 332 | an iron ball of 24 tonnes on a chain swings into a brick house of two storeys |
+| `dominoes` | 320 | two spirals of dominoes fall towards ten pins each |
+| `hills` | 67 | three sprung trucks, two with crates, drive over hills of 1408 static hulls |
+| `bridge` | 78 | two trucks cross a hanging bridge of planks with crates on it |
+| `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
+| `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
+| `mixer` | 242 | a column of blocks and rocks falls on a cross that spins above an open floor |
+| `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
+
+The library has no motors and no gravity between bodies. The scenes do both between the steps, by
+changing velocities. In `rubble` every body pulls every other, summed directly.
+
+## How far each scene gets
+
+Each scene has a count that says how far it has got, to compare the runs by: bricks moved by more than
+0.5 m, dominoes and pins fallen, how far the trucks have driven, rocks and figures at the bottom, how
+far the blocks lie from the cross, and clumps of five rocks or more. The clumps first grow in number
+and then fall, as they swallow each other.
+
+The page draws the count over the graph of times, with the fine run's dashed beside it. Closer to the
+dashed line is better.
+
+One run is one sample. In the landslide the crates knocked over at the bottom went from 7 to 23
+between two soft step runs whose rocks started with slightly different speeds, so small differences
+say nothing.
+
+## The recording
+
+The motion and the times come from separate runs. The scenes' motion is recorded several at a time;
+the times are taken one scene after another, so that they don't slow each other down.
+
+A recording is lines of text with binary frames between them; the comments in `main.cpp` have the
+format. A frame holds each body's position in mm, its rotation in 1/10000, and whether it is awake,
+asleep or gone. Each number is stored less its straight course from the two frames before, which is
+mostly 0 and packs well.
+
+## The page
+
+Drag to turn, drag with shift held to move, and use the wheel to zoom; all runs share one view.
+Sleeping bodies are paler. The graph under each run shows what every frame's step took, and a click
+in it goes there.
+
+The scenes are chaotic, so after a while no two runs agree. The fine run is only one way that it
+could have gone.

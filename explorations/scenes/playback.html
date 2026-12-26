@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>styx::physics scenes</title>
+<style>
+  :root { --bg: #f5f6f8; --panel: #fff; --ink: #1d2330; --dim: #667085; --edge: #d5d9e2; --bar: #1f5fd0; --sky: #dfe6ef; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171d; --panel: #1c2028; --ink: #e8ebf1; --dim: #98a2b3; --edge: #323844; --bar: #7fb0ff; --sky: #232a35; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.4 system-ui, sans-serif; }
+  header { position: sticky; top: 0; z-index: 1; background: var(--bg); border-bottom: 1px solid var(--edge); padding: 10px 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+  button, select { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--edge); border-radius: 6px; padding: 4px 10px; }
+  button { cursor: pointer; min-width: 72px; }
+  label { white-space: nowrap; max-width: 100%; }
+  #scene { width: 340px; max-width: calc(100% - 52px); }
+  #time { flex: 1; min-width: 160px; }
+  #clock { font-variant-numeric: tabular-nums; min-width: 60px; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px; padding: 12px 16px; }
+  section { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; min-width: 0; }
+  h2 { font-size: 14px; margin: 0; }
+  /* one cell per reading, always one line high, so that no number can move the picture below */
+  .read { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 20px; column-gap: 16px; margin-bottom: 4px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .read div { display: flex; justify-content: space-between; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
+  canvas { display: block; width: 100%; }
+  canvas.view { aspect-ratio: 5 / 4; cursor: grab; touch-action: none; border-radius: 4px; }
+  canvas.graph { height: 64px; margin-top: 6px; cursor: pointer; }
+  [hidden] { display: none !important; }
+  details { padding: 10px 16px 4px; color: var(--dim); max-width: 80ch; }
+</style>
+</head>
+<body>
+<header>
+  <div class="row">
+    <button id="play">Pause</button>
+    <button id="restart">Restart</button>
+    <label>Scene <select id="scene"></select></label>
+    <label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select></label>
+    <button id="reset">Reset view</button>
+    <label><input type="checkbox" id="pale" checked> Sleepers pale</label>
+    <label><input type="checkbox" id="blind"> Hide names</label>
+    <input type="range" id="time" min="0" max="600" value="0" aria-label="Time">
+    <span id="clock"></span>
+  </div>
+</header>
+<details id="which"><summary>Which runs to show</summary><div class="row" id="picks"></div></details>
+<main id="panels"></main>
+<details>
+  <summary>What the numbers mean</summary>
+  <p>Step: the CPU time of this frame's step, all of it, in milliseconds on one core with nothing else
+  recording; lower is better. A frame at 60 Hz has 16.7. Mean and worst are over the whole run. The graph
+  shows every frame's in blue, each run on a scale of its own; click in it to go there. Hover over the numbers for
+  the parts: pairs (the broad phase), contacts, islands and seams, solver. The fine run takes 16 steps per
+  frame, and is the guide to the right motion, not to the cost.</p>
+  <p>Gap: the widest gap in any joint now. Overlap: the deepest any two bodies were in each other as this
+  frame's last step began. Both in mm, lower is better. Awake: the bodies that aren't asleep; those that are
+  look paler.</p>
+  <p>Each scene also counts how far it has got: bricks moved by more than 0.5 m, dominoes and pins fallen, the
+  trucks' mean way in metres, rocks and figures at the bottom, how far the blocks lie from the spinning cross in
+  metres, clumps of five rocks or more. The line in the graph is this run's count over time and the
+  dashed one the fine run's, on one scale for all runs. Closer to the dashed one is better.</p>
+  <p>These scenes are chaotic: after a while no two runs agree, and the fine run is only one way that it could
+  have gone. Judge how the motion looks.</p>
+  <p>Drag a panel to turn all of them, drag with shift held to move them, and use the mouse wheel to zoom. Lines
+  on the ground are 1 m apart. Space plays and pauses; the left and right arrows step one frame. Hide
+  names shuffles the panels and hides the names and numbers.</p>
+</details>
+<script>
+const scenes = /*SCENES*/[];
+const byId = id => document.getElementById(id);
+const LEAD = 5, EACH = 8; // numbers before the bodies in a frame, and per body
+
+// A run's numbers: each was stored less its straight course from the two frames before, the bytes
+// sorted by their place.
+async function unpack(text, frames) {
+  const zipped = Uint8Array.from(atob(text), c => c.charCodeAt(0));
+  const stream = new Blob([zipped]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  const count = bytes.length / 4, out = new Int32Array(count), values = count / frames;
+  for (let i = 0; i < count; ++i) {
+    out[i] = bytes[i] | bytes[count + i] << 8 | bytes[2 * count + i] << 16 | bytes[3 * count + i] << 24;
+    if (i >= 2 * values) {
+      out[i] += 2 * out[i - values] - out[i - 2 * values];
+    } else if (i >= values) {
+      out[i] += out[i - values];
+    }
+  }
+  return { all: out, values };
+}
+
+// ---- Small maths: vectors as arrays, 4x4 matrices by column ----
+
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => { const l = Math.hypot(...a) || 1; return a.map(v => v / l); };
+function turned(v, q) {
+  const [x, y, z, w] = q;
+  const tx = 2 * (y * v[2] - z * v[1]), ty = 2 * (z * v[0] - x * v[2]), tz = 2 * (x * v[1] - y * v[0]);
+  return [v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz, v[2] + w * tz + x * ty - y * tx];
+}
+function times(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; ++c) {
+    for (let r = 0; r < 4; ++r) {
+      for (let k = 0; k < 4; ++k) {
+        out[4 * c + r] += a[4 * k + r] * b[4 * c + k];
+      }
+    }
+  }
+  return out;
+}
+function lookAt(eye, at, up) {
+  const z = unit(sub(eye, at)), x = unit(cross(up, z)), y = cross(z, x);
+  return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1]);
+}
+function perspective(high, aspect, close, distant) {
+  const f = 1 / Math.tan(high / 2), d = close - distant;
+  return new Float32Array([f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (close + distant) / d, -1, 0, 0, 2 * close * distant / d, 0]);
+}
+function parallel(half, deep) {
+  return new Float32Array([1 / half, 0, 0, 0, 0, 1 / half, 0, 0, 0, 0, -1 / deep, 0, 0, 0, 0, 1]);
+}
+
+// ---- Meshes: triangles of position and normal ----
+
+function facet(out, points) { // a flat convex polygon, counterclockwise from outside
+  const n = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
+  for (let i = 2; i < points.length; ++i) {
+    for (const p of [points[0], points[i - 1], points[i]]) {
+      out.push(...p, ...n);
+    }
+  }
+}
+function boxMesh([x, y, z]) {
+  const out = [], half = [x, y, z];
+  for (let k = 0; k < 3; ++k) {
+    for (const side of [-1, 1]) {
+      const at = (a, b) => { const p = [0, 0, 0]; p[k] = side * half[k]; p[(k + 1) % 3] = a * half[(k + 1) % 3]; p[(k + 2) % 3] = b * half[(k + 2) % 3]; return p; };
+      const ring = [at(-1, -1), at(1, -1), at(1, 1), at(-1, 1)];
+      facet(out, side > 0 ? ring : ring.reverse());
+    }
+  }
+  return out;
+}
+// A profile of [radius, height, normal's radius, normal's height] turned about y.
+function turnedMesh(profile) {
+  const out = [], around = 20;
+  const at = ([r, y, nr, ny], i) => { const a = 2 * Math.PI * i / around, c = Math.cos(a), s = Math.sin(a); return [r * c, y, r * s, nr * c, ny, nr * s]; };
+  for (let k = 0; k + 1 < profile.length; ++k) {
+    for (let i = 0; i < around; ++i) {
+      const a = at(profile[k], i), b = at(profile[k + 1], i), c = at(profile[k + 1], i + 1), d = at(profile[k], i + 1);
+      out.push(...a, ...b, ...c, ...a, ...c, ...d);
+    }
+  }
+  return out;
+}
+function capsuleMesh(half, r) {
+  const profile = [];
+  for (let i = 0; i <= 12; ++i) {
+    const a = Math.PI * (i / 12 - 0.5), c = Math.cos(a), s = Math.sin(a);
+    if (i === 6 && half > 0) {
+      profile.push([r, -half, 1, 0], [r, half, 1, 0]);
+    } else {
+      profile.push([r * c, r * s + (i < 6 ? -half : i > 6 ? half : 0), c, s]);
+    }
+  }
+  return turnedMesh(profile);
+}
+function hullMesh(list) {
+  const points = [], out = [];
+  for (let i = 0; i < list.length; i += 3) {
+    points.push(list.slice(i, i + 3));
+  }
+  // every three points with all others behind them; several on one flat face draw the same surface
+  for (let a = 0; a < points.length; ++a) {
+    for (let b = a + 1; b < points.length; ++b) {
+      for (let c = b + 1; c < points.length; ++c) {
+        const n = cross(sub(points[b], points[a]), sub(points[c], points[a])), l = Math.hypot(...n);
+        if (l < 1e-9) {
+          continue;
+        }
+        let front = false, back = false;
+        for (const p of points) {
+          const d = dot(sub(p, points[a]), n) / l;
+          front = front || d > 1e-3;
+          back = back || d < -1e-3;
+        }
+        if (!front) {
+          facet(out, [points[a], points[b], points[c]]);
+        } else if (!back) {
+          facet(out, [points[a], points[c], points[b]]);
+        }
+      }
+    }
+  }
+  return out;
+}
+function meshOf({ kind, size }) {
+  switch (kind) {
+    case "box": return boxMesh(size);
+    case "ball": return capsuleMesh(0, size[0]);
+    case "capsule": return capsuleMesh(size[0], size[1]);
+    case "cylinder": {
+      const [h, r] = size;
+      return turnedMesh([[0, -h, 0, -1], [r, -h, 0, -1], [r, -h, 1, 0], [r, h, 1, 0], [r, h, 0, 1], [0, h, 0, 1]]);
+    }
+    default: return hullMesh(size);
+  }
+}
+
+// ---- WebGL: one canvas off the page draws every panel ----
+
+const glass = document.createElement("canvas");
+const gl = glass.getContext("webgl2", { antialias: true, preserveDrawingBuffer: true });
+const VERTEX = `#version 300 es
+layout(location=0) in vec3 point; layout(location=1) in vec3 normal;
+layout(location=2) in vec4 place; layout(location=3) in vec4 turn; layout(location=4) in vec4 paint;
+uniform mat4 view, light;
+out vec3 n, at, own; out vec4 lit, colour;
+vec3 rotated(vec3 v, vec4 q) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+void main() {
+  vec4 q = normalize(turn);
+  at = place.xyz + rotated(point, q);
+  n = rotated(normal, q);
+  own = point;
+  colour = paint;
+  lit = light * vec4(at + n * 0.03, 1.0);
+  gl_Position = view * vec4(at, 1.0);
+}`;
+const FRAGMENT = `#version 300 es
+precision highp float; precision highp sampler2DShadow;
+in vec3 n, at, own; in vec4 lit, colour;
+uniform sampler2DShadow shade; uniform vec3 sun, eye, sky; uniform float haze;
+out vec4 result;
+void main() {
+  vec3 normal = normalize(n), base = colour.rgb;
+  if (colour.a > 1.5) { // ground: a line for every metre
+    vec2 wide = fwidth(at.xz), off = abs(fract(at.xz - 0.5) - 0.5) / wide;
+    float line = (1.0 - min(min(off.x, off.y), 1.0)) * step(0.7, normal.y) * clamp(0.25 / max(wide.x, wide.y) * 0.25, 0.0, 1.0);
+    base *= 1.0 - 0.18 * line;
+  } else if (colour.a > 0.5) { // round: two halves, to see it turn
+    base *= own.x * own.z > 0.0 ? 0.8 : 1.05;
+  }
+  float seen = 0.0;
+  vec3 p = lit.xyz * 0.5 + 0.5;
+  for (int i = 0; i < 4; ++i) {
+    seen += texture(shade, vec3(p.xy + (vec2(i & 1, i >> 1) - 0.5) / 2048.0, p.z - 0.0006)) / 4.0;
+  }
+  if (any(lessThan(p, vec3(0.0))) || any(greaterThan(p, vec3(1.0)))) { seen = 1.0; }
+  float sunny = max(dot(normal, sun), 0.0) * seen;
+  vec3 done = base * (0.42 + 0.16 * normal.y + 0.62 * sunny);
+  float distant = clamp((length(at - eye) - haze) / (2.0 * haze), 0.0, 1.0);
+  result = vec4(mix(done, sky, distant), 1.0);
+}`;
+const DEPTH_ONLY = `#version 300 es
+precision highp float;
+void main() {}`;
+function program(vertex, fragment) {
+  const made = gl.createProgram();
+  for (const [kind, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+    const s = gl.createShader(kind);
+    gl.shaderSource(s, text);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      throw new Error(gl.getShaderInfoLog(s));
+    }
+    gl.attachShader(made, s);
+  }
+  gl.linkProgram(made);
+  const at = {};
+  for (const name of ["view", "light", "shade", "sun", "eye", "sky", "haze"]) {
+    at[name] = gl.getUniformLocation(made, name);
+  }
+  return { made, at };
+}
+const SHADE = 2048;
+let paintAll, shadeAll, shadeMap, shadeInto;
+function startGl() {
+  paintAll = program(VERTEX, FRAGMENT);
+  shadeAll = program(VERTEX, DEPTH_ONLY);
+  shadeMap = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, shadeMap);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, SHADE, SHADE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  shadeInto = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadeInto);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadeMap, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.enable(gl.DEPTH_TEST);
+}
+
+const COLOURS = [[0.53, 0.60, 0.70], [0.80, 0.56, 0.38], [0.72, 0.66, 0.46], [0.75, 0.33, 0.27], [0.27, 0.30, 0.36], [0.88, 0.72, 0.58]];
+const STILL = [0.62, 0.66, 0.68];
+const NUMBERS = 12; // per instance: place 4, turn 4, paint 4
+
+// The bodies by their shape, each shape a mesh drawn once for all bodies that have it.
+let batches = [];
+function makeBatches(scene) {
+  for (const b of batches) {
+    gl.deleteVertexArray(b.array);
+    gl.deleteBuffer(b.mesh);
+    gl.deleteBuffer(b.each);
+  }
+  const found = new Map();
+  const add = (body, entry) => {
+    const key = body.kind + body.size.join();
+    if (!found.has(key)) {
+      found.set(key, { body, list: [] });
+    }
+    found.get(key).list.push(entry);
+  };
+  // what is static is drawn as it is; colour 5 marks walls that would hide the scene
+  scene.fixed.filter(f => f.colour !== 5).forEach(f => add(f, { fixed: f }));
+  scene.bodies.forEach((b, index) => add(b, { index, colour: COLOURS[b.colour], round: b.kind !== "box" && b.kind !== "hull" }));
+  batches = [...found.values()].map(({ body, list }) => {
+    const points = new Float32Array(meshOf(body)), data = new Float32Array(list.length * NUMBERS);
+    const array = gl.createVertexArray(), mesh = gl.createBuffer(), each = gl.createBuffer();
+    gl.bindVertexArray(array);
+    gl.bindBuffer(gl.ARRAY_BUFFER, mesh);
+    gl.bufferData(gl.ARRAY_BUFFER, points, gl.STATIC_DRAW);
+    for (let k = 0; k < 2; ++k) {
+      gl.enableVertexAttribArray(k);
+      gl.vertexAttribPointer(k, 3, gl.FLOAT, false, 24, 12 * k);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, each);
+    for (let k = 0; k < 3; ++k) {
+      gl.enableVertexAttribArray(2 + k);
+      gl.vertexAttribPointer(2 + k, 4, gl.FLOAT, false, 4 * NUMBERS, 16 * k);
+      gl.vertexAttribDivisor(2 + k, 1);
+    }
+    return { array, mesh, each, list, data, vertices: points.length / 6, moves: list.some(e => !e.fixed), sent: false };
+  });
+}
+
+function placeBodies(run, frame) {
+  const from = frame * run.values + LEAD, v = run.all, pale = byId("pale").checked;
+  for (const b of batches) {
+    if (!b.moves && b.sent) {
+      continue;
+    }
+    b.list.forEach((e, i) => {
+      const to = i * NUMBERS;
+      if (e.fixed) {
+        b.data.set([...e.fixed.pose.slice(0, 3), 0, ...e.fixed.pose.slice(3), ...STILL, 2], to);
+        return;
+      }
+      const at = from + e.index * EACH, state = v[at], fade = state === 2 && pale ? 0.45 : 0;
+      for (let k = 0; k < 3; ++k) {
+        b.data[to + k] = state === 0 ? 1e6 : v[at + 1 + k] / 1000;
+        b.data[to + 8 + k] = e.colour[k] + (0.8 - e.colour[k]) * fade;
+      }
+      for (let k = 0; k < 4; ++k) {
+        b.data[to + 4 + k] = v[at + 4 + k] / 1e4;
+      }
+      b.data[to + 11] = e.round ? 1 : 0;
+    });
+    gl.bindBuffer(gl.ARRAY_BUFFER, b.each);
+    gl.bufferData(gl.ARRAY_BUFFER, b.data, gl.DYNAMIC_DRAW);
+    b.sent = true;
+  }
+}
+function drawBatches() {
+  for (const b of batches) {
+    gl.bindVertexArray(b.array);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, b.vertices, b.list.length);
+  }
+}
+
+// ---- The page ----
+
+let item = null, panels = [], frames = 1, opening = 0, drag = null, last = null;
+let time = 0, playing = true;
+let eyeAt = null; // at, distance, yaw, pitch
+const hidden = new Set(); // names of runs not shown
+
+function resetView() {
+  const [x, y, z, distance, yaw, pitch] = item.view;
+  eyeAt = { at: [x, y, z], distance, yaw, pitch };
+}
+const away = () => [Math.sin(eyeAt.yaw) * Math.cos(eyeAt.pitch), Math.sin(eyeAt.pitch), Math.cos(eyeAt.yaw) * Math.cos(eyeAt.pitch)];
+const HIGH = 0.75; // the view's height, radians
+
+// Shows a scene: unpacks its runs, and drops the ones of the scene before.
+async function open(index) {
+  const turn = ++opening, next = scenes[index];
+  panels = [];
+  byId("panels").textContent = "Loading ...";
+  const all = await Promise.all(next.runs.map(async r => [await unpack(r.data, next.frames), await unpack(r.times, next.frames)]));
+  if (turn !== opening) {
+    return;
+  }
+  if (item) {
+    item.runs.forEach(r => { r.all = r.spent = null; });
+  }
+  next.runs.forEach((r, k) => {
+    Object.assign(r, all[k][0]);
+    r.parts = all[k][1].values;
+    r.spent = all[k][1].all;
+    r.whole = Array.from({ length: next.frames }, (_, f) => r.spent.subarray(f * r.parts, (f + 1) * r.parts).reduce((a, b) => a + b, 0) / 1000);
+    r.mean = r.whole.reduce((a, b) => a + b, 0) / next.frames;
+    r.worst = Math.max(...r.whole);
+    r.done = Array.from({ length: next.frames }, (_, f) => r.all[f * r.values + 4]);
+  });
+  item = next;
+  frames = item.frames;
+  byId("scene").value = index;
+  byId("time").max = frames - 1;
+  makeBatches(item);
+  resetView();
+  time = 0;
+  play(true);
+  build();
+}
+
+function build() {
+  const blind = byId("blind").checked;
+  byId("picks").replaceChildren(...item.runs.map(({ name }) => {
+    const pick = document.createElement("label"), box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !hidden.has(name);
+    box.onchange = () => { box.checked ? hidden.delete(name) : hidden.add(name); build(); };
+    pick.append(box, " " + name);
+    return pick;
+  }));
+  byId("which").hidden = blind;
+  const runs = item.runs.filter(r => !hidden.has(r.name));
+  if (blind) {
+    for (let i = runs.length - 1; i > 0; --i) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [runs[i], runs[j]] = [runs[j], runs[i]];
+    }
+  }
+  panels = runs.map((run, i) => {
+    const section = document.createElement("section"), title = document.createElement("h2");
+    const read = document.createElement("div"), canvas = document.createElement("canvas"), graph = document.createElement("canvas");
+    title.textContent = blind ? String.fromCharCode(65 + i) : run.name;
+    read.className = "read";
+    canvas.className = "view";
+    graph.className = "graph";
+    graph.hidden = blind;
+    graph.onclick = e => { play(false); time = Math.floor(e.offsetX / graph.clientWidth * frames) / 60; draw(); };
+    if (!blind) {
+      const mean = k => { let sum = 0; for (let f = 0; f < frames; ++f) { sum += run.spent[f * run.parts + k]; } return (sum / frames / 1000).toFixed(2); };
+      read.title = `mean per frame, ms: pairs ${mean(0)}, contacts ${mean(1)}, islands and seams ${mean(2)}, solver ${mean(3)}`;
+    }
+    section.append(title, read, canvas, graph);
+    return { run, read, canvas, graph };
+  });
+  byId("panels").replaceChildren(...panels.map(p => p.canvas.parentElement));
+  draw();
+}
+
+const frameNow = () => Math.min(frames - 1, Math.floor(time * 60 + 1e-6));
+
+// The canvas's pixels, as many as the screen has there.
+function sized(canvas) {
+  const ratio = window.devicePixelRatio || 1;
+  const w = Math.max(1, Math.round(canvas.clientWidth * ratio)), h = Math.max(1, Math.round(canvas.clientHeight * ratio));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+  return [w, h, ratio];
+}
+
+function drawScene(run, frame, canvas, sky) {
+  const [w, h] = sized(canvas);
+  if (glass.width !== w || glass.height !== h) {
+    glass.width = w;
+    glass.height = h;
+  }
+  placeBodies(run, frame);
+  const sun = unit([0.45, 1, 0.35]), wide = Math.max(12, eyeAt.distance * 0.9), dir = away();
+  const light = times(parallel(wide, 3 * wide), lookAt(eyeAt.at.map((v, k) => v + sun[k]), eyeAt.at, [1, 0, 0]));
+  gl.bindFramebuffer(gl.FRAMEBUFFER, shadeInto);
+  gl.viewport(0, 0, SHADE, SHADE);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  gl.useProgram(shadeAll.made);
+  gl.uniformMatrix4fv(shadeAll.at.view, false, light);
+  drawBatches();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(...sky, 1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const eye = eyeAt.at.map((v, k) => v + dir[k] * eyeAt.distance);
+  const view = times(perspective(HIGH, w / h, 0.1, 600), lookAt(eye, eyeAt.at, [0, 1, 0]));
+  gl.useProgram(paintAll.made);
+  gl.uniformMatrix4fv(paintAll.at.view, false, view);
+  gl.uniformMatrix4fv(paintAll.at.light, false, light);
+  gl.uniform3fv(paintAll.at.sun, sun);
+  gl.uniform3fv(paintAll.at.eye, eye);
+  gl.uniform3fv(paintAll.at.sky, sky);
+  gl.uniform1f(paintAll.at.haze, eyeAt.distance * 1.6 + 20);
+  drawBatches();
+  canvas.getContext("2d").drawImage(glass, 0, 0);
+}
+
+// What every frame's step took, and over it the scene's count: this run's, and the fine run's dashed.
+function drawGraph(run, frame, canvas, ink, dim) {
+  const [w, h, ratio] = sized(canvas), g = canvas.getContext("2d");
+  g.clearRect(0, 0, w, h);
+  g.fillStyle = ink;
+  g.globalAlpha = 0.55;
+  for (let x = 0; x < w; ++x) { // the worst of the frames that share a pixel
+    const from = Math.floor(x * frames / w), to = Math.max(from + 1, Math.floor((x + 1) * frames / w));
+    const high = Math.max(...run.whole.slice(from, to)) / run.worst * h;
+    g.fillRect(x, h - high, 1, high);
+  }
+  g.globalAlpha = 1;
+  const most = Math.max(1, ...item.runs.flatMap(r => r.done)), fine = item.runs[item.runs.length - 1];
+  g.strokeStyle = dim;
+  g.lineWidth = 1.5 * ratio;
+  for (const r of run === fine ? [run] : [run, fine]) {
+    g.setLineDash(r === run ? [] : [4 * ratio, 4 * ratio]);
+    g.beginPath();
+    for (let x = 0; x < w; x += 2) {
+      g.lineTo(x, (h - 2 * ratio) * (1 - r.done[Math.min(frames - 1, Math.floor(x * frames / w))] / most) + ratio);
+    }
+    g.stroke();
+  }
+  g.setLineDash([]);
+  g.fillStyle = dim;
+  g.fillRect(frame / frames * w, 0, 2 * ratio, h);
+}
+
+function showReadings(read, readings) {
+  while (read.children.length < readings.length) {
+    const cell = document.createElement("div");
+    cell.append(document.createElement("span"), document.createElement("span"));
+    read.append(cell);
+  }
+  const blind = byId("blind").checked;
+  readings.forEach(([name, value], i) => {
+    const [left, right] = read.children[i].children;
+    left.textContent = blind ? "" : name;
+    right.textContent = blind ? "" : value;
+  });
+}
+
+function draw() {
+  if (!panels.length) {
+    return;
+  }
+  const frame = frameNow(), style = getComputedStyle(document.documentElement);
+  const colour = n => style.getPropertyValue(n).trim(), sky = colour("--sky");
+  const rgb = [1, 3, 5].map(k => parseInt(sky.slice(k, k + 2), 16) / 255);
+  byId("time").value = frame;
+  byId("clock").textContent = (frame / 60).toFixed(2) + " s";
+  for (const { run, read, canvas, graph } of panels) {
+    drawScene(run, frame, canvas, rgb);
+    if (!graph.hidden) {
+      drawGraph(run, frame, graph, colour("--bar"), colour("--ink"));
+    }
+    const [gap, deep, awake, contacts, done] = run.all.subarray(frame * run.values, frame * run.values + LEAD);
+    showReadings(read, [
+      ["step", `${run.whole[frame].toFixed(2)} ms`], ["awake", `${awake} of ${item.bodies.length}`],
+      ["mean", `${run.mean.toFixed(2)} ms`], ["contacts", String(contacts)],
+      ["worst", `${run.worst.toFixed(2)} ms`], ["overlap", `${(deep / 10).toFixed(1)} mm`],
+      [item.counts, String(done / 10)], ["joint gap", `${(gap / 10).toFixed(1)} mm`],
+    ]);
+  }
+}
+
+function play(on) {
+  playing = on;
+  if (on && time * 60 >= frames - 1) {
+    time = 0;
+  }
+  byId("play").textContent = playing ? "Pause" : "Play";
+}
+function tick(now) {
+  if (last !== null && playing && panels.length) {
+    time += Math.min(0.1, (now - last) / 1000) * Number(byId("speed").value);
+    if (time * 60 >= frames - 1) {
+      time = (frames - 1) / 60;
+      play(false);
+    }
+    draw();
+  }
+  last = now;
+  requestAnimationFrame(tick);
+}
+
+byId("play").onclick = () => play(!playing);
+byId("restart").onclick = () => { time = 0; play(true); draw(); };
+byId("reset").onclick = () => { resetView(); draw(); };
+byId("scene").onchange = e => open(Number(e.target.value));
+byId("time").oninput = e => { play(false); time = Number(e.target.value) / 60; draw(); };
+byId("blind").onchange = build;
+byId("pale").onchange = draw;
+window.onresize = draw;
+const isView = e => e.target.classList.contains("view");
+byId("panels").onpointerdown = e => {
+  if (isView(e)) {
+    e.target.setPointerCapture(e.pointerId);
+    drag = { x: e.clientX, y: e.clientY, moves: e.shiftKey };
+  }
+};
+byId("panels").onpointermove = e => {
+  if (!drag || !e.buttons || !isView(e)) {
+    return;
+  }
+  const x = e.clientX - drag.x, y = e.clientY - drag.y;
+  drag.x = e.clientX;
+  drag.y = e.clientY;
+  if (drag.moves) {
+    const z = away(), right = unit(cross([0, 1, 0], z)), up = cross(z, right);
+    const metres = 2 * Math.tan(HIGH / 2) * eyeAt.distance / e.target.clientHeight;
+    eyeAt.at = eyeAt.at.map((v, k) => v + (up[k] * y - right[k] * x) * metres);
+  } else {
+    eyeAt.yaw -= x * 0.008;
+    eyeAt.pitch = Math.max(-0.1, Math.min(1.5, eyeAt.pitch + y * 0.008));
+  }
+  draw();
+};
+byId("panels").onpointerup = byId("panels").onpointercancel = () => { drag = null; };
+// a click with shift held would select the page's text
+byId("panels").onmousedown = e => {
+  if (e.shiftKey && isView(e)) {
+    e.preventDefault();
+  }
+};
+byId("panels").addEventListener("wheel", e => {
+  if (e.ctrlKey || !isView(e)) {
+    return;
+  }
+  e.preventDefault();
+  eyeAt.distance = Math.max(1, Math.min(200, eyeAt.distance * Math.exp(e.deltaY * (e.deltaMode === 1 ? 33 : 1) * 0.001)));
+  draw();
+}, { passive: false });
+document.addEventListener("keydown", e => {
+  if (["SELECT", "INPUT", "BUTTON"].includes(e.target.tagName)) {
+    return;
+  }
+  if (e.key === " ") {
+    e.preventDefault();
+    play(!playing);
+  } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+    play(false);
+    time = Math.max(0, Math.min(frames - 1, frameNow() + (e.key === "ArrowLeft" ? -1 : 1))) / 60;
+    draw();
+  }
+});
+if (gl === null) {
+  byId("panels").textContent = "This page needs WebGL 2.";
+} else {
+  startGl();
+  scenes.forEach((s, i) => byId("scene").append(new Option(`${s.name}, ${s.bodies.length} bodies`, i)));
+  open(0);
+  requestAnimationFrame(tick);
+}
+</script>
+</body>
+</html>

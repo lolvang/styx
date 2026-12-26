@@ -1,0 +1,370 @@
+// Scenes: a small set of larger scenes on the physics layer, each run with both solvers and a fine
+// run to compare with, timed, and recorded for a page to watch them on. See README.md.
+//
+// Arguments:
+//   NAMES          the scenes to run (all without any); list gives their names
+//   record=FILE    a recording for playback.py instead of the table
+//   clock          with record: no motion, only what each step took
+#include "scenes.h"
+#include <cstdio>
+#include <cstring>
+
+using namespace styx;
+using namespace scenes;
+
+// ---- The runs ----
+
+struct run_kind {
+  const char          *name;
+  physics::solver_kind solver;
+  uint32               per_frame; // steps in 1/60 s
+};
+static const run_kind runs[] = {
+  { "soft step", physics::solver_soft, 1 },
+  { "AVBD", physics::solver_avbd, 1 },
+  { "fine: soft step at 960 Hz", physics::solver_soft, 16 },
+};
+
+enum part : uint32 { part_pairs, part_contacts, part_islands, part_solver, part_count };
+
+struct step_times {
+  fp64 ms[part_count];
+};
+
+// physics::step, its parts timed.
+static step_times timed_step(
+  stage &s, physics::avbd_state &state, fp64 dt, const physics::step_options &o
+) {
+  step_times   t    = {};
+  const usize  mark = s.scratch.pos();
+  timer::Timer clock;
+  clock.tick();
+  const col::slice<physics::body_pair> pairs =
+    physics::find_pairs( s.w, o.contacts.reach, s.scratch );
+  t.ms[part_pairs] = clock.tick();
+  physics::find_contacts( s.w, pairs, o.contacts, s.scratch );
+  t.ms[part_contacts]  = clock.tick();
+  const uint32 *island = o.sleep.enabled ? physics::wake_islands( s.w, s.scratch ) : nullptr;
+  physics::drop_covered_contacts( s.w, o.seams, s.scratch );
+  t.ms[part_islands] = clock.tick();
+  if( o.solver == physics::solver_avbd ) {
+    physics::avbd_step( s.w, state, dt, o.avbd, s.scratch );
+  } else {
+    physics::soft_step( s.w, dt, o.soft, s.scratch );
+  }
+  t.ms[part_solver] = clock.tick();
+  if( island != nullptr ) {
+    physics::sleep_islands( s.w, island, dt, o.sleep, s.scratch );
+  }
+  s.scratch.pop( s.scratch.pos() - mark );
+  t.ms[part_islands] += clock.tick();
+  physics::update_boxes( s.w, s.scratch );
+  t.ms[part_pairs] += clock.tick();
+  for( fp64 &ms : t.ms ) {
+    ms *= 1000;
+  }
+  return t;
+}
+
+// ---- What a frame shows ----
+
+struct readings {
+  fp64   gap, overlap; // mm: the widest joint gap, and the deepest contact as the step found it
+  uint32 awake, contacts;
+  bool   lost; // a body nowhere, or far below
+  fp64   done; // the scene's own count
+};
+
+static readings read_stage( stage &s ) {
+  const physics::world &w = s.w;
+  readings              r = {};
+  r.done                  = s.done.count( s );
+  for( uint32 i = 0; i < w.joint_count; ++i ) {
+    const physics::joint &j = w.joints[i];
+    if( !j.used || j.hertz > 0 ) {
+      continue;
+    }
+    const physics::body &a = w.bodies[j.a], &b = w.bodies[j.b];
+    const vec3           d =
+      a.position + rotate( j.local_a, a.rotation ) - b.position - rotate( j.local_b, b.rotation );
+    r.gap = std::fmax( r.gap, 1000 * len( d ) );
+  }
+  for( uint32 i = 0; i < w.contacts.count; ++i ) {
+    const physics::contact_pair &c = w.contacts.items[i];
+    for( uint32 k = 0; k < c.m.count; ++k ) {
+      r.overlap = std::fmax( r.overlap, -1000 * c.m.points[k].distance );
+    }
+  }
+  r.contacts = w.contacts.count;
+  for( uint32 i = 0; i < w.body_count; ++i ) {
+    const physics::body &b = w.bodies[i];
+    r.awake += b.used && b.inverse_mass > 0 ? 1 : 0;
+    r.lost = r.lost || !( len( b.position ) < 1000 ) || b.position.y < -100;
+  }
+  return r;
+}
+
+// ---- The recording: lines of text, and each run's frames as int32s between them ----
+
+struct recorder {
+  FILE  *file;
+  bool   clock;
+  int32 *now, *last, *before, *out; // `room` each
+  uint32 values, frames, room;
+};
+
+static void put( recorder &r, fp64 v ) {
+  if( r.values == r.room ) {
+    mem::helpers::fail( "scenes: a frame has more numbers than there is room for" );
+  }
+  const fp64 most   = 1e8; // a run that blew up stays readable
+  r.now[r.values++] = v > most  ? int32( most ) :
+                      v > -most ? int32( std::lround( v ) ) :
+                                  -int32( most );
+}
+
+// Each number less its straight course from the two frames before, mostly 0, which packs well.
+static void end_frame( recorder &r ) {
+  for( uint32 i = 0; i < r.values; ++i ) {
+    const int32 course = r.frames == 0 ? 0 :
+                         r.frames == 1 ? r.last[i] :
+                                         2 * r.last[i] - r.before[i];
+    r.out[i]           = r.now[i] - course;
+    r.before[i]        = r.last[i];
+    r.last[i]          = r.now[i];
+  }
+  std::fwrite( r.out, sizeof( int32 ), r.values, r.file );
+  r.values = 0;
+  ++r.frames;
+}
+
+// Whether a body is recorded in each frame, instead of once: it moves, or is taken away.
+static bool is_shown( const stage &s, uint32 slot ) {
+  return slot == s.gate || !physics::is_static( s.w.bodies[slot] );
+}
+
+static void write_shape( FILE *f, const geometric::shape_core &c ) {
+  const geometric::shape_params &p = c.params;
+  switch( c.type ) {
+    case geometric::shape_box: {
+      std::fprintf( f, "box %g %g %g", p.box.half_x, p.box.half_y, p.box.half_z );
+    } break;
+    case geometric::shape_segment: {
+      std::fprintf( f, "capsule %g %g", p.segment.half_length, c.radius );
+    } break;
+    case geometric::shape_cylinder: {
+      std::fprintf( f, "cylinder %g %g", p.cylinder.half_height, p.cylinder.radius );
+    } break;
+    case geometric::shape_hull: {
+      const geometric::hull_data &h = *p.hull.data;
+      std::fprintf( f, "hull" );
+      for( uint32 v = 0; v < h.vertex_count; ++v ) {
+        std::fprintf( f, " %.4f %.4f %.4f", fp64( h.x[v] ), fp64( h.y[v] ), fp64( h.z[v] ) );
+      }
+    } break;
+    default: { // a sphere; the scenes have no others
+      std::fprintf( f, "ball %g", c.radius );
+    } break;
+  }
+}
+
+// `fixed` a body that stays, its colour, position, rotation and shape; `body` one that the frames
+// place, its colour and shape, in their order.
+static void record_scene( recorder &r, const stage &s, const scene &which ) {
+  const camera &v = s.view;
+  std::fprintf( r.file, "scene %s|%s\ncounts %s\n", which.name, which.title, s.done.name );
+  std::fprintf(
+    r.file, "view %g %g %g %g %g %g\n", v.at.x, v.at.y, v.at.z, v.distance, v.yaw, v.pitch
+  );
+  for( uint32 i = 0; i < s.w.body_count; ++i ) {
+    const physics::body &b = s.w.bodies[i];
+    const vec3           p = b.position;
+    const quat           q = b.rotation;
+    if( is_shown( s, i ) ) {
+      std::fprintf( r.file, "body %u ", s.colour[i] );
+    } else {
+      std::fprintf(
+        r.file, "fixed %u %g %g %g %g %g %g %g ", s.colour[i], p.x, p.y, p.z, q.x, q.y, q.z, q.w
+      );
+    }
+    write_shape( r.file, b.core );
+    std::fprintf( r.file, "\n" );
+  }
+}
+
+// The gap and overlap in 0.1 mm, the bodies awake, the contacts, the scene's count in tenths; then
+// for each shown body whether it is there (0 gone, 1 awake, 2 asleep), its position in mm and its
+// rotation in 1/10000.
+static void record_frame(
+  recorder &r, const stage &s, const readings &now, const uint32 *shown, uint32 count
+) {
+  put( r, 10 * now.gap );
+  put( r, 10 * now.overlap );
+  put( r, now.awake );
+  put( r, now.contacts );
+  put( r, 10 * now.done );
+  for( uint32 i = 0; i < count; ++i ) {
+    const physics::body &b = s.w.bodies[shown[i]];
+    put( r, !b.used ? 0 : b.asleep ? 2 : 1 );
+    put( r, 1000 * b.position.x );
+    put( r, 1000 * b.position.y );
+    put( r, 1000 * b.position.z );
+    put( r, 1e4 * b.rotation.x );
+    put( r, 1e4 * b.rotation.y );
+    put( r, 1e4 * b.rotation.z );
+    put( r, 1e4 * b.rotation.w );
+  }
+  end_frame( r );
+}
+
+// ---- Running ----
+
+static void run_scene( const scene &which, recorder *r ) {
+  const usize        room = usize( 1 ) << 32;
+  mem::growing_arena memory( 1 << 20, 1 << 20, room ), scratch( 1 << 20, 1 << 20, room );
+  mem::growing_arena contacts_a( 1 << 20, 1 << 20, room ), contacts_b( 1 << 20, 1 << 20, room );
+  mem::growing_arena avbd_a( 1 << 20, 1 << 20, room ), avbd_b( 1 << 20, 1 << 20, room );
+  for( const run_kind &k : runs ) {
+    memory.reset();
+    scratch.reset();
+    contacts_a.reset();
+    contacts_b.reset();
+    avbd_a.reset();
+    avbd_b.reset();
+    stage s( memory, scratch, contacts_a, contacts_b );
+    which.build( s );
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      s.start[i] = s.w.bodies[i].position;
+    }
+    physics::avbd_state   state = physics::make_avbd_state( s.w, memory, avbd_a, avbd_b );
+    physics::step_options o;
+    o.solver            = k.solver;
+    o.sleep.enabled     = s.sleep;
+    const uint32 frames = uint32( s.seconds * 60 ), steps = k.per_frame;
+    const fp64   dt    = 1.0 / ( 60 * steps );
+    uint32      *shown = s.arena.push_array<uint32>( s.w.body_count );
+    uint32       count = 0;
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      if( is_shown( s, i ) ) {
+        shown[count++] = i;
+      }
+    }
+    const bool motion = r != nullptr && !r->clock;
+    if( r != nullptr ) {
+      if( &k == runs ) {
+        record_scene( *r, s, which );
+      }
+      const uint32 values = motion ? 5 + 8 * count : part_count;
+      std::fprintf( r->file, "run %s\nframes %u %u\n", k.name, frames, values );
+      r->values = r->frames = 0;
+    }
+    step_times mean  = {};
+    fp64       worst = 0, gap = 0, overlap = 0;
+    bool       lost = false;
+    fp64       done = 0;
+    for( uint32 f = 0; f < frames; ++f ) {
+      step_times spent = {};
+      for( uint32 n = 0; n < steps; ++n ) {
+        act( s, f / 60.0 + n * dt, dt );
+        const step_times t = timed_step( s, state, dt, o );
+        for( uint32 p = 0; p < part_count; ++p ) {
+          spent.ms[p] += t.ms[p];
+        }
+      }
+      fp64 whole = 0;
+      for( uint32 p = 0; p < part_count; ++p ) {
+        mean.ms[p] += spent.ms[p] / frames;
+        whole += spent.ms[p];
+      }
+      worst              = std::fmax( worst, whole );
+      const readings now = read_stage( s );
+      gap                = std::fmax( gap, now.gap );
+      overlap            = std::fmax( overlap, now.overlap );
+      lost               = lost || now.lost;
+      done               = now.done;
+      if( motion ) {
+        record_frame( *r, s, now, shown, count );
+      } else if( r != nullptr ) { // us
+        for( fp64 ms : spent.ms ) {
+          put( *r, 1000 * ms );
+        }
+        end_frame( *r );
+      }
+    }
+    if( r == nullptr ) {
+      const fp64 whole =
+        mean.ms[part_pairs] + mean.ms[part_contacts] + mean.ms[part_islands] + mean.ms[part_solver];
+      std::printf(
+        "| %s | %u | %s | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.1f | %.1f | %s: %.1f |%s\n",
+        which.name, count, k.name, mean.ms[part_pairs], mean.ms[part_contacts],
+        mean.ms[part_islands], mean.ms[part_solver], whole, worst, gap, overlap, s.done.name, done,
+        lost ? " LOST A BODY" : ""
+      );
+      std::fflush( stdout );
+    }
+  }
+}
+
+int main( int argc, char **argv ) {
+  const char *path  = nullptr;
+  bool        clock = false, named = false;
+  for( int i = 1; i < argc; ++i ) {
+    if( std::strcmp( argv[i], "list" ) == 0 ) {
+      for( const scene &s : all_scenes ) {
+        std::printf( "%s\n", s.name );
+      }
+      return 0;
+    }
+    if( std::strncmp( argv[i], "record=", 7 ) == 0 ) {
+      path = argv[i] + 7;
+    } else if( std::strcmp( argv[i], "clock" ) == 0 ) {
+      clock = true;
+    } else {
+      bool known = false;
+      for( const scene &s : all_scenes ) {
+        known = known || std::strcmp( argv[i], s.name ) == 0;
+      }
+      if( !known ) {
+        std::printf( "no scene %s; list gives their names\n", argv[i] );
+        return 1;
+      }
+      named = true;
+    }
+  }
+  recorder           r = {};
+  mem::growing_arena memory( 1 << 20, 1 << 20, 1 << 26 );
+  if( path != nullptr ) {
+    r.file = std::fopen( path, "wb" );
+    if( r.file == nullptr ) {
+      std::printf( "can't write %s\n", path );
+      return 1;
+    }
+    r.clock  = clock;
+    r.room   = 5 + 8 * 2000;
+    r.now    = memory.push_array<int32>( r.room );
+    r.last   = memory.push_array<int32>( r.room );
+    r.before = memory.push_array<int32>( r.room );
+    r.out    = memory.push_array<int32>( r.room );
+  } else {
+    std::printf(
+      "ms per frame of 1/60 s, the mean of each part, and all together the mean and the worst; the "
+      "widest joint gap and the deepest overlap of the run, mm. Lower is better.\n\n"
+      "| scene | bodies | run | pairs | contacts | islands and seams | solver | all | worst | gap "
+      "| "
+      "overlap | at the end |\n|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+    );
+  }
+  for( const scene &s : all_scenes ) {
+    bool run = !named;
+    for( int i = 1; i < argc; ++i ) {
+      run = run || std::strcmp( argv[i], s.name ) == 0;
+    }
+    if( run ) {
+      run_scene( s, path != nullptr ? &r : nullptr );
+    }
+  }
+  if( r.file != nullptr ) {
+    std::fclose( r.file );
+  }
+  return 0;
+}

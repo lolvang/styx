@@ -1,0 +1,670 @@
+#pragma once
+// The scenes: each a function that fills a stage, and what goes on in it besides the physics.
+#include "../../src/styx.h"
+#include <cmath>
+
+namespace scenes {
+  using namespace styx;
+  using geometric::shape;
+
+  constexpr fp64 pi = 3.14159265358979323846;
+
+  // Turns a wheel or a rotor against what it is hinged to, about the hinge.
+  struct motor {
+    uint32 wheel, frame; // slots
+    vec3   axis;         // in the frame's own coordinates
+    fp64   speed;        // rad/s
+    fp64   most;         // rad/s^2
+  };
+
+  // Where the page looks from at first: at a point, from a distance (m), turned (radians) about the
+  // vertical and up from level.
+  struct camera {
+    vec3 at;
+    fp64 distance, yaw, pitch;
+  };
+
+  struct stage;
+  // How far a scene has got, one number to compare the runs by.
+  struct progress {
+    const char *name;
+    fp64 ( *count )( stage &s );
+  };
+
+  struct stage {
+    mem::arena_ref              arena, scratch;
+    physics::world              w;
+    split_mix::Rng64            rng;
+    fp64                        seconds; // how long it runs
+    camera                      view;
+    motor                       motors[16];
+    uint32                      motor_count;
+    uint32                      gate; // a static body's slot, removed at gate_time; or no_body
+    fp64                        gate_time;
+    fp64                        attraction; // above 0, m^3/(kg s^2): every body pulls every other
+    bool                        sleep;
+    const geometric::hull_data *rock[12]; // shared by all rocks
+    progress                    done;
+    vec3                       *start;       // per slot, where it was when all was built
+    uint32                      tracked[32]; // the slots that done counts by, where it needs any
+    uint32                      tracked_count;
+    uint8                      *colour; // per slot, 0 to 5: which of the page's colours
+
+    stage(
+      mem::arena_ref memory, mem::arena_ref temporary, mem::arena_ref contacts_a,
+      mem::arena_ref contacts_b
+    )
+    : arena( memory ), scratch( temporary ),
+      w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b ) ), rng( 12345 ),
+      seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, motor_count( 0 ), gate( physics::no_body ),
+      gate_time( 0 ), attraction( 0 ), sleep( true ), done{ nullptr, nullptr },
+      start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
+      colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
+      for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
+        vec3 points[14];
+        for( vec3 &p : points ) {
+          do {
+            p.x = rng.drand( -1, 1 );
+            p.y = rng.drand( -1, 1 );
+            p.z = rng.drand( -1, 1 );
+          } while( len( p ) < 0.1 || len( p ) > 1 );
+          p = p * ( rng.drand( 0.42, 0.55 ) / len( p ) );
+        }
+        r = geometric::make_hull_data( points, 14, arena, scratch ).hull;
+      }
+    }
+
+    physics::body &at( physics::body_id id ) { return *physics::find_body( w, id ); }
+
+    physics::body_id add( const shape &s, fp64 density, uint32 paint = 0 ) {
+      const physics::body_id id = physics::add_body( w, s, density, scratch );
+      colour[id.slot]           = uint8( paint );
+      return id;
+    }
+    physics::body_id box( const vec3 &p, const vec3 &half, fp64 density, uint32 paint = 0 ) {
+      return add( geometric::make_box( p, quat::identity(), half ), density, paint );
+    }
+    physics::body_id box(
+      const vec3 &p, const quat &q, const vec3 &half, fp64 density, uint32 paint = 0
+    ) {
+      return add( geometric::make_box( p, q, half ), density, paint );
+    }
+    void ground() { box( vec3( 0, -1, 0 ), vec3( 150, 1, 150 ), 0 ); }
+
+    // Two bodies held as one: a hinge that can't turn.
+    void weld( physics::body_id a, physics::body_id b, const vec3 &p ) {
+      const physics::joint_id id = physics::add_hinge( w, a, b, p, vec3( 0, 1, 0 ) );
+      physics::joint         &j  = *physics::find_joint( w, id );
+      j.limit                    = true;
+      j.lower = j.upper = 0;
+    }
+    void hinge(
+      physics::body_id a, physics::body_id b, const vec3 &p, const vec3 &axis, fp64 lower,
+      fp64 upper
+    ) {
+      physics::joint &j = *physics::find_joint( w, physics::add_hinge( w, a, b, p, axis ) );
+      j.limit           = true;
+      j.lower           = lower;
+      j.upper           = upper;
+    }
+    void turn(
+      physics::body_id wheel, physics::body_id frame, fp64 speed, fp64 most,
+      const vec3 &axis = vec3( 0, 0, 1 )
+    ) {
+      motors[motor_count++] = motor{ wheel.slot, frame.slot, axis, speed, most };
+    }
+  };
+
+  // ---- How far each scene has got ----
+
+  // Bodies that move, sleeping or not; the scenes' colour 3 is what does the work: balls, rotors.
+  inline bool is_loose( const stage &s, uint32 slot ) {
+    return s.w.bodies[slot].used && !physics::is_static( s.w.bodies[slot] ) && s.colour[slot] != 3;
+  }
+  inline fp64 bricks_moved( stage &s ) {
+    uint32 count = 0;
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      count += is_loose( s, i ) && len( s.w.bodies[i].position - s.start[i] ) > 0.5 ? 1 : 0;
+    }
+    return count;
+  }
+  inline fp64 fallen( stage &s ) {
+    uint32 count = 0;
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      const bool moves = !physics::is_static( s.w.bodies[i] );
+      count += moves && s.w.bodies[i].position.y < s.start[i].y - 0.08 ? 1 : 0;
+    }
+    return count;
+  }
+  inline fp64 rocks_down( stage &s ) {
+    uint32 count = 0;
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      count += is_loose( s, i ) && s.start[i].x < 15 && s.w.bodies[i].position.x > 14.6 ? 1 : 0;
+    }
+    return count;
+  }
+  inline fp64 metres_driven( stage &s ) {
+    fp64 sum = 0;
+    for( uint32 i = 0; i < s.tracked_count; ++i ) {
+      sum += s.w.bodies[s.tracked[i]].position.x - s.start[s.tracked[i]].x;
+    }
+    return sum / s.tracked_count;
+  }
+  inline fp64 figures_down( stage &s ) {
+    uint32 count = 0;
+    for( uint32 i = 0; i < s.tracked_count; ++i ) {
+      count += s.w.bodies[s.tracked[i]].position.x > 9 ? 1 : 0;
+    }
+    return count;
+  }
+  inline fp64 metres_out( stage &s ) {
+    fp64   sum   = 0;
+    uint32 count = 0;
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      if( is_loose( s, i ) ) {
+        sum += len( vec3( s.w.bodies[i].position.x, 0, s.w.bodies[i].position.z ) );
+        ++count;
+      }
+    }
+    return sum / count;
+  }
+  inline fp64 clumps_of_five( stage &s ) {
+    const usize         mark   = s.scratch.pos();
+    algo::disjoint_sets clumps = algo::make_disjoint_sets( s.w.body_count, s.scratch );
+    for( uint32 i = 0; i < s.w.contacts.count; ++i ) {
+      const physics::contact_pair &c = s.w.contacts.items[i];
+      if( c.m.count > 0 && c.m.points[0].distance < 0.005 ) {
+        algo::join( clumps, c.a, c.b );
+      }
+    }
+    algo::flatten( clumps );
+    uint32 *size  = s.scratch.push_array_zeroed<uint32>( s.w.body_count );
+    uint32  count = 0;
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      count += ++size[clumps.root[i]] == 5 ? 1 : 0;
+    }
+    s.scratch.pop( s.scratch.pos() - mark );
+    return count;
+  }
+
+  // ---- What goes on besides the physics, before each step ----
+
+  inline void run_motors( stage &s, fp64 dt ) {
+    for( uint32 i = 0; i < s.motor_count; ++i ) {
+      const motor   &m = s.motors[i];
+      physics::body &a = s.w.bodies[m.wheel], &b = s.w.bodies[m.frame];
+      const vec3     axis = rotate( m.axis, b.rotation );
+      const fp64     want = m.speed - dot( a.angular_velocity - b.angular_velocity, axis );
+      const fp64     turn = want > m.most * dt  ? m.most * dt :
+                            want < -m.most * dt ? -m.most * dt :
+                                                  want;
+      physics::wake( s.w, physics::id_of_body( s.w, m.wheel ) );
+      a.angular_velocity += axis * turn;
+      // what it takes from the frame: the wheel is about as heavy to turn about any axis
+      const fp64 inertia = 1 / dot( axis, axis * physics::helpers::world_inverse_inertia( a ) );
+      b.angular_velocity -=
+        axis * ( turn * inertia ) * physics::helpers::world_inverse_inertia( b );
+    }
+  }
+
+  // Newton's attraction, each body with each other. The world knows one gravity for all, so this
+  // changes the velocities, as any force of a caller's does.
+  inline void attract( stage &s, fp64 dt ) {
+    physics::world &w     = s.w;
+    const usize     mark  = s.scratch.pos();
+    const uint32    count = w.body_count;
+    vec3           *pull  = s.scratch.push_array_zeroed<vec3>( count );
+    for( uint32 i = 0; i < count; ++i ) {
+      const physics::body &a = w.bodies[i];
+      if( a.inverse_mass == 0 ) {
+        continue;
+      }
+      for( uint32 j = i + 1; j < count; ++j ) {
+        const physics::body &b = w.bodies[j];
+        if( b.inverse_mass == 0 ) {
+          continue;
+        }
+        const vec3 d     = b.position - a.position;
+        const fp64 d2    = dot( d, d ) + 0.01;
+        const vec3 force = d / ( d2 * std::sqrt( d2 ) );
+        pull[i] += force / b.inverse_mass;
+        pull[j] -= force / a.inverse_mass;
+      }
+    }
+    for( uint32 i = 0; i < count; ++i ) {
+      w.bodies[i].velocity += pull[i] * ( s.attraction * dt );
+    }
+    s.scratch.pop( s.scratch.pos() - mark );
+  }
+
+  // Returns true when it removed the gate.
+  inline bool act( stage &s, fp64 time, fp64 dt ) {
+    run_motors( s, dt );
+    if( s.attraction > 0 ) {
+      attract( s, dt );
+    }
+    if( s.gate != physics::no_body && time >= s.gate_time ) {
+      const bool there = s.w.bodies[s.gate].used;
+      physics::remove_body( s.w, physics::id_of_body( s.w, s.gate ) );
+      return there;
+    }
+    return false;
+  }
+
+  // ---- The scenes ----
+
+  // One course of bricks of 1 x 0.5 x 0.5 m round a house of 6 x 5 m, with a door in the front.
+  inline void bricks( stage &s, fp64 y, uint32 course, bool door ) {
+    const vec3 along( 0.5, 0.25, 0.25 ), side( 0.25, 0.25, 0.5 );
+    const bool odd   = course % 2 == 1;
+    const fp64 brick = 1800;
+    for( int32 wall = -1; wall <= 1; wall += 2 ) {
+      const bool front = wall == 1;
+      for( uint32 i = 0; i < ( odd ? 5u : 6u ); ++i ) {
+        const fp64 x      = i - ( odd ? 2.0 : 2.5 );
+        const bool lintel = front && door && course == 4 && std::fabs( x ) < 2;
+        const bool open   = front && door && course < 4 && std::fabs( x ) < 1.2;
+        if( !open && !lintel ) {
+          s.box( vec3( x, y, 2.25 * wall ), along, brick, course % 2 );
+        } else if( open && odd && x != 0 ) {
+          s.box( vec3( x > 0 ? 1.25 : -1.25, y, 2.25 ), side * vec3( 1, 1, 0.5 ), brick, 1 );
+        }
+      }
+      if( front && door && course == 4 ) {
+        s.box( vec3( 0, y, 2.25 ), vec3( 2, 0.25, 0.25 ), brick, 2 );
+      }
+      for( uint32 i = 0; i < ( odd ? 5u : 4u ); ++i ) {
+        s.box( vec3( 2.75 * wall, y, i - ( odd ? 2.0 : 1.5 ) ), side, brick, course % 2 );
+      }
+    }
+  }
+
+  inline void wrecking_ball( stage &s ) {
+    s.ground();
+    fp64 y = 0;
+    for( uint32 storey = 0; storey < 2; ++storey ) {
+      for( uint32 c = 0; c < 8; ++c ) {
+        bricks( s, y + 0.25, c, storey == 0 );
+        y += 0.5;
+      }
+      for( uint32 i = 0; i < 6; ++i ) { // the floor's planks
+        s.box( vec3( i - 2.5, y + 0.1, 0 ), vec3( 0.49, 0.1, 2.5 ), 600, 2 );
+      }
+      y += 0.2;
+    }
+    // eight links and the ball, held out level
+    const vec3       hook( -4.2, 13, 0.4 );
+    const vec3       down = vec3( -1, 0, 0 );
+    const quat       turn = quat::rotation_z( std::atan2( -down.x, down.y ) );
+    physics::body_id last = s.add( geometric::make_sphere( hook, 0.15 ), 0 );
+    s.at( last ).group    = 1;
+    for( uint32 i = 0; i < 8; ++i ) {
+      const physics::body_id link =
+        s.add( geometric::make_segment( hook + down * ( i + 0.5 ), turn, 0.4, 0.1 ), 7800, 3 );
+      s.at( link ).group = 1;
+      physics::add_ball( s.w, last, link, hook + down * fp64( i ) );
+      last = link;
+    }
+    const physics::body_id ball =
+      s.add( geometric::make_sphere( hook + down * 8.9, 0.9 ), 8000, 3 );
+    s.at( ball ).group = 1;
+    physics::add_ball( s.w, last, ball, hook + down * 8.0 );
+    s.done    = progress{ "bricks moved", bricks_moved };
+    s.view    = camera{ vec3( 0, 4, 0 ), 24, -0.6, 0.3 };
+    s.seconds = 15;
+  }
+
+  // Two rows of dominoes wind out from the middle, each to ten pins.
+  inline void dominoes( stage &s ) {
+    s.ground();
+    // smooth as real ones: with the default 0.6 the wave runs a third slower than any measured
+    s.w.bodies[0].friction = 0.2;
+    const fp64 apart = 0.55, winding = 1.5; // m between two dominoes, and two windings of one arm
+    for( uint32 arm = 0; arm < 2; ++arm ) {
+      fp64 angle = 2.2;
+      vec3 p, ahead;
+      for( uint32 i = 0; i < 150; ++i ) {
+        const fp64 r    = winding * angle / pi;
+        const fp64 turn = angle + arm * pi;
+        const vec3 out( std::cos( turn ), 0, std::sin( turn ) );
+        ahead                    = norm( vec3( -out.z, 0, out.x ) + out * ( winding / pi / r ) );
+        p                        = out * r + vec3( 0, 0.5, 0 );
+        const quat             q = quat::rotation_y( std::atan2( -ahead.z, ahead.x ) );
+        const physics::body_id id =
+          s.box( p, q, vec3( 0.08, 0.5, 0.25 ), 700, i % 10 == 9 ? 3 : arm );
+        s.at( id ).friction = 0.2;
+        if( i == 0 ) {
+          s.at( id ).angular_velocity = cross( vec3( 0, 1, 0 ), ahead ) * 2; // tips over
+          s.at( id ).velocity         = ahead;
+        }
+        angle += apart / r;
+      }
+      const vec3 across( -ahead.z, 0, ahead.x );
+      for( uint32 row = 0; row < 4; ++row ) {
+        for( uint32 k = 0; k <= row; ++k ) {
+          const vec3 at = p + ahead * ( 0.7 + 0.45 * row ) + across * ( 0.5 * ( k - row * 0.5 ) );
+          s.add( geometric::make_cylinder( at, quat::identity(), 0.5, 0.13 ), 700, 2 );
+        }
+      }
+    }
+    s.view    = camera{ vec3( 0, 0, 0 ), 22, 0.4, 0.85 };
+    s.seconds = 24;
+    s.done    = progress{ "fallen", fallen };
+  }
+
+  // A truck that drives along +x: a chassis with a bed, a cab and four wheels, each on an arm
+  // that a spring holds. `at` is the ground below its middle.
+  inline void truck(
+    stage &s, const vec3 &at, uint32 group, uint32 crates, fp64 speed, fp64 strength
+  ) {
+    const vec3             c       = at + vec3( 0, 1.1, 0 );
+    const physics::body_id chassis = s.box( c, vec3( 2.2, 0.15, 0.8 ), 700, 3 );
+    const physics::body_id parts[] = {
+      s.box( c + vec3( 1.55, 0.75, 0 ), vec3( 0.6, 0.6, 0.8 ), 200, 3 ),
+      s.box( c + vec3( -0.65, 0.4, 0.76 ), vec3( 1.55, 0.25, 0.04 ), 400, 3 ),
+      s.box( c + vec3( -0.65, 0.4, -0.76 ), vec3( 1.55, 0.25, 0.04 ), 400, 3 ),
+      s.box( c + vec3( -2.16, 0.4, 0 ), vec3( 0.04, 0.25, 0.72 ), 400, 3 ),
+    };
+    s.at( chassis ).group        = group;
+    s.tracked[s.tracked_count++] = chassis.slot;
+    for( physics::body_id part : parts ) {
+      const vec3 p       = s.at( part ).position;
+      s.at( part ).group = group;
+      s.weld( chassis, part, vec3( p.x, c.y + 0.15, p.z ) );
+    }
+    for( uint32 i = 0; i < 4; ++i ) {
+      const fp64 out = i % 2 == 0 ? 1 : -1;
+      const vec3 hub = at + vec3( i < 2 ? 1.5 : -1.3, 0.52, 1.0 * out );
+      // the arms lie between the wheels: one ahead of a front wheel would meet a hill before it
+      const vec3             pivot( hub.x + ( i < 2 ? -0.7 : 0.7 ), hub.y + 0.2, 0.7 * out + at.z );
+      const vec3             end( hub.x, hub.y, 0.7 * out + at.z ), arm = end - pivot;
+      const physics::body_id lever = s.box(
+        ( pivot + end ) * 0.5, quat::rotation_z( std::atan2( arm.y, arm.x ) ),
+        vec3( len( arm ) / 2, 0.07, 0.07 ), 6000, 4
+      );
+      const physics::body_id wheel =
+        s.add( geometric::make_cylinder( hub, quat::rotation_x( pi / 2 ), 0.15, 0.5 ), 500, 4 );
+      s.at( lever ).group = s.at( wheel ).group = group;
+      s.at( wheel ).friction                    = 1.2;
+      s.hinge( chassis, lever, pivot, vec3( 0, 0, 1 ), -0.4, 0.4 );
+      physics::add_spring( s.w, chassis, lever, end, 8, 0.7 );
+      physics::add_hinge( s.w, lever, wheel, hub, vec3( 0, 0, 1 ) );
+      s.turn( wheel, chassis, -speed / 0.5, strength );
+    }
+    for( uint32 i = 0; i < crates; ++i ) {
+      const vec3 p( -1.7 + 0.72 * ( i % 4 ), 0.46 + 0.6 * ( i / 8 ), ( i / 4 % 2 ) * 0.7 - 0.35 );
+      s.box( c + p, vec3( 0.28 ), 300, i % 2 );
+    }
+  }
+
+  inline fp64 hill( fp64 x, fp64 z ) {
+    const fp64 in = x < 4 ? 0 : x < 14 ? ( x - 4 ) / 10 : 1; // level where the trucks start
+    return in * ( 0.75 * std::sin( 0.55 * x + 0.25 * z ) + 0.3 * std::sin( 1.1 * z + 0.3 * x ) +
+                  0.25 * std::sin( 1.5 * x - 0.6 * z ) );
+  }
+
+  // Hills of 1408 static hulls with three trucks driving over them.
+  inline void hills( stage &s ) {
+    const fp64 tile = 2, bottom = -3;
+    s.box( vec3( 31, bottom - 0.5, -1 ), vec3( 60, 0.5, 30 ), 0 ); // for what falls off the edge
+    for( uint32 i = 0; i < 44; ++i ) {
+      for( uint32 k = 0; k < 16; ++k ) {
+        const fp64 x = i * tile - 8, z = k * tile - 16;
+        const vec2 corner[4] =
+          { vec2( x, z ), vec2( x + tile, z ), vec2( x + tile, z + tile ), vec2( x, z + tile ) };
+        for( uint32 half = 0; half < 2; ++half ) {
+          vec3 points[6];
+          for( uint32 j = 0; j < 3; ++j ) {
+            const vec2 c      = corner[j == 0 ? 0 : j + half];
+            points[2 * j]     = vec3( c.x, hill( c.x, c.y ), c.y );
+            points[2 * j + 1] = vec3( c.x, bottom, c.y );
+          }
+          const geometric::hull_data_placed h =
+            geometric::make_hull_data( points, 6, s.arena, s.scratch );
+          s.add( geometric::make_hull( h.centroid, quat::identity(), h.hull ), 0 );
+        }
+      }
+    }
+    truck( s, vec3( 0, 0, -4.5 ), 1, 12, 5, 150 );
+    truck( s, vec3( -3, 0, 0 ), 2, 0, 6, 150 );
+    truck( s, vec3( 0, 0, 4.5 ), 3, 16, 4, 150 );
+    s.done    = progress{ "mean metres driven", metres_driven };
+    s.view    = camera{ vec3( 24, 0, 0 ), 42, 0.35, 0.45 };
+    s.seconds = 14;
+  }
+
+  // A hanging bridge of planks between two cliffs, two trucks and a load of crates on it.
+  inline void bridge( stage &s ) {
+    const fp64 span = 20, sag = 1.6;
+    s.box( vec3( 0, -9, 0 ), vec3( 40, 1, 20 ), 0 );
+    const physics::body_id left  = s.box( vec3( -span / 2 - 10, -4, 0 ), vec3( 10, 4, 5 ), 0 );
+    const physics::body_id right = s.box( vec3( span / 2 + 10, -4, 0 ), vec3( 10, 4, 5 ), 0 );
+    // points along a parabola, equally far from each other as the curve goes
+    constexpr uint32 planks = 24, fine = 2400;
+    vec3             joint[planks + 1];
+    fp64             length = 0;
+    for( uint32 pass = 0; pass < 2; ++pass ) {
+      fp64   gone = 0;
+      uint32 next = 0;
+      vec3   last( -span / 2, -0.12, 0 );
+      for( uint32 i = 0; i <= fine; ++i ) {
+        const fp64 u = fp64( i ) / fine;
+        const vec3 p( span * ( u - 0.5 ), -0.12 - 4 * sag * u * ( 1 - u ), 0 );
+        gone += len( p - last );
+        last = p;
+        if( pass == 1 && next <= planks && gone >= length * next / planks - 1e-9 ) {
+          joint[next++] = p;
+        }
+      }
+      length = gone;
+    }
+    joint[planks]         = vec3( span / 2, -0.12, 0 );
+    physics::body_id last = left;
+    for( uint32 i = 0; i <= planks; ++i ) {
+      physics::body_id plank = right;
+      if( i < planks ) {
+        const vec3 d = joint[i + 1] - joint[i];
+        plank        = s.box(
+          ( joint[i] + joint[i + 1] ) * 0.5, quat::rotation_z( std::atan2( d.y, d.x ) ),
+          vec3( len( d ) / 2 - 0.02, 0.1, 1.8 ), 700, i % 2
+        );
+      }
+      for( fp64 z = -1.6; z < 2; z += 3.2 ) {
+        physics::add_ball( s.w, last, plank, joint[i] + vec3( 0, 0, z ) );
+      }
+      last = plank;
+    }
+    for( uint32 i = 0; i < 12; ++i ) {
+      const vec3 p( ( i % 3 ) * 0.7 - 0.7, -1.2 + 0.62 * ( i / 6 ), i / 3 % 2 ? 0.4 : -0.4 );
+      s.box( p, vec3( 0.3 ), 200, 2 );
+    }
+    truck( s, vec3( -13, 0, 0 ), 1, 8, 3, 60 );
+    truck( s, vec3( -19, 0, 0 ), 2, 8, 3, 60 );
+    s.done    = progress{ "mean metres driven", metres_driven };
+    s.view    = camera{ vec3( 0, -2, 0 ), 26, 0.35, 0.25 };
+    s.seconds = 15;
+  }
+
+  // 500 rocks behind a gate on a slope with posts, and a wall of crates below.
+  inline void landslide( stage &s ) {
+    s.ground();
+    const quat tilt = quat::rotation_z( -pi / 5 );
+    const vec3 middle( 0, 12, 0 );
+    s.box( middle, tilt, vec3( 18, 0.5, 6 ), 0 );
+    for( fp64 z = -6.3; z < 7; z += 12.6 ) {
+      s.box( middle + rotate( vec3( 0, 2, z ), tilt ), tilt, vec3( 18, 2.5, 0.3 ), 0 );
+    }
+    s.box( middle + rotate( vec3( -17.7, 2.5, 0 ), tilt ), tilt, vec3( 0.3, 2, 6 ), 0 );
+    for( uint32 i = 0; i < 9; ++i ) {
+      const uint32 row = i / 3;
+      const vec3   p( 3.0 * row, 1.5, ( i % 3 ) * 4.0 - 5.0 + 2 * ( row % 2 ) );
+      s.add( geometric::make_cylinder( middle + rotate( p, tilt ), tilt, 1, 0.25 ), 0 );
+    }
+    s.gate =
+      s.box( middle + rotate( vec3( -5, 3, 0 ), tilt ), tilt, vec3( 0.2, 2.5, 6 ), 0, 3 ).slot;
+    s.gate_time = 1;
+    for( uint32 i = 0; i < 500; ++i ) {
+      const vec3 p(
+        -16.5 + 1.02 * ( i % 11 ), 1.1 + 1.05 * ( i / 121 ), -5.2 + 1.04 * ( i / 11 % 11 )
+      );
+      const vec3 at = middle + rotate( p, tilt );
+      if( i % 7 == 6 ) {
+        s.add( geometric::make_sphere( at, 0.42 ), 2500, 1 );
+      } else {
+        s.add( geometric::make_hull( at, tilt, s.rock[i % 12] ), 2500, i % 3 == 0 ? 2 : 0 );
+      }
+    }
+    for( uint32 i = 0; i < 48; ++i ) {
+      const vec3 p( 22, 0.5 + i / 12, ( i % 12 ) * 1.02 - 5.6 );
+      s.box( p, vec3( 0.5 ), 300, 1 + i % 2 );
+    }
+    s.done    = progress{ "rocks down", rocks_down };
+    s.view    = camera{ vec3( 8, 5, 0 ), 42, 0.7, 0.4 };
+    s.seconds = 14;
+  }
+
+  // A figure of 11 capsules, its pelvis at p: hinges at elbows and knees, ball joints elsewhere.
+  inline void figure( stage &s, const vec3 &p, const vec3 &velocity, uint32 group, uint32 paint ) {
+    const quat             up = quat::identity(), lying = quat::rotation_x( pi / 2 );
+    const physics::body_id pelvis =
+      s.add( geometric::make_segment( p, lying, 0.09, 0.12 ), 1000, paint );
+    const physics::body_id chest =
+      s.add( geometric::make_segment( p + vec3( 0, 0.38, 0 ), up, 0.14, 0.15 ), 1000, paint );
+    const physics::body_id head =
+      s.add( geometric::make_sphere( p + vec3( 0, 0.85, 0 ), 0.13 ), 1000, 5 );
+    s.tracked[s.tracked_count++] = pelvis.slot;
+    physics::body_id all[11]     = { pelvis, chest, head };
+    uint32           count       = 3;
+    physics::add_ball( s.w, pelvis, chest, p + vec3( 0, 0.14, 0 ) );
+    physics::add_ball( s.w, chest, head, p + vec3( 0, 0.7, 0 ) );
+    for( fp64 z = -1; z < 2; z += 2 ) {
+      const vec3 shoulder = p + vec3( 0, 0.55, 0.22 * z ), hip = p + vec3( 0, -0.08, 0.11 * z );
+      const vec3 across( 0, 0, 1 );
+      const physics::body_id upper = s.add(
+        geometric::make_segment( shoulder - vec3( 0, 0.14, 0 ), up, 0.11, 0.05 ), 1000, paint
+      );
+      const physics::body_id lower =
+        s.add( geometric::make_segment( shoulder - vec3( 0, 0.42, 0 ), up, 0.1, 0.045 ), 1000, 5 );
+      const physics::body_id thigh =
+        s.add( geometric::make_segment( hip - vec3( 0, 0.2, 0 ), up, 0.14, 0.075 ), 1000, paint );
+      const physics::body_id shin =
+        s.add( geometric::make_segment( hip - vec3( 0, 0.6, 0 ), up, 0.16, 0.06 ), 1000, 5 );
+      physics::add_ball( s.w, chest, upper, shoulder );
+      s.hinge( upper, lower, shoulder - vec3( 0, 0.28, 0 ), across, 0, 2.4 );
+      physics::add_ball( s.w, pelvis, thigh, hip );
+      s.hinge( thigh, shin, hip - vec3( 0, 0.4, 0 ), across, -2.4, 0 );
+      const physics::body_id limbs[4] = { upper, lower, thigh, shin };
+      for( physics::body_id limb : limbs ) {
+        all[count++] = limb;
+      }
+    }
+    for( physics::body_id id : all ) {
+      s.at( id ).group    = group;
+      s.at( id ).velocity = velocity;
+    }
+  }
+
+  // 20 figures thrown down a flight of stairs.
+  inline void stairs( stage &s ) {
+    s.ground();
+    const uint32 steps = 16;
+    s.box( vec3( -4, steps * 0.2, 0 ), vec3( 4, steps * 0.2, 5 ), 0 );
+    for( uint32 i = 1; i < steps; ++i ) {
+      const fp64 height = ( steps - i ) * 0.4;
+      s.box( vec3( 0.6 * i - 0.3, height / 2, 0 ), vec3( 0.3, height / 2, 5 ), 0 );
+    }
+    for( uint32 i = 0; i < 20; ++i ) {
+      const vec3 p(
+        -0.8 - 1.4 * ( i / 5 ), steps * 0.4 + 1.0, 1.8 * ( i % 5 ) - 3.6 + 0.3 * ( i / 5 % 2 )
+      );
+      const vec3 v( s.rng.drand( 3, 5 ), s.rng.drand( 0, 2 ), s.rng.drand( -0.3, 0.3 ) );
+      figure( s, p, v, i + 1, i % 4 );
+    }
+    s.done    = progress{ "figures down", figures_down };
+    s.view    = camera{ vec3( 4, 3, 0 ), 18, 0.7, 0.35 };
+    s.seconds = 10;
+  }
+
+  // A cross spins flat above an open floor and a column of 240 blocks and rocks falls on it, which
+  // it throws outwards. Nothing round, as that would roll on for ever.
+  inline void mixer( stage &s ) {
+    s.box( vec3( 0, -0.5, 0 ), vec3( 40, 0.5, 40 ), 0 );
+    const vec3             hub( 0, 0.45, 0 );
+    const physics::body_id post   = s.add( geometric::make_sphere( hub, 0.1 ), 0 );
+    const physics::body_id bar    = s.box( hub, vec3( 2.6, 0.35, 0.2 ), 1500, 3 );
+    const physics::body_id across = s.box( hub, vec3( 0.2, 0.35, 2.6 ), 1500, 3 );
+    s.at( post ).group = s.at( bar ).group = s.at( across ).group = 1;
+    physics::add_hinge( s.w, post, bar, hub, vec3( 0, 1, 0 ) );
+    s.weld( bar, across, hub );
+    s.turn( bar, post, 3, 60, vec3( 0, 1, 0 ) );
+    for( uint32 i = 0; i < 240; ++i ) {
+      const vec3   p( -1.2 + 0.8 * ( i % 4 ), 1.8 + 0.8 * ( i / 16 ), -1.2 + 0.8 * ( i / 4 % 4 ) );
+      const uint32 layer = i / 80;
+      switch( i % 3 ) {
+        case 0: {
+          s.box( p, vec3( 0.25, 0.3, 0.2 ), 800, layer );
+        } break;
+        case 1: {
+          s.box( p, vec3( 0.32, 0.12, 0.32 ), 800, layer );
+        } break;
+        default: {
+          s.add( geometric::make_hull( p, quat::identity(), s.rock[i % 12] ), 800, layer );
+        } break;
+      }
+    }
+    s.done    = progress{ "mean metres from the hub", metres_out };
+    s.view    = camera{ vec3( 0, 1, 0 ), 24, 0.25, 0.55 };
+    s.seconds = 15;
+  }
+
+  // A thick, slowly turning disc of rocks that pull each other into clumps, which then fall
+  // together one by one. It turns as fast as its own pull bends the way of what lies at its rim.
+  // Each rock is coloured by the quarter that it starts in.
+  inline void rubble( stage &s ) {
+    s.w.gravity     = vec3( 0, 0, 0 );
+    s.sleep         = false;
+    s.attraction    = 3e-4;
+    const fp64 wide = 32, high = 8, apart = 1.3, bob = 0.4; // m, m, m and m/s
+    fp64       mass = 0;
+    while( s.w.body_count < 600 ) {
+      const vec3 p(
+        s.rng.drand( -wide, wide ), s.rng.drand( -high, high ), s.rng.drand( -wide, wide )
+      );
+      bool fits = ( p.x * p.x + p.z * p.z ) / ( wide * wide ) + p.y * p.y / ( high * high ) < 1;
+      for( uint32 i = 0; i < s.w.body_count && fits; ++i ) {
+        fits = len( s.w.bodies[i].position - p ) > apart;
+      }
+      if( !fits ) {
+        continue;
+      }
+      const physics::body_id id = s.add(
+        geometric::make_hull( p, quat::identity(), s.rock[s.w.body_count % 12] ), 2500,
+        ( p.x < 0 ? 0 : 1 ) + ( p.z < 0 ? 0 : 2 )
+      );
+      mass += 1 / s.at( id ).inverse_mass;
+    }
+    const vec3 turning( 0, std::sqrt( s.attraction * mass / ( wide * wide * wide ) ), 0 );
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      physics::body &b = s.w.bodies[i];
+      b.velocity       = cross( turning, b.position ) + vec3( 0, s.rng.drand( -bob, bob ), 0 );
+    }
+    s.done    = progress{ "clumps of 5 rocks or more", clumps_of_five };
+    s.view    = camera{ vec3( 0, 0, 0 ), 66, 0.3, 0.6 };
+    s.seconds = 30;
+  }
+
+  struct scene {
+    const char *name, *title;
+    void ( *build )( stage & );
+  };
+  const scene all_scenes[] = {
+    { "wrecking", "Wrecking ball into a brick house", wrecking_ball },
+    { "dominoes", "Dominoes in a spiral", dominoes },
+    { "hills", "Trucks over hills of 1408 pieces", hills },
+    { "bridge", "Trucks over a hanging bridge", bridge },
+    { "landslide", "Landslide of 500 rocks", landslide },
+    { "stairs", "Figures down a flight of stairs", stairs },
+    { "mixer", "Spinning cross under a falling column", mixer },
+    { "rubble", "A disc of rocks under its own gravity", rubble },
+  };
+} // namespace scenes
