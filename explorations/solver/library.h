@@ -144,6 +144,7 @@ namespace solver {
         to.bound          = b.bound;
         to.group          = b.group;
         to.asleep         = b.asleep;
+        physics::helpers::note_active( w, i );
       }
       for( ; joints < from.joints.count; ++joints ) {
         const joint &j = from.joints.items[joints];

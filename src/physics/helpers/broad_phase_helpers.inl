@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "active_helpers.inl"
 #include "box_tree_helpers.inl"
 #include "world_helpers.inl"
 
@@ -131,6 +132,7 @@ namespace styx {
         for( uint32 i = 0; i < bodies; ++i ) {
           p.bodies[i].tree    = 2;
           p.bodies[i].changed = false;
+          p.bodies[i].moves   = false;
         }
         return p;
       }
@@ -179,8 +181,8 @@ namespace styx {
         uint32  count;
       };
 
-      // Brings the trees up to date with where the bodies are, and lists those whose larger boxes
-      // are new.
+      // Brings the trees up to date with where the active bodies are, or all when they are searched
+      // for further away than before, and lists those whose larger boxes are new.
       inline void update_trees( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch ) {
         broad_phase &p     = w.broad;
         const usize  mark  = scratch.pos();
@@ -192,15 +194,32 @@ namespace styx {
           moved[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
           added[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          broad_body &k = p.bodies[i];
+        sort_active( w, scratch );
+        const uint32 looked = wider ? w.body_count : w.active.count;
+        uint32       kept   = 0;
+        for( uint32 at = 0; at < looked; ++at ) {
+          const uint32 i = wider ? at : w.active.slots[at];
+          const body  &b = w.bodies[i];
+          broad_body  &k = p.bodies[i];
+          if( !wider ) {
+            // as drop_idle, while the body is at hand
+            if( stays_active( w, i ) ) {
+              w.active.slots[kept++] = i;
+            } else {
+              w.active.listed[i] = 0;
+            }
+          }
           if( !b.used ) {
             if( k.tree != 2 ) {
               take_out_box( p, i );
               mark_changed( p, i );
             }
+            k.moves = false;
             continue;
+          }
+          if( k.moves != ( b.inverse_mass != 0 ) ) {
+            k.moves = !k.moves; // its pairs come or go
+            mark_changed( p, i );
           }
           const uint32 tree  = is_static( b ) ? 0 : 1;
           const bool   still = k.tree != 2 && lies_still( k, b );
@@ -253,6 +272,11 @@ namespace styx {
             }
           }
         }
+        if( wider ) {
+          drop_idle( w );
+        } else {
+          w.active.count = w.active.sorted = kept;
+        }
         scratch.pop( scratch.pos() - mark );
       }
 
@@ -265,6 +289,7 @@ namespace styx {
         const body  &b    = w.bodies[slot];
         const uint32 tree = is_static( b ) ? 0 : 1;
         look_at( p, slot, b );
+        p.bodies[slot].moves  = b.inverse_mass != 0;
         p.bodies[slot].larger = larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
         mark_changed( p, slot );
         add_box( p, tree, slot, scratch );
@@ -285,8 +310,9 @@ namespace styx {
         uint64 key( const body_pair &p ) const { return uint64( p.a ) << 32 | p.b; }
       };
 
-      // The pairs whose larger boxes meet and that have a changed body, each once, sorted:
-      // scratch's last block, with 12 bytes per pair and 4 per changed body before it.
+      // The pairs whose larger boxes meet and that have a changed body and one that moves, each
+      // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
+      // it.
       inline col::slice<body_pair> changed_pairs( const broad_phase &p, mem::arena_ref scratch ) {
         usize    *ends  = scratch.push_array<usize>( p.changed_count );
         slot_list found = no_slots( scratch );
@@ -297,15 +323,17 @@ namespace styx {
           if( k.tree != 2 ) {
             find_in_tree( p, 1, k.larger, found );
           }
-          if( k.tree == 1 ) {
+          if( k.moves ) {
             find_in_tree( p, 0, k.larger, found );
           }
           // without itself, and those that find it too
           usize kept = from;
           for( usize j = from; j < found.count; ++j ) {
-            const uint32 other = found.data[j];
-            found.data[kept]   = other;
-            kept += other != slot && ( !p.bodies[other].changed || other > slot ) ? 1 : 0;
+            const uint32 other  = found.data[j];
+            found.data[kept]    = other;
+            const broad_body &o = p.bodies[other];
+            kept +=
+              other != slot && ( !o.changed || other > slot ) && ( k.moves || o.moves ) ? 1 : 0;
           }
           found.count = kept;
           ends[i]     = kept;
@@ -323,15 +351,15 @@ namespace styx {
         return col::slice<body_pair>{ pairs, found.count };
       }
 
-      // All pairs whose larger boxes meet, sorted: the kept ones without those of the changed
-      // bodies, and these bodies' pairs of now. They lie in the broad phase, or in scratch when
-      // there is no room for them there.
+      // All pairs with a body that moves whose larger boxes meet, sorted: the kept ones without
+      // those of the changed bodies, and these bodies' pairs of now. They lie in the broad phase,
+      // or in scratch when there is no room for them there.
       inline col::slice<body_pair> bring_pairs_up_to_date( world &w, mem::arena_ref scratch ) {
         broad_phase &p = w.broad;
         if( !p.pairs_known ) {
           p.pair_count = 0;
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            mark_changed( p, i );
+          for( uint32 i = 0; i < w.active.count; ++i ) {
+            mark_changed( p, w.active.slots[i] );
           }
         }
         if( p.changed_count == 0 ) {

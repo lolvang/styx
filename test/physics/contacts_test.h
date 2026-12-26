@@ -28,7 +28,7 @@ namespace styx {
           const vec3  d    = ba.position - bb.position;
           const fp64  most = ba.bound + bb.bound + reach;
           if(
-            ba.used && bb.used && !( is_static( ba ) && is_static( bb ) ) &&
+            ba.used && bb.used && ( ba.inverse_mass != 0 || bb.inverse_mass != 0 ) &&
             ( ba.group == 0 || ba.group != bb.group ) &&
             !w.joined.contains( ph::pair_key( a, b ) ) && dot( d, d ) <= most * most &&
             box_gap( ba, bb ) <= reach

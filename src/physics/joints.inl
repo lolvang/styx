@@ -30,8 +30,8 @@ namespace styx {
       j.impulse                 = joint_impulse{ none, { 0, 0 }, 0 };
       j.generation              = generation;
       j.used                    = true;
-      helpers::wake_body( *ba );
-      helpers::wake_body( *bb );
+      helpers::wake_body( w, a.slot );
+      helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
       return joint_id{ slot, generation };
     }

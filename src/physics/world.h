@@ -55,8 +55,9 @@ namespace styx {
       bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
       bool   asleep;
-      uint32 island;     // the lowest slot of those it fell asleep with, or no_island
-      fp64   sleep_time; // how long it has been slow, s
+      uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
+      fp64   sleep_time;  // how long it has been slow, s
+      uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
       fp64   awake_inverse_mass;
       mat3   awake_inverse_inertia_local;
     };
@@ -92,6 +93,7 @@ namespace styx {
     };
 
     constexpr uint32 no_contact = 0xFFFFFFFFu;
+    constexpr uint32 no_body    = 0xFFFFFFFFu; // in place of a slot
     constexpr uint32 no_island  = 0xFFFFFFFFu;
     constexpr uint8  no_point   = 0xFF;
 
@@ -155,6 +157,16 @@ namespace styx {
       mem::arena_ref   arena;  // what items lies in
     };
 
+    // The slots that a step looks at, so that it needn't go through all bodies. What moves is
+    // always among them. Others are for a while: what was added, put to sleep, woken or removed
+    // since the last step, and what something that moves touches.
+    struct active_slots {
+      uint32 *slots; // `sorted` of them rising, then the latest
+      uint32  count;
+      uint32  sorted;
+      uint8  *listed; // per slot, whether it is among them
+    };
+
     // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
     // struct: to go through all bodies, look at bodies[0 .. body_count) and skip those not used.
     //
@@ -178,9 +190,10 @@ namespace styx {
       uint32  free_joint_count;
       // the latest search's (contacts.h), and the one's before it, which they continue; without
       // those in resting
-      contact_set contacts, last_contacts;
-      resting_set resting;  // the contacts of sleeping bodies, which are in neither
-      uint64      searches; // how many there were: tells AVBD whether it was away (avbd.h)
+      contact_set  contacts, last_contacts;
+      resting_set  resting;  // the contacts of sleeping bodies, which are in neither
+      active_slots active;   // kept by the functions here
+      uint64       searches; // how many there were: tells AVBD whether it was away (avbd.h)
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
@@ -188,9 +201,9 @@ namespace styx {
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
-    // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
+    // sizeof( body ) + 13 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,424 bytes per body, or 844 without a broad phase, and at most 538 per
+    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 538 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
@@ -225,19 +238,29 @@ namespace styx {
     body       *find_body( world &w, body_id id );
     const body *find_body( const world &w, body_id id );
 
-    // Wakes a body, before its pose, velocity, mass or shape is changed; the bodies it touches or
-    // is joined to wake with it at the next step (sleep.h). One that is awake stays so for a while
-    // yet. False for a stale id.
+    // Call this before you change the pose, velocity, mass or shape of a body that sleeps or is
+    // static. Steps don't look at those by themselves, and would leave the body where it was to
+    // everything that searches for it (find_unreported finds a forgotten call). One that is awake
+    // needs no call.
+    //
+    // A sleeping body wakes, and at the next step those that it touches or is joined to with it
+    // (sleep.h). One that is awake stays so for a while yet. What rests on a static body sleeps on:
+    // wake that too when you move the ground away. False for a stale id.
     bool wake( world &w, body_id id );
+
+    // For debugging: the first slot whose body was changed while it slept or was static without a
+    // call to wake, or no_body. Ask before a step. Looks at every body. Without a broad phase only
+    // a mass given to a static body needs the call, and only that is found.
+    uint32 find_unreported( const world &w );
 
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );
 
     // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
     // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
-    // step, add_body, remove_body and find_pairs see to it themselves. Looks at every body, but
-    // only the changed ones take more time than that. Scratch holds 16 bytes per body, or up to 48
-    // when many are new, and is given back.
+    // step, add_body, remove_body and find_pairs see to it themselves. Looks at the
+    // bodies that move and those that wake was called for. Scratch holds 16 bytes per body, or up
+    // to 48 when many are new, and is given back.
     void update_boxes( world &w, mem::arena_ref scratch );
 
     // The body's shape where it is now.

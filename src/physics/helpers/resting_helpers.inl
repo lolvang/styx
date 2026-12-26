@@ -8,18 +8,13 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      // The island a sleeping body fell asleep with, or itself when it was put to sleep by hand.
-      inline uint32 island_of( const world &w, uint32 slot ) {
-        const uint32 island = w.bodies[slot].island;
-        return island == no_island ? slot : island;
-      }
-
-      // Per slot, whether its body moves in the step that the search is for: awake, or woken by it.
+      // Per slot, whether its body moves in the step that the search is for: 1 if it is awake, and
+      // 2 from when the search finds that it wakes until its pairs are searched, then 1.
       inline uint8 *moving_bodies( const world &w, mem::arena_ref scratch ) {
-        uint8 *up = scratch.push_array<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          up[i]         = b.used && !b.asleep && !is_static( b ) ? 1 : 0;
+        uint8 *up = scratch.push_array_zeroed<uint8>( w.body_count );
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i = w.active.slots[at];
+          up[i]          = w.bodies[i].inverse_mass != 0 ? 1 : 0;
         }
         return up;
       }
@@ -98,72 +93,88 @@ namespace styx {
         return no_contact;
       }
 
-      // Touches the island of `b` if that sleeps and `a` moves, or the other way round.
-      inline bool touch( const world &w, const uint8 *up, uint8 *touched, uint32 a, uint32 b ) {
-        const uint32 slot = up[a] ? b : a;
-        if( up[a] == up[b] || !w.bodies[slot].asleep ) {
-          return false;
-        }
-        touched[island_of( w, slot )] = 1;
-        return true;
+      // The bodies that a search finds to wake, those from `done` on not searched for yet.
+      struct raised_bodies {
+        uint8  *up; // moving_bodies
+        uint32 *slots;
+        uint32  count, done;
+      };
+
+      // Raises a body that sleeps and all that it fell asleep with.
+      inline void raise_island( const world &w, raised_bodies &r, uint32 slot ) {
+        uint32 at = slot;
+        do {
+          if( w.bodies[at].asleep && r.up[at] == 0 ) {
+            r.up[at]           = 2;
+            r.slots[r.count++] = at;
+          }
+          at = w.bodies[at].next_asleep;
+        } while( at != slot && at != no_island );
       }
 
-      // Marks the sleeping bodies of the islands in `touched` as moving, and those of every island
-      // with a joint to a body that moves.
-      inline void raise_islands( const world &w, uint8 *up, uint8 *touched ) {
-        bool more = true;
-        while( more ) {
-          more = false;
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            if( w.bodies[i].asleep && touched[island_of( w, i )] ) {
-              up[i] = 1;
-            }
-          }
-          for( uint32 i = 0; i < w.joint_count; ++i ) {
-            if( w.joints[i].used ) {
-              more = touch( w, up, touched, w.joints[i].a, w.joints[i].b ) || more;
-            }
-          }
-        }
-      }
-
-      // The islands that wake before anything is searched for: a body of theirs was woken since the
-      // last search or is gone, or one is joined to a body that is awake.
-      inline void raise_woken( const world &w, uint8 *up, uint8 *touched ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          touched[i] = 0;
-        }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( w.bodies[i].asleep || w.resting.first[i] == no_contact ) {
+      // The islands that wake before anything is searched for: one of their bodies was woken since
+      // the last search, or something they touched was woken or is gone.
+      inline void raise_woken( const world &w, raised_bodies &r ) {
+        for( uint32 k = 0; k < w.active.count; ++k ) {
+          const uint32 i = w.active.slots[k];
+          if( w.bodies[i].asleep ) {
             continue;
           }
-          touched[island_of( w, i )] = 1;
+          raise_island( w, r, i );
           for( uint32 at = w.resting.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
-            const contact_pair &c                         = w.resting.items[at].contact;
-            touched[island_of( w, c.a == i ? c.b : c.a )] = 1;
+            const contact_pair &c = w.resting.items[at].contact;
+            raise_island( w, r, c.a == i ? c.b : c.a );
           }
         }
-        raise_islands( w, up, touched );
+      }
+
+      // Those that a contact found from `from` on wakes.
+      inline void raise_touched( const world &w, raised_bodies &r, uint32 from ) {
+        for( uint32 i = from; i < w.contacts.count; ++i ) {
+          const contact_pair &c = w.contacts.items[i];
+          raise_island( w, r, c.a );
+          raise_island( w, r, c.b );
+        }
+      }
+
+      // Those that a raised body not searched for yet has a contact set aside with, and so on.
+      inline void raise_neighbours( const world &w, raised_bodies &r ) {
+        for( uint32 k = r.done; k < r.count; ++k ) {
+          const uint32 i = r.slots[k];
+          for( uint32 at = w.resting.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
+            const contact_pair &c = w.resting.items[at].contact;
+            raise_island( w, r, c.a == i ? c.b : c.a );
+          }
+        }
+      }
+
+      // Marks a body's contacts as given back, and adds them to `freed`.
+      inline uint32 free_contacts_of( world &w, uint32 slot, uint32 *freed, uint32 count ) {
+        resting_set &r = w.resting;
+        for( uint32 at = r.first[slot]; at != no_contact; at = next_resting( w, at, slot ) ) {
+          if( r.items[at].held ) {
+            r.items[at].held = false;
+            freed[count++]   = at;
+          }
+        }
+        r.first[slot] = no_contact;
+        return count;
       }
 
       // Gives back the contacts of the bodies that sleep no longer, or are gone: all of a body's at
       // once, as those of an island wake together. Scratch holds 4 bytes for each.
-      inline void release_resting( world &w, const uint8 *up, mem::arena_ref scratch ) {
+      inline void release_resting( world &w, const raised_bodies &raised, mem::arena_ref scratch ) {
         resting_set &r     = w.resting;
         const usize  mark  = scratch.pos();
-        uint32      *freed = scratch.push_array<uint32>( r.count );
+        uint32      *freed = scratch.push_array<uint32>( r.held );
         uint32       count = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( r.first[i] == no_contact || ( w.bodies[i].asleep && !up[i] ) ) {
-            continue;
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          if( !w.bodies[w.active.slots[at]].asleep ) {
+            count = free_contacts_of( w, w.active.slots[at], freed, count );
           }
-          for( uint32 at = r.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
-            if( r.items[at].held ) {
-              r.items[at].held = false;
-              freed[count++]   = at;
-            }
-          }
-          r.first[i] = no_contact;
+        }
+        for( uint32 at = 0; at < raised.count; ++at ) {
+          count = free_contacts_of( w, raised.slots[at], freed, count );
         }
         // only now, as a contact may be in both its bodies' lists
         for( uint32 i = 0; i < count; ++i ) {

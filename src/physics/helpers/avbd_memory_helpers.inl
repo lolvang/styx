@@ -93,6 +93,16 @@ namespace styx {
         return m;
       }
 
+      // Remembers how a step of h seconds left the bodies, for the next one.
+      inline void leave_velocities( const world &w, avbd_state &s, fp64 h ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i            = w.active.slots[nth];
+          s.bodies[i].left_velocity = w.bodies[i].velocity;
+          s.bodies[i].left_angular  = w.bodies[i].angular_velocity;
+        }
+        s.step = h;
+      }
+
       // Whether a joint gave nothing last step, as a new one.
       inline bool gave_nothing( const joint_impulse &p ) {
         return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0;
@@ -155,11 +165,18 @@ namespace styx {
       // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
       // step left.
       inline void carry_memory( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           avbd_body_memory &m = s.bodies[i];
-          if( m.generation != w.bodies[i].generation || m.search + 1 < w.searches ) {
+          const body       &b = w.bodies[i];
+          // one that woke now goes on from where it fell asleep, at rest
+          const bool woke = m.search == b.slept_at && b.inverse_mass != 0;
+          if( woke ) {
+            m.left_velocity = m.left_angular = vec3( 0, 0, 0 );
+          }
+          if( m.generation != b.generation || ( m.search + 1 < w.searches && !woke ) ) {
             m            = fresh_body();
-            m.generation = w.bodies[i].generation;
+            m.generation = b.generation;
           }
           m.search = w.searches;
         }

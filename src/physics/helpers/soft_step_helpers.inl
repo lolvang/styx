@@ -463,8 +463,9 @@ namespace styx {
         coloured_pairs out;
         uint64        *taken = scratch.push_array<uint64>( w.body_count );
         uint32        *key   = scratch.push_array<uint32>( count + 1 );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          taken[i] = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          taken[i]       = 0;
         }
         const uint32 sizes = geometric::manifold_point_room + 1;
         for( uint32 i = 0; i < count; ++i ) {
@@ -655,6 +656,7 @@ namespace styx {
         // The rows hold the impulses of one substep, which the next one starts from, and the world
         // those of the whole step.
         const fp64 share = 1.0 / n;
+        list_touched( w, scratch );
         update_inertia( w );
         const fp64       hertz       = o.tuning.contact_rate * inv_h;
         const softness   soft        = make_soft( hertz, o.tuning.contact_damping, h );

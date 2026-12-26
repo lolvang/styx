@@ -462,12 +462,13 @@ namespace styx {
         }
         CHECK( s.scratch.pos() == mark );
         REQUIRE( ( low.asleep && top.asleep ) );
-        const vec3 at   = low.position;
-        const fp64 held = s.w.contacts.items[0].impulse.normal[0];
+        const vec3 at = low.position;
+        REQUIRE( s.w.resting.held > 0 );
+        const fp64 held = s.w.resting.items[0].contact.impulse.normal[0];
         CHECK( held > 0 );
         s.run( 10 );
         CHECK( len( low.position - at ) == 0 );
-        CHECK( s.w.contacts.items[0].impulse.normal[0] == held );
+        CHECK( s.w.resting.items[0].contact.impulse.normal[0] == held );
         wake( s.w, id_of_body( s.w, 2 ) );
         top.velocity = vec3( 0.5, 0, 0 );
         s.run( 10 );

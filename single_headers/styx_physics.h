@@ -46426,6 +46426,7 @@ namespace styx {
       uint32                place;   // there: node << 3 | which of its boxes
       uint8                 tree;    // 0 the static bodies', 1 the others', 2 in none
       bool                  changed; // to be searched for again; then in broad_phase::changed
+      bool                  moves;   // awake and not static: only pairs with such a body are kept
     };
 
     struct broad_phase {
@@ -46512,8 +46513,9 @@ namespace styx {
       bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
       bool   asleep;
-      uint32 island;     // the lowest slot of those it fell asleep with, or no_island
-      fp64   sleep_time; // how long it has been slow, s
+      uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
+      fp64   sleep_time;  // how long it has been slow, s
+      uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
       fp64   awake_inverse_mass;
       mat3   awake_inverse_inertia_local;
     };
@@ -46549,6 +46551,7 @@ namespace styx {
     };
 
     constexpr uint32 no_contact = 0xFFFFFFFFu;
+    constexpr uint32 no_body    = 0xFFFFFFFFu; // in place of a slot
     constexpr uint32 no_island  = 0xFFFFFFFFu;
     constexpr uint8  no_point   = 0xFF;
 
@@ -46612,6 +46615,16 @@ namespace styx {
       mem::arena_ref   arena;  // what items lies in
     };
 
+    // The slots that a step looks at, so that it needn't go through all bodies. What moves is
+    // always among them. Others are for a while: what was added, put to sleep, woken or removed
+    // since the last step, and what something that moves touches.
+    struct active_slots {
+      uint32 *slots; // `sorted` of them rising, then the latest
+      uint32  count;
+      uint32  sorted;
+      uint8  *listed; // per slot, whether it is among them
+    };
+
     // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
     // struct: to go through all bodies, look at bodies[0 .. body_count) and skip those not used.
     //
@@ -46635,9 +46648,10 @@ namespace styx {
       uint32  free_joint_count;
       // the latest search's (contacts.h), and the one's before it, which they continue; without
       // those in resting
-      contact_set contacts, last_contacts;
-      resting_set resting;  // the contacts of sleeping bodies, which are in neither
-      uint64      searches; // how many there were: tells AVBD whether it was away (avbd.h)
+      contact_set  contacts, last_contacts;
+      resting_set  resting;  // the contacts of sleeping bodies, which are in neither
+      active_slots active;   // kept by the functions here
+      uint64       searches; // how many there were: tells AVBD whether it was away (avbd.h)
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
@@ -46645,9 +46659,9 @@ namespace styx {
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
-    // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
+    // sizeof( body ) + 13 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,424 bytes per body, or 844 without a broad phase, and at most 538 per
+    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 538 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
@@ -46682,19 +46696,29 @@ namespace styx {
     body       *find_body( world &w, body_id id );
     const body *find_body( const world &w, body_id id );
 
-    // Wakes a body, before its pose, velocity, mass or shape is changed; the bodies it touches or
-    // is joined to wake with it at the next step (sleep.h). One that is awake stays so for a while
-    // yet. False for a stale id.
+    // Call this before you change the pose, velocity, mass or shape of a body that sleeps or is
+    // static. Steps don't look at those by themselves, and would leave the body where it was to
+    // everything that searches for it (find_unreported finds a forgotten call). One that is awake
+    // needs no call.
+    //
+    // A sleeping body wakes, and at the next step those that it touches or is joined to with it
+    // (sleep.h). One that is awake stays so for a while yet. What rests on a static body sleeps on:
+    // wake that too when you move the ground away. False for a stale id.
     bool wake( world &w, body_id id );
+
+    // For debugging: the first slot whose body was changed while it slept or was static without a
+    // call to wake, or no_body. Ask before a step. Looks at every body. Without a broad phase only
+    // a mass given to a static body needs the call, and only that is found.
+    uint32 find_unreported( const world &w );
 
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );
 
     // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
     // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
-    // step, add_body, remove_body and find_pairs see to it themselves. Looks at every body, but
-    // only the changed ones take more time than that. Scratch holds 16 bytes per body, or up to 48
-    // when many are new, and is given back.
+    // step, add_body, remove_body and find_pairs see to it themselves. Looks at the
+    // bodies that move and those that wake was called for. Scratch holds 16 bytes per body, or up
+    // to 48 when many are new, and is given back.
     void update_boxes( world &w, mem::arena_ref scratch );
 
     // The body's shape where it is now.
@@ -46710,6 +46734,339 @@ namespace styx {
 #endif
 
 
+
+#include <cmath>
+#include <cstdio>
+
+// Internals of world.inl and joints.inl (namespace styx::physics::helpers, not part of the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Whether a turn about its y axis leaves the shape as it is.
+      inline bool is_round( geometric::shape_type type ) {
+        return type == geometric::shape_segment || type == geometric::shape_disc ||
+               type == geometric::shape_cylinder || type == geometric::shape_frustum;
+      }
+
+      // One body or joint too many: reported through STYX_MEM_FAIL, then abort.
+      [[noreturn]] inline void world_full( const char *what, uint32 capacity ) {
+        char msg[160];
+        std::snprintf(
+          msg, sizeof msg, "styx: world full: capacity %u %s", unsigned( capacity ), what
+        );
+        mem::helpers::fail( msg );
+      }
+
+      // A freed slot's next generation: 0 is left out, since zeroed ids have it.
+      inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
+
+      // m: how far from the contact's middle rolling resistance counts a point at most (body).
+      constexpr fp64 rolling_reach = 0.05;
+
+      // The furthest of a hull's vertices from its origin.
+      template <class T>
+      inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
+        fp64 most = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 px = x[i], py = y[i], pz = z[i];
+          most = std::fmax( most, px * px + py * py + pz * pz );
+        }
+        return std::sqrt( most );
+      }
+
+      // The distance from the core's origin to its furthest point, without its rounding.
+      inline fp64 core_reach( const geometric::shape_core &core ) {
+        const geometric::shape_params &p = core.params;
+        switch( core.type ) {
+          case geometric::shape_point: {
+            return 0;
+          } break;
+          case geometric::shape_segment: {
+            return p.segment.half_length;
+          } break;
+          case geometric::shape_rectangle: {
+            return len( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ) );
+          } break;
+          case geometric::shape_disc: {
+            return p.disc.radius;
+          } break;
+          case geometric::shape_ellipse: {
+            return std::fmax( p.ellipse.radius_x, p.ellipse.radius_z );
+          } break;
+          case geometric::shape_box: {
+            return len( vec3( p.box.half_x, p.box.half_y, p.box.half_z ) );
+          } break;
+          case geometric::shape_ellipsoid: {
+            return std::fmax(
+              p.ellipsoid.radius_x, std::fmax( p.ellipsoid.radius_y, p.ellipsoid.radius_z )
+            );
+          } break;
+          case geometric::shape_cylinder: {
+            return len( vec3( p.cylinder.radius, p.cylinder.half_height, 0 ) );
+          } break;
+          case geometric::shape_frustum: {
+            return std::fmax(
+              len( vec3( p.frustum.bottom_radius, p.frustum.bottom_y, 0 ) ),
+              len( vec3( p.frustum.top_radius, p.frustum.top_y, 0 ) )
+            );
+          } break;
+          case geometric::shape_hull: {
+            const geometric::hull_data &h = *p.hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_polygon_hull: {
+            const geometric::polygon_hull &h = *p.polygon_hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_hullf: {
+            const geometric::hull_dataf &h = *p.hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case geometric::shape_polygon_hullf: {
+            const geometric::polygon_hullf &h = *p.polygon_hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+        }
+        return 0;
+      }
+
+      // A radius about the core's origin that holds the whole shape, with a little to spare for
+      // rounding, here and in the supports it is compared with.
+      inline fp64 bound_of( const geometric::shape_core &core ) {
+        return ( core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
+      }
+
+      // Box3D's test for the gyroscopic step: whether the inertia's diagonal strays more than 0.2
+      // of its mean from it.
+      inline bool uneven_inertia( const mat3 &inertia ) {
+        const fp64 d[3] = { inertia( 0, 0 ), inertia( 1, 1 ), inertia( 2, 2 ) };
+        const fp64 mean = ( d[0] + d[1] + d[2] ) / 3;
+        for( uint32 i = 0; i < 3; ++i ) {
+          if( std::fabs( d[i] - mean ) > 0.2 * mean ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // The body's inverse inertia in the world, from its rotation R: R I^-1 R^T.
+      inline mat3 world_inverse_inertia( const body &b ) {
+        const mat3 r = mat3( b.rotation );
+        return r * b.inverse_inertia_local * transpose( r );
+      }
+
+      // What a slot holds while it is free: a static point, so a loop over all slots does nothing
+      // with it.
+      inline body free_body( uint32 generation ) {
+        body b;
+        b.position                    = vec3( 0, 0, 0 );
+        b.rotation                    = quat::identity();
+        b.velocity                    = vec3( 0, 0, 0 );
+        b.angular_velocity            = vec3( 0, 0, 0 );
+        b.inverse_mass                = 0;
+        b.inertia_local               = mat3( 0.0 );
+        b.inverse_inertia_local       = mat3( 0.0 );
+        b.inverse_inertia             = mat3( 0.0 );
+        b.core                        = geometric::make_point( b.position ).core;
+        b.friction                    = 0;
+        b.restitution                 = 0;
+        b.rolling                     = 0;
+        b.bound                       = 0;
+        b.group                       = 0;
+        b.generation                  = generation;
+        b.used                        = false;
+        b.gyroscopic                  = false;
+        b.asleep                      = false;
+        b.next_asleep                 = no_island;
+        b.slept_at                    = 0;
+        b.sleep_time                  = 0;
+        b.awake_inverse_mass          = 0;
+        b.awake_inverse_inertia_local = mat3( 0.0 );
+        return b;
+      }
+
+      // Has the next step look at the slot.
+      inline void note_active( world &w, uint32 slot ) {
+        if( !w.active.listed[slot] ) {
+          w.active.listed[slot]            = 1;
+          w.active.slots[w.active.count++] = slot;
+        }
+      }
+
+      // Gives a sleeping body its mass back; one that is awake starts over the time it has been
+      // slow.
+      inline void wake_body( world &w, uint32 slot ) {
+        body &b = w.bodies[slot];
+        note_active( w, slot );
+        b.sleep_time = 0;
+        if( b.asleep ) {
+          b.asleep                = false;
+          b.inverse_mass          = b.awake_inverse_mass;
+          b.inverse_inertia_local = b.awake_inverse_inertia_local;
+          b.inverse_inertia       = world_inverse_inertia( b );
+        }
+      }
+
+      // Wakes the body in the slot, unless another one has it by now.
+      inline void wake_touched( world &w, uint32 slot, uint32 generation ) {
+        const body &b = w.bodies[slot];
+        if( b.used && b.generation == generation ) {
+          wake_body( w, slot );
+        }
+      }
+
+      // Static to the solvers until it wakes, its mass kept aside.
+      inline void sleep_body( body &b ) {
+        b.asleep                      = true;
+        b.awake_inverse_mass          = b.inverse_mass;
+        b.awake_inverse_inertia_local = b.inverse_inertia_local;
+        b.inverse_mass                = 0;
+        b.inverse_inertia_local       = mat3( 0.0 );
+        b.inverse_inertia             = mat3( 0.0 );
+        b.velocity                    = vec3( 0, 0, 0 );
+        b.angular_velocity            = vec3( 0, 0, 0 );
+      }
+
+      // An unordered pair of slots as a key of world::joined.
+      inline uint64 pair_key( uint32 a, uint32 b ) {
+        return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
+      }
+
+      // Takes the joint out of its slot, which must be in use.
+      inline void free_joint( world &w, uint32 slot ) {
+        joint &j = w.joints[slot];
+        wake_body( w, j.a );
+        wake_body( w, j.b );
+        const uint64 pair = pair_key( j.a, j.b );
+        uint32      *held = w.joined.find( pair );
+        if( --*held == 0 ) {
+          w.joined.erase( pair );
+        }
+        j.used                              = false;
+        j.generation                        = next_generation( j.generation );
+        w.free_joints[w.free_joint_count++] = slot;
+      }
+
+      // A unit vector across the unit vector n.
+      inline vec3 any_perpendicular( const vec3 &n ) {
+        const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+        const vec3 u = cross( n, t );
+        return u / len( u );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+// The slots that a step looks at (world::active), and the rings of bodies that sleep together.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      struct rising_slots {
+        bool before( uint32 a, uint32 b ) const { return a < b; }
+      };
+
+      // Brings the slots into rising order: what is done to the bodies in turn, and so the result
+      // to the bit, then doesn't hang on when each came in. Scratch holds 4 bytes for each new one.
+      inline void sort_active( world &w, mem::arena_ref scratch ) {
+        active_slots &s = w.active;
+        const uint32  n = s.count - s.sorted;
+        if( n == 0 ) {
+          return;
+        }
+        const usize mark = scratch.pos();
+        uint32     *late = scratch.push_array<uint32>( n );
+        std::memcpy( late, s.slots + s.sorted, n * sizeof( uint32 ) );
+        algo::quick_sort( late, n, rising_slots() );
+        uint32 a = s.sorted, b = n, to = s.count;
+        while( b > 0 ) {
+          const bool old = a > 0 && s.slots[a - 1] > late[b - 1];
+          s.slots[--to]  = old ? s.slots[--a] : late[--b];
+        }
+        s.sorted = s.count;
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Whether the next step has to look at a slot again: its body moves, or it is awake or gone
+      // but still has contacts set aside, for the next search to give back.
+      inline bool stays_active( const world &w, uint32 slot ) {
+        const body &b = w.bodies[slot];
+        return b.inverse_mass != 0 || ( !b.asleep && w.resting.first[slot] != no_contact );
+      }
+
+      // Forgets the other slots.
+      inline void drop_idle( world &w ) {
+        active_slots &s    = w.active;
+        uint32        kept = 0, sorted = 0;
+        for( uint32 at = 0; at < s.count; ++at ) {
+          const uint32 i = s.slots[at];
+          if( stays_active( w, i ) ) {
+            s.slots[kept++] = i;
+            sorted += at < s.sorted ? 1 : 0;
+          } else {
+            s.listed[i] = 0;
+          }
+        }
+        s.count  = kept;
+        s.sorted = sorted;
+      }
+
+      inline bool any_moves( const world &w ) {
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          if( w.bodies[w.active.slots[at]].inverse_mass != 0 ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // For a solver: has both bodies of every contact, and of every joint with a body that moves,
+      // among the slots. A loop over them then meets all that it reads or writes.
+      inline void list_touched( world &w, mem::arena_ref scratch ) {
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          note_active( w, w.contacts.items[i].a );
+          note_active( w, w.contacts.items[i].b );
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used && ( w.bodies[j.a].inverse_mass != 0 || w.bodies[j.b].inverse_mass != 0 ) ) {
+            note_active( w, j.a );
+            note_active( w, j.b );
+          }
+        }
+        sort_active( w, scratch );
+      }
+
+      // Takes a body out of the ring of those it fell asleep with.
+      inline void leave_island( world &w, uint32 slot ) {
+        const uint32 next = w.bodies[slot].next_asleep;
+        if( next == no_island ) {
+          return;
+        }
+        uint32 before = next;
+        while( w.bodies[before].next_asleep != slot ) {
+          before = w.bodies[before].next_asleep;
+        }
+        w.bodies[before].next_asleep = next == before ? no_island : next;
+        w.bodies[slot].next_asleep   = no_island;
+      }
+
+      // Wakes a body and all that it fell asleep with, and takes their ring apart.
+      inline void wake_island( world &w, uint32 slot ) {
+        uint32 at = slot;
+        while( at != no_island ) {
+          const uint32 next = w.bodies[at].next_asleep;
+          if( w.bodies[at].asleep ) {
+            wake_body( w, at );
+          }
+          w.bodies[at].next_asleep = no_island;
+          at                       = next;
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
 #include <cmath>
 #include <cstring>
 
@@ -47577,217 +47934,6 @@ namespace styx {
     } // namespace helpers
   } // namespace physics
 } // namespace styx
-#include <cmath>
-#include <cstdio>
-
-// Internals of world.inl and joints.inl (namespace styx::physics::helpers, not part of the API).
-
-namespace styx {
-  namespace physics {
-    namespace helpers {
-      // Whether a turn about its y axis leaves the shape as it is.
-      inline bool is_round( geometric::shape_type type ) {
-        return type == geometric::shape_segment || type == geometric::shape_disc ||
-               type == geometric::shape_cylinder || type == geometric::shape_frustum;
-      }
-
-      // One body or joint too many: reported through STYX_MEM_FAIL, then abort.
-      [[noreturn]] inline void world_full( const char *what, uint32 capacity ) {
-        char msg[160];
-        std::snprintf(
-          msg, sizeof msg, "styx: world full: capacity %u %s", unsigned( capacity ), what
-        );
-        mem::helpers::fail( msg );
-      }
-
-      // A freed slot's next generation: 0 is left out, since zeroed ids have it.
-      inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
-
-      // m: how far from the contact's middle rolling resistance counts a point at most (body).
-      constexpr fp64 rolling_reach = 0.05;
-
-      // The furthest of a hull's vertices from its origin.
-      template <class T>
-      inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
-        fp64 most = 0;
-        for( uint32 i = 0; i < count; ++i ) {
-          const fp64 px = x[i], py = y[i], pz = z[i];
-          most = std::fmax( most, px * px + py * py + pz * pz );
-        }
-        return std::sqrt( most );
-      }
-
-      // The distance from the core's origin to its furthest point, without its rounding.
-      inline fp64 core_reach( const geometric::shape_core &core ) {
-        const geometric::shape_params &p = core.params;
-        switch( core.type ) {
-          case geometric::shape_point: {
-            return 0;
-          } break;
-          case geometric::shape_segment: {
-            return p.segment.half_length;
-          } break;
-          case geometric::shape_rectangle: {
-            return len( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ) );
-          } break;
-          case geometric::shape_disc: {
-            return p.disc.radius;
-          } break;
-          case geometric::shape_ellipse: {
-            return std::fmax( p.ellipse.radius_x, p.ellipse.radius_z );
-          } break;
-          case geometric::shape_box: {
-            return len( vec3( p.box.half_x, p.box.half_y, p.box.half_z ) );
-          } break;
-          case geometric::shape_ellipsoid: {
-            return std::fmax(
-              p.ellipsoid.radius_x, std::fmax( p.ellipsoid.radius_y, p.ellipsoid.radius_z )
-            );
-          } break;
-          case geometric::shape_cylinder: {
-            return len( vec3( p.cylinder.radius, p.cylinder.half_height, 0 ) );
-          } break;
-          case geometric::shape_frustum: {
-            return std::fmax(
-              len( vec3( p.frustum.bottom_radius, p.frustum.bottom_y, 0 ) ),
-              len( vec3( p.frustum.top_radius, p.frustum.top_y, 0 ) )
-            );
-          } break;
-          case geometric::shape_hull: {
-            const geometric::hull_data &h = *p.hull.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-          case geometric::shape_polygon_hull: {
-            const geometric::polygon_hull &h = *p.polygon_hull.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-          case geometric::shape_hullf: {
-            const geometric::hull_dataf &h = *p.hullf.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-          case geometric::shape_polygon_hullf: {
-            const geometric::polygon_hullf &h = *p.polygon_hullf.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-        }
-        return 0;
-      }
-
-      // A radius about the core's origin that holds the whole shape, with a little to spare for
-      // rounding, here and in the supports it is compared with.
-      inline fp64 bound_of( const geometric::shape_core &core ) {
-        return ( core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
-      }
-
-      // Box3D's test for the gyroscopic step: whether the inertia's diagonal strays more than 0.2
-      // of its mean from it.
-      inline bool uneven_inertia( const mat3 &inertia ) {
-        const fp64 d[3] = { inertia( 0, 0 ), inertia( 1, 1 ), inertia( 2, 2 ) };
-        const fp64 mean = ( d[0] + d[1] + d[2] ) / 3;
-        for( uint32 i = 0; i < 3; ++i ) {
-          if( std::fabs( d[i] - mean ) > 0.2 * mean ) {
-            return true;
-          }
-        }
-        return false;
-      }
-
-      // The body's inverse inertia in the world, from its rotation R: R I^-1 R^T.
-      inline mat3 world_inverse_inertia( const body &b ) {
-        const mat3 r = mat3( b.rotation );
-        return r * b.inverse_inertia_local * transpose( r );
-      }
-
-      // What a slot holds while it is free: a static point, so a loop over all slots does nothing
-      // with it.
-      inline body free_body( uint32 generation ) {
-        body b;
-        b.position                    = vec3( 0, 0, 0 );
-        b.rotation                    = quat::identity();
-        b.velocity                    = vec3( 0, 0, 0 );
-        b.angular_velocity            = vec3( 0, 0, 0 );
-        b.inverse_mass                = 0;
-        b.inertia_local               = mat3( 0.0 );
-        b.inverse_inertia_local       = mat3( 0.0 );
-        b.inverse_inertia             = mat3( 0.0 );
-        b.core                        = geometric::make_point( b.position ).core;
-        b.friction                    = 0;
-        b.restitution                 = 0;
-        b.rolling                     = 0;
-        b.bound                       = 0;
-        b.group                       = 0;
-        b.generation                  = generation;
-        b.used                        = false;
-        b.gyroscopic                  = false;
-        b.asleep                      = false;
-        b.island                      = no_island;
-        b.sleep_time                  = 0;
-        b.awake_inverse_mass          = 0;
-        b.awake_inverse_inertia_local = mat3( 0.0 );
-        return b;
-      }
-
-      // Gives a sleeping body its mass back; one that is awake starts over the time it has been
-      // slow.
-      inline void wake_body( body &b ) {
-        b.sleep_time = 0;
-        if( b.asleep ) {
-          b.asleep                = false;
-          b.inverse_mass          = b.awake_inverse_mass;
-          b.inverse_inertia_local = b.awake_inverse_inertia_local;
-          b.inverse_inertia       = world_inverse_inertia( b );
-        }
-      }
-
-      // Wakes the body in the slot, unless another one has it by now.
-      inline void wake_touched( world &w, uint32 slot, uint32 generation ) {
-        body &b = w.bodies[slot];
-        if( b.used && b.generation == generation ) {
-          wake_body( b );
-        }
-      }
-
-      // Static to the solvers until it wakes, its mass kept aside.
-      inline void sleep_body( body &b ) {
-        b.asleep                      = true;
-        b.awake_inverse_mass          = b.inverse_mass;
-        b.awake_inverse_inertia_local = b.inverse_inertia_local;
-        b.inverse_mass                = 0;
-        b.inverse_inertia_local       = mat3( 0.0 );
-        b.inverse_inertia             = mat3( 0.0 );
-        b.velocity                    = vec3( 0, 0, 0 );
-        b.angular_velocity            = vec3( 0, 0, 0 );
-      }
-
-      // An unordered pair of slots as a key of world::joined.
-      inline uint64 pair_key( uint32 a, uint32 b ) {
-        return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
-      }
-
-      // Takes the joint out of its slot, which must be in use.
-      inline void free_joint( world &w, uint32 slot ) {
-        joint &j = w.joints[slot];
-        wake_body( w.bodies[j.a] );
-        wake_body( w.bodies[j.b] );
-        const uint64 pair = pair_key( j.a, j.b );
-        uint32      *held = w.joined.find( pair );
-        if( --*held == 0 ) {
-          w.joined.erase( pair );
-        }
-        j.used                              = false;
-        j.generation                        = next_generation( j.generation );
-        w.free_joints[w.free_joint_count++] = slot;
-      }
-
-      // A unit vector across the unit vector n.
-      inline vec3 any_perpendicular( const vec3 &n ) {
-        const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
-        const vec3 u = cross( n, t );
-        return u / len( u );
-      }
-    } // namespace helpers
-  } // namespace physics
-} // namespace styx
 
 // What the broad phase does with a world's bodies (namespace styx::physics::helpers, not part of
 // the API).
@@ -47915,6 +48061,7 @@ namespace styx {
         for( uint32 i = 0; i < bodies; ++i ) {
           p.bodies[i].tree    = 2;
           p.bodies[i].changed = false;
+          p.bodies[i].moves   = false;
         }
         return p;
       }
@@ -47963,8 +48110,8 @@ namespace styx {
         uint32  count;
       };
 
-      // Brings the trees up to date with where the bodies are, and lists those whose larger boxes
-      // are new.
+      // Brings the trees up to date with where the active bodies are, or all when they are searched
+      // for further away than before, and lists those whose larger boxes are new.
       inline void update_trees( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch ) {
         broad_phase &p     = w.broad;
         const usize  mark  = scratch.pos();
@@ -47976,15 +48123,32 @@ namespace styx {
           moved[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
           added[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          broad_body &k = p.bodies[i];
+        sort_active( w, scratch );
+        const uint32 looked = wider ? w.body_count : w.active.count;
+        uint32       kept   = 0;
+        for( uint32 at = 0; at < looked; ++at ) {
+          const uint32 i = wider ? at : w.active.slots[at];
+          const body  &b = w.bodies[i];
+          broad_body  &k = p.bodies[i];
+          if( !wider ) {
+            // as drop_idle, while the body is at hand
+            if( stays_active( w, i ) ) {
+              w.active.slots[kept++] = i;
+            } else {
+              w.active.listed[i] = 0;
+            }
+          }
           if( !b.used ) {
             if( k.tree != 2 ) {
               take_out_box( p, i );
               mark_changed( p, i );
             }
+            k.moves = false;
             continue;
+          }
+          if( k.moves != ( b.inverse_mass != 0 ) ) {
+            k.moves = !k.moves; // its pairs come or go
+            mark_changed( p, i );
           }
           const uint32 tree  = is_static( b ) ? 0 : 1;
           const bool   still = k.tree != 2 && lies_still( k, b );
@@ -48037,6 +48201,11 @@ namespace styx {
             }
           }
         }
+        if( wider ) {
+          drop_idle( w );
+        } else {
+          w.active.count = w.active.sorted = kept;
+        }
         scratch.pop( scratch.pos() - mark );
       }
 
@@ -48049,6 +48218,7 @@ namespace styx {
         const body  &b    = w.bodies[slot];
         const uint32 tree = is_static( b ) ? 0 : 1;
         look_at( p, slot, b );
+        p.bodies[slot].moves  = b.inverse_mass != 0;
         p.bodies[slot].larger = larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
         mark_changed( p, slot );
         add_box( p, tree, slot, scratch );
@@ -48069,8 +48239,9 @@ namespace styx {
         uint64 key( const body_pair &p ) const { return uint64( p.a ) << 32 | p.b; }
       };
 
-      // The pairs whose larger boxes meet and that have a changed body, each once, sorted:
-      // scratch's last block, with 12 bytes per pair and 4 per changed body before it.
+      // The pairs whose larger boxes meet and that have a changed body and one that moves, each
+      // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
+      // it.
       inline col::slice<body_pair> changed_pairs( const broad_phase &p, mem::arena_ref scratch ) {
         usize    *ends  = scratch.push_array<usize>( p.changed_count );
         slot_list found = no_slots( scratch );
@@ -48081,15 +48252,17 @@ namespace styx {
           if( k.tree != 2 ) {
             find_in_tree( p, 1, k.larger, found );
           }
-          if( k.tree == 1 ) {
+          if( k.moves ) {
             find_in_tree( p, 0, k.larger, found );
           }
           // without itself, and those that find it too
           usize kept = from;
           for( usize j = from; j < found.count; ++j ) {
-            const uint32 other = found.data[j];
-            found.data[kept]   = other;
-            kept += other != slot && ( !p.bodies[other].changed || other > slot ) ? 1 : 0;
+            const uint32 other  = found.data[j];
+            found.data[kept]    = other;
+            const broad_body &o = p.bodies[other];
+            kept +=
+              other != slot && ( !o.changed || other > slot ) && ( k.moves || o.moves ) ? 1 : 0;
           }
           found.count = kept;
           ends[i]     = kept;
@@ -48107,15 +48280,15 @@ namespace styx {
         return col::slice<body_pair>{ pairs, found.count };
       }
 
-      // All pairs whose larger boxes meet, sorted: the kept ones without those of the changed
-      // bodies, and these bodies' pairs of now. They lie in the broad phase, or in scratch when
-      // there is no room for them there.
+      // All pairs with a body that moves whose larger boxes meet, sorted: the kept ones without
+      // those of the changed bodies, and these bodies' pairs of now. They lie in the broad phase,
+      // or in scratch when there is no room for them there.
       inline col::slice<body_pair> bring_pairs_up_to_date( world &w, mem::arena_ref scratch ) {
         broad_phase &p = w.broad;
         if( !p.pairs_known ) {
           p.pair_count = 0;
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            mark_changed( p, i );
+          for( uint32 i = 0; i < w.active.count; ++i ) {
+            mark_changed( p, w.active.slots[i] );
           }
         }
         if( p.changed_count == 0 ) {
@@ -48161,18 +48334,13 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      // The island a sleeping body fell asleep with, or itself when it was put to sleep by hand.
-      inline uint32 island_of( const world &w, uint32 slot ) {
-        const uint32 island = w.bodies[slot].island;
-        return island == no_island ? slot : island;
-      }
-
-      // Per slot, whether its body moves in the step that the search is for: awake, or woken by it.
+      // Per slot, whether its body moves in the step that the search is for: 1 if it is awake, and
+      // 2 from when the search finds that it wakes until its pairs are searched, then 1.
       inline uint8 *moving_bodies( const world &w, mem::arena_ref scratch ) {
-        uint8 *up = scratch.push_array<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          up[i]         = b.used && !b.asleep && !is_static( b ) ? 1 : 0;
+        uint8 *up = scratch.push_array_zeroed<uint8>( w.body_count );
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i = w.active.slots[at];
+          up[i]          = w.bodies[i].inverse_mass != 0 ? 1 : 0;
         }
         return up;
       }
@@ -48251,72 +48419,88 @@ namespace styx {
         return no_contact;
       }
 
-      // Touches the island of `b` if that sleeps and `a` moves, or the other way round.
-      inline bool touch( const world &w, const uint8 *up, uint8 *touched, uint32 a, uint32 b ) {
-        const uint32 slot = up[a] ? b : a;
-        if( up[a] == up[b] || !w.bodies[slot].asleep ) {
-          return false;
-        }
-        touched[island_of( w, slot )] = 1;
-        return true;
+      // The bodies that a search finds to wake, those from `done` on not searched for yet.
+      struct raised_bodies {
+        uint8  *up; // moving_bodies
+        uint32 *slots;
+        uint32  count, done;
+      };
+
+      // Raises a body that sleeps and all that it fell asleep with.
+      inline void raise_island( const world &w, raised_bodies &r, uint32 slot ) {
+        uint32 at = slot;
+        do {
+          if( w.bodies[at].asleep && r.up[at] == 0 ) {
+            r.up[at]           = 2;
+            r.slots[r.count++] = at;
+          }
+          at = w.bodies[at].next_asleep;
+        } while( at != slot && at != no_island );
       }
 
-      // Marks the sleeping bodies of the islands in `touched` as moving, and those of every island
-      // with a joint to a body that moves.
-      inline void raise_islands( const world &w, uint8 *up, uint8 *touched ) {
-        bool more = true;
-        while( more ) {
-          more = false;
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            if( w.bodies[i].asleep && touched[island_of( w, i )] ) {
-              up[i] = 1;
-            }
-          }
-          for( uint32 i = 0; i < w.joint_count; ++i ) {
-            if( w.joints[i].used ) {
-              more = touch( w, up, touched, w.joints[i].a, w.joints[i].b ) || more;
-            }
-          }
-        }
-      }
-
-      // The islands that wake before anything is searched for: a body of theirs was woken since the
-      // last search or is gone, or one is joined to a body that is awake.
-      inline void raise_woken( const world &w, uint8 *up, uint8 *touched ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          touched[i] = 0;
-        }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( w.bodies[i].asleep || w.resting.first[i] == no_contact ) {
+      // The islands that wake before anything is searched for: one of their bodies was woken since
+      // the last search, or something they touched was woken or is gone.
+      inline void raise_woken( const world &w, raised_bodies &r ) {
+        for( uint32 k = 0; k < w.active.count; ++k ) {
+          const uint32 i = w.active.slots[k];
+          if( w.bodies[i].asleep ) {
             continue;
           }
-          touched[island_of( w, i )] = 1;
+          raise_island( w, r, i );
           for( uint32 at = w.resting.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
-            const contact_pair &c                         = w.resting.items[at].contact;
-            touched[island_of( w, c.a == i ? c.b : c.a )] = 1;
+            const contact_pair &c = w.resting.items[at].contact;
+            raise_island( w, r, c.a == i ? c.b : c.a );
           }
         }
-        raise_islands( w, up, touched );
+      }
+
+      // Those that a contact found from `from` on wakes.
+      inline void raise_touched( const world &w, raised_bodies &r, uint32 from ) {
+        for( uint32 i = from; i < w.contacts.count; ++i ) {
+          const contact_pair &c = w.contacts.items[i];
+          raise_island( w, r, c.a );
+          raise_island( w, r, c.b );
+        }
+      }
+
+      // Those that a raised body not searched for yet has a contact set aside with, and so on.
+      inline void raise_neighbours( const world &w, raised_bodies &r ) {
+        for( uint32 k = r.done; k < r.count; ++k ) {
+          const uint32 i = r.slots[k];
+          for( uint32 at = w.resting.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
+            const contact_pair &c = w.resting.items[at].contact;
+            raise_island( w, r, c.a == i ? c.b : c.a );
+          }
+        }
+      }
+
+      // Marks a body's contacts as given back, and adds them to `freed`.
+      inline uint32 free_contacts_of( world &w, uint32 slot, uint32 *freed, uint32 count ) {
+        resting_set &r = w.resting;
+        for( uint32 at = r.first[slot]; at != no_contact; at = next_resting( w, at, slot ) ) {
+          if( r.items[at].held ) {
+            r.items[at].held = false;
+            freed[count++]   = at;
+          }
+        }
+        r.first[slot] = no_contact;
+        return count;
       }
 
       // Gives back the contacts of the bodies that sleep no longer, or are gone: all of a body's at
       // once, as those of an island wake together. Scratch holds 4 bytes for each.
-      inline void release_resting( world &w, const uint8 *up, mem::arena_ref scratch ) {
+      inline void release_resting( world &w, const raised_bodies &raised, mem::arena_ref scratch ) {
         resting_set &r     = w.resting;
         const usize  mark  = scratch.pos();
-        uint32      *freed = scratch.push_array<uint32>( r.count );
+        uint32      *freed = scratch.push_array<uint32>( r.held );
         uint32       count = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( r.first[i] == no_contact || ( w.bodies[i].asleep && !up[i] ) ) {
-            continue;
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          if( !w.bodies[w.active.slots[at]].asleep ) {
+            count = free_contacts_of( w, w.active.slots[at], freed, count );
           }
-          for( uint32 at = r.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
-            if( r.items[at].held ) {
-              r.items[at].held = false;
-              freed[count++]   = at;
-            }
-          }
-          r.first[i] = no_contact;
+        }
+        for( uint32 at = 0; at < raised.count; ++at ) {
+          count = free_contacts_of( w, raised.slots[at], freed, count );
         }
         // only now, as a contact may be in both its bodies' lists
         for( uint32 i = 0; i < count; ++i ) {
@@ -48354,6 +48538,9 @@ namespace styx {
       for( uint32 i = 0; i < bodies; ++i ) {
         first_resting[i] = no_contact;
       }
+      active_slots active{
+        memory.push_array<uint32>( bodies ), 0, 0, memory.push_array_zeroed<uint8>( bodies )
+      };
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
@@ -48374,6 +48561,7 @@ namespace styx {
         contact_set{ nullptr, 0, 0, contacts_a },
         contact_set{ nullptr, 0, 0, contacts_b },
         resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
+        active,
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         helpers::make_broad_phase( bodies, o, memory )
@@ -48412,6 +48600,7 @@ namespace styx {
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;
       w.bodies[slot]                = b;
+      helpers::note_active( w, slot );
       helpers::note_added( w, slot, scratch );
       return body_id{ slot, generation };
     }
@@ -48436,6 +48625,8 @@ namespace styx {
         }
       }
       helpers::wake_resting_neighbours( w, id );
+      helpers::leave_island( w, id.slot );
+      helpers::note_active( w, id.slot );
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
       helpers::note_removed( w, id.slot );
@@ -48456,12 +48647,25 @@ namespace styx {
     }
 
     inline bool wake( world &w, body_id id ) {
-      body *b = find_body( w, id );
-      if( b == nullptr ) {
+      if( find_body( w, id ) == nullptr ) {
         return false;
       }
-      helpers::wake_body( *b );
+      helpers::wake_body( w, id.slot );
       return true;
+    }
+
+    inline uint32 find_unreported( const world &w ) {
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if( !b.used || w.active.listed[i] ) {
+          continue;
+        }
+        const bool moved = w.broad.options.enabled && !helpers::lies_still( w.broad.bodies[i], b );
+        if( moved || b.inverse_mass != 0 ) {
+          return i;
+        }
+      }
+      return no_body;
     }
 
     inline body_id id_of_body( const world &w, uint32 slot ) {
@@ -48471,6 +48675,8 @@ namespace styx {
     inline void update_boxes( world &w, mem::arena_ref scratch ) {
       if( w.broad.options.enabled ) {
         helpers::update_trees( w, w.broad.reach, 0, scratch );
+      } else {
+        helpers::drop_idle( w );
       }
     }
 
@@ -48760,8 +48966,8 @@ namespace styx {
       j.impulse                 = joint_impulse{ none, { 0, 0 }, 0 };
       j.generation              = generation;
       j.used                    = true;
-      helpers::wake_body( *ba );
-      helpers::wake_body( *bb );
+      helpers::wake_body( w, a.slot );
+      helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
       return joint_id{ slot, generation };
     }
@@ -48840,8 +49046,9 @@ namespace styx {
     namespace helpers {
       // The inverse inertias in the world, from the rotations now.
       inline void update_inertia( world &w ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
             continue;
           }
@@ -48902,8 +49109,9 @@ namespace styx {
 
       // Velocities by gravity over h, and the gyroscopic step.
       inline void integrate_velocities( world &w, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
             continue;
           }
@@ -48920,8 +49128,9 @@ namespace styx {
       }
 
       inline void integrate_poses( world &w, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
             continue;
           }
@@ -50921,13 +51130,15 @@ namespace styx {
         t.pinned        = scratch.push_array<uint32>( w.body_count );
         uint8 *visited  = scratch.push_array_zeroed<uint8>( w.body_count );
         uint32 in_trees = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          t.tree[i]   = no_tree;
-          t.parent[i] = no_body;
-          t.place[i]  = 0;
-          t.pinned[i] = no_joint;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          t.tree[i]      = no_tree;
+          t.parent[i]    = no_body;
+          t.place[i]     = 0;
+          t.pinned[i]    = no_joint;
         }
-        for( uint32 root = 0; root < w.body_count; ++root ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 root = w.active.slots[nth];
           if( visited[root] || js.by_body.first[root] == js.by_body.first[root + 1] ) {
             continue;
           }
@@ -51213,10 +51424,11 @@ namespace styx {
         s.is_free    = scratch.push_array_zeroed<uint8>( w.body_count );
         s.energy     = scratch.push_array<fp64>( w.body_count );
         uint8 *keeps = scratch.push_array<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          keeps[i]      = 1;
-          s.energy[i]   = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          const body  &b = w.bodies[i];
+          keeps[i]       = 1;
+          s.energy[i]    = 0;
           if( js.by_body.first[i] < js.by_body.first[i + 1] ) {
             const fp64 m = 1 / b.inverse_mass;
             s.energy[i]  = 0.5 * m * dot( b.velocity, b.velocity ) + turning_energy( b ) -
@@ -51242,13 +51454,15 @@ namespace styx {
         algo::flatten( groups );
         s.group = groups.root.data;
         // a group is free only if all its bodies are
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( !keeps[i] || js.by_body.first[i] == js.by_body.first[i + 1] ) {
             keeps[s.group[i]] = 0;
           }
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          s.is_free[i] = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          s.is_free[i]   = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
         }
         return s;
       }
@@ -51273,16 +51487,19 @@ namespace styx {
         // per group: the energy to give back, and the kinetic energy now
         fp64 *lost    = scratch.push_array<fp64>( w.body_count );
         fp64 *kinetic = scratch.push_array<fp64>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           lost[i] = kinetic[i] = 0;
         }
         // every body of a group holds what the group is owed
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( s.group[i] == i && s.is_free[i] && smooth[i] ) {
             lost[i] = memory[i].owed;
           }
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           const body  &b = w.bodies[i];
           const uint32 g = s.group[i];
           if( !s.is_free[i] ) {
@@ -51293,7 +51510,8 @@ namespace styx {
           lost[g] += s.energy[i] - ( k - m * dot( w.gravity, b.position ) );
           kinetic[g] += k;
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           const uint32 g = s.group[i];
           memory[i].owed = 0;
@@ -51476,8 +51694,9 @@ namespace styx {
           return;
         }
         uint8 *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const bool joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i      = w.active.slots[nth];
+          const bool   joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
           if( uneven[i] && !joined ) {
             body &b            = w.bodies[i];
             b.velocity         = ( s.inertial[i] - st.position[i] ) / h;
@@ -51535,8 +51754,9 @@ namespace styx {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          held[i] = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          held[i]        = 0;
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
           if( cs.items[i].m.count > 0 ) {
@@ -51556,13 +51776,15 @@ namespace styx {
           }
         }
         algo::flatten( trees );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( held[i] ) {
             held[trees.root[i]] = 1;
           }
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          held[i] = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          held[i]        = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
         }
         return held;
       }
@@ -51631,8 +51853,9 @@ namespace styx {
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
         uint8              *skip  = scratch.push_array<uint8>( w.body_count + 1 );
         algo::edge         *ends  = scratch.push_array<algo::edge>( w.joint_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          skip[i] = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          skip[i]        = 0;
         }
         // the trees: joints that hold, between bodies that move
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -51658,7 +51881,8 @@ namespace styx {
         // a tree with one body to skip is skipped whole
         algo::flatten( trees );
         const uint32 *root = trees.root.data;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( skip[i] ) {
             skip[root[i]] = 1;
           }
@@ -51674,7 +51898,8 @@ namespace styx {
         mat6   *lhs   = scratch.push_array<mat6>( w.body_count + 1 );
         mat6   *over  = scratch.push_array<mat6>( w.body_count + 1 );
         vec6   *rhs   = scratch.push_array<vec6>( w.body_count + 1 );
-        for( uint32 t = 0; t < w.body_count; ++t ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 t = w.active.slots[nth];
           if(
             root[t] != t || skip[t] || w.bodies[t].inverse_mass == 0 || first[t] == first[t + 1]
           ) {
@@ -51869,8 +52094,9 @@ namespace styx {
         algo::flatten( islands );
         const uint32 *root = islands.root.data;
         for( uint32 pass = 0; pass < t.joint_passes && contact_count + link_count > 0; ++pass ) {
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            worst[i] = 0;
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i = w.active.slots[nth];
+            worst[i]       = 0;
           }
           for( uint32 at = 0; at < contact_count; ++at ) {
             const uint32        i   = contacts[at];
@@ -52201,9 +52427,10 @@ namespace styx {
         }
         vec3 *velocity = scratch.push_array<vec3>( w.body_count );
         vec3 *angular  = scratch.push_array<vec3>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          velocity[i] = w.bodies[i].velocity;
-          angular[i]  = w.bodies[i].angular_velocity;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          velocity[i]    = w.bodies[i].velocity;
+          angular[i]     = w.bodies[i].angular_velocity;
         }
         // back and forth, so that a push gets through a tree either way
         for( uint32 pass = 0; pass < t.impact_passes; ++pass ) {
@@ -52211,9 +52438,10 @@ namespace styx {
             solve_impact_row( w, rows, rows[pass % 2 == 0 ? i : count - 1 - i] );
           }
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const vec3 dv = w.bodies[i].velocity - velocity[i];
-          const vec3 dw = w.bodies[i].angular_velocity - angular[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i  = w.active.slots[nth];
+          const vec3   dv = w.bodies[i].velocity - velocity[i];
+          const vec3   dw = w.bodies[i].angular_velocity - angular[i];
           change_past( state.bodies[i], dv, dw, h );
         }
         fp64 *pushed = scratch.push_array_zeroed<fp64>( usize( cs.count ) * most );
@@ -52318,6 +52546,16 @@ namespace styx {
         return m;
       }
 
+      // Remembers how a step of h seconds left the bodies, for the next one.
+      inline void leave_velocities( const world &w, avbd_state &s, fp64 h ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i            = w.active.slots[nth];
+          s.bodies[i].left_velocity = w.bodies[i].velocity;
+          s.bodies[i].left_angular  = w.bodies[i].angular_velocity;
+        }
+        s.step = h;
+      }
+
       // Whether a joint gave nothing last step, as a new one.
       inline bool gave_nothing( const joint_impulse &p ) {
         return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0;
@@ -52380,11 +52618,18 @@ namespace styx {
       // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
       // step left.
       inline void carry_memory( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           avbd_body_memory &m = s.bodies[i];
-          if( m.generation != w.bodies[i].generation || m.search + 1 < w.searches ) {
+          const body       &b = w.bodies[i];
+          // one that woke now goes on from where it fell asleep, at rest
+          const bool woke = m.search == b.slept_at && b.inverse_mass != 0;
+          if( woke ) {
+            m.left_velocity = m.left_angular = vec3( 0, 0, 0 );
+          }
+          if( m.generation != b.generation || ( m.search + 1 < w.searches && !woke ) ) {
             m            = fresh_body();
-            m.generation = w.bodies[i].generation;
+            m.generation = b.generation;
           }
           m.search = w.searches;
         }
@@ -52487,8 +52732,9 @@ namespace styx {
         uint32 *level = scratch.push_array<uint32>( w.body_count );
         uint32 *queue = scratch.push_array<uint32>( w.body_count + 1 );
         uint32  head = 0, tail = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          level[i] = w.bodies[i].inverse_mass == 0 ? 0 : never;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          level[i]       = w.bodies[i].inverse_mass == 0 ? 0 : never;
           if( level[i] == 0 ) {
             queue[tail++] = i;
           }
@@ -52515,7 +52761,8 @@ namespace styx {
         }
         // the contacts by their lower body's level, floating groups last
         uint32 most = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( level[i] != never && level[i] > most ) {
             most = level[i];
           }
@@ -52540,15 +52787,17 @@ namespace styx {
           }
         }
         vec3 *from = some ? scratch.push_array<vec3>( w.body_count ) : nullptr;
-        for( uint32 i = 0; i < w.body_count && some; ++i ) {
-          from[i] = w.bodies[i].position;
+        for( uint32 nth = 0; nth < w.active.count && some; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          from[i]        = w.bodies[i].position;
         }
         // each body's move so far, applied to its later contacts' points as they are reached
         vec3 *moved  = scratch.push_array<vec3>( w.body_count );
         vec3 *seen_a = scratch.push_array<vec3>( cs.count + 1 );
         vec3 *seen_b = scratch.push_array<vec3>( cs.count + 1 );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          moved[i] = vec3( 0, 0, 0 );
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          moved[i]       = vec3( 0, 0, 0 );
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
           seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
@@ -52597,7 +52846,8 @@ namespace styx {
           seen_b[order[q]] = moved[c.b];
         }
         // the moves, and every contact's points brought up to them
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i       = w.active.slots[nth];
           w.bodies[i].position = w.bodies[i].position + moved[i];
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
@@ -52618,8 +52868,9 @@ namespace styx {
               move_points( c, points[i], da, db );
             }
           }
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            const vec3 d = w.bodies[i].position - from[i];
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i = w.active.slots[nth];
+            const vec3   d = w.bodies[i].position - from[i];
             if( joined[i] || dot( d - moved[i], d - moved[i] ) > 1e-24 ) {
               moved[i] = d;
             }
@@ -52627,9 +52878,10 @@ namespace styx {
         }
         // Gravity added speed over the distance moved: a body that fell d into another spent about
         // d / |v| inside it, at most a step, and gained g t, which a bounce would return as height.
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body      &b = w.bodies[i];
-          const fp64 d = len( moved[i] );
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
+          const fp64   d = len( moved[i] );
           if( d == 0 ) {
             continue;
           }
@@ -53643,8 +53895,9 @@ namespace styx {
           }
         }
         j.smooth = scratch.push_array<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          j.smooth[i] = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          j.smooth[i]    = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
         }
         j.trees = make_trees( w, js, is_free, pair_ends, pair_count, scratch );
       }
@@ -53656,7 +53909,8 @@ namespace styx {
       // Before overlaps are pushed apart: what that takes off a velocity is left to grow, as folded
       // hinge chains gain a little more energy without.
       inline void bring_past( const world &w, avbd_state &state, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           const body       &b = w.bodies[i];
           avbd_body_memory &m = state.bodies[i];
           if( b.inverse_mass == 0 || !m.has_last ) {
@@ -53707,12 +53961,14 @@ namespace styx {
         fp64   *weights  = scratch.push_array<fp64>( w.body_count );
         uint32 *touching = scratch.push_array<uint32>( w.body_count );
         uint32 *seen     = scratch.push_array<uint32>( w.body_count ); // the last to count it
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          weights[i]  = 0;
-          touching[i] = 0;
-          seen[i]     = no_body;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          weights[i]     = 0;
+          touching[i]    = 0;
+          seen[i]        = no_body;
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( joints != nullptr ) {
             const algo::key_groups &by_joint = joints->rows.by_body;
             for( uint32 k = by_joint.first[i]; k < by_joint.first[i + 1]; ++k ) {
@@ -53779,8 +54035,9 @@ namespace styx {
         body_colours out;
         out.colour = scratch.push_array<uint32>( w.body_count );
         out.count  = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          out.colour[i] = last_colour + 1;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          out.colour[i]  = last_colour + 1;
           if( w.bodies[i].inverse_mass == 0 ) {
             continue;
           }
@@ -53840,8 +54097,9 @@ namespace styx {
           return nullptr;
         }
         // a group is named by its first body, so its mark is read before it is a body's own
-        for( uint32 i = w.body_count; i-- > 0; ) {
-          hit[i] = w.bodies[i].inverse_mass > 0 ? hit[group[i]] : 0;
+        for( uint32 nth = w.active.count; nth-- > 0; ) {
+          const uint32 i = w.active.slots[nth];
+          hit[i]         = w.bodies[i].inverse_mass > 0 ? hit[group[i]] : 0;
         }
         return hit;
       }
@@ -53853,7 +54111,8 @@ namespace styx {
         world &w, avbd_state &state, const uint8 *held, const step_rows &s, avbd_start &st, fp64 h
       ) {
         const fp64 g2 = dot( w.gravity, w.gravity );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           body             &b = w.bodies[i];
           avbd_body_memory &m = state.bodies[i];
           m.taken             = 0;
@@ -53976,8 +54235,9 @@ namespace styx {
       ) {
         uint8 *done    = scratch.push_array<uint8>( w.body_count );
         uint8 *stirred = scratch.push_array_zeroed<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          done[i] = w.bodies[i].inverse_mass == 0 ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          done[i]        = w.bodies[i].inverse_mass == 0 ? 1 : 0;
         }
         const uint8    *is_free = joints != nullptr ? joints->groups.is_free : nullptr;
         const bool      stops   = o.stop_at > 0 || ( joints != nullptr && o.free_stop_at > 0 );
@@ -54005,10 +54265,11 @@ namespace styx {
           sweep_bodies( w, state, s, st, wide, joints, stop, o.tuning, it, ++pass );
           if( passes_on ) {
             bool left = false;
-            for( uint32 i = 0; i < w.body_count; ++i ) {
-              const bool calm = stops && it > 0 && !stirred[group[i]];
-              resting[i]      = done[i] || !s.hit[i] || calm ? 1 : 0;
-              left            = left || !resting[i];
+            for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+              const uint32 i    = w.active.slots[nth];
+              const bool   calm = stops && it > 0 && !stirred[group[i]];
+              resting[i]        = done[i] || !s.hit[i] || calm ? 1 : 0;
+              left              = left || !resting[i];
             }
             for( uint32 more = 1; left && more < o.hit_passes; ++more ) {
               sweep_bodies( w, state, s, st, wide, joints, hit_stop, o.tuning, it, ++pass );
@@ -54034,7 +54295,8 @@ namespace styx {
           }
           // never after the first iteration, which starts from a guess
           bool any = it == 0;
-          for( uint32 i = 0; i < w.body_count; ++i ) {
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i  = w.active.slots[nth];
             const bool over = is_free != nullptr && is_free[i] && it + 1 >= joints->free_iterations;
             if( it > 0 && ( over || !stirred[stop.group[i]] ) ) {
               done[i] = 1;
@@ -54044,8 +54306,9 @@ namespace styx {
           if( !any ) {
             break;
           }
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            stirred[i] = 0;
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i = w.active.slots[nth];
+            stirred[i]     = 0;
           }
         }
         store_groups( wide, w, st );
@@ -54056,7 +54319,8 @@ namespace styx {
       inline void set_velocities(
         world &w, avbd_state &state, const avbd_start &st, const joint_step *joints, fp64 h
       ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           body             &b = w.bodies[i];
           avbd_body_memory &m = state.bodies[i];
           if( b.inverse_mass == 0 ) {
@@ -54119,8 +54383,14 @@ namespace styx {
       ) {
         const usize  mark = scratch.pos();
         contact_set &cs   = w.contacts;
+        list_touched( w, scratch );
         carry_memory( w, state, o, h );
         bring_past( w, state, h );
+        if( !any_moves( w ) ) {
+          leave_velocities( w, state, h );
+          scratch.pop( scratch.pos() - mark );
+          return;
+        }
         contact_points *points = scratch.push_array<contact_points>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
           for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
@@ -54140,7 +54410,8 @@ namespace styx {
         st.rotation = scratch.push_array<quat>( w.body_count );
         st.moved    = scratch.push_array<vec3>( w.body_count );
         st.turned   = scratch.push_array<vec3>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           st.position[i] = w.bodies[i].position;
           st.rotation[i] = w.bodies[i].rotation;
           st.moved[i]    = vec3( 0, 0, 0 );
@@ -54177,14 +54448,21 @@ namespace styx {
           on_static[e.a] |= w.bodies[e.b].inverse_mass == 0 ? 1 : 0;
           on_static[e.b] |= w.bodies[e.a].inverse_mass == 0 ? 1 : 0;
         }
-        uint32 *key = scratch.push_array<uint32>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const bool swept = is_held[i] && w.bodies[i].inverse_mass > 0 &&
-                             ( joints == nullptr || joints->trees.tree[i] == no_tree );
+        uint32 *key       = scratch.push_array<uint32>( w.body_count );
+        uint32 *place_key = scratch.push_array<uint32>( w.active.count );
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i     = w.active.slots[nth];
+          const bool   swept = is_held[i] && w.bodies[i].inverse_mass > 0 &&
+                               ( joints == nullptr || joints->trees.tree[i] == no_tree );
           key[i] = swept ? on_static[i] * colours.count + colours.colour[i] : algo::no_group;
+          place_key[nth] = key[i];
         }
         const algo::key_groups order =
-          algo::group_by_key( { key, w.body_count }, 2 * colours.count, scratch );
+          algo::group_by_key( { place_key, w.active.count }, 2 * colours.count, scratch );
+        uint32 *swept_slots = scratch.push_array<uint32>( order.index.count );
+        for( uint32 q = 0; q < order.index.count; ++q ) {
+          swept_slots[q] = w.active.slots[order.index[q]];
+        }
         step_rows s;
         s.pairs             = pairs;
         s.first_pair        = by_pair.first.data;
@@ -54202,7 +54480,7 @@ namespace styx {
         s.forces = s.hit != nullptr ? scratch.push_array_zeroed<pair_force>( pair_count ) : nullptr;
         guess_poses( w, state, is_held, s, st, h );
         wide_sweep<F> wide = make_wide_sweep<F>(
-          w, st, s, { order.index.data, order.index.count }, key, colours.colour,
+          w, st, s, { swept_slots, order.index.count }, key, colours.colour,
           joints != nullptr ? joints->rows.by_body.first.data : nullptr, o.tuning, scratch
         );
         solve_bodies( w, state, s, st, wide, ends, pair_count, joints, group, o, scratch );
@@ -54236,11 +54514,7 @@ namespace styx {
           avbd_joint &j = with_joints.rows.items[i];
           store_joint( w, j, state.joints[j.index], h );
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          state.bodies[i].left_velocity = w.bodies[i].velocity;
-          state.bodies[i].left_angular  = w.bodies[i].angular_velocity;
-        }
-        state.step = h;
+        leave_velocities( w, state, h );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers
@@ -54344,13 +54618,14 @@ namespace styx {
     // The pairs of bodies that may be within `reach` of each other, sorted by a, then b: those
     // whose bounding spheres are, and whose boxes along the world's axes are along each axis. Left
     // out are pairs of two static bodies, of one group other than 0, and with a joint between them.
-    // Sleeping bodies are looked at as awake ones are.
+    // And pairs of which neither body moves, as both sleep or one is static.
     //
     // With `ahead` above 0, s, also those that may come within the reach in that time, if they go
     // on as they move now. A step looks as far ahead as it is long.
     //
-    // The broad phase, which this brings up to date, looks at each body, but searches only for
-    // those that have moved some way since they were last searched for. A world without one gives
+    // The broad phase, which this brings up to date, looks at the bodies that move and those that
+    // wake was called for, and searches only for those that have moved some way since they were
+    // last searched for. A world without one gives
     // the same list, but compares the spheres of every pair, so the time grows with the square of
     // the number of bodies.
     //
@@ -54385,8 +54660,11 @@ namespace styx {
     //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
     // turns, and sizeof( resting_contact ) per contact set aside from the third. Scratch is given
-    // back: 60 KB for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 3 bytes
-    // per body, and when an island wakes its contacts once more.
+    // back: 60 KB for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 5 bytes
+    // per body, and when an island wakes its contacts once more and its pairs, 8 bytes each.
+    //
+    // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
+    // pairs itself, as find_pairs would.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch
@@ -54526,10 +54804,16 @@ namespace styx {
         return !w.joined.contains( pair_key( a, b ) );
       }
 
+      // Whether one of the two moves.
+      inline bool one_moves( const world &w, uint32 a, uint32 b ) {
+        return w.bodies[a].inverse_mass != 0 || w.bodies[b].inverse_mass != 0;
+      }
+
       // find_pairs without a broad phase: every body against every other.
       inline col::slice<body_pair> compare_all(
-        const world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
+        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
       ) {
+        drop_idle( w );
         const search_bodies s = gather_bodies( w, scratch );
         for( uint32 i = 0; i < s.count && ahead > 0; ++i ) {
           const travel t = travel_of( w.bodies[s.slot[i]], ahead );
@@ -54560,7 +54844,7 @@ namespace styx {
               const uint32 b = s.slot[k];
               hits &= hits - 1;
               if(
-                may_collide( w, a, b ) &&
+                one_moves( w, a, b ) && may_collide( w, a, b ) &&
                 may_meet(
                   w.bodies[a], box_at( boxes, i, w.bodies[a], 0 ), w.bodies[b],
                   box_at( boxes, k, w.bodies[b], 0 ), reach, ahead
@@ -54595,6 +54879,59 @@ namespace styx {
         }
         scratch.resize_last( pairs, kept.count * sizeof( body_pair ), count * sizeof( body_pair ) );
         return col::slice<body_pair>{ pairs, count };
+      }
+
+      // The pairs that find_pairs would give more if the bodies in `raised`, 2 in `up`, were awake:
+      // each has one of them and none that already moved, 1 there. Scratch's last block, with more
+      // before it.
+      inline col::slice<body_pair> pairs_of_raised(
+        const world &w, const uint8 *up, col::slice<const uint32> raised, fp64 reach,
+        mem::arena_ref scratch
+      ) {
+        usize     *ends  = scratch.push_array<usize>( raised.count );
+        slot_list  found = no_slots( scratch );
+        const bool trees = w.broad.options.enabled;
+        for( usize i = 0; i < raised.count; ++i ) {
+          const uint32   slot = raised.data[i];
+          const body    &b    = w.bodies[slot];
+          const usize    from = found.count;
+          const axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
+          if( trees ) {
+            find_in_tree( w.broad, 0, w.broad.bodies[slot].larger, found );
+            find_in_tree( w.broad, 1, w.broad.bodies[slot].larger, found );
+          }
+          usize       kept = from;
+          const usize most = trees ? found.count - from : w.body_count;
+          for( usize j = 0; j < most; ++j ) {
+            const uint32 other = trees ? found.data[from + j] : uint32( j );
+            const body  &o     = w.bodies[other];
+            if(
+              other == slot || !o.used || up[other] == 1 || ( up[other] == 2 && other < slot ) ||
+              !may_collide( w, slot, other ) ||
+              !may_meet( b, box, o, trees ? w.broad.exact[other] : box_of( o, 0 ), reach, 0 )
+            ) {
+              continue;
+            }
+            if( !trees ) {
+              found.count = kept;
+              make_room( found );
+            }
+            found.data[kept++] = other;
+          }
+          found.count = kept;
+          ends[i]     = kept;
+        }
+        body_pair *pairs = scratch.push_array<body_pair>( found.count );
+        usize      j     = 0;
+        for( usize i = 0; i < raised.count; ++i ) {
+          const uint32 slot = raised.data[i];
+          for( ; j < ends[i]; ++j ) {
+            const uint32 other = found.data[j];
+            pairs[j]           = other < slot ? body_pair{ other, slot } : body_pair{ slot, other };
+          }
+        }
+        algo::radix_sort( pairs, found.count, by_slots(), scratch );
+        return col::slice<body_pair>{ pairs, found.count };
       }
 
       inline contact_impulse no_impulse() {
@@ -54689,7 +55026,7 @@ namespace styx {
         c.b            = p.b;
         c.generation_a = ba.generation;
         c.generation_b = bb.generation;
-        c.from = no_contact;
+        c.from         = no_contact;
         c.from_resting = false;
         c.impulse      = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
@@ -54865,18 +55202,17 @@ namespace styx {
     }
 
     namespace helpers {
-      // The contacts of the pairs with a body that moves, `up`; with `before`, only of those that
-      // had none then.
+      // The contacts of the pairs, without those of which neither body moves.
       inline void search_pairs(
-        world &w, col::slice<body_pair> pairs, const uint8 *up, const uint8 *before,
-        const contact_options &o, fp64 ahead, mem::arena_ref scratch
+        world &w, col::slice<body_pair> pairs, const uint8 *up, const contact_options &o,
+        fp64 ahead, mem::arena_ref scratch
       ) {
         const contact_set &old = w.last_contacts;
         // both lists are sorted by slots, so they are walked side by side
         uint32 next = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
           const body_pair p = pairs.data[i];
-          if( rests( w, up, p.a, p.b ) || ( before != nullptr && !rests( w, before, p.a, p.b ) ) ) {
+          if( rests( w, up, p.a, p.b ) ) {
             continue;
           }
           while( next < old.count && comes_before( old.items[next], p ) ) {
@@ -54939,35 +55275,35 @@ namespace styx {
       w.contacts            = out;
       w.contacts.reach      = o.reach;
       ++w.searches;
-      const usize mark = scratch.pos();
-      uint8      *up   = helpers::moving_bodies( w, scratch );
-      helpers::set_resting_aside( w, up );
-      if( w.resting.held == 0 ) {
-        helpers::search_pairs( w, pairs, up, nullptr, o, ahead, scratch );
-        scratch.pop( scratch.pos() - mark );
-        return;
-      }
-      uint8 *touched = scratch.push_array<uint8>( w.body_count );
-      helpers::raise_woken( w, up, touched );
-      helpers::search_pairs( w, pairs, up, nullptr, o, ahead, scratch );
-      // what these contacts wake has contacts of its own, which may wake more
-      uint8 *before = scratch.push_array<uint8>( w.body_count );
-      while( true ) {
-        const uint32 found = w.contacts.count;
-        bool         woke  = false;
-        for( uint32 i = 0; i < found; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
-          woke                  = helpers::touch( w, up, touched, c.a, c.b ) || woke;
+      const usize            mark = scratch.pos();
+      helpers::raised_bodies raised;
+      raised.up    = helpers::moving_bodies( w, scratch );
+      raised.slots = scratch.push_array<uint32>( w.body_count );
+      raised.count = raised.done = 0;
+      helpers::set_resting_aside( w, raised.up );
+      helpers::raise_woken( w, raised );
+      helpers::search_pairs( w, pairs, raised.up, o, ahead, scratch );
+      helpers::raise_touched( w, raised, 0 );
+      // what wakes has contacts of its own, which may wake more
+      while( raised.done < raised.count ) {
+        helpers::raise_neighbours( w, raised );
+        const usize                    before = scratch.pos();
+        const col::slice<const uint32> fresh{
+          raised.slots + raised.done, raised.count - raised.done
+        };
+        const uint32                found = w.contacts.count;
+        const col::slice<body_pair> theirs =
+          helpers::pairs_of_raised( w, raised.up, fresh, o.reach, scratch );
+        helpers::search_pairs( w, theirs, raised.up, o, ahead, scratch );
+        for( usize i = 0; i < fresh.count; ++i ) {
+          raised.up[fresh.data[i]] = 1;
         }
-        if( !woke ) {
-          break;
-        }
-        std::memcpy( before, up, w.body_count );
-        helpers::raise_islands( w, up, touched );
-        helpers::search_pairs( w, pairs, up, before, o, ahead, scratch );
+        raised.done += uint32( fresh.count );
+        helpers::raise_touched( w, raised, found );
         helpers::merge_contacts( w.contacts, found, scratch );
+        scratch.pop( scratch.pos() - before );
       }
-      helpers::release_resting( w, up, scratch );
+      helpers::release_resting( w, raised, scratch );
       scratch.pop( scratch.pos() - mark );
     }
   } // namespace physics
@@ -54984,7 +55320,6 @@ namespace styx {
     // moved any since the last step. In a world without one they look at every body there is, and
     // the time grows with their number.
 
-    constexpr uint32 no_body = 0xFFFFFFFFu;
 
     enum body_kinds : uint32 {
       body_kinds_static = 1,
@@ -55360,7 +55695,7 @@ namespace styx {
     // goes the same way.
     //
     // Returns how many it took out. They are found again by the next search and start without
-    // impulses there. Gives scratch back, 53 bytes per body slot and 16 per contact.
+    // impulses there. Gives scratch back, 57 bytes per body slot and 16 per contact.
     uint32 drop_covered_contacts( world &w, const seam_options &o, mem::arena_ref scratch );
   } // namespace physics
 } // namespace styx
@@ -55572,22 +55907,27 @@ namespace styx {
       uint32      *key   = scratch.push_array<uint32>( count ); // the moving body, if one is static
       uint32      *cover = scratch.push_array<uint32>( count );
       uint32      *seen  = scratch.push_array_zeroed<uint32>( count );
+      uint32      *place = scratch.push_array<uint32>( w.body_count ); // among the active slots
+      for( uint32 at = 0; at < w.active.count; ++at ) {
+        place[w.active.slots[at]] = at;
+      }
       for( uint32 i = 0; i < count; ++i ) {
         const contact_pair &c        = w.contacts.items[i];
         const bool          a_static = is_static( w.bodies[c.a] );
         const uint32        m        = a_static ? c.b : c.a;
         const bool          ground   = a_static || is_static( w.bodies[c.b] );
         const bool          asleep   = w.bodies[m].asleep;
-        key[i]                       = ground && !asleep ? m : algo::no_group;
+        key[i]                       = ground && !asleep ? place[m] : algo::no_group;
         // new to a body that hasn't moved: it was covered when the body fell asleep
         const bool again = ground && asleep && c.from == no_contact;
         cover[i]         = again ? i : helpers::not_covered;
       }
       const algo::key_groups by_body =
-        algo::group_by_key( col::slice<const uint32>{ key, count }, w.body_count, scratch );
+        algo::group_by_key( col::slice<const uint32>{ key, count }, w.active.count, scratch );
       helpers::search_boxes boxes = helpers::no_boxes( w.body_count, scratch );
-      for( uint32 m = 0; m < w.body_count; ++m ) {
-        const uint32 first = by_body.first[m], held = by_body.first[m + 1] - first;
+      for( uint32 at = 0; at < w.active.count; ++at ) {
+        const uint32 m     = w.active.slots[at];
+        const uint32 first = by_body.first[at], held = by_body.first[at + 1] - first;
         if( held < 2 ) {
           continue;
         }
@@ -55618,7 +55958,7 @@ namespace styx {
   namespace physics {
     // Bodies that touch or are joined form an island; static ones belong to none. When all the
     // bodies of an island have been slow for a while it falls asleep, all of it: the solvers then
-    // take its bodies as static, which costs next to nothing. An island wakes, all of it, when a
+    // take its bodies as static, and a step doesn't look at them at all, only at the joints. An island wakes, all of it, when a
     // body that is awake touches it, or one of its bodies is woken (wake, world.h).
     //
     // Nothing else wakes it. Wake the bodies yourself after changing gravity, or after moving a
@@ -55635,8 +55975,9 @@ namespace styx {
     // Between the contact search and the solver: finds the islands, and wakes those with a body
     // that is awake.
     //
-    // Returns each slot's island for sleep_islands: the lowest slot in it. The array lies in
-    // scratch, for the caller to give back, with 5 bytes per slot.
+    // Returns the island of each awake body by slot, for sleep_islands: the lowest slot in it. The
+    // other places hold nothing. The array lies in scratch, for the caller to give back, with 4
+    // bytes per slot.
     const uint32 *wake_islands( world &w, mem::arena_ref scratch );
 
     // After the solver, dt being its step: puts the islands to sleep that have been slow for long
@@ -55653,30 +55994,70 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      // Each body's island (the root of its set; static bodies their own), from the contact points
-      // and joints; statics join nothing, or the ground would make one island of everything.
-      inline const uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
-        const contact_set  &cs      = w.contacts;
-        algo::disjoint_sets islands = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          if( c.m.count > 0 && !is_static( w.bodies[c.a] ) && !is_static( w.bodies[c.b] ) ) {
-            algo::join( islands, c.a, c.b );
+      inline bool both_move( const world &w, uint32 a, uint32 b ) {
+        return w.bodies[a].inverse_mass != 0 && w.bodies[b].inverse_mass != 0;
+      }
+
+      // Wakes the island of the one that sleeps if the other is awake.
+      inline bool wake_other( world &w, uint32 a, uint32 b ) {
+        const uint32 slot = w.bodies[a].asleep ? a : b, other = slot == a ? b : a;
+        if( !w.bodies[slot].asleep || w.bodies[other].inverse_mass == 0 ) {
+          return false;
+        }
+        wake_island( w, slot );
+        return true;
+      }
+
+      // Wakes the islands that something awake touches, is joined to or belongs to.
+      inline void wake_touched_islands( world &w ) {
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i = w.active.slots[at];
+          if( !w.bodies[i].asleep && w.bodies[i].next_asleep != no_island ) {
+            wake_island( w, i );
           }
         }
-        // the contacts between sleepers aren't there to join them
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( w.bodies[i].asleep && w.bodies[i].island != no_island ) {
-            algo::join( islands, i, w.bodies[i].island );
+        bool more = true;
+        while( more ) {
+          more = false;
+          for( uint32 i = 0; i < w.contacts.count; ++i ) {
+            const contact_pair &c = w.contacts.items[i];
+            more                  = ( c.m.count > 0 && wake_other( w, c.a, c.b ) ) || more;
+          }
+          for( uint32 i = 0; i < w.joint_count; ++i ) {
+            const joint &j = w.joints[i];
+            more           = ( j.used && wake_other( w, j.a, j.b ) ) || more;
+          }
+        }
+      }
+
+      // Each awake body's island (the root of its set), from the contact points and joints; statics
+      // join nothing, or the ground would make one island of everything. Only the active slots'
+      // places are set.
+      inline const uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
+        const contact_set  &cs = w.contacts;
+        algo::disjoint_sets islands;
+        islands.root =
+          col::slice<uint32>{ scratch.push_array<uint32>( w.body_count ), w.body_count };
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          islands.root[w.active.slots[at]] = w.active.slots[at];
+        }
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c = cs.items[i];
+          if( c.m.count > 0 && both_move( w, c.a, c.b ) ) {
+            algo::join( islands, c.a, c.b );
           }
         }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
-          if( j.used && !is_static( w.bodies[j.a] ) && !is_static( w.bodies[j.b] ) ) {
+          if( j.used && both_move( w, j.a, j.b ) ) {
             algo::join( islands, j.a, j.b );
           }
         }
-        algo::flatten( islands );
+        // rising, so each one's root is known by the time it is reached
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i  = w.active.slots[at];
+          islands.root[i] = islands.root[islands.root[i]];
+        }
         return islands.root.data;
       }
     } // namespace helpers
@@ -55686,22 +56067,9 @@ namespace styx {
 namespace styx {
   namespace physics {
     inline const uint32 *wake_islands( world &w, mem::arena_ref scratch ) {
-      const uint32 *island = helpers::find_islands( w, scratch );
-      uint8        *awake  = scratch.push_array<uint8>( w.body_count );
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        awake[i] = 0;
-      }
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        if( !is_static( w.bodies[i] ) && !w.bodies[i].asleep ) {
-          awake[island[i]] = 1;
-        }
-      }
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        if( w.bodies[i].asleep && awake[island[i]] ) {
-          helpers::wake_body( w.bodies[i] );
-        }
-      }
-      return island;
+      helpers::wake_touched_islands( w );
+      helpers::sort_active( w, scratch );
+      return helpers::find_islands( w, scratch );
     }
 
     inline void sleep_islands(
@@ -55709,23 +56077,33 @@ namespace styx {
     ) {
       const usize mark  = scratch.pos();
       fp64       *least = scratch.push_array<fp64>( w.body_count );
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        least[i] = 1e300;
+      for( uint32 at = 0; at < w.active.count; ++at ) {
+        least[w.active.slots[at]] = 1e300;
       }
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        body &b = w.bodies[i];
-        if( is_static( b ) || b.asleep ) {
+      for( uint32 at = 0; at < w.active.count; ++at ) {
+        const uint32 i = w.active.slots[at];
+        body        &b = w.bodies[i];
+        if( b.inverse_mass == 0 ) {
           continue;
         }
         const fp64 fastest = len( b.velocity ) + b.bound * len( b.angular_velocity );
         b.sleep_time       = fastest < o.speed ? b.sleep_time + dt : 0;
+        b.slept_at         = 0;
         least[island[i]]   = std::fmin( least[island[i]], b.sleep_time );
       }
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        body &b = w.bodies[i];
-        if( !is_static( b ) && !b.asleep && least[island[i]] >= o.time ) {
-          helpers::sleep_body( b );
-          b.island = island[i];
+      for( uint32 at = 0; at < w.active.count; ++at ) {
+        const uint32 i = w.active.slots[at], first = island[i];
+        body        &b = w.bodies[i];
+        if( b.inverse_mass == 0 || least[first] < o.time ) {
+          continue;
+        }
+        helpers::sleep_body( b );
+        b.slept_at = w.searches;
+        // the island's first body comes first, and the ring grows from it
+        if( i != first ) {
+          body &head       = w.bodies[first];
+          b.next_asleep    = head.next_asleep == no_island ? first : head.next_asleep;
+          head.next_asleep = i;
         }
       }
       scratch.pop( scratch.pos() - mark );
@@ -55850,21 +56228,24 @@ namespace styx {
         m.moved          = scratch.push_array<vec3>( count + 1 );
         m.turned         = scratch.push_array<quat>( count + 1 );
         m.surface        = scratch.push_array<quat>( count + 1 );
-        for( uint32 i = 0; i < count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i      = w.active.slots[nth];
           m.start_position[i] = w.bodies[i].position;
           m.start_rotation[i] = w.bodies[i].rotation;
+          m.moved[i]          = vec3( 0, 0, 0 );
+          m.turned[i]         = quat::identity();
+          m.surface[i]        = quat::identity();
         }
-        for( uint32 i = 0; i <= count; ++i ) {
-          m.moved[i]   = vec3( 0, 0, 0 );
-          m.turned[i]  = quat::identity();
-          m.surface[i] = quat::identity();
-        }
+        m.moved[count]   = vec3( 0, 0, 0 );
+        m.turned[count]  = quat::identity();
+        m.surface[count] = quat::identity();
         return m;
       }
 
       inline void update_motion( const world &w, step_motion &m ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          const body  &b = w.bodies[i];
           if( b.inverse_mass > 0 ) {
             m.moved[i]   = b.position - m.start_position[i];
             m.turned[i]  = b.rotation * conj( m.start_rotation[i] );
@@ -56649,8 +57030,9 @@ namespace styx {
         coloured_pairs out;
         uint64        *taken = scratch.push_array<uint64>( w.body_count );
         uint32        *key   = scratch.push_array<uint32>( count + 1 );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          taken[i] = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          taken[i]       = 0;
         }
         const uint32 sizes = geometric::manifold_point_room + 1;
         for( uint32 i = 0; i < count; ++i ) {
@@ -56841,6 +57223,7 @@ namespace styx {
         // The rows hold the impulses of one substep, which the next one starts from, and the world
         // those of the whole step.
         const fp64 share = 1.0 / n;
+        list_touched( w, scratch );
         update_inertia( w );
         const fp64       hertz       = o.tuning.contact_rate * inv_h;
         const softness   soft        = make_soft( hertz, o.tuning.contact_damping, h );
@@ -56967,7 +57350,7 @@ namespace styx {
     ) {
       for( uint32 i = 0; i < w.body_count && !o.sleep.enabled; ++i ) {
         if( w.bodies[i].asleep ) {
-          helpers::wake_body( w.bodies[i] );
+          helpers::wake_island( w, i );
         }
       }
       const usize                 mark  = scratch.pos();
@@ -57031,8 +57414,9 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, used );
       STYX_LAYOUT_FIELD( h, body, gyroscopic );
       STYX_LAYOUT_FIELD( h, body, asleep );
-      STYX_LAYOUT_FIELD( h, body, island );
+      STYX_LAYOUT_FIELD( h, body, next_asleep );
       STYX_LAYOUT_FIELD( h, body, sleep_time );
+      STYX_LAYOUT_FIELD( h, body, slept_at );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
       STYX_LAYOUT_TYPE( h, joint );
@@ -57153,6 +57537,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_body, place );
       STYX_LAYOUT_FIELD( h, broad_body, tree );
       STYX_LAYOUT_FIELD( h, broad_body, changed );
+      STYX_LAYOUT_FIELD( h, broad_body, moves );
       STYX_LAYOUT_TYPE( h, broad_phase );
       STYX_LAYOUT_FIELD( h, broad_phase, options );
       STYX_LAYOUT_FIELD( h, broad_phase, reach );
@@ -57176,6 +57561,11 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_phase, pair_count );
       STYX_LAYOUT_FIELD( h, broad_phase, pair_room );
       STYX_LAYOUT_FIELD( h, broad_phase, pairs_known );
+      STYX_LAYOUT_TYPE( h, active_slots );
+      STYX_LAYOUT_FIELD( h, active_slots, slots );
+      STYX_LAYOUT_FIELD( h, active_slots, count );
+      STYX_LAYOUT_FIELD( h, active_slots, sorted );
+      STYX_LAYOUT_FIELD( h, active_slots, listed );
       STYX_LAYOUT_TYPE( h, world );
       STYX_LAYOUT_FIELD( h, world, bodies );
       STYX_LAYOUT_FIELD( h, world, body_count );
@@ -57192,6 +57582,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, contacts );
       STYX_LAYOUT_FIELD( h, world, last_contacts );
       STYX_LAYOUT_FIELD( h, world, resting );
+      STYX_LAYOUT_FIELD( h, world, active );
       STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
       STYX_LAYOUT_FIELD( h, world, broad );

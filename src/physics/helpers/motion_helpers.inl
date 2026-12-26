@@ -10,8 +10,9 @@ namespace styx {
     namespace helpers {
       // The inverse inertias in the world, from the rotations now.
       inline void update_inertia( world &w ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
             continue;
           }
@@ -72,8 +73,9 @@ namespace styx {
 
       // Velocities by gravity over h, and the gyroscopic step.
       inline void integrate_velocities( world &w, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
             continue;
           }
@@ -90,8 +92,9 @@ namespace styx {
       }
 
       inline void integrate_poses( world &w, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
             continue;
           }

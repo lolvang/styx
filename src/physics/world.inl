@@ -1,5 +1,6 @@
 #pragma once
 
+#include "helpers/active_helpers.inl"
 #include "helpers/broad_phase_helpers.inl"
 #include "helpers/resting_helpers.inl"
 #include "helpers/world_helpers.inl"
@@ -14,6 +15,9 @@ namespace styx {
       for( uint32 i = 0; i < bodies; ++i ) {
         first_resting[i] = no_contact;
       }
+      active_slots active{
+        memory.push_array<uint32>( bodies ), 0, 0, memory.push_array_zeroed<uint8>( bodies )
+      };
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
@@ -34,6 +38,7 @@ namespace styx {
         contact_set{ nullptr, 0, 0, contacts_a },
         contact_set{ nullptr, 0, 0, contacts_b },
         resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
+        active,
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         helpers::make_broad_phase( bodies, o, memory )
@@ -72,6 +77,7 @@ namespace styx {
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;
       w.bodies[slot]                = b;
+      helpers::note_active( w, slot );
       helpers::note_added( w, slot, scratch );
       return body_id{ slot, generation };
     }
@@ -96,6 +102,8 @@ namespace styx {
         }
       }
       helpers::wake_resting_neighbours( w, id );
+      helpers::leave_island( w, id.slot );
+      helpers::note_active( w, id.slot );
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
       helpers::note_removed( w, id.slot );
@@ -116,12 +124,25 @@ namespace styx {
     }
 
     inline bool wake( world &w, body_id id ) {
-      body *b = find_body( w, id );
-      if( b == nullptr ) {
+      if( find_body( w, id ) == nullptr ) {
         return false;
       }
-      helpers::wake_body( *b );
+      helpers::wake_body( w, id.slot );
       return true;
+    }
+
+    inline uint32 find_unreported( const world &w ) {
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if( !b.used || w.active.listed[i] ) {
+          continue;
+        }
+        const bool moved = w.broad.options.enabled && !helpers::lies_still( w.broad.bodies[i], b );
+        if( moved || b.inverse_mass != 0 ) {
+          return i;
+        }
+      }
+      return no_body;
     }
 
     inline body_id id_of_body( const world &w, uint32 slot ) {
@@ -131,6 +152,8 @@ namespace styx {
     inline void update_boxes( world &w, mem::arena_ref scratch ) {
       if( w.broad.options.enabled ) {
         helpers::update_trees( w, w.broad.reach, 0, scratch );
+      } else {
+        helpers::drop_idle( w );
       }
     }
 

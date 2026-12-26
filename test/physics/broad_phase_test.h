@@ -60,6 +60,31 @@ namespace styx {
       return wrong + ( p.node_count > w.body_capacity ? 1 : 0 );
     }
 
+    // What is wrong with the list of slots that a step looks at: it rises, and has all that moves.
+    inline uint32 active_faults( const world &w ) {
+      const active_slots &s     = w.active;
+      uint32              wrong = s.sorted == s.count ? 0 : 1, listed = 0;
+      for( uint32 at = 0; at < s.count; ++at ) {
+        wrong += at > 0 && s.slots[at] <= s.slots[at - 1] ? 1 : 0;
+        wrong += s.listed[s.slots[at]] == 0 ? 1 : 0;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        listed += s.listed[i];
+        wrong += w.bodies[i].inverse_mass != 0 && s.listed[i] == 0 ? 1 : 0;
+      }
+      return wrong + ( listed != s.count ? 1 : 0 );
+    }
+
+    // The bodies in the ring that a body fell asleep in, 0 when it doesn't close.
+    inline uint32 ring_of( const world &w, uint32 slot ) {
+      uint32 at = slot, count = 0;
+      do {
+        at = w.bodies[at].next_asleep;
+        ++count;
+      } while( at != slot && at != no_island && count <= w.body_count );
+      return at == slot ? count : 0;
+    }
+
     // The pairs against every body compared with every other.
     inline uint32 pairs_that_differ( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch ) {
       const usize                 mark  = scratch.pos();
@@ -68,9 +93,9 @@ namespace styx {
       const bool                  same =
         found.count == all.count &&
         ( all.count == 0 || std::memcmp( found.data, all.data, 8 * all.count ) == 0 );
-      const uint32 count = uint32( all.count );
+      const uint32 count = uint32( all.count ), faults = active_faults( w );
       scratch.pop( scratch.pos() - mark );
-      return same ? 0 : count + 1;
+      return same ? faults : count + 1;
     }
 
     // Searches from a shape and from a body, with the broad phase and without.
@@ -144,13 +169,15 @@ namespace styx {
             } else if( what == 2 && b != nullptr && !is_static( *b ) && !b->asleep ) {
               ph::sleep_body( *b );
             } else if( what == 3 && b != nullptr ) {
-              ph::wake_body( *b );
+              wake( w, id_of_body( w, slot ) );
             } else if( what == 4 && b != nullptr ) { // the other sort of body
-              ph::wake_body( *b );
+              wake( w, id_of_body( w, slot ) );
               b->inverse_mass = b->inverse_mass == 0 ? 1 : 0;
             } else if( what == 5 && b != nullptr ) {
+              ph::note_active( w, slot );
               b->position = 10.0 * random_vec3( rng );
             } else if( what == 6 && b != nullptr ) {
+              ph::note_active( w, slot );
               b->core  = geo::make_sphere( b->position, rng.drand( 0.1, 2 ) ).core;
               b->bound = ph::bound_of( b->core );
             }
@@ -238,11 +265,63 @@ namespace styx {
       for( uint32 step = 0; step < 4; ++step ) {
         wrong += pairs_that_differ( w, 0.02, 1.0 / 60, scratch ) > 0 ? 1 : 0;
         for( uint32 i = 0; i < 40; ++i ) {
+          wake( w, id_of_body( w, i ) ); // some are static
           w.bodies[i].position.y += 0.3;
         }
       }
       CHECK( wrong == 0 );
       CHECK( pairs_that_differ( w, 0.02, 1.0 / 60, scratch ) == 0 );
+    }
+
+    // Steps look only at what moves. A static or sleeping body that is changed is found where it is
+    // once wake was called for it, and one that wasn't reported is told of.
+    TEST_CASE( "physics_active_slots" ) {
+      step_scene    s( 8 );
+      const body_id ground = s.add_ground();
+      const body_id low = s.add_cube( vec3( 0, 0.5, 0 ) ), top = s.add_cube( vec3( 0, 1.5, 0 ) );
+      const body_id wall =
+        s.add( geo::make_box( vec3( 9, 2, 0 ), quat::identity(), vec3( 0.5, 2, 2 ) ), 0 );
+      s.run( 1 );
+      CHECK( s.w.active.count == 2 );
+      s.run( 60 );
+      REQUIRE( ( s.at( low ).asleep && s.at( top ).asleep ) );
+      CHECK( s.w.active.count == 0 );
+      CHECK( find_unreported( s.w ) == no_body );
+      // a wall into the path of a ball, reported or not
+      for( uint32 told = 0; told < 2; ++told ) {
+        if( told == 1 ) {
+          CHECK( wake( s.w, wall ) );
+        }
+        s.at( wall ).position.x = 5 + told;
+        CHECK( find_unreported( s.w ) == ( told == 1 ? no_body : wall.slot ) );
+        const body_id ball    = s.add_ball_at( vec3( 3, 2, 0 ), 1000 );
+        s.at( ball ).velocity = vec3( 12, 0, 0 );
+        s.run( 30 );
+        CHECK( ( s.at( ball ).position.x < 6 ) == ( told == 1 ) );
+        remove_body( s.w, ball );
+      }
+      CHECK( ( s.at( low ).asleep && s.at( top ).asleep ) );
+      // the ground goes: what rests on it is woken by hand, and wakes the rest
+      wake( s.w, ground );
+      s.at( ground ).position.y -= 5;
+      wake( s.w, top );
+      s.run( 20 );
+      CHECK_FALSE( s.at( low ).asleep );
+      CHECK( s.at( low ).position.y < 0.3 );
+      s.run( 150 );
+      CHECK( s.at( low ).position.y == Approx( -4.5 ).margin( 0.01 ) );
+      CHECK( s.w.active.count == 0 );
+      // one of three is removed and its slot used again: the others keep their ring, without it
+      const body_id last = s.add_cube( vec3( 0, -2.5, 0 ) );
+      s.run( 90 );
+      REQUIRE( s.at( last ).asleep );
+      CHECK( ring_of( s.w, top.slot ) == 3 );
+      remove_body( s.w, low );
+      CHECK( s.add_cube( vec3( 5, -4.5, 0 ) ).slot == low.slot );
+      CHECK( ring_of( s.w, top.slot ) == 2 );
+      s.run( 150 );
+      CHECK( ring_of( s.w, last.slot ) == 2 );
+      CHECK( ring_of( s.w, low.slot ) == 0 );
     }
 
     // A pile falls and comes to rest the same to the bit with a broad phase and without, under both

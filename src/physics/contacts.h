@@ -34,13 +34,14 @@ namespace styx {
     // The pairs of bodies that may be within `reach` of each other, sorted by a, then b: those
     // whose bounding spheres are, and whose boxes along the world's axes are along each axis. Left
     // out are pairs of two static bodies, of one group other than 0, and with a joint between them.
-    // Sleeping bodies are looked at as awake ones are.
+    // And pairs of which neither body moves, as both sleep or one is static.
     //
     // With `ahead` above 0, s, also those that may come within the reach in that time, if they go
     // on as they move now. A step looks as far ahead as it is long.
     //
-    // The broad phase, which this brings up to date, looks at each body, but searches only for
-    // those that have moved some way since they were last searched for. A world without one gives
+    // The broad phase, which this brings up to date, looks at the bodies that move and those that
+    // wake was called for, and searches only for those that have moved some way since they were
+    // last searched for. A world without one gives
     // the same list, but compares the spheres of every pair, so the time grows with the square of
     // the number of bodies.
     //
@@ -75,8 +76,11 @@ namespace styx {
     //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
     // turns, and sizeof( resting_contact ) per contact set aside from the third. Scratch is given
-    // back: 60 KB for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 3 bytes
-    // per body, and when an island wakes its contacts once more.
+    // back: 60 KB for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 5 bytes
+    // per body, and when an island wakes its contacts once more and its pairs, 8 bytes each.
+    //
+    // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
+    // pairs itself, as find_pairs would.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch

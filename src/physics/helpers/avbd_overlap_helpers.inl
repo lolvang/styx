@@ -60,8 +60,9 @@ namespace styx {
         uint32 *level = scratch.push_array<uint32>( w.body_count );
         uint32 *queue = scratch.push_array<uint32>( w.body_count + 1 );
         uint32  head = 0, tail = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          level[i] = w.bodies[i].inverse_mass == 0 ? 0 : never;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          level[i]       = w.bodies[i].inverse_mass == 0 ? 0 : never;
           if( level[i] == 0 ) {
             queue[tail++] = i;
           }
@@ -88,7 +89,8 @@ namespace styx {
         }
         // the contacts by their lower body's level, floating groups last
         uint32 most = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( level[i] != never && level[i] > most ) {
             most = level[i];
           }
@@ -113,15 +115,17 @@ namespace styx {
           }
         }
         vec3 *from = some ? scratch.push_array<vec3>( w.body_count ) : nullptr;
-        for( uint32 i = 0; i < w.body_count && some; ++i ) {
-          from[i] = w.bodies[i].position;
+        for( uint32 nth = 0; nth < w.active.count && some; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          from[i]        = w.bodies[i].position;
         }
         // each body's move so far, applied to its later contacts' points as they are reached
         vec3 *moved  = scratch.push_array<vec3>( w.body_count );
         vec3 *seen_a = scratch.push_array<vec3>( cs.count + 1 );
         vec3 *seen_b = scratch.push_array<vec3>( cs.count + 1 );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          moved[i] = vec3( 0, 0, 0 );
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          moved[i]       = vec3( 0, 0, 0 );
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
           seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
@@ -170,7 +174,8 @@ namespace styx {
           seen_b[order[q]] = moved[c.b];
         }
         // the moves, and every contact's points brought up to them
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i       = w.active.slots[nth];
           w.bodies[i].position = w.bodies[i].position + moved[i];
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
@@ -191,8 +196,9 @@ namespace styx {
               move_points( c, points[i], da, db );
             }
           }
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            const vec3 d = w.bodies[i].position - from[i];
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i = w.active.slots[nth];
+            const vec3   d = w.bodies[i].position - from[i];
             if( joined[i] || dot( d - moved[i], d - moved[i] ) > 1e-24 ) {
               moved[i] = d;
             }
@@ -200,9 +206,10 @@ namespace styx {
         }
         // Gravity added speed over the distance moved: a body that fell d into another spent about
         // d / |v| inside it, at most a step, and gained g t, which a bounce would return as height.
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          body      &b = w.bodies[i];
-          const fp64 d = len( moved[i] );
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
+          const fp64   d = len( moved[i] );
           if( d == 0 ) {
             continue;
           }

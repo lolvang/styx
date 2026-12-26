@@ -43,8 +43,9 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, used );
       STYX_LAYOUT_FIELD( h, body, gyroscopic );
       STYX_LAYOUT_FIELD( h, body, asleep );
-      STYX_LAYOUT_FIELD( h, body, island );
+      STYX_LAYOUT_FIELD( h, body, next_asleep );
       STYX_LAYOUT_FIELD( h, body, sleep_time );
+      STYX_LAYOUT_FIELD( h, body, slept_at );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
       STYX_LAYOUT_TYPE( h, joint );
@@ -165,6 +166,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_body, place );
       STYX_LAYOUT_FIELD( h, broad_body, tree );
       STYX_LAYOUT_FIELD( h, broad_body, changed );
+      STYX_LAYOUT_FIELD( h, broad_body, moves );
       STYX_LAYOUT_TYPE( h, broad_phase );
       STYX_LAYOUT_FIELD( h, broad_phase, options );
       STYX_LAYOUT_FIELD( h, broad_phase, reach );
@@ -188,6 +190,11 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_phase, pair_count );
       STYX_LAYOUT_FIELD( h, broad_phase, pair_room );
       STYX_LAYOUT_FIELD( h, broad_phase, pairs_known );
+      STYX_LAYOUT_TYPE( h, active_slots );
+      STYX_LAYOUT_FIELD( h, active_slots, slots );
+      STYX_LAYOUT_FIELD( h, active_slots, count );
+      STYX_LAYOUT_FIELD( h, active_slots, sorted );
+      STYX_LAYOUT_FIELD( h, active_slots, listed );
       STYX_LAYOUT_TYPE( h, world );
       STYX_LAYOUT_FIELD( h, world, bodies );
       STYX_LAYOUT_FIELD( h, world, body_count );
@@ -204,6 +211,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, contacts );
       STYX_LAYOUT_FIELD( h, world, last_contacts );
       STYX_LAYOUT_FIELD( h, world, resting );
+      STYX_LAYOUT_FIELD( h, world, active );
       STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
       STYX_LAYOUT_FIELD( h, world, broad );

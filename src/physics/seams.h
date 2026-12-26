@@ -30,7 +30,7 @@ namespace styx {
     // goes the same way.
     //
     // Returns how many it took out. They are found again by the next search and start without
-    // impulses there. Gives scratch back, 53 bytes per body slot and 16 per contact.
+    // impulses there. Gives scratch back, 57 bytes per body slot and 16 per contact.
     uint32 drop_covered_contacts( world &w, const seam_options &o, mem::arena_ref scratch );
   } // namespace physics
 } // namespace styx

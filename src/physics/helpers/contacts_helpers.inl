@@ -131,10 +131,16 @@ namespace styx {
         return !w.joined.contains( pair_key( a, b ) );
       }
 
+      // Whether one of the two moves.
+      inline bool one_moves( const world &w, uint32 a, uint32 b ) {
+        return w.bodies[a].inverse_mass != 0 || w.bodies[b].inverse_mass != 0;
+      }
+
       // find_pairs without a broad phase: every body against every other.
       inline col::slice<body_pair> compare_all(
-        const world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
+        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
       ) {
+        drop_idle( w );
         const search_bodies s = gather_bodies( w, scratch );
         for( uint32 i = 0; i < s.count && ahead > 0; ++i ) {
           const travel t = travel_of( w.bodies[s.slot[i]], ahead );
@@ -165,7 +171,7 @@ namespace styx {
               const uint32 b = s.slot[k];
               hits &= hits - 1;
               if(
-                may_collide( w, a, b ) &&
+                one_moves( w, a, b ) && may_collide( w, a, b ) &&
                 may_meet(
                   w.bodies[a], box_at( boxes, i, w.bodies[a], 0 ), w.bodies[b],
                   box_at( boxes, k, w.bodies[b], 0 ), reach, ahead
@@ -200,6 +206,59 @@ namespace styx {
         }
         scratch.resize_last( pairs, kept.count * sizeof( body_pair ), count * sizeof( body_pair ) );
         return col::slice<body_pair>{ pairs, count };
+      }
+
+      // The pairs that find_pairs would give more if the bodies in `raised`, 2 in `up`, were awake:
+      // each has one of them and none that already moved, 1 there. Scratch's last block, with more
+      // before it.
+      inline col::slice<body_pair> pairs_of_raised(
+        const world &w, const uint8 *up, col::slice<const uint32> raised, fp64 reach,
+        mem::arena_ref scratch
+      ) {
+        usize     *ends  = scratch.push_array<usize>( raised.count );
+        slot_list  found = no_slots( scratch );
+        const bool trees = w.broad.options.enabled;
+        for( usize i = 0; i < raised.count; ++i ) {
+          const uint32   slot = raised.data[i];
+          const body    &b    = w.bodies[slot];
+          const usize    from = found.count;
+          const axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
+          if( trees ) {
+            find_in_tree( w.broad, 0, w.broad.bodies[slot].larger, found );
+            find_in_tree( w.broad, 1, w.broad.bodies[slot].larger, found );
+          }
+          usize       kept = from;
+          const usize most = trees ? found.count - from : w.body_count;
+          for( usize j = 0; j < most; ++j ) {
+            const uint32 other = trees ? found.data[from + j] : uint32( j );
+            const body  &o     = w.bodies[other];
+            if(
+              other == slot || !o.used || up[other] == 1 || ( up[other] == 2 && other < slot ) ||
+              !may_collide( w, slot, other ) ||
+              !may_meet( b, box, o, trees ? w.broad.exact[other] : box_of( o, 0 ), reach, 0 )
+            ) {
+              continue;
+            }
+            if( !trees ) {
+              found.count = kept;
+              make_room( found );
+            }
+            found.data[kept++] = other;
+          }
+          found.count = kept;
+          ends[i]     = kept;
+        }
+        body_pair *pairs = scratch.push_array<body_pair>( found.count );
+        usize      j     = 0;
+        for( usize i = 0; i < raised.count; ++i ) {
+          const uint32 slot = raised.data[i];
+          for( ; j < ends[i]; ++j ) {
+            const uint32 other = found.data[j];
+            pairs[j]           = other < slot ? body_pair{ other, slot } : body_pair{ slot, other };
+          }
+        }
+        algo::radix_sort( pairs, found.count, by_slots(), scratch );
+        return col::slice<body_pair>{ pairs, found.count };
       }
 
       inline contact_impulse no_impulse() {
@@ -294,7 +353,7 @@ namespace styx {
         c.b            = p.b;
         c.generation_a = ba.generation;
         c.generation_b = bb.generation;
-        c.from = no_contact;
+        c.from         = no_contact;
         c.from_resting = false;
         c.impulse      = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {

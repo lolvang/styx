@@ -1,0 +1,114 @@
+#pragma once
+
+#include "../../algo/algo.h"
+#include "world_helpers.inl"
+
+// The slots that a step looks at (world::active), and the rings of bodies that sleep together.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      struct rising_slots {
+        bool before( uint32 a, uint32 b ) const { return a < b; }
+      };
+
+      // Brings the slots into rising order: what is done to the bodies in turn, and so the result
+      // to the bit, then doesn't hang on when each came in. Scratch holds 4 bytes for each new one.
+      inline void sort_active( world &w, mem::arena_ref scratch ) {
+        active_slots &s = w.active;
+        const uint32  n = s.count - s.sorted;
+        if( n == 0 ) {
+          return;
+        }
+        const usize mark = scratch.pos();
+        uint32     *late = scratch.push_array<uint32>( n );
+        std::memcpy( late, s.slots + s.sorted, n * sizeof( uint32 ) );
+        algo::quick_sort( late, n, rising_slots() );
+        uint32 a = s.sorted, b = n, to = s.count;
+        while( b > 0 ) {
+          const bool old = a > 0 && s.slots[a - 1] > late[b - 1];
+          s.slots[--to]  = old ? s.slots[--a] : late[--b];
+        }
+        s.sorted = s.count;
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Whether the next step has to look at a slot again: its body moves, or it is awake or gone
+      // but still has contacts set aside, for the next search to give back.
+      inline bool stays_active( const world &w, uint32 slot ) {
+        const body &b = w.bodies[slot];
+        return b.inverse_mass != 0 || ( !b.asleep && w.resting.first[slot] != no_contact );
+      }
+
+      // Forgets the other slots.
+      inline void drop_idle( world &w ) {
+        active_slots &s    = w.active;
+        uint32        kept = 0, sorted = 0;
+        for( uint32 at = 0; at < s.count; ++at ) {
+          const uint32 i = s.slots[at];
+          if( stays_active( w, i ) ) {
+            s.slots[kept++] = i;
+            sorted += at < s.sorted ? 1 : 0;
+          } else {
+            s.listed[i] = 0;
+          }
+        }
+        s.count  = kept;
+        s.sorted = sorted;
+      }
+
+      inline bool any_moves( const world &w ) {
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          if( w.bodies[w.active.slots[at]].inverse_mass != 0 ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // For a solver: has both bodies of every contact, and of every joint with a body that moves,
+      // among the slots. A loop over them then meets all that it reads or writes.
+      inline void list_touched( world &w, mem::arena_ref scratch ) {
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          note_active( w, w.contacts.items[i].a );
+          note_active( w, w.contacts.items[i].b );
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used && ( w.bodies[j.a].inverse_mass != 0 || w.bodies[j.b].inverse_mass != 0 ) ) {
+            note_active( w, j.a );
+            note_active( w, j.b );
+          }
+        }
+        sort_active( w, scratch );
+      }
+
+      // Takes a body out of the ring of those it fell asleep with.
+      inline void leave_island( world &w, uint32 slot ) {
+        const uint32 next = w.bodies[slot].next_asleep;
+        if( next == no_island ) {
+          return;
+        }
+        uint32 before = next;
+        while( w.bodies[before].next_asleep != slot ) {
+          before = w.bodies[before].next_asleep;
+        }
+        w.bodies[before].next_asleep = next == before ? no_island : next;
+        w.bodies[slot].next_asleep   = no_island;
+      }
+
+      // Wakes a body and all that it fell asleep with, and takes their ring apart.
+      inline void wake_island( world &w, uint32 slot ) {
+        uint32 at = slot;
+        while( at != no_island ) {
+          const uint32 next = w.bodies[at].next_asleep;
+          if( w.bodies[at].asleep ) {
+            wake_body( w, at );
+          }
+          w.bodies[at].next_asleep = no_island;
+          at                       = next;
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx

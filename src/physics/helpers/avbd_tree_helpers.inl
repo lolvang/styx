@@ -295,13 +295,15 @@ namespace styx {
         t.pinned        = scratch.push_array<uint32>( w.body_count );
         uint8 *visited  = scratch.push_array_zeroed<uint8>( w.body_count );
         uint32 in_trees = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          t.tree[i]   = no_tree;
-          t.parent[i] = no_body;
-          t.place[i]  = 0;
-          t.pinned[i] = no_joint;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          t.tree[i]      = no_tree;
+          t.parent[i]    = no_body;
+          t.place[i]     = 0;
+          t.pinned[i]    = no_joint;
         }
-        for( uint32 root = 0; root < w.body_count; ++root ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 root = w.active.slots[nth];
           if( visited[root] || js.by_body.first[root] == js.by_body.first[root + 1] ) {
             continue;
           }

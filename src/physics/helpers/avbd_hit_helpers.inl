@@ -163,8 +163,9 @@ namespace styx {
           return;
         }
         uint8 *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const bool joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i      = w.active.slots[nth];
+          const bool   joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
           if( uneven[i] && !joined ) {
             body &b            = w.bodies[i];
             b.velocity         = ( s.inertial[i] - st.position[i] ) / h;

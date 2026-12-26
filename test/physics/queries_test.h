@@ -113,14 +113,21 @@ namespace styx {
         const col::slice<contact_pair> cs    = find_contacts_of( w, id, o, found, scratch );
         const col::slice<body_pair>    pairs = find_pairs_of( w, id, o.reach, scratch );
         uint32                         next  = 0;
+        // without those of which neither body moves
+        usize moving = 0;
+        for( usize j = 0; j < pairs.count; ++j ) {
+          if( ph::one_moves( w, pairs[j].a, pairs[j].b ) ) {
+            pairs[moving++] = pairs[j];
+          }
+        }
         for( usize j = 0; j < all.count; ++j ) {
           if( all[j].a == i || all[j].b == i ) {
             wrong +=
-              next >= pairs.count || pairs[next].a != all[j].a || pairs[next].b != all[j].b ? 1 : 0;
+              next >= moving || pairs[next].a != all[j].a || pairs[next].b != all[j].b ? 1 : 0;
             ++next;
           }
         }
-        wrong += next != pairs.count ? 1 : 0;
+        wrong += next != moving ? 1 : 0;
         next = 0;
         // the search passes over the pairs of which neither body moves
         uint32 at = 0;

@@ -88,8 +88,9 @@ namespace styx {
           }
         }
         j.smooth = scratch.push_array<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          j.smooth[i] = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          j.smooth[i]    = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
         }
         j.trees = make_trees( w, js, is_free, pair_ends, pair_count, scratch );
       }
@@ -101,7 +102,8 @@ namespace styx {
       // Before overlaps are pushed apart: what that takes off a velocity is left to grow, as folded
       // hinge chains gain a little more energy without.
       inline void bring_past( const world &w, avbd_state &state, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           const body       &b = w.bodies[i];
           avbd_body_memory &m = state.bodies[i];
           if( b.inverse_mass == 0 || !m.has_last ) {
@@ -152,12 +154,14 @@ namespace styx {
         fp64   *weights  = scratch.push_array<fp64>( w.body_count );
         uint32 *touching = scratch.push_array<uint32>( w.body_count );
         uint32 *seen     = scratch.push_array<uint32>( w.body_count ); // the last to count it
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          weights[i]  = 0;
-          touching[i] = 0;
-          seen[i]     = no_body;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          weights[i]     = 0;
+          touching[i]    = 0;
+          seen[i]        = no_body;
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( joints != nullptr ) {
             const algo::key_groups &by_joint = joints->rows.by_body;
             for( uint32 k = by_joint.first[i]; k < by_joint.first[i + 1]; ++k ) {
@@ -224,8 +228,9 @@ namespace styx {
         body_colours out;
         out.colour = scratch.push_array<uint32>( w.body_count );
         out.count  = 0;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          out.colour[i] = last_colour + 1;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          out.colour[i]  = last_colour + 1;
           if( w.bodies[i].inverse_mass == 0 ) {
             continue;
           }
@@ -285,8 +290,9 @@ namespace styx {
           return nullptr;
         }
         // a group is named by its first body, so its mark is read before it is a body's own
-        for( uint32 i = w.body_count; i-- > 0; ) {
-          hit[i] = w.bodies[i].inverse_mass > 0 ? hit[group[i]] : 0;
+        for( uint32 nth = w.active.count; nth-- > 0; ) {
+          const uint32 i = w.active.slots[nth];
+          hit[i]         = w.bodies[i].inverse_mass > 0 ? hit[group[i]] : 0;
         }
         return hit;
       }
@@ -298,7 +304,8 @@ namespace styx {
         world &w, avbd_state &state, const uint8 *held, const step_rows &s, avbd_start &st, fp64 h
       ) {
         const fp64 g2 = dot( w.gravity, w.gravity );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           body             &b = w.bodies[i];
           avbd_body_memory &m = state.bodies[i];
           m.taken             = 0;
@@ -421,8 +428,9 @@ namespace styx {
       ) {
         uint8 *done    = scratch.push_array<uint8>( w.body_count );
         uint8 *stirred = scratch.push_array_zeroed<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          done[i] = w.bodies[i].inverse_mass == 0 ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          done[i]        = w.bodies[i].inverse_mass == 0 ? 1 : 0;
         }
         const uint8    *is_free = joints != nullptr ? joints->groups.is_free : nullptr;
         const bool      stops   = o.stop_at > 0 || ( joints != nullptr && o.free_stop_at > 0 );
@@ -450,10 +458,11 @@ namespace styx {
           sweep_bodies( w, state, s, st, wide, joints, stop, o.tuning, it, ++pass );
           if( passes_on ) {
             bool left = false;
-            for( uint32 i = 0; i < w.body_count; ++i ) {
-              const bool calm = stops && it > 0 && !stirred[group[i]];
-              resting[i]      = done[i] || !s.hit[i] || calm ? 1 : 0;
-              left            = left || !resting[i];
+            for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+              const uint32 i    = w.active.slots[nth];
+              const bool   calm = stops && it > 0 && !stirred[group[i]];
+              resting[i]        = done[i] || !s.hit[i] || calm ? 1 : 0;
+              left              = left || !resting[i];
             }
             for( uint32 more = 1; left && more < o.hit_passes; ++more ) {
               sweep_bodies( w, state, s, st, wide, joints, hit_stop, o.tuning, it, ++pass );
@@ -479,7 +488,8 @@ namespace styx {
           }
           // never after the first iteration, which starts from a guess
           bool any = it == 0;
-          for( uint32 i = 0; i < w.body_count; ++i ) {
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i  = w.active.slots[nth];
             const bool over = is_free != nullptr && is_free[i] && it + 1 >= joints->free_iterations;
             if( it > 0 && ( over || !stirred[stop.group[i]] ) ) {
               done[i] = 1;
@@ -489,8 +499,9 @@ namespace styx {
           if( !any ) {
             break;
           }
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            stirred[i] = 0;
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i = w.active.slots[nth];
+            stirred[i]     = 0;
           }
         }
         store_groups( wide, w, st );
@@ -501,7 +512,8 @@ namespace styx {
       inline void set_velocities(
         world &w, avbd_state &state, const avbd_start &st, const joint_step *joints, fp64 h
       ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32      i = w.active.slots[nth];
           body             &b = w.bodies[i];
           avbd_body_memory &m = state.bodies[i];
           if( b.inverse_mass == 0 ) {
@@ -564,8 +576,14 @@ namespace styx {
       ) {
         const usize  mark = scratch.pos();
         contact_set &cs   = w.contacts;
+        list_touched( w, scratch );
         carry_memory( w, state, o, h );
         bring_past( w, state, h );
+        if( !any_moves( w ) ) {
+          leave_velocities( w, state, h );
+          scratch.pop( scratch.pos() - mark );
+          return;
+        }
         contact_points *points = scratch.push_array<contact_points>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
           for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
@@ -585,7 +603,8 @@ namespace styx {
         st.rotation = scratch.push_array<quat>( w.body_count );
         st.moved    = scratch.push_array<vec3>( w.body_count );
         st.turned   = scratch.push_array<vec3>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           st.position[i] = w.bodies[i].position;
           st.rotation[i] = w.bodies[i].rotation;
           st.moved[i]    = vec3( 0, 0, 0 );
@@ -622,14 +641,21 @@ namespace styx {
           on_static[e.a] |= w.bodies[e.b].inverse_mass == 0 ? 1 : 0;
           on_static[e.b] |= w.bodies[e.a].inverse_mass == 0 ? 1 : 0;
         }
-        uint32 *key = scratch.push_array<uint32>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const bool swept = is_held[i] && w.bodies[i].inverse_mass > 0 &&
-                             ( joints == nullptr || joints->trees.tree[i] == no_tree );
+        uint32 *key       = scratch.push_array<uint32>( w.body_count );
+        uint32 *place_key = scratch.push_array<uint32>( w.active.count );
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i     = w.active.slots[nth];
+          const bool   swept = is_held[i] && w.bodies[i].inverse_mass > 0 &&
+                               ( joints == nullptr || joints->trees.tree[i] == no_tree );
           key[i] = swept ? on_static[i] * colours.count + colours.colour[i] : algo::no_group;
+          place_key[nth] = key[i];
         }
         const algo::key_groups order =
-          algo::group_by_key( { key, w.body_count }, 2 * colours.count, scratch );
+          algo::group_by_key( { place_key, w.active.count }, 2 * colours.count, scratch );
+        uint32 *swept_slots = scratch.push_array<uint32>( order.index.count );
+        for( uint32 q = 0; q < order.index.count; ++q ) {
+          swept_slots[q] = w.active.slots[order.index[q]];
+        }
         step_rows s;
         s.pairs             = pairs;
         s.first_pair        = by_pair.first.data;
@@ -647,7 +673,7 @@ namespace styx {
         s.forces = s.hit != nullptr ? scratch.push_array_zeroed<pair_force>( pair_count ) : nullptr;
         guess_poses( w, state, is_held, s, st, h );
         wide_sweep<F> wide = make_wide_sweep<F>(
-          w, st, s, { order.index.data, order.index.count }, key, colours.colour,
+          w, st, s, { swept_slots, order.index.count }, key, colours.colour,
           joints != nullptr ? joints->rows.by_body.first.data : nullptr, o.tuning, scratch
         );
         solve_bodies( w, state, s, st, wide, ends, pair_count, joints, group, o, scratch );
@@ -681,11 +707,7 @@ namespace styx {
           avbd_joint &j = with_joints.rows.items[i];
           store_joint( w, j, state.joints[j.index], h );
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          state.bodies[i].left_velocity = w.bodies[i].velocity;
-          state.bodies[i].left_angular  = w.bodies[i].angular_velocity;
-        }
-        state.step = h;
+        leave_velocities( w, state, h );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers

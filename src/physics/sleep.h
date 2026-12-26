@@ -6,7 +6,7 @@ namespace styx {
   namespace physics {
     // Bodies that touch or are joined form an island; static ones belong to none. When all the
     // bodies of an island have been slow for a while it falls asleep, all of it: the solvers then
-    // take its bodies as static, which costs next to nothing. An island wakes, all of it, when a
+    // take its bodies as static, and a step doesn't look at them at all, only at the joints. An island wakes, all of it, when a
     // body that is awake touches it, or one of its bodies is woken (wake, world.h).
     //
     // Nothing else wakes it. Wake the bodies yourself after changing gravity, or after moving a
@@ -23,8 +23,9 @@ namespace styx {
     // Between the contact search and the solver: finds the islands, and wakes those with a body
     // that is awake.
     //
-    // Returns each slot's island for sleep_islands: the lowest slot in it. The array lies in
-    // scratch, for the caller to give back, with 5 bytes per slot.
+    // Returns the island of each awake body by slot, for sleep_islands: the lowest slot in it. The
+    // other places hold nothing. The array lies in scratch, for the caller to give back, with 4
+    // bytes per slot.
     const uint32 *wake_islands( world &w, mem::arena_ref scratch );
 
     // After the solver, dt being its step: puts the islands to sleep that have been slow for long

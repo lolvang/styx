@@ -1641,10 +1641,15 @@ There are no callbacks. A joint's `impulse` holds what it gave over the step in 
 joints that should break.
 
 **Sleep.** Bodies that touch or are joined, and have all been slow for half a second, fall asleep
-together and cost the solver next to nothing. While they sleep, their contacts are in `w.resting`
-and not in `w.contacts`. They wake when something awake touches them, or when a body or joint that
-held them is removed. Before you change a sleeping body yourself, call `wake` on it. Wake bodies too
-after changing gravity or moving a static body.
+together. A step doesn't look at them again, so 100,000 sleeping bodies cost about a microsecond.
+Only joints between them still take time, about 0.5 ms for 60,000. While bodies sleep, their contacts
+are in `w.resting` and not in `w.contacts`. They wake when something awake touches them, or when a
+body or joint that held them is removed.
+
+Call `wake` on a sleeping or a static body before you move, turn or reshape it or change its mass.
+Steps don't look at such bodies by themselves, so without the call others would collide with it where
+it was. `find_unreported( w )` finds a forgotten call, for debugging. Wake the bodies that rest on it
+too when you move a static body away, and all of them after changing gravity.
 
 **Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
@@ -1740,7 +1745,7 @@ That takes less memory, and is as fast up to a couple of hundred bodies:
 
 Milliseconds per step for all of `find_pairs` and `update_boxes`, lower is better, on one thread of
 an AMD Ryzen 9 9950X3D at v4 with clang. At rest: stacks of 4 boxes on ground in pieces, awake.
-Asleep they take 2.1 ms at 100,000. Flying: every body moves, none touch for long.
+Asleep they take nothing that shows. Flying: every body moves, none touch for long.
 
 The options also say how much larger the boxes are, and in how many steps a tree is rebuilt once its
 boxes have grown too large.
@@ -1774,7 +1779,7 @@ each goes through all bodies, 25 to 60 us at 10,000. The broad phase knows where
 the bodies, and of those added and removed since. If you moved a body yourself, call `update_boxes`
 before you search; `step` needs no such call.
 
-Bodies and joints take their memory once, in `make_world`: 1,428 bytes for each body there is room
+Bodies and joints take their memory once, in `make_world`: 1,425 bytes for each body there is room
 for, 580 of them the broad phase's, and at most 538 for each joint. Contacts take 2,336 bytes each,
 in two arenas by turns, and those of sleeping bodies 2,368 in the third, with no limit but the
 arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 168

@@ -32,8 +32,9 @@ namespace styx {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          held[i] = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          held[i]        = 0;
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
           if( cs.items[i].m.count > 0 ) {
@@ -53,13 +54,15 @@ namespace styx {
           }
         }
         algo::flatten( trees );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( held[i] ) {
             held[trees.root[i]] = 1;
           }
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          held[i] = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          held[i]        = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
         }
         return held;
       }
@@ -128,8 +131,9 @@ namespace styx {
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
         uint8              *skip  = scratch.push_array<uint8>( w.body_count + 1 );
         algo::edge         *ends  = scratch.push_array<algo::edge>( w.joint_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          skip[i] = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          skip[i]        = 0;
         }
         // the trees: joints that hold, between bodies that move
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -155,7 +159,8 @@ namespace styx {
         // a tree with one body to skip is skipped whole
         algo::flatten( trees );
         const uint32 *root = trees.root.data;
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( skip[i] ) {
             skip[root[i]] = 1;
           }
@@ -171,7 +176,8 @@ namespace styx {
         mat6   *lhs   = scratch.push_array<mat6>( w.body_count + 1 );
         mat6   *over  = scratch.push_array<mat6>( w.body_count + 1 );
         vec6   *rhs   = scratch.push_array<vec6>( w.body_count + 1 );
-        for( uint32 t = 0; t < w.body_count; ++t ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 t = w.active.slots[nth];
           if(
             root[t] != t || skip[t] || w.bodies[t].inverse_mass == 0 || first[t] == first[t + 1]
           ) {
@@ -366,8 +372,9 @@ namespace styx {
         algo::flatten( islands );
         const uint32 *root = islands.root.data;
         for( uint32 pass = 0; pass < t.joint_passes && contact_count + link_count > 0; ++pass ) {
-          for( uint32 i = 0; i < w.body_count; ++i ) {
-            worst[i] = 0;
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i = w.active.slots[nth];
+            worst[i]       = 0;
           }
           for( uint32 at = 0; at < contact_count; ++at ) {
             const uint32        i   = contacts[at];

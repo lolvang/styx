@@ -12,7 +12,6 @@ namespace styx {
     // moved any since the last step. In a world without one they look at every body there is, and
     // the time grows with their number.
 
-    constexpr uint32 no_body = 0xFFFFFFFFu;
 
     enum body_kinds : uint32 {
       body_kinds_static = 1,

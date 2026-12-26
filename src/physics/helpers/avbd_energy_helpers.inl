@@ -32,10 +32,11 @@ namespace styx {
         s.is_free    = scratch.push_array_zeroed<uint8>( w.body_count );
         s.energy     = scratch.push_array<fp64>( w.body_count );
         uint8 *keeps = scratch.push_array<uint8>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
-          keeps[i]      = 1;
-          s.energy[i]   = 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          const body  &b = w.bodies[i];
+          keeps[i]       = 1;
+          s.energy[i]    = 0;
           if( js.by_body.first[i] < js.by_body.first[i + 1] ) {
             const fp64 m = 1 / b.inverse_mass;
             s.energy[i]  = 0.5 * m * dot( b.velocity, b.velocity ) + turning_energy( b ) -
@@ -61,13 +62,15 @@ namespace styx {
         algo::flatten( groups );
         s.group = groups.root.data;
         // a group is free only if all its bodies are
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( !keeps[i] || js.by_body.first[i] == js.by_body.first[i + 1] ) {
             keeps[s.group[i]] = 0;
           }
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          s.is_free[i] = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          s.is_free[i]   = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
         }
         return s;
       }
@@ -92,16 +95,19 @@ namespace styx {
         // per group: the energy to give back, and the kinetic energy now
         fp64 *lost    = scratch.push_array<fp64>( w.body_count );
         fp64 *kinetic = scratch.push_array<fp64>( w.body_count );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           lost[i] = kinetic[i] = 0;
         }
         // every body of a group holds what the group is owed
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           if( s.group[i] == i && s.is_free[i] && smooth[i] ) {
             lost[i] = memory[i].owed;
           }
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           const body  &b = w.bodies[i];
           const uint32 g = s.group[i];
           if( !s.is_free[i] ) {
@@ -112,7 +118,8 @@ namespace styx {
           lost[g] += s.energy[i] - ( k - m * dot( w.gravity, b.position ) );
           kinetic[g] += k;
         }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           const uint32 g = s.group[i];
           memory[i].owed = 0;

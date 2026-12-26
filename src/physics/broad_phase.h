@@ -79,6 +79,7 @@ namespace styx {
       uint32                place;   // there: node << 3 | which of its boxes
       uint8                 tree;    // 0 the static bodies', 1 the others', 2 in none
       bool                  changed; // to be searched for again; then in broad_phase::changed
+      bool                  moves;   // awake and not static: only pairs with such a body are kept
     };
 
     struct broad_phase {

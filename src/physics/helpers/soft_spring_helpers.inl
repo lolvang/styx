@@ -62,21 +62,24 @@ namespace styx {
         m.moved          = scratch.push_array<vec3>( count + 1 );
         m.turned         = scratch.push_array<quat>( count + 1 );
         m.surface        = scratch.push_array<quat>( count + 1 );
-        for( uint32 i = 0; i < count; ++i ) {
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i      = w.active.slots[nth];
           m.start_position[i] = w.bodies[i].position;
           m.start_rotation[i] = w.bodies[i].rotation;
+          m.moved[i]          = vec3( 0, 0, 0 );
+          m.turned[i]         = quat::identity();
+          m.surface[i]        = quat::identity();
         }
-        for( uint32 i = 0; i <= count; ++i ) {
-          m.moved[i]   = vec3( 0, 0, 0 );
-          m.turned[i]  = quat::identity();
-          m.surface[i] = quat::identity();
-        }
+        m.moved[count]   = vec3( 0, 0, 0 );
+        m.turned[count]  = quat::identity();
+        m.surface[count] = quat::identity();
         return m;
       }
 
       inline void update_motion( const world &w, step_motion &m ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const body &b = w.bodies[i];
+        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          const body  &b = w.bodies[i];
           if( b.inverse_mass > 0 ) {
             m.moved[i]   = b.position - m.start_position[i];
             m.turned[i]  = b.rotation * conj( m.start_rotation[i] );

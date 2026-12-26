@@ -13,18 +13,17 @@ namespace styx {
     }
 
     namespace helpers {
-      // The contacts of the pairs with a body that moves, `up`; with `before`, only of those that
-      // had none then.
+      // The contacts of the pairs, without those of which neither body moves.
       inline void search_pairs(
-        world &w, col::slice<body_pair> pairs, const uint8 *up, const uint8 *before,
-        const contact_options &o, fp64 ahead, mem::arena_ref scratch
+        world &w, col::slice<body_pair> pairs, const uint8 *up, const contact_options &o,
+        fp64 ahead, mem::arena_ref scratch
       ) {
         const contact_set &old = w.last_contacts;
         // both lists are sorted by slots, so they are walked side by side
         uint32 next = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
           const body_pair p = pairs.data[i];
-          if( rests( w, up, p.a, p.b ) || ( before != nullptr && !rests( w, before, p.a, p.b ) ) ) {
+          if( rests( w, up, p.a, p.b ) ) {
             continue;
           }
           while( next < old.count && comes_before( old.items[next], p ) ) {
@@ -87,35 +86,35 @@ namespace styx {
       w.contacts            = out;
       w.contacts.reach      = o.reach;
       ++w.searches;
-      const usize mark = scratch.pos();
-      uint8      *up   = helpers::moving_bodies( w, scratch );
-      helpers::set_resting_aside( w, up );
-      if( w.resting.held == 0 ) {
-        helpers::search_pairs( w, pairs, up, nullptr, o, ahead, scratch );
-        scratch.pop( scratch.pos() - mark );
-        return;
-      }
-      uint8 *touched = scratch.push_array<uint8>( w.body_count );
-      helpers::raise_woken( w, up, touched );
-      helpers::search_pairs( w, pairs, up, nullptr, o, ahead, scratch );
-      // what these contacts wake has contacts of its own, which may wake more
-      uint8 *before = scratch.push_array<uint8>( w.body_count );
-      while( true ) {
-        const uint32 found = w.contacts.count;
-        bool         woke  = false;
-        for( uint32 i = 0; i < found; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
-          woke                  = helpers::touch( w, up, touched, c.a, c.b ) || woke;
+      const usize            mark = scratch.pos();
+      helpers::raised_bodies raised;
+      raised.up    = helpers::moving_bodies( w, scratch );
+      raised.slots = scratch.push_array<uint32>( w.body_count );
+      raised.count = raised.done = 0;
+      helpers::set_resting_aside( w, raised.up );
+      helpers::raise_woken( w, raised );
+      helpers::search_pairs( w, pairs, raised.up, o, ahead, scratch );
+      helpers::raise_touched( w, raised, 0 );
+      // what wakes has contacts of its own, which may wake more
+      while( raised.done < raised.count ) {
+        helpers::raise_neighbours( w, raised );
+        const usize                    before = scratch.pos();
+        const col::slice<const uint32> fresh{
+          raised.slots + raised.done, raised.count - raised.done
+        };
+        const uint32                found = w.contacts.count;
+        const col::slice<body_pair> theirs =
+          helpers::pairs_of_raised( w, raised.up, fresh, o.reach, scratch );
+        helpers::search_pairs( w, theirs, raised.up, o, ahead, scratch );
+        for( usize i = 0; i < fresh.count; ++i ) {
+          raised.up[fresh.data[i]] = 1;
         }
-        if( !woke ) {
-          break;
-        }
-        std::memcpy( before, up, w.body_count );
-        helpers::raise_islands( w, up, touched );
-        helpers::search_pairs( w, pairs, up, before, o, ahead, scratch );
+        raised.done += uint32( fresh.count );
+        helpers::raise_touched( w, raised, found );
         helpers::merge_contacts( w.contacts, found, scratch );
+        scratch.pop( scratch.pos() - before );
       }
-      helpers::release_resting( w, up, scratch );
+      helpers::release_resting( w, raised, scratch );
       scratch.pop( scratch.pos() - mark );
     }
   } // namespace physics

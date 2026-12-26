@@ -31,7 +31,7 @@ namespace styx {
     ) {
       for( uint32 i = 0; i < w.body_count && !o.sleep.enabled; ++i ) {
         if( w.bodies[i].asleep ) {
-          helpers::wake_body( w.bodies[i] );
+          helpers::wake_island( w, i );
         }
       }
       const usize                 mark  = scratch.pos();
