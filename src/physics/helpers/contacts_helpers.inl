@@ -76,20 +76,30 @@ namespace styx {
                type != geometric::shape_polygon_hullf;
       }
 
-      inline axis_box box_of( const body &b, fp64 reach ) {
-        const quat back      = conj( b.rotation );
-        const fp64 at[3]     = { b.position.x, b.position.y, b.position.z };
+      inline axis_box box_of(
+        const vec3 &position, const quat &rotation, const geometric::shape_core &core, fp64 reach
+      ) {
+        const quat back      = conj( rotation );
+        const fp64 at[3]     = { position.x, position.y, position.z };
         const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
-        const bool symmetric = is_symmetric( b.core.type );
+        const bool symmetric = is_symmetric( core.type );
         axis_box   r;
         for( uint32 k = 0; k < 3; ++k ) {
           const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-          const fp64 up   = dot( support( b.core, u ), u );
-          const fp64 down = symmetric ? up : -dot( support( b.core, -u ), u );
+          const fp64 up   = dot( support( core, u ), u );
+          const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
           r.upper[k]      = at[k] + up + reach / 2;
           r.lower[k]      = at[k] - down - reach / 2;
         }
         return r;
+      }
+
+      inline axis_box box_of( const body &b, fp64 reach ) {
+        return box_of( b.position, b.rotation, b.core, reach );
+      }
+
+      inline axis_box box_of( const geometric::shape &s, fp64 reach ) {
+        return box_of( s.position, s.rotation, s.core, reach );
       }
 
       inline bool boxes_meet( const axis_box &a, const axis_box &b ) {

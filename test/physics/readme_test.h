@@ -66,6 +66,26 @@ namespace styx {
 
       CHECK( w.contacts.count == 1 );
       CHECK( pairs.count == 1 );
+
+      physics::body_filter solid;
+      solid.kinds = physics::body_kinds_static;
+
+      // is there room for another ball here?
+      geometric::shape place = geometric::make_sphere( vec3( 3, 0.6, 0 ), 0.5 );
+      bool room = physics::find_within( w, place, 0, physics::body_filter(), scratch ).count == 0;
+
+      // the ground under a point, at most 10 m away
+      geometric::shape      point  = geometric::make_point( vec3( 3, 4, 0 ) );
+      physics::closest_body under  = physics::find_closest( w, point, 10, solid );
+      fp64                  height = under.slot == physics::no_body ? 10 : under.d.distance;
+
+      // everything one body touches where it is now, found again
+      const col::slice<physics::contact_pair> touched =
+        physics::find_contacts_of( w, b, o.contacts, arena, scratch );
+
+      CHECK( room );
+      CHECK( height == Approx( 4 ) );
+      CHECK( touched.count == 1 );
     }
   } // namespace physics_test
 } // namespace styx

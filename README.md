@@ -1681,6 +1681,32 @@ gives the pairs in the same order.
 `last_contacts`, and each new contact says which old one it continues, point by point, and starts
 with that one's impulses.
 
+**Searches from one body or shape** ask the world between steps, or in the middle of one. The shape
+need not be a body:
+
+```cpp
+physics::body_filter solid;
+solid.kinds = physics::body_kinds_static;
+
+// is there room for another ball here?
+geometric::shape place = geometric::make_sphere( vec3( 3, 0.6, 0 ), 0.5 );
+bool room = physics::find_within( w, place, 0, physics::body_filter(), scratch ).count == 0;
+
+// the ground under a point, at most 10 m away
+geometric::shape      point = geometric::make_point( vec3( 3, 4, 0 ) );
+physics::closest_body under = physics::find_closest( w, point, 10, solid );
+fp64                  height = under.slot == physics::no_body ? 10 : under.d.distance;
+
+// everything one body touches where it is now, found again
+const col::slice<physics::contact_pair> touched =
+  physics::find_contacts_of( w, b, o.contacts, arena, scratch );
+```
+
+`find_near` gives the bodies whose bounds come within a reach of the shape, `find_within` those that
+are, `find_closest` the closest one and where, and `find_pairs_of` and `find_contacts_of` what
+`find_pairs` and `find_contacts` would give for one body. Each goes through all bodies: 1 to 3 us at
+1,000 bodies and 10 to 25 us at 10,000, on the same processor.
+
 Bodies and joints take their memory once, in `make_world`: 836 bytes for each body there is room
 for, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
 with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more
@@ -2129,8 +2155,8 @@ src/
                       intersect; scene_file.h scenes as text, for a renderer)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
-                      joints.h, contacts.h, soft_step.h, avbd.h, sleep.h, step.h, layout.h;
-                      physics.h includes them all)
+                      joints.h, contacts.h, queries.h, soft_step.h, avbd.h, sleep.h, step.h,
+                      layout.h; physics.h includes them all)
     helpers/          its internals, namespace styx::physics::helpers; the solvers' lanes of four
                       doubles are in avx, sse, neon and scalar, those of eight in avx512
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem

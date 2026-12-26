@@ -46323,7 +46323,7 @@ namespace styx {
 //
 // A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
 // parts can be called on their own: the contact search (contacts.h), the two solvers (soft_step.h,
-// avbd.h), and waking and sleeping (sleep.h).
+// avbd.h), and waking and sleeping (sleep.h). Searches from one body or shape are in queries.h.
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -52163,20 +52163,30 @@ namespace styx {
                type != geometric::shape_polygon_hullf;
       }
 
-      inline axis_box box_of( const body &b, fp64 reach ) {
-        const quat back      = conj( b.rotation );
-        const fp64 at[3]     = { b.position.x, b.position.y, b.position.z };
+      inline axis_box box_of(
+        const vec3 &position, const quat &rotation, const geometric::shape_core &core, fp64 reach
+      ) {
+        const quat back      = conj( rotation );
+        const fp64 at[3]     = { position.x, position.y, position.z };
         const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
-        const bool symmetric = is_symmetric( b.core.type );
+        const bool symmetric = is_symmetric( core.type );
         axis_box   r;
         for( uint32 k = 0; k < 3; ++k ) {
           const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-          const fp64 up   = dot( support( b.core, u ), u );
-          const fp64 down = symmetric ? up : -dot( support( b.core, -u ), u );
+          const fp64 up   = dot( support( core, u ), u );
+          const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
           r.upper[k]      = at[k] + up + reach / 2;
           r.lower[k]      = at[k] - down - reach / 2;
         }
         return r;
+      }
+
+      inline axis_box box_of( const body &b, fp64 reach ) {
+        return box_of( b.position, b.rotation, b.core, reach );
+      }
+
+      inline axis_box box_of( const geometric::shape &s, fp64 reach ) {
+        return box_of( s.position, s.rotation, s.core, reach );
       }
 
       inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
@@ -52454,6 +52464,257 @@ namespace styx {
         }
         helpers::add_contact( w.contacts, c );
       }
+    }
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
+    // Searches of the world from one body, or from a shape that need not be a body, for between
+    // steps or inside one. They read where the bodies are now and change nothing. Sleeping bodies
+    // are found as awake ones are.
+    //
+    // Each looks at every body there is, so the time grows with their number.
+
+    constexpr uint32 no_body = 0xFFFFFFFFu;
+
+    enum body_kinds : uint32 {
+      body_kinds_static = 1,
+      body_kinds_moving = 2, // asleep or awake
+      body_kinds_all    = 3,
+    };
+
+    // Which bodies a search from a shape looks at.
+    struct body_filter {
+      body_kinds kinds  = body_kinds_all;
+      uint32     except = no_body; // a slot to leave out: the body that asks, for example
+      uint32     group  = 0;       // other than 0, the bodies of this group are left out
+    };
+
+    // The bodies that may be within `reach` of the shape: those whose bounding spheres are, and
+    // whose boxes along the world's axes are along each axis. Their slots, rising, in the arena,
+    // for the caller to give back: 4 bytes each.
+    col::slice<uint32> find_near(
+      const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    );
+
+    // The bodies that are within `reach` of the shape, by the distance between the shapes; at 0
+    // those that touch or overlap it: is there room for it here? Their slots as find_near's.
+    col::slice<uint32> find_within(
+      const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    );
+
+    // The body closest to a shape, and how it lies to it.
+    struct closest_body {
+      uint32                  slot; // no_body when none is within the reach
+      geometric::distance_res d;    // geometric::distance( shape, body ): its normal is towards
+                                    // the shape, its point_b on the body
+    };
+
+    // The body closest to the shape, of those within `reach` of it; the lowest slot of equally
+    // close ones. A body whose core overlaps the shape's is closer than any that doesn't
+    // (d.status is then gjk_deep, and only that is known of it).
+    closest_body find_closest(
+      const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
+    );
+
+    // One body's pairs: those that find_pairs gives with the body in them, in the same order. So
+    // the body itself is not in them, nor are those that it can't collide with. None for a stale
+    // id. The list lies in the arena, 8 bytes per pair, for the caller to give back.
+    col::slice<body_pair> find_pairs_of(
+      const world &w, body_id id, fp64 reach, mem::arena_ref arena
+    );
+
+    // One body's contacts with everything else in the world: those that find_contacts gives with
+    // the body in them when it has no contacts to continue, in the same order. Which side the body
+    // is on follows from the slots, as there. The world's own contacts stay as they are.
+    //
+    // They lie in `memory`, for the caller to give back: sizeof( contact_pair ) each. Scratch,
+    // another arena, holds the pairs and one manifold at a time (find_contacts) and is given back.
+    col::slice<contact_pair> find_contacts_of(
+      const world &w, body_id id, const contact_options &o, mem::arena_ref memory,
+      mem::arena_ref scratch
+    );
+  } // namespace physics
+} // namespace styx
+
+
+// Internals of queries.inl (namespace styx::physics::helpers, not part of the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // What a search from a shape compares the bodies with.
+      struct search_shape {
+        const geometric::shape *s;
+        fp64                    bound, reach;
+        axis_box                box;
+      };
+
+      inline search_shape searched( const geometric::shape &s, fp64 reach ) {
+        return search_shape{ &s, bound_of( s.core ), reach, box_of( s, reach ) };
+      }
+
+      inline bool passes( const body &b, uint32 slot, const body_filter &f ) {
+        const uint32 kind = is_static( b ) ? body_kinds_static : body_kinds_moving;
+        return b.used && ( f.kinds & kind ) != 0 && slot != f.except &&
+               ( f.group == 0 || b.group != f.group );
+      }
+
+      inline bool spheres_meet( const vec3 &d, fp64 bound_a, fp64 bound_b, fp64 reach ) {
+        const fp64 most = bound_a + bound_b + reach;
+        return dot( d, d ) <= most * most;
+      }
+
+      // Whether the search looks at the body and the bounds let it be within the reach. The
+      // spheres come first, as they rule out most.
+      inline bool may_reach(
+        const search_shape &q, const body &b, uint32 slot, const body_filter &f
+      ) {
+        return spheres_meet( q.s->position - b.position, q.bound, b.bound, q.reach ) &&
+               passes( b, slot, f ) && boxes_meet( q.box, box_of( b, q.reach ) );
+      }
+
+      // Adds a slot to a list that is the arena's last block, or empty.
+      inline void add_slot( col::slice<uint32> &list, uint32 slot, mem::arena_ref arena ) {
+        uint32 *place = arena.push_array<uint32>( 1 );
+        *place        = slot;
+        list.data     = list.count == 0 ? place : list.data;
+        ++list.count;
+      }
+
+      // Whether a body at distance d is closer than the closest so far; the bodies come by slot.
+      inline bool is_closer( const geometric::distance_res &d, const closest_body &than ) {
+        if( than.slot == no_body ) {
+          return true;
+        }
+        if( than.d.status == geometric::gjk_deep || d.status == geometric::gjk_deep ) {
+          return than.d.status != geometric::gjk_deep;
+        }
+        return d.distance < than.d.distance;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline col::slice<uint32> find_near(
+      const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    ) {
+      const helpers::search_shape q = helpers::searched( s, reach );
+      col::slice<uint32>          found{ nullptr, 0 };
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if( helpers::may_reach( q, b, i, f ) ) {
+          helpers::add_slot( found, i, arena );
+        }
+      }
+      return found;
+    }
+
+    inline col::slice<uint32> find_within(
+      const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    ) {
+      const helpers::search_shape q = helpers::searched( s, reach );
+      col::slice<uint32>          found{ nullptr, 0 };
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if( !helpers::may_reach( q, b, i, f ) ) {
+          continue;
+        }
+        const geometric::shape there = shape_of( b );
+        const bool             in = reach > 0 ? geometric::distance( s, there ).distance <= reach :
+                                                geometric::gjk_intersect( s, there );
+        if( in ) {
+          helpers::add_slot( found, i, arena );
+        }
+      }
+      return found;
+    }
+
+    inline closest_body find_closest(
+      const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
+    ) {
+      helpers::search_shape q = helpers::searched( s, reach );
+      closest_body          best;
+      best.slot = no_body;
+      best.d    = geometric::distance_res{};
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if( !helpers::may_reach( q, b, i, f ) ) {
+          continue;
+        }
+        const geometric::distance_res d = geometric::distance( s, shape_of( b ) );
+        if( d.distance > reach || !helpers::is_closer( d, best ) ) {
+          continue;
+        }
+        best.slot = i;
+        best.d    = d;
+        if( d.status == geometric::gjk_deep ) {
+          break;
+        }
+        // Only what may come closer is looked at from here on. The slop is far above the rounding
+        // of the bounds.
+        const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
+        if( closer < q.reach ) {
+          q = helpers::searched( s, closer );
+        }
+      }
+      return best;
+    }
+
+    inline col::slice<body_pair> find_pairs_of(
+      const world &w, body_id id, fp64 reach, mem::arena_ref arena
+    ) {
+      col::slice<body_pair> pairs{ nullptr, 0 };
+      const body           *m = find_body( w, id );
+      if( m == nullptr ) {
+        return pairs;
+      }
+      const helpers::axis_box box = helpers::box_of( *m, reach );
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if(
+          i == id.slot || !b.used ||
+          !helpers::spheres_meet( m->position - b.position, m->bound, b.bound, reach )
+        ) {
+          continue;
+        }
+        const body_pair p = i < id.slot ? body_pair{ i, id.slot } : body_pair{ id.slot, i };
+        if(
+          helpers::may_collide( w, p.a, p.b ) &&
+          helpers::boxes_meet( box, helpers::box_of( b, reach ) )
+        ) {
+          body_pair *place = arena.push_array<body_pair>( 1 );
+          *place           = p;
+          pairs.data       = pairs.count == 0 ? place : pairs.data;
+          ++pairs.count;
+        }
+      }
+      return pairs;
+    }
+
+    inline col::slice<contact_pair> find_contacts_of(
+      const world &w, body_id id, const contact_options &o, mem::arena_ref memory,
+      mem::arena_ref scratch
+    ) {
+      const usize                 mark  = scratch.pos();
+      const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
+      contact_set                 found{ nullptr, 0, o.reach, memory };
+      for( usize i = 0; i < pairs.count; ++i ) {
+        const contact_pair c = helpers::contact_of( w, pairs.data[i], nullptr, o, scratch );
+        if( c.m.count > 0 ) {
+          helpers::add_contact( found, c );
+        }
+      }
+      scratch.pop( scratch.pos() - mark );
+      return col::slice<contact_pair>{ found.items, found.count };
     }
   } // namespace physics
 } // namespace styx
