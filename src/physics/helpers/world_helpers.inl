@@ -19,6 +19,9 @@ namespace styx {
       // A freed slot's next generation: 0 is left out, since zeroed ids have it.
       inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
 
+      // m: how far from the contact's middle rolling resistance counts a point at most (body).
+      constexpr fp64 rolling_reach = 0.05;
+
       // The furthest of a hull's vertices from its origin.
       template <class T>
       inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
@@ -126,6 +129,7 @@ namespace styx {
         b.core                        = geometric::make_point( b.position ).core;
         b.friction                    = 0;
         b.restitution                 = 0;
+        b.rolling                     = 0;
         b.bound                       = 0;
         b.group                       = 0;
         b.generation                  = generation;

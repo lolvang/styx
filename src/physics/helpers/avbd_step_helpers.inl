@@ -458,7 +458,7 @@ namespace styx {
               sweep_bodies( w, state, s, st, wide, joints, hit_stop, o.tuning, it, ++pass );
             }
           }
-          update_groups( wide, done, o );
+          update_groups( wide, done );
           for( uint32 q = 0; q < alone_count; ++q ) {
             if( !done[ends[alone[q]].a] || !done[ends[alone[q]].b] ) {
               update_contact( s.pairs[alone[q]], st, o );
@@ -545,7 +545,7 @@ namespace styx {
           for( uint32 i = 0; i < count; ++i ) {
             const avbd_contact &c = pairs[i];
             for( uint32 k = 0; k < c.count && c.restitution > 0; ++k ) {
-              if( c.approach[k] <= -o.restitution_threshold && c.push[k].lambda < 0 ) {
+              if( c.approach[k] <= -w.restitution_threshold && c.push[k].lambda < 0 ) {
                 const bounce_point p   = { c.a,        c.b,           c.normal,     c.arm_a[k],
                                            c.arm_b[k], c.approach[k], c.restitution };
                 fp64              &all = pushed[usize( i ) * room + k];

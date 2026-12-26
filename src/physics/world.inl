@@ -21,6 +21,7 @@ namespace styx {
         0,
         joints,
         vec3( 0, -10, 0 ),
+        1,
         free_bodies,
         0,
         free_joints,

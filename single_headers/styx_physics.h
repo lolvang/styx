@@ -46489,11 +46489,17 @@ namespace styx {
       geometric::shape_core core;
       fp64                  friction;    // two bodies touch with the root of their product
       fp64                  restitution; // and with the larger of these: 0 no bounce, 1 all of it
-      fp64                  bound;       // no point of the shape is further from the position
-      uint32                group;       // bodies of one group other than 0 don't collide
-      uint32                generation;  // the slot's (body_id)
-      bool                  used;        // false in a free slot, which then counts as static
-      bool                  gyroscopic;  // the inertia is uneven enough to need the gyroscopic step
+      // Rolling resistance: how hard a contact holds against rolling, as a share of what its
+      // friction can hold against twisting about its normal; two bodies touch with the larger. A
+      // point counts at most 5 cm from the contact's middle, about a contact patch's size: further
+      // out it would hold a box that tips about its edge. A contact of one point, such as a ball's,
+      // can hold neither.
+      fp64   rolling;
+      fp64   bound;      // no point of the shape is further from the position
+      uint32 group;      // bodies of one group other than 0 don't collide
+      uint32 generation; // the slot's (body_id)
+      bool   used;       // false in a free slot, which then counts as static
+      bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
       bool asleep;
       fp64 sleep_time; // how long it has been slow, s
@@ -46584,7 +46590,8 @@ namespace styx {
       joint *joints;
       uint32 joint_count; // as body_count
       uint32 joint_capacity;
-      vec3   gravity; // m/s^2; ( 0, -10, 0 ) from make_world
+      vec3   gravity;               // m/s^2; ( 0, -10, 0 ) from make_world
+      fp64   restitution_threshold; // m/s, below which nothing bounces; 1 from make_world
       // the free slots below the counts, the last freed at the end, which is the next one taken
       uint32 *free_bodies;
       uint32  free_body_count;
@@ -46602,7 +46609,7 @@ namespace styx {
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,416 bytes per body, or 836 without a broad phase, and at most 538 per
+    // pairs_per_body: 1,424 bytes per body, or 844 without a broad phase, and at most 538 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
@@ -46614,9 +46621,9 @@ namespace styx {
       mem::arena_ref contacts_b, const broad_phase_options &o = broad_phase_options()
     );
 
-    // Adds a body of the shape at the shape's placement, at rest, with friction 0.6 and
-    // restitution 0. density is in kg/m^3 for lengths in m; at 0 the body is static, and so is one
-    // whose shape has no volume, whatever its density.
+    // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,
+    // restitution 0 and no rolling resistance. density is in kg/m^3 for lengths in m; at 0 the body
+    // is static, and so is one whose shape has no volume, whatever its density.
     //
     // The shape's centre of mass must be at its core's origin, as the generators and hull builders
     // put it. Rounding a lopsided hull moves it; hull_rounded_copy (hull.h) moves it back.
@@ -47877,6 +47884,9 @@ namespace styx {
       // A freed slot's next generation: 0 is left out, since zeroed ids have it.
       inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
 
+      // m: how far from the contact's middle rolling resistance counts a point at most (body).
+      constexpr fp64 rolling_reach = 0.05;
+
       // The furthest of a hull's vertices from its origin.
       template <class T>
       inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
@@ -47984,6 +47994,7 @@ namespace styx {
         b.core                        = geometric::make_point( b.position ).core;
         b.friction                    = 0;
         b.restitution                 = 0;
+        b.rolling                     = 0;
         b.bound                       = 0;
         b.group                       = 0;
         b.generation                  = generation;
@@ -48076,6 +48087,7 @@ namespace styx {
         0,
         joints,
         vec3( 0, -10, 0 ),
+        1,
         free_bodies,
         0,
         free_joints,
@@ -48235,9 +48247,6 @@ namespace styx {
       // a wall of far lighter bricks would lose its momentum without giving it to them.
       fp64 uneven_from = 4;
       fp64 uneven_all  = 16;
-      // m: rolling resistance counts a point at most this far from the contact's middle, about a
-      // contact patch's size. Further out it would hold a box that tips about its edge.
-      fp64 rolling_reach = 0.05;
       // The share of an overlap that is taken away before the solve by moving the bodies apart,
       // which gives them no speed. The part that holds a resting body's weight stays.
       fp64 push_apart = 0.95;
@@ -48275,12 +48284,7 @@ namespace styx {
       fp64   free_stop_at    = 5e-4;
       // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the
       // others. Results differ between the two by rounding.
-      uint32 lanes = 4;
-      // Rolling resistance: how hard a contact holds against rolling, as a share of what it can
-      // hold against twisting about its normal. 0 is off. A contact of one point, such as a ball's,
-      // can hold neither.
-      fp64        rolling               = 0.5;
-      fp64        restitution_threshold = 1; // m/s, below which nothing bounces
+      uint32      lanes = 4;
       avbd_tuning tuning;
     };
 
@@ -48669,7 +48673,7 @@ namespace styx {
         // the bounds from the points' pushes: the tangents', the twist's and the rolling's, 0 or
         // more
         fp64 bound_t, bound_w, bound_r;
-        fp64 friction;
+        fp64 friction, rolling;
         vec3 normal; // from B towards A
         vec3 tangent[2];
         vec3 turn[geometric::manifold_point_room][2]; // the normals' angular Jacobians per side
@@ -48711,18 +48715,18 @@ namespace styx {
       // carries, half the load at 2 iterations. The tangents to mu times the summed pushes, the
       // twist to mu times each one by its lever (Box3D's), the rolling to its share of mu times
       // each one by its lever, up to the reach.
-      inline void set_friction_bounds( avbd_contact &c, const avbd_options &o ) {
+      inline void set_friction_bounds( avbd_contact &c ) {
         fp64 total = 0, twist = 0, rolling = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
           const fp64 lambda = c.push[k].lambda;
           const fp64 push   = lambda < 0 ? std::fmax( -lambda, c.last[k] ) : 0;
           total += push;
           twist += push * c.lever[k];
-          rolling += push * std::fmin( c.lever[k], o.tuning.rolling_reach );
+          rolling += push * std::fmin( c.lever[k], rolling_reach );
         }
         c.bound_t = c.friction * total;
         c.bound_w = c.friction * twist;
-        c.bound_r = o.rolling * c.friction * rolling;
+        c.bound_r = c.rolling * c.friction * rolling;
       }
 
       // Whether the pair's friction can push. If not, its stiffness is left out of the bodies'
@@ -48797,7 +48801,7 @@ namespace styx {
             grow( l, gap );
           }
         }
-        set_friction_bounds( c, o );
+        set_friction_bounds( c );
         if( !grips( c ) ) {
           c.drag[0].lambda = c.drag[1].lambda = c.twist.lambda = 0;
           c.roll[0].lambda = c.roll[1].lambda = 0;
@@ -48858,6 +48862,7 @@ namespace styx {
         c.count       = p.m.count;
         c.pair        = pair;
         c.friction    = std::sqrt( ba.friction * bb.friction );
+        c.rolling     = std::fmax( ba.rolling, bb.rolling );
         c.restitution = std::fmax( ba.restitution, bb.restitution );
         c.normal      = n;
         c.tangent[0]  = any_perpendicular( n );
@@ -48908,7 +48913,7 @@ namespace styx {
         for( uint32 k = 0; k < c.count; ++k ) {
           c.last[k] *= std::fmin( std::fmax( fade, 0.0 ), 1.0 );
         }
-        set_friction_bounds( c, o );
+        set_friction_bounds( c );
       }
 
       // Whether a pair hits: one of its points closes this step at more than impact_speed.
@@ -51920,7 +51925,7 @@ namespace styx {
         vec3x<F>      normal, tangent[2];
         vec3x<F>      slide_own[2], slide_other[2];
         wide_line<F>  drag[2], twist, roll[2];
-        F             friction, bound_t, bound_w, bound_r;
+        F             friction, rolling, bound_t, bound_w, bound_r;
         F             side; // 0 where the body is the pair's A, 1 where it is B
       };
 
@@ -52374,9 +52379,8 @@ namespace styx {
       }
 
       // update_contact for every pair of every group with a body that isn't done.
-      template <class F>
-      inline void update_groups( wide_sweep<F> &s, const uint8 *done, const avbd_options &o ) {
-        const F zero( 0.0 ), reach( o.tuning.rolling_reach ), rolling_share( o.rolling );
+      template <class F> inline void update_groups( wide_sweep<F> &s, const uint8 *done ) {
+        const F zero( 0.0 ), reach( rolling_reach );
         for( uint32 g = 0; g < s.group_count; ++g ) {
           wide_body<F> &b      = s.groups[g];
           const uint32  active = active_of( b, done );
@@ -52405,7 +52409,7 @@ namespace styx {
             }
             p.bound_t = pick( on, p.friction * total, p.bound_t );
             p.bound_w = pick( on, p.friction * twist, p.bound_w );
-            p.bound_r = pick( on, rolling_share * p.friction * rolling, p.bound_r );
+            p.bound_r = pick( on, p.rolling * p.friction * rolling, p.bound_r );
             const typename F::mask grips =
               either( above( p.bound_t, zero ), above( p.bound_w, zero ) );
             const typename F::mask grown  = both( on, grips );
@@ -52557,6 +52561,7 @@ namespace styx {
             }
             set_lane( sides, i, side[i] );
             set_lane( p.friction, i, c[i]->friction );
+            set_lane( p.rolling, i, c[i]->rolling );
             set_lane( p.bound_t, i, c[i]->bound_t );
             set_lane( p.bound_w, i, c[i]->bound_w );
             set_lane( p.bound_r, i, c[i]->bound_r );
@@ -53201,7 +53206,7 @@ namespace styx {
               sweep_bodies( w, state, s, st, wide, joints, hit_stop, o.tuning, it, ++pass );
             }
           }
-          update_groups( wide, done, o );
+          update_groups( wide, done );
           for( uint32 q = 0; q < alone_count; ++q ) {
             if( !done[ends[alone[q]].a] || !done[ends[alone[q]].b] ) {
               update_contact( s.pairs[alone[q]], st, o );
@@ -53288,7 +53293,7 @@ namespace styx {
           for( uint32 i = 0; i < count; ++i ) {
             const avbd_contact &c = pairs[i];
             for( uint32 k = 0; k < c.count && c.restitution > 0; ++k ) {
-              if( c.approach[k] <= -o.restitution_threshold && c.push[k].lambda < 0 ) {
+              if( c.approach[k] <= -w.restitution_threshold && c.push[k].lambda < 0 ) {
                 const bounce_point p   = { c.a,        c.b,           c.normal,     c.arm_a[k],
                                            c.arm_b[k], c.approach[k], c.restitution };
                 fp64              &all = pushed[usize( i ) * room + k];
@@ -54669,12 +54674,7 @@ namespace styx {
       uint32 substeps = 22; // 1 or more; the step's time grows with them
       // How many contacts are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at
       // the others. It solves them in another order, so results differ a little between the two.
-      uint32 lanes = 4;
-      // Rolling resistance: how hard a contact holds against rolling, as a share of what it can
-      // hold against twisting about its normal. 0 is off. A contact of one point, such as a ball's,
-      // can hold neither.
-      fp64        rolling               = 0;
-      fp64        restitution_threshold = 1; // m/s, below which nothing bounces
+      uint32      lanes = 4;
       soft_tuning tuning;
     };
 
@@ -55104,10 +55104,11 @@ namespace styx {
         F        lever;             // its distance from the friction centre
       };
 
-      // Rolling resistance: a turn across the normal, held by its impulses along the two tangents.
+      // Rolling resistance: a turn across the normal, held by its impulses along the two tangents
+      // up to `share` of the friction's hold.
       template <class F> struct wide_rolling {
         vec3x<F> spin_a[2], spin_b[2]; // what a unit turn about each tangent gives
-        F        mass[2], impulse[2];
+        F        mass[2], impulse[2], share;
       };
 
       // The contacts of several pairs, one per lane, held for the step: the points' springs along
@@ -55131,7 +55132,7 @@ namespace styx {
         F                friction_impulse[2];
         vec3x<F>         twist_a, twist_b;
         F                twist_mass, twist_impulse;
-        wide_rolling<F> *rolling; // nullptr without it
+        wide_rolling<F> *rolling; // nullptr if none of its pairs has it
       };
 
       template <class F> struct wide_velocities {
@@ -55318,6 +55319,7 @@ namespace styx {
             const bool has = r.source[i] != no_contact;
             pushed[i]      = has ? w.contacts.items[r.source[i]].impulse.rolling * -share : none;
             list[3][i]     = &pushed[i];
+            set_lane( roll.share, i, std::fmax( r.a[i]->rolling, r.b[i]->rolling ) );
           }
           const vec3x<F> turn = take_vec3<F>( list[3] );
           for( int i = 0; i < 2; ++i ) {
@@ -55425,9 +55427,7 @@ namespace styx {
 
       // The twist, the rolling and the friction at the centre, each held by the normal impulses.
       template <class F>
-      STYX_FORCE_INLINE void solve_friction(
-        wide_velocities<F> &v, wide_contact<F> &r, fp64 rolling
-      ) {
+      STYX_FORCE_INLINE void solve_friction( wide_velocities<F> &v, wide_contact<F> &r ) {
         const F  zero( 0.0 );
         vec3x<F> wa = v.wa, wb = v.wb;
         F        total_normal = zero, total_twist = zero;
@@ -55445,12 +55445,17 @@ namespace styx {
           wb              = mul_add( r.twist_b, dt, wb );
         }
         if( r.rolling != nullptr ) {
+          F total_turn = zero;
+          for( uint32 k = 0; k < r.count; ++k ) {
+            const F lever = lower( r.p[k].lever, F( rolling_reach ) );
+            total_turn    = mul_add( r.p[k].normal_impulse, lever, total_turn );
+          }
           wide_rolling<F>       &roll = *r.rolling;
           const vec3x<F>         dw   = wb - wa;
           const F                old1 = roll.impulse[0], old2 = roll.impulse[1];
           const F                n1   = mul_take( roll.mass[0], dot( dw, r.t1 ), old1 );
           const F                n2   = mul_take( roll.mass[1], dot( dw, r.t2 ), old2 );
-          const F                most = F( rolling ) * r.friction * total_twist;
+          const F                most = roll.share * r.friction * total_turn;
           const F                l2   = mul_add( n1, n1, n2 * n2 );
           const typename F::mask over = above( l2, most * most );
           const F held    = pick( over, most / root( pick( over, l2, F( 1.0 ) ) ), F( 1.0 ) );
@@ -55571,7 +55576,7 @@ namespace styx {
       // The contacts with a body to move as groups, prepared.
       template <class F>
       inline wide_contacts<F> make_wide_contacts(
-        world &w, bool rolling, const softness &soft, const softness &static_soft, fp64 share,
+        world &w, const softness &soft, const softness &static_soft, fp64 share,
         mem::arena_ref scratch
       ) {
         uint32 *source = scratch.push_array<uint32>( w.contacts.count + 1 );
@@ -55598,6 +55603,7 @@ namespace styx {
           for( uint32 k = by.from[c]; k < by.from[c + 1]; k += lanes ) {
             wide_contact<F> &r = out.items[g++];
             r.count            = 0;
+            bool rolls         = false;
             for( uint32 i = 0; i < F::width; ++i ) {
               const bool some = i < lanes && k + i < by.from[c + 1];
               r.source[i]     = some ? source[by.order[k + i]] : no_contact;
@@ -55612,10 +55618,11 @@ namespace styx {
                 r.a[i]                   = &w.bodies[pair.a];
                 r.b[i]                   = &w.bodies[pair.b];
                 r.count                  = pair.m.count > r.count ? pair.m.count : r.count;
+                rolls                    = rolls || r.a[i]->rolling > 0 || r.b[i]->rolling > 0;
               }
             }
             r.p       = scratch.push_array<wide_point<F>>( r.count );
-            r.rolling = rolling ? scratch.push_array<wide_rolling<F>>( 1 ) : nullptr;
+            r.rolling = rolls ? scratch.push_array<wide_rolling<F>>( 1 ) : nullptr;
             prepare_wide( w, r, soft, static_soft, share );
           }
         }
@@ -55649,7 +55656,7 @@ namespace styx {
           update_separations( st, r );
           wide_velocities<F> v = take_velocities( r );
           solve_normals( v, r, inv_h, o.tuning.push_out, false );
-          solve_friction( v, r, o.rolling );
+          solve_friction( v, r );
           give_velocities( r, v );
           for( uint32 k = 0; k < r.count; ++k ) {
             r.p[k].given = r.p[k].given + r.p[k].normal_impulse;
@@ -55657,11 +55664,10 @@ namespace styx {
         }
       }
 
-      template <class F>
-      inline void bounce_contacts( wide_contacts<F> &rows, const soft_options &o ) {
+      template <class F> inline void bounce_contacts( wide_contacts<F> &rows, fp64 threshold ) {
         for( uint32 i = 0; i < rows.count; ++i ) {
           if( rows.items[i].bounces ) {
-            solve_restitution( rows.items[i], o.restitution_threshold );
+            solve_restitution( rows.items[i], threshold );
           }
         }
       }
@@ -55709,9 +55715,8 @@ namespace styx {
         const fp64       hertz       = o.tuning.contact_rate * inv_h;
         const softness   soft        = make_soft( hertz, o.tuning.contact_damping, h );
         const softness   static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
-        wide_contacts<F> contacts =
-          make_wide_contacts<F>( w, o.rolling > 0, soft, static_soft, share, scratch );
-        const softness joint_soft =
+        wide_contacts<F> contacts = make_wide_contacts<F>( w, soft, static_soft, share, scratch );
+        const softness   joint_soft =
           make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
         step_motion motion = start_motion( w, scratch );
         soft_joints joints = make_soft_joints( w, motion, h, share, scratch );
@@ -55727,7 +55732,7 @@ namespace styx {
           relax_contacts( motion, contacts, inv_h, o );
         }
         for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
-          bounce_contacts( contacts, o );
+          bounce_contacts( contacts, w.restitution_threshold );
         }
         store_contacts( w, contacts, n );
         store_joints( w, joints, n );
@@ -55885,6 +55890,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, core );
       STYX_LAYOUT_FIELD( h, body, friction );
       STYX_LAYOUT_FIELD( h, body, restitution );
+      STYX_LAYOUT_FIELD( h, body, rolling );
       STYX_LAYOUT_FIELD( h, body, bound );
       STYX_LAYOUT_FIELD( h, body, group );
       STYX_LAYOUT_FIELD( h, body, generation );
@@ -56027,6 +56033,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, joint_count );
       STYX_LAYOUT_FIELD( h, world, joint_capacity );
       STYX_LAYOUT_FIELD( h, world, gravity );
+      STYX_LAYOUT_FIELD( h, world, restitution_threshold );
       STYX_LAYOUT_FIELD( h, world, free_bodies );
       STYX_LAYOUT_FIELD( h, world, free_body_count );
       STYX_LAYOUT_FIELD( h, world, free_joints );

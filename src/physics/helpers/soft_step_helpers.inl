@@ -28,10 +28,11 @@ namespace styx {
         F        lever;             // its distance from the friction centre
       };
 
-      // Rolling resistance: a turn across the normal, held by its impulses along the two tangents.
+      // Rolling resistance: a turn across the normal, held by its impulses along the two tangents
+      // up to `share` of the friction's hold.
       template <class F> struct wide_rolling {
         vec3x<F> spin_a[2], spin_b[2]; // what a unit turn about each tangent gives
-        F        mass[2], impulse[2];
+        F        mass[2], impulse[2], share;
       };
 
       // The contacts of several pairs, one per lane, held for the step: the points' springs along
@@ -55,7 +56,7 @@ namespace styx {
         F                friction_impulse[2];
         vec3x<F>         twist_a, twist_b;
         F                twist_mass, twist_impulse;
-        wide_rolling<F> *rolling; // nullptr without it
+        wide_rolling<F> *rolling; // nullptr if none of its pairs has it
       };
 
       template <class F> struct wide_velocities {
@@ -242,6 +243,7 @@ namespace styx {
             const bool has = r.source[i] != no_contact;
             pushed[i]      = has ? w.contacts.items[r.source[i]].impulse.rolling * -share : none;
             list[3][i]     = &pushed[i];
+            set_lane( roll.share, i, std::fmax( r.a[i]->rolling, r.b[i]->rolling ) );
           }
           const vec3x<F> turn = take_vec3<F>( list[3] );
           for( int i = 0; i < 2; ++i ) {
@@ -349,9 +351,7 @@ namespace styx {
 
       // The twist, the rolling and the friction at the centre, each held by the normal impulses.
       template <class F>
-      STYX_FORCE_INLINE void solve_friction(
-        wide_velocities<F> &v, wide_contact<F> &r, fp64 rolling
-      ) {
+      STYX_FORCE_INLINE void solve_friction( wide_velocities<F> &v, wide_contact<F> &r ) {
         const F  zero( 0.0 );
         vec3x<F> wa = v.wa, wb = v.wb;
         F        total_normal = zero, total_twist = zero;
@@ -369,12 +369,17 @@ namespace styx {
           wb              = mul_add( r.twist_b, dt, wb );
         }
         if( r.rolling != nullptr ) {
+          F total_turn = zero;
+          for( uint32 k = 0; k < r.count; ++k ) {
+            const F lever = lower( r.p[k].lever, F( rolling_reach ) );
+            total_turn    = mul_add( r.p[k].normal_impulse, lever, total_turn );
+          }
           wide_rolling<F>       &roll = *r.rolling;
           const vec3x<F>         dw   = wb - wa;
           const F                old1 = roll.impulse[0], old2 = roll.impulse[1];
           const F                n1   = mul_take( roll.mass[0], dot( dw, r.t1 ), old1 );
           const F                n2   = mul_take( roll.mass[1], dot( dw, r.t2 ), old2 );
-          const F                most = F( rolling ) * r.friction * total_twist;
+          const F                most = roll.share * r.friction * total_turn;
           const F                l2   = mul_add( n1, n1, n2 * n2 );
           const typename F::mask over = above( l2, most * most );
           const F held    = pick( over, most / root( pick( over, l2, F( 1.0 ) ) ), F( 1.0 ) );
@@ -495,7 +500,7 @@ namespace styx {
       // The contacts with a body to move as groups, prepared.
       template <class F>
       inline wide_contacts<F> make_wide_contacts(
-        world &w, bool rolling, const softness &soft, const softness &static_soft, fp64 share,
+        world &w, const softness &soft, const softness &static_soft, fp64 share,
         mem::arena_ref scratch
       ) {
         uint32 *source = scratch.push_array<uint32>( w.contacts.count + 1 );
@@ -522,6 +527,7 @@ namespace styx {
           for( uint32 k = by.from[c]; k < by.from[c + 1]; k += lanes ) {
             wide_contact<F> &r = out.items[g++];
             r.count            = 0;
+            bool rolls         = false;
             for( uint32 i = 0; i < F::width; ++i ) {
               const bool some = i < lanes && k + i < by.from[c + 1];
               r.source[i]     = some ? source[by.order[k + i]] : no_contact;
@@ -536,10 +542,11 @@ namespace styx {
                 r.a[i]                   = &w.bodies[pair.a];
                 r.b[i]                   = &w.bodies[pair.b];
                 r.count                  = pair.m.count > r.count ? pair.m.count : r.count;
+                rolls                    = rolls || r.a[i]->rolling > 0 || r.b[i]->rolling > 0;
               }
             }
             r.p       = scratch.push_array<wide_point<F>>( r.count );
-            r.rolling = rolling ? scratch.push_array<wide_rolling<F>>( 1 ) : nullptr;
+            r.rolling = rolls ? scratch.push_array<wide_rolling<F>>( 1 ) : nullptr;
             prepare_wide( w, r, soft, static_soft, share );
           }
         }
@@ -573,7 +580,7 @@ namespace styx {
           update_separations( st, r );
           wide_velocities<F> v = take_velocities( r );
           solve_normals( v, r, inv_h, o.tuning.push_out, false );
-          solve_friction( v, r, o.rolling );
+          solve_friction( v, r );
           give_velocities( r, v );
           for( uint32 k = 0; k < r.count; ++k ) {
             r.p[k].given = r.p[k].given + r.p[k].normal_impulse;
@@ -581,11 +588,10 @@ namespace styx {
         }
       }
 
-      template <class F>
-      inline void bounce_contacts( wide_contacts<F> &rows, const soft_options &o ) {
+      template <class F> inline void bounce_contacts( wide_contacts<F> &rows, fp64 threshold ) {
         for( uint32 i = 0; i < rows.count; ++i ) {
           if( rows.items[i].bounces ) {
-            solve_restitution( rows.items[i], o.restitution_threshold );
+            solve_restitution( rows.items[i], threshold );
           }
         }
       }
@@ -633,9 +639,8 @@ namespace styx {
         const fp64       hertz       = o.tuning.contact_rate * inv_h;
         const softness   soft        = make_soft( hertz, o.tuning.contact_damping, h );
         const softness   static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
-        wide_contacts<F> contacts =
-          make_wide_contacts<F>( w, o.rolling > 0, soft, static_soft, share, scratch );
-        const softness joint_soft =
+        wide_contacts<F> contacts = make_wide_contacts<F>( w, soft, static_soft, share, scratch );
+        const softness   joint_soft =
           make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
         step_motion motion = start_motion( w, scratch );
         soft_joints joints = make_soft_joints( w, motion, h, share, scratch );
@@ -651,7 +656,7 @@ namespace styx {
           relax_contacts( motion, contacts, inv_h, o );
         }
         for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
-          bounce_contacts( contacts, o );
+          bounce_contacts( contacts, w.restitution_threshold );
         }
         store_contacts( w, contacts, n );
         store_joints( w, joints, n );

@@ -164,12 +164,12 @@ namespace styx {
       fp64 speed[2] = {};
       for( uint32 i = 0; i < 2; ++i ) {
         soft_scene s( 3 );
-        s.soft.rolling = i * 0.2;
         s.add_ground();
         const quat side    = quat::rotation_x( 1.5707963267948966 );
         body      &c       = s.add( geo::make_cylinder( vec3( 0, 0.5, 0 ), side, 0.5, 0.5 ), 1000 );
         c.velocity         = vec3( 1, 0, 0 );
         c.angular_velocity = vec3( 0, 0, -2 );
+        c.rolling          = i * 0.5;
         s.step( 60 );
         speed[i] = c.velocity.x;
         CHECK( std::fabs( c.velocity.x + 0.5 * c.angular_velocity.z ) < 0.02 );
@@ -180,20 +180,18 @@ namespace styx {
         CHECK( turned == ( i == 1 ) );
       }
       CHECK( speed[0] > 0.95 );
-      // the torque share x mu x N x L, L its points' distance from the middle, slows it by
-      // torque / ( 1.5 m r )
-      CHECK( std::fabs( speed[1] - ( 1 - 0.2 * 0.6 * 10 * 0.495 / ( 1.5 * 0.5 ) ) ) < 0.02 );
+      // the torque share x mu x N x 0.05, the lever's bound, slows it by torque / ( 1.5 m r )
+      CHECK( std::fabs( speed[1] - ( 1 - 0.5 * 0.6 * 10 * 0.05 / ( 1.5 * 0.5 ) ) ) < 0.02 );
     }
 
     // No group holds a moving body twice, each contact is in one group, and a body with more
     // contacts than there are colours is still solved right.
     template <class F> inline void check_groups( soft_scene &s ) {
-      const usize                mark = s.scratch.pos();
-      const ph::softness         soft = ph::make_soft( 30, 10, 1.0 / 240 );
-      const ph::wide_contacts<F> c =
-        ph::make_wide_contacts<F>( s.w, false, soft, soft, 1, s.scratch );
-      uint32 *seen  = s.scratch.push_array_zeroed<uint32>( s.w.contacts.count );
-      uint32  twice = 0, wrong = 0;
+      const usize                mark  = s.scratch.pos();
+      const ph::softness         soft  = ph::make_soft( 30, 10, 1.0 / 240 );
+      const ph::wide_contacts<F> c     = ph::make_wide_contacts<F>( s.w, soft, soft, 1, s.scratch );
+      uint32                    *seen  = s.scratch.push_array_zeroed<uint32>( s.w.contacts.count );
+      uint32                     twice = 0, wrong = 0;
       for( uint32 g = 0; g < c.count; ++g ) {
         const ph::wide_contact<F> &r = c.items[g];
         for( uint32 i = 0; i < F::width; ++i ) {

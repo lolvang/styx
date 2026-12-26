@@ -1670,6 +1670,11 @@ deeper in each other under AVBD, so a pile that is awake settles by a few millim
 Change when the player enters another level or region, for example, and not back and forth on its
 border.
 
+What decides how things behave belongs to the bodies and the world, so both solvers follow it: a
+body's `friction`, `restitution` and `rolling` (rolling resistance, 0 from `add_body`), and the
+world's `gravity` and `restitution_threshold`. The solvers' own options only say how well and how
+fast they solve.
+
 **The parts of a step** are functions of their own, for a caller who wants to do something in
 between:
 
@@ -1750,9 +1755,9 @@ each goes through all bodies, 25 to 60 us at 10,000. The broad phase knows where
 the bodies, and of those added and removed since. If you moved a body yourself, call `update_boxes`
 before you search; `step` needs no such call.
 
-Bodies and joints take their memory once, in `make_world`: 1,416 bytes for each body there is room
-for, 580 of them the broad phase's, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
-with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more
+Bodies and joints take their memory once, in `make_world`: 1,424 bytes for each body there is room
+for, 580 of them the broad phase's, and at most 538 for each joint. Contacts take 2,336 bytes each,
+in the two arenas by turns, with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more
 for each body, 168 for each joint and 1,024 for each contact, the contacts' again in two arenas of
 their own. The scratch arena holds the most in the solver: about 1.3 KB per contact with the soft
 step and 5 KB with AVBD. Each function's comment says what it takes.

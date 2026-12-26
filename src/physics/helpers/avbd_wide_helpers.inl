@@ -44,7 +44,7 @@ namespace styx {
         vec3x<F>      normal, tangent[2];
         vec3x<F>      slide_own[2], slide_other[2];
         wide_line<F>  drag[2], twist, roll[2];
-        F             friction, bound_t, bound_w, bound_r;
+        F             friction, rolling, bound_t, bound_w, bound_r;
         F             side; // 0 where the body is the pair's A, 1 where it is B
       };
 
@@ -498,9 +498,8 @@ namespace styx {
       }
 
       // update_contact for every pair of every group with a body that isn't done.
-      template <class F>
-      inline void update_groups( wide_sweep<F> &s, const uint8 *done, const avbd_options &o ) {
-        const F zero( 0.0 ), reach( o.tuning.rolling_reach ), rolling_share( o.rolling );
+      template <class F> inline void update_groups( wide_sweep<F> &s, const uint8 *done ) {
+        const F zero( 0.0 ), reach( rolling_reach );
         for( uint32 g = 0; g < s.group_count; ++g ) {
           wide_body<F> &b      = s.groups[g];
           const uint32  active = active_of( b, done );
@@ -529,7 +528,7 @@ namespace styx {
             }
             p.bound_t = pick( on, p.friction * total, p.bound_t );
             p.bound_w = pick( on, p.friction * twist, p.bound_w );
-            p.bound_r = pick( on, rolling_share * p.friction * rolling, p.bound_r );
+            p.bound_r = pick( on, p.rolling * p.friction * rolling, p.bound_r );
             const typename F::mask grips =
               either( above( p.bound_t, zero ), above( p.bound_w, zero ) );
             const typename F::mask grown  = both( on, grips );
@@ -681,6 +680,7 @@ namespace styx {
             }
             set_lane( sides, i, side[i] );
             set_lane( p.friction, i, c[i]->friction );
+            set_lane( p.rolling, i, c[i]->rolling );
             set_lane( p.bound_t, i, c[i]->bound_t );
             set_lane( p.bound_w, i, c[i]->bound_w );
             set_lane( p.bound_r, i, c[i]->bound_r );

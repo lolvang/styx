@@ -46,9 +46,6 @@ namespace styx {
       // a wall of far lighter bricks would lose its momentum without giving it to them.
       fp64 uneven_from = 4;
       fp64 uneven_all  = 16;
-      // m: rolling resistance counts a point at most this far from the contact's middle, about a
-      // contact patch's size. Further out it would hold a box that tips about its edge.
-      fp64 rolling_reach = 0.05;
       // The share of an overlap that is taken away before the solve by moving the bodies apart,
       // which gives them no speed. The part that holds a resting body's weight stays.
       fp64 push_apart = 0.95;
@@ -86,12 +83,7 @@ namespace styx {
       fp64   free_stop_at    = 5e-4;
       // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the
       // others. Results differ between the two by rounding.
-      uint32 lanes = 4;
-      // Rolling resistance: how hard a contact holds against rolling, as a share of what it can
-      // hold against twisting about its normal. 0 is off. A contact of one point, such as a ball's,
-      // can hold neither.
-      fp64        rolling               = 0.5;
-      fp64        restitution_threshold = 1; // m/s, below which nothing bounces
+      uint32      lanes = 4;
       avbd_tuning tuning;
     };
 

@@ -26,12 +26,7 @@ namespace styx {
       uint32 substeps = 22; // 1 or more; the step's time grows with them
       // How many contacts are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at
       // the others. It solves them in another order, so results differ a little between the two.
-      uint32 lanes = 4;
-      // Rolling resistance: how hard a contact holds against rolling, as a share of what it can
-      // hold against twisting about its normal. 0 is off. A contact of one point, such as a ball's,
-      // can hold neither.
-      fp64        rolling               = 0;
-      fp64        restitution_threshold = 1; // m/s, below which nothing bounces
+      uint32      lanes = 4;
       soft_tuning tuning;
     };
 

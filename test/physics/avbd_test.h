@@ -296,9 +296,9 @@ namespace styx {
       fp64 speed[2] = {};
       for( uint32 i = 0; i < 2; ++i ) {
         avbd_scene s( 3 );
-        s.o.avbd.rolling = i * 0.5;
         s.add_ground();
-        const quat side    = quat::rotation_x( 1.5707963267948966 );
+        s.w.bodies[0].rolling = i * 0.5; // the larger of the two bodies' counts
+        const quat side       = quat::rotation_x( 1.5707963267948966 );
         body      &c       = s.add( geo::make_cylinder( vec3( 0, 0.5, 0 ), side, 0.5, 0.5 ), 1000 );
         c.velocity         = vec3( 1, 0, 0 );
         c.angular_velocity = vec3( 0, 0, -2 );
@@ -308,6 +308,24 @@ namespace styx {
       CHECK( speed[0] > 0.9 );
       // the torque share x mu x N x 0.05, the lever's bound, slows it by torque / ( 1.5 m r )
       CHECK( std::fabs( speed[1] - ( speed[0] - 0.5 * 0.6 * 10 * 0.05 / ( 1.5 * 0.5 ) ) ) < 0.05 );
+    }
+
+    // The threshold is the world's: a ball that lands at 3 m/s bounces only when it is lower.
+    TEST_CASE( "physics_restitution_threshold" ) {
+      for( int solver = 0; solver < 2; ++solver ) {
+        for( int i = 0; i < 2; ++i ) {
+          avbd_scene s( 3 );
+          s.o.solver                = solver == 0 ? solver_soft : solver_avbd;
+          s.w.restitution_threshold = i == 0 ? 1 : 4;
+          s.add_ground();
+          body &ball       = s.add( geo::make_sphere( vec3( 0, 0.52, 0 ), 0.5 ), 1000 );
+          ball.restitution = 0.5;
+          ball.velocity    = vec3( 0, -3, 0 );
+          s.run( 3 );
+          CAPTURE( solver, i, ball.velocity.y );
+          CHECK( ( ball.velocity.y > 1 ) == ( i == 0 ) );
+        }
+      }
     }
 
     // More bodies touching each other than there are colours, some of which then go one at a time.

@@ -42,7 +42,7 @@ namespace styx {
         // the bounds from the points' pushes: the tangents', the twist's and the rolling's, 0 or
         // more
         fp64 bound_t, bound_w, bound_r;
-        fp64 friction;
+        fp64 friction, rolling;
         vec3 normal; // from B towards A
         vec3 tangent[2];
         vec3 turn[geometric::manifold_point_room][2]; // the normals' angular Jacobians per side
@@ -84,18 +84,18 @@ namespace styx {
       // carries, half the load at 2 iterations. The tangents to mu times the summed pushes, the
       // twist to mu times each one by its lever (Box3D's), the rolling to its share of mu times
       // each one by its lever, up to the reach.
-      inline void set_friction_bounds( avbd_contact &c, const avbd_options &o ) {
+      inline void set_friction_bounds( avbd_contact &c ) {
         fp64 total = 0, twist = 0, rolling = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
           const fp64 lambda = c.push[k].lambda;
           const fp64 push   = lambda < 0 ? std::fmax( -lambda, c.last[k] ) : 0;
           total += push;
           twist += push * c.lever[k];
-          rolling += push * std::fmin( c.lever[k], o.tuning.rolling_reach );
+          rolling += push * std::fmin( c.lever[k], rolling_reach );
         }
         c.bound_t = c.friction * total;
         c.bound_w = c.friction * twist;
-        c.bound_r = o.rolling * c.friction * rolling;
+        c.bound_r = c.rolling * c.friction * rolling;
       }
 
       // Whether the pair's friction can push. If not, its stiffness is left out of the bodies'
@@ -170,7 +170,7 @@ namespace styx {
             grow( l, gap );
           }
         }
-        set_friction_bounds( c, o );
+        set_friction_bounds( c );
         if( !grips( c ) ) {
           c.drag[0].lambda = c.drag[1].lambda = c.twist.lambda = 0;
           c.roll[0].lambda = c.roll[1].lambda = 0;
@@ -231,6 +231,7 @@ namespace styx {
         c.count       = p.m.count;
         c.pair        = pair;
         c.friction    = std::sqrt( ba.friction * bb.friction );
+        c.rolling     = std::fmax( ba.rolling, bb.rolling );
         c.restitution = std::fmax( ba.restitution, bb.restitution );
         c.normal      = n;
         c.tangent[0]  = any_perpendicular( n );
@@ -281,7 +282,7 @@ namespace styx {
         for( uint32 k = 0; k < c.count; ++k ) {
           c.last[k] *= std::fmin( std::fmax( fade, 0.0 ), 1.0 );
         }
-        set_friction_bounds( c, o );
+        set_friction_bounds( c );
       }
 
       // Whether a pair hits: one of its points closes this step at more than impact_speed.

@@ -84,7 +84,7 @@ namespace solver {
   inline bool has_library_soft_step( const soft_options &o ) {
     if(
       !o.warm_start || !o.twist || o.slop != 0 || o.hertz_share <= 0 || o.lanes == 0 ||
-      ( o.rolling > 0 && o.lanes != 1 )
+      o.rolling > 0 // the library counts a point's lever for less
     ) {
       return false;
     }
@@ -98,13 +98,13 @@ namespace solver {
     return o.lanes >= 4 && o.params == d.params && !o.bdf2 && !o.midpoint && !o.trapezoid &&
            o.gyroscopic && o.exact_rotation && o.restitution && o.statics_last &&
            o.friction_per_manifold && o.slip_memory && o.stick && o.steps == 1 &&
-           !o.warm_by_iterations && o.warm_alpha > 0 && o.normal_fade >= 0 &&
-           o.friction_fade == 0 && o.start_scale == 1 && !o.post_stabilise && o.per_side == 6 &&
-           o.slop == 0 && o.project.enabled && o.project.keep == 0 && o.project.hold == p.hold &&
-           o.project.speed == p.speed && o.tree_solve && !o.shake && o.touch_bdf2 &&
-           o.restore > 0 && o.free_iterations > 0 && o.joint_warm_alpha < 0 &&
-           o.joint_warm_by_iterations && o.project.joint_passes > 0 && o.project.joint_trees &&
-           o.project.joint_share > 0;
+           o.rolling_reach == physics::helpers::rolling_reach && !o.warm_by_iterations &&
+           o.warm_alpha > 0 && o.normal_fade >= 0 && o.friction_fade == 0 && o.start_scale == 1 &&
+           !o.post_stabilise && o.per_side == 6 && o.slop == 0 && o.project.enabled &&
+           o.project.keep == 0 && o.project.hold == p.hold && o.project.speed == p.speed &&
+           o.tree_solve && !o.shake && o.touch_bdf2 && o.restore > 0 && o.free_iterations > 0 &&
+           o.joint_warm_alpha < 0 && o.joint_warm_by_iterations && o.project.joint_passes > 0 &&
+           o.project.joint_trees && o.project.joint_share > 0;
   }
 
   // A library world that follows a scene's.
@@ -238,15 +238,22 @@ namespace solver {
       }
     }
 
+    // What the library keeps in its world, and the exploration in each solver's options.
+    void behave( const world &from, fp64 rolling, fp64 restitution_threshold ) {
+      w.gravity               = from.gravity;
+      w.restitution_threshold = restitution_threshold;
+      for( uint32 i = 0; i < from.count; ++i ) {
+        w.bodies[i].rolling = rolling;
+      }
+    }
+
     // The library's soft step from where the scene's is about to start.
     void solve( const world &from, const soft_options &o, fp64 dt, mem::arena_ref scratch ) {
       copy( from );
-      w.gravity = from.gravity;
+      behave( from, o.rolling, o.restitution_threshold );
       physics::soft_options to;
       to.substeps                  = o.substeps;
       to.lanes                     = o.lanes == 8 ? 8 : 4;
-      to.rolling                   = o.rolling;
-      to.restitution_threshold     = o.restitution_threshold;
       to.tuning.contact_rate       = o.hertz_share;
       to.tuning.contact_damping    = o.contact_damping;
       to.tuning.push_out           = o.push_out;
@@ -261,15 +268,13 @@ namespace solver {
     // The library's AVBD step, with its own memory of the steps before.
     void solve( const world &from, const avbd_options &o, fp64 dt, mem::arena_ref scratch ) {
       copy( from );
-      w.gravity = from.gravity;
+      behave( from, o.rolling, o.restitution_threshold );
       physics::avbd_options to;
       to.iterations                = o.iterations;
       to.stop_at                   = o.stop_at;
       to.free_iterations           = o.free_iterations;
       to.free_stop_at              = o.free_stop_at;
       to.lanes                     = o.lanes;
-      to.rolling                   = o.rolling;
-      to.restitution_threshold     = o.restitution_threshold;
       to.tuning.joint_left         = alpha_or( o.joint_alpha, o );
       to.tuning.joint_kept         = o.gamma;
       to.tuning.joint_closed       = o.project.joint_share;
@@ -284,7 +289,6 @@ namespace solver {
       to.tuning.most               = o.max_scale;
       to.tuning.normal_fade        = o.normal_fade;
       to.tuning.impact_speed       = o.impact_speed;
-      to.tuning.rolling_reach      = o.rolling_reach;
       to.tuning.push_apart         = o.project.share;
       to.tuning.restitution_passes = o.restitution_iterations;
       const int64 t0               = os::ticks();

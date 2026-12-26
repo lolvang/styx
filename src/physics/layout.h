@@ -36,6 +36,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, core );
       STYX_LAYOUT_FIELD( h, body, friction );
       STYX_LAYOUT_FIELD( h, body, restitution );
+      STYX_LAYOUT_FIELD( h, body, rolling );
       STYX_LAYOUT_FIELD( h, body, bound );
       STYX_LAYOUT_FIELD( h, body, group );
       STYX_LAYOUT_FIELD( h, body, generation );
@@ -178,6 +179,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, joint_count );
       STYX_LAYOUT_FIELD( h, world, joint_capacity );
       STYX_LAYOUT_FIELD( h, world, gravity );
+      STYX_LAYOUT_FIELD( h, world, restitution_threshold );
       STYX_LAYOUT_FIELD( h, world, free_bodies );
       STYX_LAYOUT_FIELD( h, world, free_body_count );
       STYX_LAYOUT_FIELD( h, world, free_joints );

@@ -42,11 +42,17 @@ namespace styx {
       geometric::shape_core core;
       fp64                  friction;    // two bodies touch with the root of their product
       fp64                  restitution; // and with the larger of these: 0 no bounce, 1 all of it
-      fp64                  bound;       // no point of the shape is further from the position
-      uint32                group;       // bodies of one group other than 0 don't collide
-      uint32                generation;  // the slot's (body_id)
-      bool                  used;        // false in a free slot, which then counts as static
-      bool                  gyroscopic;  // the inertia is uneven enough to need the gyroscopic step
+      // Rolling resistance: how hard a contact holds against rolling, as a share of what its
+      // friction can hold against twisting about its normal; two bodies touch with the larger. A
+      // point counts at most 5 cm from the contact's middle, about a contact patch's size: further
+      // out it would hold a box that tips about its edge. A contact of one point, such as a ball's,
+      // can hold neither.
+      fp64   rolling;
+      fp64   bound;      // no point of the shape is further from the position
+      uint32 group;      // bodies of one group other than 0 don't collide
+      uint32 generation; // the slot's (body_id)
+      bool   used;       // false in a free slot, which then counts as static
+      bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
       bool asleep;
       fp64 sleep_time; // how long it has been slow, s
@@ -137,7 +143,8 @@ namespace styx {
       joint *joints;
       uint32 joint_count; // as body_count
       uint32 joint_capacity;
-      vec3   gravity; // m/s^2; ( 0, -10, 0 ) from make_world
+      vec3   gravity;               // m/s^2; ( 0, -10, 0 ) from make_world
+      fp64   restitution_threshold; // m/s, below which nothing bounces; 1 from make_world
       // the free slots below the counts, the last freed at the end, which is the next one taken
       uint32 *free_bodies;
       uint32  free_body_count;
@@ -155,7 +162,7 @@ namespace styx {
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,416 bytes per body, or 836 without a broad phase, and at most 538 per
+    // pairs_per_body: 1,424 bytes per body, or 844 without a broad phase, and at most 538 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
@@ -167,9 +174,9 @@ namespace styx {
       mem::arena_ref contacts_b, const broad_phase_options &o = broad_phase_options()
     );
 
-    // Adds a body of the shape at the shape's placement, at rest, with friction 0.6 and
-    // restitution 0. density is in kg/m^3 for lengths in m; at 0 the body is static, and so is one
-    // whose shape has no volume, whatever its density.
+    // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,
+    // restitution 0 and no rolling resistance. density is in kg/m^3 for lengths in m; at 0 the body
+    // is static, and so is one whose shape has no volume, whatever its density.
     //
     // The shape's centre of mass must be at its core's origin, as the generators and hull builders
     // put it. Rounding a lopsided hull moves it; hull_rounded_copy (hull.h) moves it back.
