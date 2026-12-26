@@ -1660,11 +1660,15 @@ o.solver                  = physics::solver_avbd;
 physics::step( w, &state, 1.0 / 60, o, scratch );
 ```
 
-It goes through the bodies `o.avbd.iterations` times, fewer where they have come to rest. The solver
-may change from one step to the next, in either direction: AVBD starts from the impulses that the
-soft step left, and the other way round. Sleeping bodies sleep on. Bodies rest a little deeper in
-each other under AVBD, so a pile that is awake settles by a few millimetres at a change. Change when
-the player enters another level or region, for example, and not back and forth on its border.
+It goes through the bodies `o.avbd.iterations` times, fewer where they have come to rest. Where
+bodies hit each other it takes three times as many passes in that step (`o.avbd.hit_passes`), so that
+the push gets through a row or a pile of them.
+
+The solver may change from one step to the next, in either direction: AVBD starts from the impulses
+that the soft step left, and the other way round. Sleeping bodies sleep on. Bodies rest a little
+deeper in each other under AVBD, so a pile that is awake settles by a few millimetres at a change.
+Change when the player enters another level or region, for example, and not back and forth on its
+border.
 
 **The parts of a step** are functions of their own, for a caller who wants to do something in
 between:

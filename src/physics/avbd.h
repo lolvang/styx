@@ -32,8 +32,17 @@ namespace styx {
       fp64 most          = 1e6;
       fp64 normal_fade   = 0.001; // the share of a normal's that fades per step, for each iteration
       // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
-      // evenly, else lighter neighbours get less of it
+      // evenly, else lighter neighbours get less of it. The bodies that touch it, straight or
+      // through others, then take more passes (avbd_options), and their friction holds as hard
+      // as this step's pushes allow, not the last step's too: those of a hit are gone by then, and
+      // would brake what slides and tumbles.
       fp64 impact_speed = 0.5;
+      // In such a step, how many times stiffer one side of the pair's normals may be before both
+      // sides are drawn towards the same stiffness, and from where they have it. Until the
+      // iterations converge the stiffer side is pushed harder than the other, so a ball that hits
+      // a wall of far lighter bricks would lose its momentum without giving it to them.
+      fp64 uneven_from = 4;
+      fp64 uneven_all  = 16;
       // m: rolling resistance counts a point at most this far from the contact's middle, about a
       // contact patch's size. Further out it would hold a box that tips about its edge.
       fp64 rolling_reach = 0.05;
@@ -61,6 +70,13 @@ namespace styx {
       // iteration moved none of them further than this, a turn counted at the body's bound. 0
       // always takes them all.
       fp64 stop_at = 1e-5;
+      // How many times an iteration goes through such bodies in a step where some of them hit each
+      // other (avbd_tuning's impact_speed), before it raises the forces; 1 or more. A pile's weight
+      // starts from the last step's forces, but a hit has all its way to pass in one step, and what
+      // hasn't got through when the iterations end is lost. More iterations instead would raise
+      // forces that the bodies haven't answered to yet, far past what the hit needs and back to
+      // none, and friction with them.
+      uint32 hit_passes = 3;
       // The same two for joined bodies that touch nothing, and have no limit and no spring. They
       // take at most `iterations` too, and 1 or more.
       uint32 free_iterations = 6;

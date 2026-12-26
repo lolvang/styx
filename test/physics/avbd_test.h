@@ -150,6 +150,76 @@ namespace styx {
       CHECK( len( heavy.position - light.position ) > 0.95 );
     }
 
+    // A ball of 15 tonnes hits a loose brick of 450 kg, or a row of five, and what momentum it
+    // loses they get. One pass per iteration is too few for it to get down the row: that keeps
+    // 66 %, and with the ball's side of the hit stiffer than the brick's it was 18 %.
+    TEST_CASE( "physics_avbd_heavy_hit" ) {
+      for( int bricks = 1; bricks <= 5; bricks += 4 ) {
+        CAPTURE( bricks );
+        avbd_scene s( 6 );
+        s.w.gravity = vec3( 0, 0, 0 );
+        for( int i = 0; i < bricks; ++i ) {
+          s.add( geo::make_box( vec3( 0.5 * i, 0, 0 ), quat::identity(), vec3( 0.25 ) ), 3600 );
+        }
+        body &ball    = s.add( geo::make_sphere( vec3( -2, 0, 0 ), 0.9 ), 5000 );
+        ball.velocity = vec3( 10, 0, 0 );
+        s.run( 20 );
+        fp64 momentum = 0;
+        for( uint32 i = 0; i < s.w.body_count; ++i ) {
+          momentum += s.w.bodies[i].velocity.x / s.w.bodies[i].inverse_mass;
+        }
+        const fp64 kept = momentum * ball.inverse_mass / 10;
+        CHECK( kept > ( bricks == 1 ? 0.98 : 0.93 ) );
+        CHECK( kept < 1.02 );
+        CHECK( s.w.bodies[bricks - 1].velocity.x > ball.velocity.x );
+      }
+    }
+
+    // A crate thrown at a hanging chain neither pulls its joints apart nor gets energy from them.
+    TEST_CASE( "physics_avbd_chain_is_hit" ) {
+      avbd_scene s( 8 );
+      s.w.gravity = vec3( 0, 0, 0 );
+      s.add_chain( vec3( 0, 0, 0 ), 4 );
+      body &crate =
+        s.add( geo::make_box( vec3( 2.5, 1, 0 ), quat::identity(), vec3( 0.4 ) ), 1000 );
+      crate.velocity    = vec3( 0, -10, 0 );
+      const fp64 thrown = s.energy();
+      fp64       worst  = 0;
+      for( int i = 0; i < 30; ++i ) {
+        s.run( 1 );
+        worst = std::fmax( worst, s.worst_joint() );
+      }
+      CHECK( worst < 0.05 );
+      CHECK( s.energy() < 1.02 * thrown );
+      CHECK( len( s.w.bodies[3].velocity ) > 0.5 );
+    }
+
+    // Plates that land flat on the ground while they slide, one or a stack, lose the speed that
+    // friction can take: its share of what they weigh and of the speed they land with. Forces
+    // raised too often in the landing would pass what it needs, fall back to none, and leave the
+    // plates their speed.
+    TEST_CASE( "physics_avbd_landing" ) {
+      for( int plates = 1; plates <= 3; ++plates ) {
+        CAPTURE( plates );
+        avbd_scene s( 6 );
+        s.add_ground();
+        for( int i = 0; i < plates; ++i ) {
+          body &b = s.add(
+            geo::make_box( vec3( 0, 0.15 + 0.2 * i, 0 ), quat::identity(), vec3( 1, 0.1, 1 ) ), 1000
+          );
+          b.velocity = vec3( 12, -5, 0 );
+        }
+        s.run( 20 );
+        fp64 speed = 0;
+        for( uint32 i = 1; i < s.w.body_count; ++i ) {
+          speed += s.w.bodies[i].velocity.x / plates;
+        }
+        const fp64 friction = std::sqrt( s.w.bodies[0].friction * s.w.bodies[1].friction );
+        const fp64 exact    = 12 - friction * ( 5 + 9.81 * 20 / 60.0 );
+        CHECK( std::fabs( speed - exact ) < 0.15 * ( 12 - exact ) );
+      }
+    }
+
     // A box slides v^2 / ( 2 mu g ), and stays on a slope below the friction's angle.
     TEST_CASE( "physics_avbd_friction" ) {
       avbd_scene s( 3 );

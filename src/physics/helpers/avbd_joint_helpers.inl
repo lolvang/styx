@@ -29,7 +29,7 @@ namespace styx {
     vec3 arm[2];
     vec3 turn[2][3];
     // The lines' values, and the stiffness and the force that both bodies take along x, y and z,
-    // each with the iteration it holds for (from 1): nothing they depend on moved since.
+    // each with the pass over the bodies it holds for (from 1): nothing they depend on moved since.
     vec3   pin_value, stiff, force, hinge_value;
     uint32 pin_seen, built, hinge_seen;
   };
@@ -236,7 +236,7 @@ namespace styx {
     }
   }
 
-  // The dual pass on a joint, after the iteration before `next`. The values stay for that one, as
+  // The dual pass on a joint, after the pass before `next`. The values stay for that one, as
   // joint trees go first in it. A spring has nothing to update.
   inline void update_joint( const world &w, avbd_joint &j, uint32 next ) {
     if( !j.spring ) {
