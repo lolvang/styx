@@ -1856,6 +1856,12 @@ Debug build of the tests, run:
 python zig.py test
 ```
 
+The tests of one layer alone, while working in it (`test-all` takes the name too):
+
+```sh
+python zig.py test physics
+```
+
 Release build of the tests at every CPU level this machine has:
 
 ```sh
@@ -1913,6 +1919,7 @@ python msvc.py test -Drun=false
 | `-Dsingle-header=false` | `true`, `false` | true | Regenerate the single headers in `single_headers/` from `src/` before building (`zig.py` and `msvc.py` do it; zig build alone uses them as they are) |
 | `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
 | `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python `zig.py` explore `<name>` `<arguments>` writes them here) |
+| `-Dlayer=<layer>` | a program in `test/layers/`, e.g. physics | all tests | test, test-all and test-min-cpu: the tests of one layer alone, in a smaller program (python `zig.py` test `<layer>` writes it) |
 | `-Dnames=<names>` | names separated by commas, e.g. hull-grid,mem-copy | none | explore, validate and simulate: what to run, by name (python `zig.py` explore `<names>` writes it) |
 | `-Dlist`, `-Dlist=false` | `true`, `false` | false | explore, validate and simulate: list the names instead of running (python `zig.py` explore -l writes it) |
 | `-Doptimize=<mode>` | `debug`, `safe`, `fast`, `small` | debug; benchmarks and explorations: fast | Optimize mode; MSVC has no safe or small mode and builds them with its release flags |
@@ -1939,9 +1946,9 @@ on MSVC, so warnings fail them.
 | Step | What it does | Builds |
 |---|---|---|
 | `install` | Build the test program without running it (default step) | `-Dlevel`, for the target CPU |
-| `test` | Build and run the Catch tests | `-Dlevel`, for the target CPU |
-| `test-all` | Build and run the tests for every CPU level the target CPU has | every level the target CPU has, for the target CPU |
-| `test-min-cpu` | Build and run the tests for every CPU level, each built for the oldest CPU it runs on | every level, each for its oldest CPU |
+| `test` | Build and run the Catch tests, or one layer's: test physics | `-Dlevel`, for the target CPU |
+| `test-all` | Build and run the tests, or one layer's, for every CPU level the target CPU has | every level the target CPU has, for the target CPU |
+| `test-min-cpu` | Build and run the tests, or one layer's, for every CPU level, each built for the oldest CPU it runs on | every level, each for its oldest CPU |
 | `test-headers` | Build and run `test/single_headers/`: each single header compiled alone and in mixes, each layer it holds used once, so a missing layer fails to compile | `-Dlevel` and scalar, for the target CPU |
 
 **Validations**
@@ -2050,7 +2057,10 @@ on MSVC, so warnings fail them.
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
-built from `test/tests.cpp`, which includes `single_headers/styx.h`. The test program prints which
+built from `test/tests.cpp`, which includes `single_headers/styx.h`. A layer's name after a test step
+(`os`, `memory`, `collections`, `util`, `vecmath`, `batch`, `algo`, `geometric`, `physics`) builds and
+runs `test/layers/<layer>.cpp` instead: the same tests of that layer alone, which compile and run
+faster. The layers above a changed one use it too, so finish with all tests. The test program prints which
 CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig
 accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `test.exe "[trig]"`.
 The tests are quick checks of everything, a few seconds in a debug build.
@@ -2230,8 +2240,10 @@ src/
 single_headers/       generated from src/; don't edit
   styx.h              the whole library
   styx_<part>.h       one part and the layers it needs (see Single headers)
-test/                 Catch2 tests: tests.cpp includes the single header and the *_test.h
-                      files, which are grouped like src/ (vecmath/, memory/, geometric/, physics/, ...)
+test/                 Catch2 tests: tests.cpp includes setup.h (the single header and Catch) and
+                      every layer's *_test.h files, which are grouped like src/ (vecmath/, memory/, ...)
+  layers/             per layer a header with its tests, and a program of those alone (python
+                      zig.py test physics)
   single_headers/     one program per single header and a few mixes (python zig.py test-headers)
 validations/          exhaustive checks: the tests' checks on large inputs, run by name
 benchmarks/           speed measurements, one folder per benchmark

@@ -81,6 +81,13 @@ def fail(msg: str) -> NoReturn:
 # -l to list, or the names separated by commas and then the programs' arguments. all builds every
 # one, all run builds and runs every one.
 NAMED_STEPS: tuple[str, ...] = ("explore", "validate", "simulate")
+# After one of these a layer's name is -Dlayer=<name>.
+TEST_STEPS: tuple[str, ...] = ("test", "test-all", "test-min-cpu")
+
+
+def test_layers() -> list[str]:
+    """The layers that have a test program of their own."""
+    return sorted(p.stem for p in (ROOT / "test" / "layers").glob("*.cpp"))
 
 
 def parse_args(argv: list[str]) -> tuple[list[str], Options]:
@@ -122,11 +129,15 @@ def parse_args(argv: list[str]) -> tuple[list[str], Options]:
                 opts[name] = value
         elif a.startswith("-"):
             fail(f"unrecognized argument: {a}")
+        elif steps and steps[-1] in TEST_STEPS and a in test_layers():
+            opts["layer"] = a
         else:
             steps.append(a)
             if a in NAMED_STEPS:
                 named = []
                 opts["args"] = named
+    if "layer" in opts and opts["layer"] not in test_layers():
+        fail(f"no tests for the layer {opts['layer']}: the layers are {', '.join(test_layers())}")
     if release is not None:
         if release == "any":
             fail("the project does not declare a preferred optimization mode. choose: --release=fast, --release=safe, or --release=small")
@@ -546,11 +557,15 @@ def test_job(opts: Options, step: str, name: str, level: str, cpu: str | None = 
 
 
 def run_tests(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str, str | None]], run: bool = True) -> None:
-    """Builds every (name, level, cpu) test program into build/msvc/<step>/, in parallel, then
+    """Builds every (name, level, cpu) test program, or with -Dlayer the layer's, into build/msvc/<step>/, in parallel, then
     runs them one after another (unless run is false or -Drun=false). Goes on after a failure as
     zig does, and fails at the end if any build or run did."""
     update_single_header(opts)
-    jobs = [test_job(opts, step, name, level, cpu) for name, level, cpu in builds]
+    layer = opt_str(opts, "layer")
+    source = f"test/layers/{layer}.cpp" if layer else "test/tests.cpp"
+    if layer:
+        builds = [(f"test-{layer}" + name.removeprefix("test"), level, cpu) for name, level, cpu in builds]
+    jobs = [test_job(opts, step, name, level, cpu, source=source) for name, level, cpu in builds]
     failed = [j.name for j in build_all(msvc, jobs)]
     if run and runs(opts):
         for j in jobs:

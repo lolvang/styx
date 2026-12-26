@@ -2,6 +2,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "../memory/region_helpers.h" // free_address, k_region, memory_dump
+
 namespace styx {
   namespace physics_test {
     using namespace styx::physics;

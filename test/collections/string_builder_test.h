@@ -5,7 +5,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "../memory/arena_test.h" // fail_message
+#include "../memory/arena_helpers.h" // fail_message
 #include "str_test.h"             // text
 
 namespace styx {

@@ -1,6 +1,7 @@
 """Apple clang++ build driver for styx on macOS (Apple Silicon).
 
     python3 macos.py test                              build and run the test suite
+    python3 macos.py test physics                      the tests of one layer (test/layers/)
     python3 macos.py test -Doptimize=release           release tests
     python3 macos.py test -Dmem-poison -Dasan          tests with arena poisoning and ASan
     python3 macos.py test-headers                      build and run every single_headers/ test
@@ -246,7 +247,14 @@ def cmd_test(opts: dict[str, str], rest: list[str]) -> None:
     mode = opts.get("optimize", "debug")
     asan = opt_bool(opts, "asan", False)
     flags = optimize_flags(mode, asan) + cpu_flags(cpu) + [level_macro(level)] + common_macros(opts)
-    job = Job(OUT / "test", f"test-{level}", "test/tests.cpp", flags)
+    name, source = f"test-{level}", "test/tests.cpp"
+    layers = sorted(p.stem for p in (ROOT / "test" / "layers").glob("*.cpp"))
+    layer = opts.get("layer") or (rest.pop(0) if rest and rest[0] in layers else None)
+    if layer is not None:
+        if layer not in layers:
+            fail(f"no tests for the layer {layer}: the layers are {', '.join(layers)}")
+        name, source = f"test-{layer}-{level}", f"test/layers/{layer}.cpp"
+    job = Job(OUT / "test", name, source, flags)
     if build_all([job]):
         fail("test build failed")
     if opt_bool(opts, "run", True):

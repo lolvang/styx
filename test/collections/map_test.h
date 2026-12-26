@@ -5,7 +5,7 @@
 #include <utility>
 #include <vector>
 
-#include "../memory/arena_test.h" // fail_message
+#include "../memory/arena_helpers.h" // fail_message
 
 namespace styx {
   // A key whose hash is the same for every value, so every key collides: the map must tell

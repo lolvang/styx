@@ -52,6 +52,13 @@
       "help": "Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or \"...\" part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python zig.py explore <name> <arguments> writes them here)"
     },
     {
+      "name": "layer",
+      "type": "string",
+      "values": "a program in test/layers/, e.g. physics",
+      "default": "all tests",
+      "help": "test, test-all and test-min-cpu: the tests of one layer alone, in a smaller program (python zig.py test <layer> writes it)"
+    },
+    {
       "name": "names",
       "type": "string",
       "values": "names separated by commas, e.g. hull-grid,mem-copy",
@@ -143,19 +150,19 @@
     {
       "step": "test",
       "group": "tests",
-      "description": "Build and run the Catch tests",
+      "description": "Build and run the Catch tests, or one layer's: test physics",
       "builds": "-Dlevel, for the target CPU"
     },
     {
       "step": "test-all",
       "group": "tests",
-      "description": "Build and run the tests for every CPU level the target CPU has",
+      "description": "Build and run the tests, or one layer's, for every CPU level the target CPU has",
       "builds": "every level the target CPU has, for the target CPU"
     },
     {
       "step": "test-min-cpu",
       "group": "tests",
-      "description": "Build and run the tests for every CPU level, each built for the oldest CPU it runs on",
+      "description": "Build and run the tests, or one layer's, for every CPU level, each built for the oldest CPU it runs on",
       "builds": "every level, each for its oldest CPU"
     },
     {

@@ -10,20 +10,16 @@
 #endif
 #endif
 
+#include "arena_helpers.h"  // fail_message
+#include "region_helpers.h" // free_address, k_region, memory_dump
+
+// The program can be started as region_restore_in_another_process's second process (main.h).
+#define STYX_TEST_REGION_CHILD
+
 namespace styx {
   namespace region_test {
     using namespace styx::mem;
     using namespace styx::os_test; // page_state, test-only
-
-    // An address the OS just handed out and took back, so free for a region.
-    inline char *free_address( usize bytes ) {
-      void *p = os::reserve( bytes );
-      REQUIRE( p != nullptr );
-      os::release( p, bytes );
-      return static_cast<char *>( p );
-    }
-
-    constexpr usize k_region = usize( 64 ) << 20; // 64 MiB
 
     // A region starts at its address with its header; its arenas follow in the order added,
     // each a page-aligned slice that grows in place.
@@ -195,34 +191,6 @@ namespace styx {
     }
 
     // ---- Dumps ----
-
-    // A dump in memory: write appends to a byte buffer, read takes from it in order. `limit`
-    // makes read fail after that many bytes, for a cut-off dump.
-    struct memory_dump {
-      char *bytes;
-      usize size;
-      usize cap;
-      usize read_pos;
-      usize limit;
-    };
-    inline bool write_memory( void *context, const void *data, usize bytes ) {
-      memory_dump *d = static_cast<memory_dump *>( context );
-      if( bytes > d->cap - d->size ) {
-        return false;
-      }
-      std::memcpy( d->bytes + d->size, data, bytes );
-      d->size += bytes;
-      return true;
-    }
-    inline bool read_memory( void *context, void *data, usize bytes ) {
-      memory_dump *d = static_cast<memory_dump *>( context );
-      if( bytes > d->size - d->read_pos || d->read_pos + bytes > d->limit ) {
-        return false;
-      }
-      std::memcpy( data, d->bytes + d->read_pos, bytes );
-      d->read_pos += bytes;
-      return true;
-    }
 
     constexpr region_layout k_layout = { mem::layout_fingerprint(), 7 };
 

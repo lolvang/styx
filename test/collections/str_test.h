@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "../memory/arena_test.h" // fail_message
+#include "../memory/arena_helpers.h" // fail_message
 
 namespace styx {
   namespace str_test {

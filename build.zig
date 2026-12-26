@@ -610,6 +610,10 @@ pub fn build(b: *std.Build) void {
   const mem_poison = b.option(bool, "mem-poison", spec.option(b, "mem-poison")) orelse false;
   const run = b.option(bool, "run", spec.option(b, "run")) orelse true;
   const pargs = splitArgs(b, b.option([]const u8, "pargs", spec.option(b, "pargs")) orelse "");
+  // The test steps build one program per level: every test, or with -Dlayer one layer's.
+  const layer = b.option([]const u8, "layer", spec.option(b, "layer"));
+  const test_name = if (layer) |l| b.fmt("test-{s}", .{l}) else "test";
+  const test_source = if (layer) |l| b.fmt("test/layers/{s}.cpp", .{l}) else "test/tests.cpp";
   var out = Out{ .b = b, .run = run, .pargs = pargs, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
   const named = namedArgs(
     b,
@@ -621,7 +625,7 @@ pub fn build(b: *std.Build) void {
   // zig build / zig build test: one configuration, chosen by -Dlevel (and -Dfast-trig and
   // -Dfast-simd, which apply to every step). zig build (install) copies the test
   // program to build/clang/test/ without running it; zig-out is not used.
-  const cpp_binary = addTests(b, "test", "test/tests.cpp", target, optimize, level, fast_trig, fast_simd, mem_poison);
+  const cpp_binary = addTests(b, test_name, test_source, target, optimize, level, fast_trig, fast_simd, mem_poison);
   b.getInstallStep().dependOn(out.place("test", cpp_binary));
 
   const test_step = spec.step(b, "test");
@@ -636,11 +640,11 @@ pub fn build(b: *std.Build) void {
       continue;
     }
     if (cpuHasLevel(target.result.cpu, l)) {
-      const name = b.fmt("test-{s}", .{@tagName(l)});
-      out.add(test_all, "test-all", addTests(b, name, "test/tests.cpp", target, optimize, l, fast_trig, fast_simd, mem_poison));
+      const name = b.fmt("{s}-{s}", .{ test_name, @tagName(l) });
+      out.add(test_all, "test-all", addTests(b, name, test_source, target, optimize, l, fast_trig, fast_simd, mem_poison));
     }
-    const min_name = b.fmt("test-min-{s}", .{@tagName(l)});
-    const min_exe = addTests(b, min_name, "test/tests.cpp", minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison);
+    const min_name = b.fmt("{s}-min-{s}", .{ test_name, @tagName(l) });
+    const min_exe = addTests(b, min_name, test_source, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison);
     out.add(test_min_cpu, "test-min-cpu", min_exe);
   }
 

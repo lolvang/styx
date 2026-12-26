@@ -2,6 +2,7 @@
 
     python zig.py -l                                   the steps
     python zig.py test -Dlevel=v3
+    python zig.py test physics                         the tests of one layer (test/layers/)
     python zig.py explore -l                           the explorations
     python zig.py explore hull-lean small              hull-lean, run with the argument small
     python zig.py explore all                          build every exploration, run none
@@ -16,6 +17,7 @@ one without running it, all run (or run all) builds and runs every one (the argu
 build.zig can't see the words after `zig build <step> --` when it decides what to build, so this
 script hands them over as options instead: -Dlist=true, or -Dnames=<names> and -Dpargs=<the rest>
 (zig build explore -Dnames=hull-lean -Dpargs=small does the same as the second explore line).
+A layer's name after test, test-all or test-min-cpu becomes -Dlayer=<name>.
 Every other word, -D options and zig's own flags included, goes to zig build unchanged.
 
 Before zig build runs, the single headers in single_headers/ are regenerated from src/
@@ -31,6 +33,7 @@ from tools import single_header
 
 ROOT = Path(__file__).resolve().parent
 NAMED_STEPS = ("explore", "validate", "simulate")
+TEST_STEPS = ("test", "test-all", "test-min-cpu")
 
 
 def quoted(word: str) -> str:
@@ -38,6 +41,11 @@ def quoted(word: str) -> str:
     if " " not in word and "\t" not in word:
         return word
     return f'"{word}"' if "'" in word else f"'{word}'"
+
+
+def layers() -> list[str]:
+    """The layers that have a test program of their own."""
+    return sorted(p.stem for p in (ROOT / "test" / "layers").glob("*.cpp"))
 
 
 def zig_args(argv: list[str]) -> list[str]:
@@ -51,6 +59,10 @@ def zig_args(argv: list[str]) -> list[str]:
             continue
         if a == "--":
             continue
+        if out and out[-1] in TEST_STEPS and a in layers():
+            a = f"-Dlayer={a}"
+        elif a.startswith("-Dlayer=") and a[len("-Dlayer="):] not in layers():
+            sys.exit(f"zig.py: no tests for {a}: the layers are {', '.join(layers())}")
         out.append(a)
         if a in NAMED_STEPS:
             if named is not None:

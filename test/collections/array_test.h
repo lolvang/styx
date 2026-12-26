@@ -3,7 +3,7 @@
 #include <type_traits>
 #include <utility>
 
-#include "../memory/arena_test.h" // fail_message, k_page
+#include "../memory/arena_helpers.h" // fail_message, k_page
 
 namespace styx {
   namespace array_test {

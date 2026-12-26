@@ -4,26 +4,12 @@
 #include <type_traits>
 #include <utility>
 
-#include "../os/memory_test.h" // page_state, for checks that memory went back to the OS
+#include "arena_helpers.h" // aligned, fail_message, k_page; page_state through os/os_helpers.h
 
 namespace styx {
   namespace arena_test {
     using namespace styx::mem;
     using namespace styx::os_test; // page_state, test-only
-
-    inline bool aligned( const void *p, usize align ) {
-      return reinterpret_cast<uintptr>( p ) % align == 0;
-    }
-
-    // The failure message a push on a full arena reports, or "" when it doesn't fail.
-    template <class F> std::string fail_message( F push ) {
-      try {
-        push();
-      } catch( const styx_test_mem_fail &e ) {
-        return e.msg;
-      }
-      return "";
-    }
 
     TEST_CASE( "arena_not_copyable" ) {
       CHECK( !std::is_copy_constructible<buffer_arena>::value );
@@ -322,7 +308,6 @@ namespace styx {
     }
 
     // The OS page size (4 KiB on x86-64, 16 KiB on Apple Silicon).
-    static const usize k_page = os::info().page_size;
 
     // `initial` is committed at creation and used before any grow; then the arena commits a
     // step at a time.

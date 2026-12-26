@@ -2,7 +2,7 @@
 #include <cstring>
 #include <utility>
 
-#include "arena_test.h" // fail_message, k_page
+#include "arena_helpers.h" // fail_message, k_page
 
 // The opt-in debug checks: STYX_MEM_CHECK (always on in the tests) and STYX_MEM_POISON (on with
 // -Dmem-poison; under ASan with MSVC's -Dasan). The poison tests check what the build does:
