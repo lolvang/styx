@@ -668,6 +668,11 @@
       "step": "solver",
       "description": "The solver: a test world split along the solver's components (bodies, contacts, rows, core) with Box3D's soft step as the baseline and AVBD beside it, on stacks, a pyramid, a chain, mass ratios, a slope, drops and hulls, with the face and the cap manifold, in explorations/solver",
       "source": "explorations/solver/main.cpp"
+    },
+    {
+      "step": "seams",
+      "description": "Bodies sliding over ground made of several static bodies: why they catch on the seams, and a pass over all of a body's contacts that takes out those another piece hides, on seams, gaps, uneven tops, steps, walls, ridges, hills and piles, with its cost, in explorations/seams",
+      "source": "explorations/seams/main.cpp"
     }
   ]
 }

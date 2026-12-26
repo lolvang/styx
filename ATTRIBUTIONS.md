@@ -123,6 +123,7 @@ styx's versions of these are its own code, written after reading how the others 
 | [Jolt Physics](https://github.com/jrouwe/JoltPhysics), Jorrit Rouwe | MIT | the depth weight that is the cap manifold's default for its second point, the hull's coplanar list; like Box3D, adding the furthest point of all first |
 | [PhysX](https://github.com/NVIDIA-Omniverse/PhysX), NVIDIA | BSD 3-clause | the covering hull (a box cut by the hull's planes), merging hull faces by angle; reusing a manifold while the bodies barely move, and starting queries from the last frame's state |
 | [Bullet](https://github.com/bulletphysics/bullet3), Erwin Coumans and others | zlib | the exact hull on an integer grid and its default resolution, and hulls from sampled support points (`btShapeHull`) |
+| [Bepu Physics v2](https://github.com/bepu/bepuphysics2), Ross Nordby | Apache 2.0 | clipping faces as intervals of their edges, the gift-wrapping hull builder; in the seams exploration, dropping a contact that leans over a neighbouring surface |
 | [Parry](https://github.com/dimforge/parry), Dimforge | Apache 2.0 | with PhysX: reusing manifolds and starting from the last frame's state |
 
 ---
