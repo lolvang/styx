@@ -28,6 +28,11 @@
   canvas { display: block; width: 100%; }
   canvas.view { aspect-ratio: 5 / 4; cursor: grab; touch-action: none; border-radius: 4px; }
   canvas.graph { height: 64px; margin-top: 6px; cursor: pointer; }
+  .key { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 4px; color: var(--dim); font-size: 12px; }
+  .key i { display: inline-block; width: 18px; margin-right: 6px; vertical-align: middle; }
+  .key .bars { height: 10px; background: var(--bar); opacity: 0.55; }
+  .key .line { border-top: 2px solid var(--ink); }
+  .key .dashes { border-top: 2px dashed var(--ink); }
   [hidden] { display: none !important; }
   details { padding: 10px 16px 4px; color: var(--dim); max-width: 80ch; }
 </style>
@@ -452,11 +457,34 @@ function build() {
       read.title = `mean per frame, ms: pairs ${mean(0)}, contacts ${mean(1)}, islands and seams ${mean(2)}, solver ${mean(3)}`;
     }
     section.append(title, read, canvas, graph);
+    if (!blind) {
+      section.append(keyOf(run));
+    }
     return { run, read, canvas, graph };
   });
   byId("panels").replaceChildren(...panels.map(p => p.canvas.parentElement));
   draw();
 }
+
+// What the graph under a run shows, and what its full height stands for.
+function keyOf(run) {
+  const key = document.createElement("div"), fine = item.runs[item.runs.length - 1];
+  const lines = [["bars", `time per frame, top = ${run.worst.toFixed(2)} ms`], ["line", `${item.counts}, top = ${mostDone() / 10}`]];
+  if (run !== fine) {
+    lines.push(["dashes", `${item.counts}, fine run`]);
+  }
+  key.className = "key";
+  key.append(...lines.map(([mark, text]) => {
+    const part = document.createElement("span"), sign = document.createElement("i");
+    sign.className = mark;
+    part.append(sign, text);
+    return part;
+  }));
+  return key;
+}
+
+// The highest count of any run, which all graphs' lines are drawn against.
+const mostDone = () => Math.max(1, ...item.runs.flatMap(r => r.done));
 
 const frameNow = () => Math.min(frames - 1, Math.floor(time * 60 + 1e-6));
 
@@ -515,7 +543,7 @@ function drawGraph(run, frame, canvas, ink, dim) {
     g.fillRect(x, h - high, 1, high);
   }
   g.globalAlpha = 1;
-  const most = Math.max(1, ...item.runs.flatMap(r => r.done)), fine = item.runs[item.runs.length - 1];
+  const most = mostDone(), fine = item.runs[item.runs.length - 1];
   g.strokeStyle = dim;
   g.lineWidth = 1.5 * ratio;
   for (const r of run === fine ? [run] : [run, fine]) {
