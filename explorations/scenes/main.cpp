@@ -241,11 +241,8 @@ static void run_scene( const scene &which, recorder *r ) {
     const uint32          frames = uint32( s.seconds * 60 ), steps = k.per_frame;
     physics::avbd_state   state = physics::make_avbd_state( s.w, memory, avbd_a, avbd_b );
     physics::step_options o;
-    o.solver        = k.solver;
-    o.sleep.enabled = s.sleep;
-    if( steps > 1 ) {
-      o.avbd.stop_at = 0; // made for 1/60 s; about as far as gravity moves a body in 1/960
-    }
+    o.solver         = k.solver;
+    o.sleep.enabled  = s.sleep;
     const fp64 dt    = 1.0 / ( 60 * steps );
     uint32    *shown = s.arena.push_array<uint32>( s.w.body_count );
     uint32     count = 0;

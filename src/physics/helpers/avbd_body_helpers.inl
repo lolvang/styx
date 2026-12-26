@@ -126,6 +126,12 @@ namespace styx {
         }
       };
 
+      // What a pair pushed each of its bodies with at the body's last move, A first, and turned it
+      // with about its centre. As in a body_sum both are the negatives of what the body felt.
+      struct pair_force {
+        vec3 push[2], twist[2];
+      };
+
       // What the solve reads of the step: its pairs, and per body which of them touch it, its
       // predicted pose, its inertia in the world, and the mass term's 1 / step^2. With joints, also
       // which bodies step by BDF2, whose step is shorter there, and each one's joint tree.
@@ -138,6 +144,8 @@ namespace styx {
         fp64          weight, smooth_weight;
         const uint8  *smooth; // null without joints, and so is tree
         const uint32 *tree;   // no_tree for a body in none
+        const uint8  *hit;    // the bodies of groups with a hit, null without any, and so is forces
+        pair_force   *forces; // per pair, noted as those bodies move
       };
 
       constexpr uint32 no_tree = 0xFFFFFFFFu;
@@ -149,6 +157,19 @@ namespace styx {
       // Whether two bodies are in one joint tree.
       inline bool in_one_tree( const step_rows &s, uint32 a, uint32 b ) {
         return s.tree != nullptr && s.tree[a] != no_tree && s.tree[a] == s.tree[b];
+      }
+
+      // Adds what a pair puts on its body on `side`.
+      inline void add_pair(
+        body_sum &sum, const avbd_contact &c, int side, const step_rows &s, const avbd_start &st,
+        const avbd_tuning &t
+      ) {
+        const bool      within = in_one_tree( s, c.a, c.b );
+        const pair_move m      = move_of( st, c );
+        sum.add_points( c, side, within, m, t );
+        if( grips( c ) ) {
+          sum.add_slide( c, side, within, m, t );
+        }
       }
 
       // A body's sum without its joints: its mass term and the pairs touching it.
@@ -166,14 +187,8 @@ namespace styx {
         sum.push  = ( b.position - s.inertial[i] ) * mh;
         sum.twist = inertia * rotation_delta( b.rotation, s.turn[i] ) * ih2;
         for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const avbd_contact &c      = s.pairs[s.pair_index[k]];
-          const int           side   = c.a == i ? 0 : 1;
-          const bool          within = in_one_tree( s, c.a, c.b );
-          const pair_move     m      = move_of( st, c );
-          sum.add_points( c, side, within, m, t );
-          if( grips( c ) ) {
-            sum.add_slide( c, side, within, m, t );
-          }
+          const avbd_contact &c = s.pairs[s.pair_index[k]];
+          add_pair( sum, c, c.a == i ? 0 : 1, s, st, t );
         }
         return sum;
       }

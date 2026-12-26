@@ -17,11 +17,13 @@ namespace styx {
     // row sees them, over the step squared, shared out over the body's contacts.
     struct avbd_tuning {
       // The shares of an overlap, and of how far a contact has slid, that a step leaves for later
-      // ones. Correcting more at once keeps leaning piles swaying.
+      // ones. Correcting more at once keeps leaning piles swaying. For a step of 1/60 s; a shorter
+      // one leaves more, so that the same is left after the same time. Longer ones don't leave
+      // less, which would make tall piles fall over.
       fp64 overlap_left = 0.95;
       fp64 slip_left    = 0.95;
       // The share of the last step's force that a step starts with, above 0. With more than 0.91 a
-      // tall pile sways further each time until it slips.
+      // tall pile sways further each time until it slips, so shorter steps don't keep more.
       fp64 force_kept = 0.8514;
       // The stiffnesses: where a contact's normal starts, as a multiple of the mass (friction
       // starts at 1), how much of that they grow by per metre of error and iteration, friction's
@@ -30,7 +32,8 @@ namespace styx {
       fp64 ramp          = 1000;
       fp64 friction_ramp = 0.2;
       fp64 most          = 1e6;
-      fp64 normal_fade   = 0.001; // the share of a normal's that fades per step, for each iteration
+      fp64 normal_fade = 0.001; // the share of a normal's that fades per step, for each iteration;
+                                // less in a step shorter than 1/60 s, by its length
       // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
       // evenly, else lighter neighbours get less of it. The bodies that touch it, straight or
       // through others, then take more passes (avbd_options).
@@ -46,6 +49,12 @@ namespace styx {
       // a wall of far lighter bricks would lose its momentum without giving it to them.
       fp64 uneven_from = 4;
       fp64 uneven_all  = 16;
+      // Where the iterations of such a step still pushed two moving bodies' sides of a contact
+      // unequally, by more than uneven_push m/s^2 of the heavier one's speed, the bodies on it get
+      // their velocities anew from one push per contact, equal and opposite, in uneven_passes
+      // passes over those contacts. 0 passes leave the velocities as the moves gave them.
+      fp64   uneven_push   = 20;
+      uint32 uneven_passes = 4;
       // The share of an overlap that is taken away before the solve by moving the bodies apart,
       // which gives them no speed. The part that holds a resting body's weight stays.
       fp64 push_apart = 0.95;
@@ -68,7 +77,8 @@ namespace styx {
       uint32 iterations = 6;
       // m: bodies that touch each other, straight or through others, are done early once an
       // iteration moved none of them further than this, a turn counted at the body's bound. 0
-      // always takes them all.
+      // always takes them all. For a step of 1/60 s; less in a shorter one, by its length squared,
+      // as what a force moves a body by.
       fp64 stop_at = 1e-5;
       // How many times an iteration goes through such bodies in a step where some of them hit each
       // other (avbd_tuning's impact_speed), before it raises the forces; 1 or more. A pile's weight

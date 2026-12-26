@@ -1662,7 +1662,9 @@ physics::step( w, &state, 1.0 / 60, o, scratch );
 
 It goes through the bodies `o.avbd.iterations` times, fewer where they have come to rest. Where
 bodies hit each other it takes three times as many passes in that step (`o.avbd.hit_passes`), so that
-the push gets through a row or a pile of them.
+the push gets through a row or a pile of them. What still pushed two bodies unequally when the
+iterations end is evened out in their speeds, so a ball that breaks a wall gives the bricks the
+momentum it loses, within a few per cent. The soft step keeps it exactly.
 
 The solver may change from one step to the next, in either direction: AVBD starts from the impulses
 that the soft step left, and the other way round. Sleeping bodies sleep on. Bodies rest a little

@@ -28,6 +28,8 @@ namespace styx {
         F ramp_own, ramp_other, most_own, most_other;
       };
 
+      constexpr uint32 no_pair = 0xFFFFFFFFu; // of an empty lane
+
       template <class F> struct wide_push {
         vec3x<F>     turn_own, turn_other;
         wide_line<F> line;
@@ -38,6 +40,7 @@ namespace styx {
       // it.
       template <class F> struct wide_pair {
         const vec3   *moved[F::width], *turned[F::width]; // the other body's, in avbd_start
+        uint32        index[F::width];                    // of the pair, or no_pair
         avbd_contact *store[F::width];                    // where the lane is stored back, or null
         uint32        count;                              // the most points of its pairs
         wide_push<F> *push;
@@ -311,6 +314,64 @@ namespace styx {
         return wide_share<F>{ pick( past, bound / root( pick( past, l2, one ) ), one ), past };
       }
 
+      // Adds what a pair puts on the body in each lane.
+      template <class F>
+      STYX_FORCE_INLINE void add_pair(
+        wide_sum<F> &sum, const wide_body<F> &b, const wide_pair<F> &p
+      ) {
+        const F            zero( 0.0 );
+        const vec3x<F>     none  = { zero, zero, zero };
+        const wide_move<F> m     = move_of( b, p );
+        const F            along = dot( p.normal, m.moved );
+        F                  k_all = zero, f_all = zero;
+        vec3x<F>           lever = none;
+        for( uint32 k = 0; k < p.count; ++k ) {
+          const wide_push<F> &q = p.push[k];
+          const F             gap =
+            q.line.start + along + dot( q.turn_own, m.turned ) + dot( q.turn_other, m.other );
+          const F        f   = lower( mul_add( q.line.own, gap, q.line.lambda ), zero );
+          const vec3x<F> kja = q.turn_own * q.line.own;
+          sum.add_turn( q.turn_own, kja, f );
+          lever = lever + kja;
+          k_all = k_all + q.line.own;
+          f_all = f_all + f;
+        }
+        sum.add_move( p.normal, lever, k_all, f_all );
+        const typename F::mask grips = either( above( p.bound_t, zero ), above( p.bound_w, zero ) );
+        if( bits_of( grips ) == 0 ) {
+          return;
+        }
+        const vec3x<F> turned = m.turned - m.other;
+        F              k[2], f[2];
+        for( int x = 0; x < 2; ++x ) {
+          const F v = p.drag[x].start + dot( p.tangent[x], m.moved ) +
+                      dot( p.slide_own[x], m.turned ) + dot( p.slide_other[x], m.other );
+          k[x]      = only( grips, p.drag[x].own );
+          f[x]      = mul_add( k[x], v, p.drag[x].lambda );
+        }
+        const F drag = held_share( f[0], f[1], p.bound_t ).share;
+        for( int x = 0; x < 2; ++x ) {
+          const vec3x<F> kja = p.slide_own[x] * k[x];
+          const F        fx  = f[x] * drag;
+          sum.add_turn( p.slide_own[x], kja, fx );
+          sum.add_move( p.tangent[x], kja, k[x], fx );
+        }
+        const F kw = only( grips, p.twist.own );
+        const F fw = mul_add( kw, p.twist.start + dot( p.normal, turned ), p.twist.lambda );
+        sum.add_turn( p.normal, p.normal * kw, lower( higher( fw, zero - p.bound_w ), p.bound_w ) );
+        const typename F::mask rolls = both( grips, above( p.bound_r, zero ) );
+        if( bits_of( rolls ) != 0 ) {
+          for( int x = 0; x < 2; ++x ) {
+            k[x] = only( rolls, p.roll[x].own );
+            f[x] = mul_add( k[x], p.roll[x].start + dot( p.tangent[x], turned ), p.roll[x].lambda );
+          }
+          const F roll = held_share( f[0], f[1], p.bound_r ).share;
+          for( int x = 0; x < 2; ++x ) {
+            sum.add_turn( p.tangent[x], p.tangent[x] * k[x], only( rolls, f[x] * roll ) );
+          }
+        }
+      }
+
       template <class F> STYX_FORCE_INLINE wide_sum<F> sum_of( const wide_body<F> &b ) {
         const F        zero( 0.0 );
         const vec3x<F> none = { zero, zero, zero };
@@ -321,60 +382,7 @@ namespace styx {
         sum.push                          = ( b.moved - b.target ) * b.mass;
         sum.twist = mul( b.inertia, rotation_delta( b.rotation, b.predicted ) );
         for( uint32 i = 0; i < b.count; ++i ) {
-          const wide_pair<F> &p     = b.pairs[i];
-          const wide_move<F>  m     = move_of( b, p );
-          const F             along = dot( p.normal, m.moved );
-          F                   k_all = zero, f_all = zero;
-          vec3x<F>            lever = none;
-          for( uint32 k = 0; k < p.count; ++k ) {
-            const wide_push<F> &q = p.push[k];
-            const F             gap =
-              q.line.start + along + dot( q.turn_own, m.turned ) + dot( q.turn_other, m.other );
-            const F        f   = lower( mul_add( q.line.own, gap, q.line.lambda ), zero );
-            const vec3x<F> kja = q.turn_own * q.line.own;
-            sum.add_turn( q.turn_own, kja, f );
-            lever = lever + kja;
-            k_all = k_all + q.line.own;
-            f_all = f_all + f;
-          }
-          sum.add_move( p.normal, lever, k_all, f_all );
-          const typename F::mask grips =
-            either( above( p.bound_t, zero ), above( p.bound_w, zero ) );
-          if( bits_of( grips ) == 0 ) {
-            continue;
-          }
-          const vec3x<F> turned = m.turned - m.other;
-          F              k[2], f[2];
-          for( int x = 0; x < 2; ++x ) {
-            const F v = p.drag[x].start + dot( p.tangent[x], m.moved ) +
-                        dot( p.slide_own[x], m.turned ) + dot( p.slide_other[x], m.other );
-            k[x]      = only( grips, p.drag[x].own );
-            f[x]      = mul_add( k[x], v, p.drag[x].lambda );
-          }
-          const F drag = held_share( f[0], f[1], p.bound_t ).share;
-          for( int x = 0; x < 2; ++x ) {
-            const vec3x<F> kja = p.slide_own[x] * k[x];
-            const F        fx  = f[x] * drag;
-            sum.add_turn( p.slide_own[x], kja, fx );
-            sum.add_move( p.tangent[x], kja, k[x], fx );
-          }
-          const F kw = only( grips, p.twist.own );
-          const F fw = mul_add( kw, p.twist.start + dot( p.normal, turned ), p.twist.lambda );
-          sum.add_turn(
-            p.normal, p.normal * kw, lower( higher( fw, zero - p.bound_w ), p.bound_w )
-          );
-          const typename F::mask rolls = both( grips, above( p.bound_r, zero ) );
-          if( bits_of( rolls ) != 0 ) {
-            for( int x = 0; x < 2; ++x ) {
-              k[x] = only( rolls, p.roll[x].own );
-              f[x] =
-                mul_add( k[x], p.roll[x].start + dot( p.tangent[x], turned ), p.roll[x].lambda );
-            }
-            const F roll = held_share( f[0], f[1], p.bound_r ).share;
-            for( int x = 0; x < 2; ++x ) {
-              sum.add_turn( p.tangent[x], p.tangent[x] * k[x], only( rolls, f[x] * roll ) );
-            }
-          }
+          add_pair( sum, b, b.pairs[i] );
         }
         return sum;
       }
@@ -438,9 +446,35 @@ namespace styx {
         return above( on, F( 0.5 ) );
       }
 
+      // What the pairs pushed the bodies of the lanes in `of` with, where all stand now.
+      template <class F>
+      inline void note_forces( const wide_body<F> &b, uint32 of, const step_rows &rows ) {
+        const F        zero( 0.0 );
+        const vec3x<F> none = { zero, zero, zero };
+        for( uint32 n = 0; n < b.count; ++n ) {
+          const wide_pair<F> &p = b.pairs[n];
+          wide_sum<F>         sum;
+          sum.ll = sum.aa = sym3x<F>{ zero, zero, zero, zero, zero, zero };
+          sum.al[0] = sum.al[1] = sum.al[2] = sum.push = sum.twist = none;
+          add_pair( sum, b, p );
+          for( uint32 i = 0; i < F::width; ++i ) {
+            if( ( of >> i & 1 ) != 0 && p.index[i] != no_pair ) {
+              const int   side = lane( p.side, i ) > 0.5 ? 1 : 0;
+              pair_force &to   = rows.forces[p.index[i]];
+              to.push[side] =
+                vec3( lane( sum.push.x, i ), lane( sum.push.y, i ), lane( sum.push.z, i ) );
+              to.twist[side] =
+                vec3( lane( sum.twist.x, i ), lane( sum.twist.y, i ), lane( sum.twist.z, i ) );
+            }
+          }
+        }
+      }
+
       // One Newton step for each body of the groups from `from` to `to`.
       template <class F>
-      inline void sweep_groups( wide_sweep<F> &s, uint32 from, uint32 to, const wide_stop &stop ) {
+      inline void sweep_groups(
+        wide_sweep<F> &s, uint32 from, uint32 to, const step_rows &rows, const wide_stop &stop
+      ) {
         for( uint32 g = from; g < to; ++g ) {
           wide_body<F> &b      = s.groups[g];
           const uint32  active = active_of( b, stop.done );
@@ -470,6 +504,13 @@ namespace styx {
             if( ( active >> i & 1 ) != 0 && ( still >> i & 1 ) == 0 ) {
               stop.stirred[stop.group[b.index[i]]] = 1;
             }
+          }
+          uint32 noted = 0;
+          for( uint32 i = 0; i < F::width && rows.hit != nullptr; ++i ) {
+            noted |= ( active >> i & 1 ) != 0 && rows.hit[b.index[i]] ? 1u << i : 0;
+          }
+          if( noted != 0 ) {
+            note_forces( b, noted, rows );
           }
         }
       }
@@ -667,8 +708,10 @@ namespace styx {
             p.moved[i]  = &none;
             p.turned[i] = &none;
             p.store[i]  = nullptr;
+            p.index[i]  = no_pair;
             if( i < count && n < s.first_pair[g.index[i] + 1] - s.first_pair[g.index[i]] ) {
-              avbd_contact &from = s.pairs[s.pair_index[s.first_pair[g.index[i]] + n]];
+              p.index[i]         = s.pair_index[s.first_pair[g.index[i]] + n];
+              avbd_contact &from = s.pairs[p.index[i]];
               side[i]            = from.a == g.index[i] ? 0 : 1;
               const uint32 other = side[i] == 0 ? from.b : from.a;
               c[i]               = &from;

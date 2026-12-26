@@ -138,6 +138,26 @@ namespace styx {
       }
     }
 
+    // A taller one with shorter steps comes to rest too. With what a step of 1/60 s corrects taken
+    // in each of these, it went on trembling at 29 mm/s.
+    TEST_CASE( "physics_avbd_stack_rests_in_short_steps" ) {
+      avbd_scene s( 12 );
+      s.dt = 1.0 / 240;
+      s.add_ground();
+      for( uint32 i = 0; i < 10; ++i ) {
+        s.add_cube( vec3( 0, i + 0.5, 0 ), 1000 );
+      }
+      s.run( 960 );
+      fp64 speed = 0;
+      for( uint32 k = 0; k < 8; ++k ) {
+        s.run( 1 );
+        for( uint32 i = 1; i < 11; ++i ) {
+          speed = std::fmax( speed, len( s.w.bodies[i].velocity ) );
+        }
+      }
+      CHECK( speed < 1e-3 );
+    }
+
     // A box a thousand times heavier than the one it stands on.
     TEST_CASE( "physics_avbd_heavy_on_light" ) {
       avbd_scene s( 3 );
@@ -308,6 +328,33 @@ namespace styx {
       CHECK( speed[0] > 0.9 );
       // the torque share x mu x N x 0.05, the lever's bound, slows it by torque / ( 1.5 m r )
       CHECK( std::fabs( speed[1] - ( speed[0] - 0.5 * 0.6 * 10 * 0.05 / ( 1.5 * 0.5 ) ) ) < 0.05 );
+    }
+
+    // A ball breaks through a loose wall in empty space, six bricks deep. Nothing outside pushes
+    // them, so together they keep its momentum. With each body's speed from its own moves alone,
+    // the sides of a contact weren't pushed equally and 9 % of it came or went.
+    TEST_CASE( "physics_avbd_wall_keeps_momentum" ) {
+      fp64 off = 0;
+      for( int aim = 0; aim < 4; ++aim ) {
+        avbd_scene s( 73 );
+        s.w.gravity = vec3( 0, 0, 0 );
+        for( int i = 0; i < 72; ++i ) {
+          const int  y = i / 3 % 4, z = i % 3;
+          const vec3 at( 0.5 * ( i / 12 ), 0.5 * y, z + 0.5 * ( y % 2 ) );
+          s.add( geo::make_box( at, quat::identity(), vec3( 0.25, 0.25, 0.5 ) ), 1800 );
+        }
+        const vec3 from( -1.3, 0.45 + 0.2 * aim, 0.9 + 0.15 * aim );
+        body      &ball  = s.add( geo::make_sphere( from, 0.9 ), 8000 );
+        ball.velocity    = vec3( 12, 0, 0 );
+        const fp64 whole = 12 / ball.inverse_mass;
+        s.run( 12 );
+        vec3 sum( 0, 0, 0 );
+        for( uint32 i = 0; i < s.w.body_count; ++i ) {
+          sum = sum + s.w.bodies[i].velocity / s.w.bodies[i].inverse_mass;
+        }
+        off += len( sum - vec3( whole, 0, 0 ) ) / whole / 4;
+      }
+      CHECK( off < 0.04 );
     }
 
     // A cube's leading corner hits the ground at a slant. Without restitution it doesn't bounce

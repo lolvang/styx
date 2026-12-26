@@ -1,6 +1,7 @@
 #pragma once
 
 #include "avbd_energy_helpers.inl"
+#include "avbd_hit_helpers.inl"
 #include "avbd_memory_helpers.inl"
 #include "avbd_overlap_helpers.inl"
 #include "avbd_wide_helpers.inl"
@@ -379,6 +380,11 @@ namespace styx {
             move_body( w, trees.body[q], trees.move[q], st, stop );
             state.bodies[trees.body[q]].taken = iteration + 1;
           }
+          for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.hit != nullptr; ++q ) {
+            if( s.hit[trees.body[q]] ) {
+              note_forces( trees.body[q], s, st, t );
+            }
+          }
         }
       }
 
@@ -395,7 +401,7 @@ namespace styx {
         }
         for( uint32 r = 0; r < wide.run_count; ++r ) {
           const wide_run &run = wide.runs[r];
-          sweep_groups( wide, run.group, run.group_end, stop );
+          sweep_groups( wide, run.group, run.group_end, s, stop );
           for( uint32 q = run.single; q < run.single_end; ++q ) {
             const uint32 i = wide.single[q];
             if( stop.done[i] ) {
@@ -405,18 +411,21 @@ namespace styx {
                                    joined_sum( w, i, s, joints->rows, st, t, pass ) :
                                    touched_sum( w.bodies[i], i, s, st, t );
             move_body( w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), st, stop );
+            if( s.hit != nullptr && s.hit[i] ) {
+              note_forces( i, s, st, t );
+            }
           }
         }
       }
 
       // The iterations: each goes through the joint trees, then the other bodies colour by colour,
       // then updates the pairs and the joints. joints is null in a world without any. group names
-      // each body's group; hit marks the bodies of those with a hit, null without any.
+      // each body's group.
       template <class F>
       inline void solve_bodies(
         world &w, avbd_state &state, const step_rows &s, avbd_start &st, wide_sweep<F> &wide,
         const algo::edge *ends, uint32 pair_count, const joint_step *joints, const uint32 *group,
-        const uint8 *hit, const avbd_options &o, mem::arena_ref scratch
+        const avbd_options &o, mem::arena_ref scratch
       ) {
         uint8 *done    = scratch.push_array<uint8>( w.body_count );
         uint8 *stirred = scratch.push_array_zeroed<uint8>( w.body_count );
@@ -439,7 +448,7 @@ namespace styx {
           }
         }
         // the passes that only the groups with a hit take, and that no group stops by
-        const bool passes_on = hit != nullptr && o.hit_passes > 1;
+        const bool passes_on = s.hit != nullptr && o.hit_passes > 1;
         uint8     *resting   = passes_on ? scratch.push_array<uint8>( w.body_count ) : nullptr;
         wide_stop  hit_stop  = stop;
         hit_stop.enabled     = false;
@@ -451,7 +460,7 @@ namespace styx {
             bool left = false;
             for( uint32 i = 0; i < w.body_count; ++i ) {
               const bool calm = stops && it > 0 && !stirred[group[i]];
-              resting[i]      = done[i] || !hit[i] || calm ? 1 : 0;
+              resting[i]      = done[i] || !s.hit[i] || calm ? 1 : 0;
               left            = left || !resting[i];
             }
             for( uint32 more = 1; left && more < o.hit_passes; ++more ) {
@@ -638,14 +647,21 @@ namespace styx {
         s.tree              = joints != nullptr ? joints->trees.tree : nullptr;
         const uint32 *group = joints != nullptr ? joints->groups.group :
                                                   touching_groups( w, ends, pair_count, scratch );
-        const uint8  *hit   = mark_hits( w, pairs, pair_count, group, o, h, scratch );
+        s.hit               = mark_hits( w, pairs, pair_count, group, o, h, scratch );
+        s.forces = s.hit != nullptr ? scratch.push_array_zeroed<pair_force>( pair_count ) : nullptr;
         guess_poses( w, state, is_held, s, st, h );
         wide_sweep<F> wide = make_wide_sweep<F>(
           w, st, s, { order.index.data, order.index.count }, key, colours.colour,
           joints != nullptr ? joints->rows.by_body.first.data : nullptr, o.tuning, scratch
         );
-        solve_bodies( w, state, s, st, wide, ends, pair_count, joints, group, hit, o, scratch );
+        solve_bodies( w, state, s, st, wide, ends, pair_count, joints, group, o, scratch );
         set_velocities( w, state, st, joints, h );
+        if( s.hit != nullptr && o.tuning.uneven_passes > 0 ) {
+          even_velocities(
+            w, s, st, pair_count, joints != nullptr ? &joints->rows.by_body : nullptr, o.tuning, h,
+            scratch
+          );
+        }
         if( joints != nullptr ) {
           give_energy_back(
             w, o.tuning.energy_back, joints->groups, joints->smooth, state.bodies, scratch
