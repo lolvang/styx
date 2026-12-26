@@ -2007,6 +2007,7 @@ on MSVC, so warnings fail them.
 | `manifold-cap` | The cap manifold: each core's part within the slab under its support plane (a hull's by walking its neighbours), the two caps intersected on the contact plane and cut at the margin, against the face manifold, in resting, stability, hull-pair and cost scenes, and the option matrix of both library manifolds, in `explorations/manifold_cap` | the target CPU |
 | `solver` | The solver: a test world split along the solver's components (bodies, contacts, rows, core) with Box3D's soft step as the baseline and AVBD beside it, on stacks, a pyramid, a chain, mass ratios, a slope, drops and hulls, with the face and the cap manifold, in `explorations/solver` | the target CPU |
 | `seams` | Bodies sliding over ground made of several static bodies: why they catch on the seams, and a pass over all of a body's contacts that takes out those another piece hides, on seams, gaps, uneven tops, steps, walls, ridges, hills and piles, with its cost, in `explorations/seams` | the target CPU |
+| `broadphase` | Structures for the physics layer's pair search against brute force: one axis, a grid, a kd-tree, binary and eight-wide trees of boxes, rebuilt each step or kept with a margin, from 400 to 100,000 bodies, at rest, moving, asleep and waking, in `explorations/broadphase` | the target CPU |
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
