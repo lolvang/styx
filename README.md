@@ -1643,8 +1643,13 @@ joints that should break.
 **Sleep.** Bodies that touch or are joined, and have all been slow for half a second, fall asleep
 together. A step doesn't look at them again, so 100,000 sleeping bodies cost about a microsecond.
 Only joints between them still take time, about 0.5 ms for 60,000. While bodies sleep, their contacts
-are in `w.resting` and not in `w.contacts`. They wake when something awake touches them, or when a
+are in `w.resting` and not in `w.contacts`. They wake when something hits them, or when a
 body or joint that held them is removed.
+
+One body that moves keeps only those near it awake, not a whole heap or row of dominoes: a body that
+has been slow for a second sleeps once all that it touches is slow too. It wakes when something
+pushes it harder, or when it leaned on something that goes away. With `o.sleep.gentle_speed = 0`
+they only sleep all together.
 
 Call `wake` on a sleeping or a static body before you move, turn or reshape it or change its mass.
 Steps don't look at such bodies by themselves, so without the call others would collide with it where

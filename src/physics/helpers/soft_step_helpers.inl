@@ -138,13 +138,14 @@ namespace styx {
             continue;
           }
           const contact_pair &c = w.contacts.items[r.source[i]];
-          const softness     &s = ba.inverse_mass == 0 || bb.inverse_mass == 0 ? static_soft : soft;
-          const fp64          bounce = std::fmax( ba.restitution, bb.restitution );
-          normal[i]                  = -c.m.normal;
-          t1[i]                      = any_perpendicular( normal[i] );
-          t2[i]                      = cross( normal[i], t1[i] );
-          pushed[i]                  = c.impulse.friction * -share;
-          r.bounces                  = r.bounces || bounce != 0;
+          // one that sleeps keeps its spring, or it would push what touches it away
+          const softness &s      = is_static( ba ) || is_static( bb ) ? static_soft : soft;
+          const fp64      bounce = std::fmax( ba.restitution, bb.restitution );
+          normal[i]              = -c.m.normal;
+          t1[i]                  = any_perpendicular( normal[i] );
+          t2[i]                  = cross( normal[i], t1[i] );
+          pushed[i]              = c.impulse.friction * -share;
+          r.bounces              = r.bounces || bounce != 0;
           set_lane( r.friction, i, std::sqrt( ba.friction * bb.friction ) );
           set_lane( r.restitution, i, bounce );
           set_lane( r.bias_rate, i, s.bias_rate );

@@ -70,9 +70,9 @@ namespace styx {
     //
     // Pairs of which neither body moves give nothing. The contacts of a body that fell asleep are
     // set aside in w.resting, unless the other body is awake, and nothing looks at them again. When
-    // one of the bodies wakes, or something awake touches its island, the search finds the whole
+    // one of the bodies was woken, or something fast touches its island, the search finds the whole
     // island's contacts where they are now, and they continue those that were set aside
-    // (contact_pair::from_resting). It wakes no body itself: wake_islands (sleep.h) does.
+    // (contact_pair::from_resting). It wakes those bodies (sleep.h).
     //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
     // turns, and sizeof( resting_contact ) per contact set aside from the third. Scratch is given

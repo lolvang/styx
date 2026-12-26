@@ -322,7 +322,8 @@ namespace styx {
       split_mix::Rng64   rng( 5 );
       step_scene         s( 60 );
       mem::growing_arena found( 1 << 16, 1 << 16, 1 << 26 );
-      s.o.sleep.time = 0.1;
+      s.o.sleep.time        = 0.1;
+      s.o.sleep.gentle_wait = 0; // many fall asleep on their own
       s.add_ground();
       uint32 missing = 0, split = 0, faults = 0, rested = 0, woken = 0;
       for( uint32 k = 0; k < 400; ++k ) {
@@ -368,7 +369,7 @@ namespace styx {
             const contact_pair &c = s.w.contacts.items[j];
             if( c.a == i || c.b == i ) {
               ++have;
-              split += s.w.bodies[c.a == i ? c.b : c.a].asleep ? 1 : 0;
+              split += s.w.bodies[c.a == i ? c.b : c.a].asleep && ph::disturbs( s.w, i ) ? 1 : 0;
             }
           }
           const body_id id = id_of_body( s.w, i );
@@ -386,6 +387,114 @@ namespace styx {
       CHECK( woken > 20 );
       CHECK( rested > 1000 );
       CHECK( s.w.resting.count < 400 ); // the places are used again
+    }
+
+    // One that fell asleep upon another falls when that goes away, also if both slept in between.
+    TEST_CASE( "physics_step_support_slept" ) {
+      for( uint32 k = 0; k < 2; ++k ) {
+        step_scene     s( 4 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = k == 0 ? solver_soft : solver_avbd;
+        s.add_ground();
+        const body_id below    = s.add_cube( vec3( 0, 0.5, 0 ) );
+        const body_id above    = s.add_cube( vec3( 0, 1.5, 0 ) );
+        const body_id ball     = s.add_ball_at( vec3( 0.75, 0.25, 0 ), 1000 );
+        s.at( below ).friction = 0;
+        s.at( ball ).friction  = 0; // it turns on, and keeps the lower one awake
+        for( uint32 i = 0; i < 90; ++i ) {
+          s.at( ball ).velocity         = vec3( -0.02, 0, 0 );
+          s.at( ball ).angular_velocity = vec3( 0, 0.6, 0 );
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        REQUIRE( ( s.at( above ).asleep && !s.at( below ).asleep ) );
+        s.at( ball ).position = vec3( 5, 0.25, 0 );
+        s.at( ball ).velocity = vec3( 0, 0, 0 );
+        for( uint32 i = 0; i < 60; ++i ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        REQUIRE( ( s.at( above ).asleep && s.at( below ).asleep ) );
+        wake( s.w, below );
+        REQUIRE( s.at( above ).asleep );
+        for( uint32 i = 0; i < 480; ++i ) {
+          s.at( below ).velocity.x = 0.15;
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CHECK( s.at( above ).position.y < 0.6 );
+      }
+    }
+
+    // One body that moves keeps awake what it touches and what is joined to that, and the rest
+    // sleeps, but wakes when its support goes away, or when it is pushed or hit. What moves is
+    // given its speed anew in each step.
+    TEST_CASE( "physics_step_gentle_touch" ) {
+      for( uint32 k = 0; k < 6; ++k ) {
+        const uint32   what = k / 2; // 0 turns beside a stack, 1 goes from under it, 2 pushes it
+        step_scene     s( 7 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = k % 2 == 0 ? solver_soft : solver_avbd;
+        s.add_ground();
+        const body_id still = s.add_cube( vec3( 0, what == 1 ? 1.5 : 0.5, 0 ) );
+        const body_id upon  = s.add_cube( vec3( 0, what == 1 ? 2.5 : 1.5, 0 ) );
+        const body_id slow =
+          what == 0 ?
+            s.add_ball_at( vec3( 0.75, 0.25, 0 ), 1000 ) :
+          what == 1 ?
+            s.add_cube( vec3( 0, 0.5, 0 ) ) :
+            s.add( geo::make_box( vec3( -1.25, 0.5, 0 ), quat::identity(), vec3( 0.5 ) ), 5000 );
+        if( what == 1 ) {
+          s.at( still ).friction = 0; // it is not taken along
+        }
+        const body_id linked = s.add_cube( vec3( 0, 0.5, -3 ) );
+        if( what == 0 ) {
+          add_ball( s.w, still, linked, vec3( 0, 0.5, -1.5 ) );
+        }
+        s.at( slow ).friction = 0; // or the ground would stop it
+        const fp64   speed    = 0.15;
+        uint32       slept = 0, hung = 0, stopped = 0, apart = 0;
+        const uint32 steps = what == 1 ? 480 : 200;
+        for( uint32 i = 0; i < steps; ++i ) {
+          body &b            = s.at( slow );
+          b.angular_velocity = vec3( 0, what == 0 ? speed / b.bound : 0, 0 );
+          b.velocity =
+            vec3( what == 0 ? -0.02 : speed, b.velocity.y, 0 ); // the ball leans a little
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          stopped += s.at( slow ).asleep ? 1 : 0;
+          slept += s.at( upon ).asleep ? 1 : 0;
+          apart += what == 0 && ( s.at( still ).asleep || s.at( linked ).asleep ) ? 1 : 0;
+          // the upper one a step after the lower one has left it
+          const fp64 below = s.at( still ).position.y;
+          hung += s.at( upon ).asleep && s.at( upon ).position.y > below + 1.03 ? 1 : 0;
+        }
+        const uint32 enough[3] = { 100, 1, 30 };
+        CHECK( slept > enough[what] );
+        CHECK( hung == 0 );
+        CHECK( stopped == 0 );
+        CHECK( apart == 0 );
+        const vec3 at = s.at( still ).position;
+        if( what == 0 ) {
+          CHECK( len( at - vec3( 0, 0.5, 0 ) ) < 0.01 );
+          // one that fell asleep against them later is hit with them
+          const body_id later   = s.add_cube( vec3( 0, 0.5, 1.001 ) );
+          s.at( slow ).position = vec3( 3, 0.25, 0 ); // it sleeps on its own there
+          s.at( slow ).velocity = s.at( slow ).angular_velocity = vec3( 0, 0, 0 );
+          for( uint32 i = 0; i < 60; ++i ) {
+            step( s.w, &state, s.dt, s.o, s.scratch );
+          }
+          REQUIRE( ( s.at( still ).asleep && s.at( later ).asleep ) );
+          wake( s.w, slow );
+          s.at( slow ).position = vec3( 0.75, 0.25, 0 );
+          s.at( slow ).velocity = vec3( -2, 0, 0 );
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          CHECK_FALSE( s.at( later ).asleep );
+          CHECK_FALSE( ( s.at( still ).asleep || s.at( upon ).asleep ) );
+        } else if( what == 1 ) {
+          CHECK( at.y < 0.6 );
+        } else {
+          CHECK( at.x == Approx( s.at( slow ).position.x + 1 ).margin( 0.02 ) );
+        }
+      }
     }
 
     // A pyramid that slept for long goes on as one that was woken at once: what the solver knew of

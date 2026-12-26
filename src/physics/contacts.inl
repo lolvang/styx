@@ -50,6 +50,8 @@ namespace styx {
             c.from         = at;
             c.from_resting = from != &old.items[next];
             match_points( c, *from );
+            c.asleep_force  = from->asleep_force;
+            c.asleep_middle = from->asleep_middle;
           }
           add_contact( w.contacts, c );
         }
@@ -115,6 +117,9 @@ namespace styx {
         scratch.pop( scratch.pos() - before );
       }
       helpers::release_resting( w, raised, scratch );
+      for( uint32 i = 0; i < raised.count; ++i ) {
+        helpers::wake_body( w, raised.slots[i] );
+      }
       scratch.pop( scratch.pos() - mark );
     }
   } // namespace physics

@@ -208,9 +208,9 @@ namespace styx {
         return col::slice<body_pair>{ pairs, count };
       }
 
-      // The pairs that find_pairs would give more if the bodies in `raised`, 2 in `up`, were awake:
-      // each has one of them and none that already moved, 1 there. Scratch's last block, with more
-      // before it.
+      // The pairs that find_pairs would give more if the bodies in `raised`, above 1 in `up`, were
+      // awake: each has one of them and none that already moved, 1 there. Scratch's last block,
+      // with more before it.
       inline col::slice<body_pair> pairs_of_raised(
         const world &w, const uint8 *up, col::slice<const uint32> raised, fp64 reach,
         mem::arena_ref scratch
@@ -233,7 +233,7 @@ namespace styx {
             const uint32 other = trees ? found.data[from + j] : uint32( j );
             const body  &o     = w.bodies[other];
             if(
-              other == slot || !o.used || up[other] == 1 || ( up[other] == 2 && other < slot ) ||
+              other == slot || !o.used || up[other] == 1 || ( up[other] > 1 && other < slot ) ||
               !may_collide( w, slot, other ) ||
               !may_meet( b, box, o, trees ? w.broad.exact[other] : box_of( o, 0 ), reach, 0 )
             ) {
@@ -355,6 +355,7 @@ namespace styx {
         c.generation_b = bb.generation;
         c.from         = no_contact;
         c.from_resting = false;
+        c.asleep_force = -1;
         c.impulse      = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
           c.from_point[k] = no_point;

@@ -83,6 +83,16 @@ namespace styx {
         sort_active( w, scratch );
       }
 
+      // How fast any of its points may move, m/s.
+      inline fp64 speed_of( const body &b ) {
+        return len( b.velocity ) + b.bound * len( b.angular_velocity );
+      }
+
+      // Whether a body that is awake wakes the sleeping ones that it touches.
+      inline bool disturbs( const world &w, uint32 slot ) {
+        return speed_of( w.bodies[slot] ) >= w.gentle_speed;
+      }
+
       // Takes a body out of the ring of those it fell asleep with.
       inline void leave_island( world &w, uint32 slot ) {
         const uint32 next = w.bodies[slot].next_asleep;

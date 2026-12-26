@@ -272,6 +272,7 @@ namespace styx {
         body &top =
           s.add( geo::make_box( vec3( 0.1, 1.5, 0 ), quat::identity(), vec3( 0.5 ) ), 1000 );
         s.step( 10 );
+        s.w.gentle_speed          = 10; // so that the search lets it sleep on
         low.asleep                = true;
         low.inverse_mass          = 0;
         low.inverse_inertia_local = low.inverse_inertia = mat3( 0.0 );
@@ -279,14 +280,15 @@ namespace styx {
         const vec3  at                      = low.position;
         const usize mark                    = s.scratch.pos();
         find_contacts( s.w, find_pairs( s.w, s.found.reach, 0, s.scratch ), s.found, 0, s.scratch );
-        const contact_impulse held = s.w.contacts.items[0].impulse;
+        REQUIRE( s.w.resting.held > 0 );
+        const contact_impulse held = s.w.resting.items[0].contact.impulse;
         s.scratch.pop( s.scratch.pos() - mark );
         const usize bytes = 1 << 18;
         std::memset( s.scratch.push_bytes( bytes, 16 ), run == 0 ? 0 : 0xCD, bytes );
         s.scratch.pop( s.scratch.pos() - mark );
         soft_step( s.w, s.dt, s.soft, s.scratch );
         CHECK( s.scratch.pos() == mark );
-        CHECK( s.w.contacts.items[0].impulse.normal[0] == held.normal[0] );
+        CHECK( s.w.resting.items[0].contact.impulse.normal[0] == held.normal[0] );
         CHECK( held.normal[0] > 0 );
         top.velocity = vec3( 0.5, 0, 0 );
         s.step( 10 );

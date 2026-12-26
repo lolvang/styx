@@ -124,6 +124,12 @@ namespace styx {
       uint32 from;
       uint8  from_point[geometric::manifold_point_room];
       bool   from_resting;
+      // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep:
+      // the force between them, N, and the middle of the points in the sleeper's frame. A contact
+      // that came later has no force. While both sleep the force stays, and is below 0 if they fell
+      // asleep at once; while both are awake it is below 0.
+      fp64 asleep_force;
+      vec3 asleep_middle;
     };
 
     // The contacts of one search, sorted by a, then b.
@@ -197,7 +203,8 @@ namespace styx {
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
-      broad_phase                             broad; // kept by the functions here (broad_phase.h)
+      fp64        gentle_speed; // sleep_options', as the latest step had it: 0 until then
+      broad_phase broad;        // kept by the functions here (broad_phase.h)
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
@@ -243,9 +250,10 @@ namespace styx {
     // everything that searches for it (find_unreported finds a forgotten call). One that is awake
     // needs no call.
     //
-    // A sleeping body wakes, and at the next step those that it touches or is joined to with it
-    // (sleep.h). One that is awake stays so for a while yet. What rests on a static body sleeps on:
-    // wake that too when you move the ground away. False for a stale id.
+    // A sleeping body wakes, and at the next step those that it fell asleep with or is joined to
+    // (sleep.h), and others that lie against it once that changes. One that is awake stays so for a
+    // while yet. What rests on a static body sleeps on: wake that too when you move the ground
+    // away. False for a stale id.
     bool wake( world &w, body_id id );
 
     // For debugging: the first slot whose body was changed while it slept or was static without a

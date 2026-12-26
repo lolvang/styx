@@ -153,8 +153,9 @@ namespace solver {
     if( slept ) {
       s.mirror->copy( s.w );
       physics::sleep_options to;
-      to.speed = s.sleep.speed;
-      to.time  = s.sleep.time;
+      to.speed        = s.sleep.speed;
+      to.time         = s.sleep.time;
+      to.gentle_speed = 0; // islands sleep whole here
       physics::sleep_islands( s.mirror->w, island2, s.dt, to, scratch );
     }
     if( s.sleep.enabled ) {

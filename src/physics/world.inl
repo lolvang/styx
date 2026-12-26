@@ -41,6 +41,7 @@ namespace styx {
         active,
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
+        0,
         helpers::make_broad_phase( bodies, o, memory )
       };
     }

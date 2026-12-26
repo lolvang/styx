@@ -46582,6 +46582,12 @@ namespace styx {
       uint32 from;
       uint8  from_point[geometric::manifold_point_room];
       bool   from_resting;
+      // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep:
+      // the force between them, N, and the middle of the points in the sleeper's frame. A contact
+      // that came later has no force. While both sleep the force stays, and is below 0 if they fell
+      // asleep at once; while both are awake it is below 0.
+      fp64 asleep_force;
+      vec3 asleep_middle;
     };
 
     // The contacts of one search, sorted by a, then b.
@@ -46655,7 +46661,8 @@ namespace styx {
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
-      broad_phase                             broad; // kept by the functions here (broad_phase.h)
+      fp64        gentle_speed; // sleep_options', as the latest step had it: 0 until then
+      broad_phase broad;        // kept by the functions here (broad_phase.h)
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
@@ -46701,9 +46708,10 @@ namespace styx {
     // everything that searches for it (find_unreported finds a forgotten call). One that is awake
     // needs no call.
     //
-    // A sleeping body wakes, and at the next step those that it touches or is joined to with it
-    // (sleep.h). One that is awake stays so for a while yet. What rests on a static body sleeps on:
-    // wake that too when you move the ground away. False for a stale id.
+    // A sleeping body wakes, and at the next step those that it fell asleep with or is joined to
+    // (sleep.h), and others that lie against it once that changes. One that is awake stays so for a
+    // while yet. What rests on a static body sleeps on: wake that too when you move the ground
+    // away. False for a stale id.
     bool wake( world &w, body_id id );
 
     // For debugging: the first slot whose body was changed while it slept or was static without a
@@ -47036,6 +47044,16 @@ namespace styx {
           }
         }
         sort_active( w, scratch );
+      }
+
+      // How fast any of its points may move, m/s.
+      inline fp64 speed_of( const body &b ) {
+        return len( b.velocity ) + b.bound * len( b.angular_velocity );
+      }
+
+      // Whether a body that is awake wakes the sleeping ones that it touches.
+      inline bool disturbs( const world &w, uint32 slot ) {
+        return speed_of( w.bodies[slot] ) >= w.gentle_speed;
       }
 
       // Takes a body out of the ring of those it fell asleep with.
@@ -48335,7 +48353,8 @@ namespace styx {
   namespace physics {
     namespace helpers {
       // Per slot, whether its body moves in the step that the search is for: 1 if it is awake, and
-      // 2 from when the search finds that it wakes until its pairs are searched, then 1.
+      // from when the search finds that it wakes until its pairs are searched 2, or 3 if it was
+      // hit, then 1.
       inline uint8 *moving_bodies( const world &w, mem::arena_ref scratch ) {
         uint8 *up = scratch.push_array_zeroed<uint8>( w.body_count );
         for( uint32 at = 0; at < w.active.count; ++at ) {
@@ -48426,30 +48445,27 @@ namespace styx {
         uint32  count, done;
       };
 
-      // Raises a body that sleeps and all that it fell asleep with.
-      inline void raise_island( const world &w, raised_bodies &r, uint32 slot ) {
+      // Raises a body that sleeps and all that it fell asleep with. With `hit` also what those have
+      // contacts set aside with (raise_neighbours), as the blow goes on to them.
+      inline void raise_island( const world &w, raised_bodies &r, uint32 slot, bool hit ) {
         uint32 at = slot;
         do {
           if( w.bodies[at].asleep && r.up[at] == 0 ) {
-            r.up[at]           = 2;
             r.slots[r.count++] = at;
+          }
+          if( w.bodies[at].asleep && r.up[at] != 1 ) {
+            r.up[at] = hit ? 3 : r.up[at] == 0 ? 2 : r.up[at];
           }
           at = w.bodies[at].next_asleep;
         } while( at != slot && at != no_island );
       }
 
-      // The islands that wake before anything is searched for: one of their bodies was woken since
-      // the last search, or something they touched was woken or is gone.
+      // The islands of which a body was woken since the last search.
       inline void raise_woken( const world &w, raised_bodies &r ) {
         for( uint32 k = 0; k < w.active.count; ++k ) {
           const uint32 i = w.active.slots[k];
-          if( w.bodies[i].asleep ) {
-            continue;
-          }
-          raise_island( w, r, i );
-          for( uint32 at = w.resting.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
-            const contact_pair &c = w.resting.items[at].contact;
-            raise_island( w, r, c.a == i ? c.b : c.a );
+          if( !w.bodies[i].asleep ) {
+            raise_island( w, r, i, false );
           }
         }
       }
@@ -48458,18 +48474,24 @@ namespace styx {
       inline void raise_touched( const world &w, raised_bodies &r, uint32 from ) {
         for( uint32 i = from; i < w.contacts.count; ++i ) {
           const contact_pair &c = w.contacts.items[i];
-          raise_island( w, r, c.a );
-          raise_island( w, r, c.b );
+          if( disturbs( w, c.b ) ) {
+            raise_island( w, r, c.a, true );
+          }
+          if( disturbs( w, c.a ) ) {
+            raise_island( w, r, c.b, true );
+          }
         }
       }
 
-      // Those that a raised body not searched for yet has a contact set aside with, and so on.
+      // Those that a body which was hit, not searched for yet, has a contact set aside with, and so
+      // on.
       inline void raise_neighbours( const world &w, raised_bodies &r ) {
         for( uint32 k = r.done; k < r.count; ++k ) {
           const uint32 i = r.slots[k];
-          for( uint32 at = w.resting.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
+          for( uint32 at = w.resting.first[i]; at != no_contact && r.up[i] == 3;
+               at        = next_resting( w, at, i ) ) {
             const contact_pair &c = w.resting.items[at].contact;
-            raise_island( w, r, c.a == i ? c.b : c.a );
+            raise_island( w, r, c.a == i ? c.b : c.a, true );
           }
         }
       }
@@ -48487,8 +48509,20 @@ namespace styx {
         return count;
       }
 
-      // Gives back the contacts of the bodies that sleep no longer, or are gone: all of a body's at
-      // once, as those of an island wake together. Scratch holds 4 bytes for each.
+      // Takes a contact out of the list of a body that sleeps on.
+      inline void unlink_resting( world &w, uint32 at, uint32 slot ) {
+        uint32 *link = &w.resting.first[slot];
+        while( *link != no_contact && *link != at ) {
+          resting_contact &c = w.resting.items[*link];
+          link               = &c.next[c.contact.a == slot ? 0 : 1];
+        }
+        if( *link == at ) {
+          *link = next_resting( w, at, slot );
+        }
+      }
+
+      // Gives back the contacts of the bodies that sleep no longer, or are gone. Scratch holds 4
+      // bytes for each.
       inline void release_resting( world &w, const raised_bodies &raised, mem::arena_ref scratch ) {
         resting_set &r     = w.resting;
         const usize  mark  = scratch.pos();
@@ -48503,6 +48537,15 @@ namespace styx {
           count = free_contacts_of( w, raised.slots[at], freed, count );
         }
         // only now, as a contact may be in both its bodies' lists
+        for( uint32 i = 0; i < count; ++i ) {
+          const contact_pair &c       = r.items[freed[i]].contact;
+          const uint32        ends[2] = { c.a, c.b };
+          for( uint32 side = 0; side < 2; ++side ) {
+            if( w.bodies[ends[side]].asleep && raised.up[ends[side]] == 0 ) {
+              unlink_resting( w, freed[i], ends[side] );
+            }
+          }
+        }
         for( uint32 i = 0; i < count; ++i ) {
           r.items[freed[i]].next[0] = r.spare;
           r.spare                   = freed[i];
@@ -48564,6 +48607,7 @@ namespace styx {
         active,
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
+        0,
         helpers::make_broad_phase( bodies, o, memory )
       };
     }
@@ -54654,9 +54698,9 @@ namespace styx {
     //
     // Pairs of which neither body moves give nothing. The contacts of a body that fell asleep are
     // set aside in w.resting, unless the other body is awake, and nothing looks at them again. When
-    // one of the bodies wakes, or something awake touches its island, the search finds the whole
+    // one of the bodies was woken, or something fast touches its island, the search finds the whole
     // island's contacts where they are now, and they continue those that were set aside
-    // (contact_pair::from_resting). It wakes no body itself: wake_islands (sleep.h) does.
+    // (contact_pair::from_resting). It wakes those bodies (sleep.h).
     //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
     // turns, and sizeof( resting_contact ) per contact set aside from the third. Scratch is given
@@ -54881,9 +54925,9 @@ namespace styx {
         return col::slice<body_pair>{ pairs, count };
       }
 
-      // The pairs that find_pairs would give more if the bodies in `raised`, 2 in `up`, were awake:
-      // each has one of them and none that already moved, 1 there. Scratch's last block, with more
-      // before it.
+      // The pairs that find_pairs would give more if the bodies in `raised`, above 1 in `up`, were
+      // awake: each has one of them and none that already moved, 1 there. Scratch's last block,
+      // with more before it.
       inline col::slice<body_pair> pairs_of_raised(
         const world &w, const uint8 *up, col::slice<const uint32> raised, fp64 reach,
         mem::arena_ref scratch
@@ -54906,7 +54950,7 @@ namespace styx {
             const uint32 other = trees ? found.data[from + j] : uint32( j );
             const body  &o     = w.bodies[other];
             if(
-              other == slot || !o.used || up[other] == 1 || ( up[other] == 2 && other < slot ) ||
+              other == slot || !o.used || up[other] == 1 || ( up[other] > 1 && other < slot ) ||
               !may_collide( w, slot, other ) ||
               !may_meet( b, box, o, trees ? w.broad.exact[other] : box_of( o, 0 ), reach, 0 )
             ) {
@@ -55028,6 +55072,7 @@ namespace styx {
         c.generation_b = bb.generation;
         c.from         = no_contact;
         c.from_resting = false;
+        c.asleep_force = -1;
         c.impulse      = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
           c.from_point[k] = no_point;
@@ -55239,6 +55284,8 @@ namespace styx {
             c.from         = at;
             c.from_resting = from != &old.items[next];
             match_points( c, *from );
+            c.asleep_force  = from->asleep_force;
+            c.asleep_middle = from->asleep_middle;
           }
           add_contact( w.contacts, c );
         }
@@ -55304,6 +55351,9 @@ namespace styx {
         scratch.pop( scratch.pos() - before );
       }
       helpers::release_resting( w, raised, scratch );
+      for( uint32 i = 0; i < raised.count; ++i ) {
+        helpers::wake_body( w, raised.slots[i] );
+      }
       scratch.pop( scratch.pos() - mark );
     }
   } // namespace physics
@@ -55958,8 +56008,19 @@ namespace styx {
   namespace physics {
     // Bodies that touch or are joined form an island; static ones belong to none. When all the
     // bodies of an island have been slow for a while it falls asleep, all of it: the solvers then
-    // take its bodies as static, and a step doesn't look at them at all, only at the joints. An island wakes, all of it, when a
-    // body that is awake touches it, or one of its bodies is woken (wake, world.h).
+    // take its bodies as static, and a step doesn't look at them at all, only at their joints.
+    //
+    // What fell asleep together wakes together: when something fast touches one of them, with all
+    // that they lie against, or when one is woken (wake, world.h) or joined to something awake.
+    //
+    // One body that moves, such as a ball that rolls along a heap or the last of a row of dominoes,
+    // would keep all the others awake. So a body that has been slow for longer doesn't wait for the
+    // whole island, only for those that it touches: next to what moves a few stay awake, and the
+    // rest sleeps. What is joined still sleeps together only.
+    //
+    // Such a sleeper touches bodies that are awake. It wakes when one of them pushes harder than it
+    // did as it fell asleep, or when it leaned on one that has gone or gone elsewhere: otherwise it
+    // would hang in the air.
     //
     // Nothing else wakes it. Wake the bodies yourself after changing gravity, or after moving a
     // static body away from under them.
@@ -55970,10 +56031,21 @@ namespace styx {
       // are together below this.
       fp64 speed = 0.05;
       fp64 time  = 0.5; // s, how long an island's bodies must all have been slow
+      // m/s, measured as `speed`: what is awake and slower than this doesn't wake what it touches
+      // at once. At 0 everything awake does, and islands only sleep whole.
+      fp64 gentle_speed = 0.2;
+      // How much longer than `time` a body waits for its whole island, s.
+      fp64 gentle_wait = 0.5;
+      // How much harder one may push before the sleeper wakes, as a share of the sleeper's weight.
+      // Below 1 a stack may wake itself, as the forces in it rise when its top falls asleep.
+      fp64 gentle_push = 1;
+      // How far the place where they touch may wander over the sleeper, as a share of its bound
+      // (world.h).
+      fp64 gentle_shift = 0.1;
     };
 
-    // Between the contact search and the solver: finds the islands, and wakes those with a body
-    // that is awake.
+    // Between the contact search, which wakes what is touched, and the solver: wakes what is joined
+    // to a body that is awake, and finds the islands.
     //
     // Returns the island of each awake body by slot, for sleep_islands: the lowest slot in it. The
     // other places hold nothing. The array lies in scratch, for the caller to give back, with 4
@@ -55981,7 +56053,8 @@ namespace styx {
     const uint32 *wake_islands( world &w, mem::arena_ref scratch );
 
     // After the solver, dt being its step: puts the islands to sleep that have been slow for long
-    // enough. Scratch, 8 bytes per slot, is given back.
+    // enough, and wakes the sleepers whose slow neighbours changed. Scratch, 13 bytes per slot
+    // and one per contact, is given back.
     void sleep_islands(
       world &w, const uint32 *island, fp64 dt, const sleep_options &o, mem::arena_ref scratch
     );
@@ -55998,6 +56071,95 @@ namespace styx {
         return w.bodies[a].inverse_mass != 0 && w.bodies[b].inverse_mass != 0;
       }
 
+      // The force between the bodies over the last step.
+      inline fp64 force_of( const contact_pair &c, fp64 dt ) {
+        vec3 sum = c.impulse.friction;
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          sum = sum + c.impulse.given[k] * c.m.normal;
+        }
+        return len( sum ) / dt;
+      }
+
+      // The middle of the points on the sleeping one of the bodies, in its frame.
+      inline vec3 middle_on_sleeper( const world &w, const contact_pair &c ) {
+        const vec3 *at  = w.bodies[c.a].asleep ? c.local_a : c.local_b;
+        vec3        sum = at[0];
+        for( uint32 k = 1; k < c.m.count; ++k ) {
+          sum = sum + at[k];
+        }
+        return ( 1.0 / c.m.count ) * sum;
+      }
+
+      // Whether the shapes are further apart than they rest. They rest at 0, and a support that has
+      // sunk by a few mm no longer holds what lies on it.
+      constexpr fp64 rest_gap = 0.001; // m
+      inline bool    has_gap( const contact_pair &c ) {
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          if( c.m.points[k].distance < rest_gap ) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      // What the sleeper would weigh, awake; and how much force it takes to call it leaning.
+      inline fp64 weight_of( const world &w, const body &b ) {
+        return len( w.gravity ) / b.awake_inverse_mass;
+      }
+      constexpr fp64 leaning_share = 0.05;
+
+      // After the solver: wakes the sleeping bodies that something awake pushes harder than when
+      // they fell asleep, and those that leaned on something awake that has gone or gone elsewhere.
+      // The next search then wakes their islands. Scratch holds a byte per last contact.
+      inline void wake_leaned_on(
+        world &w, fp64 dt, const sleep_options &o, mem::arena_ref scratch
+      ) {
+        const contact_set &old  = w.last_contacts;
+        uint8             *goes = scratch.push_array_zeroed<uint8>( old.count );
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          contact_pair &c = w.contacts.items[i];
+          if( c.from != no_contact && !c.from_resting ) {
+            goes[c.from] = 1;
+          }
+          const body &a = w.bodies[c.a], &b = w.bodies[c.b];
+          if( a.asleep && b.asleep ) {
+            continue; // keeps the force: the first that slept has not pressed on the other since
+          }
+          if( a.asleep == b.asleep || is_static( a ) || is_static( b ) ) {
+            c.asleep_force = -1;
+            continue;
+          }
+          const uint32 slot  = a.asleep ? c.a : c.b;
+          const body  &s     = w.bodies[slot];
+          const fp64   force = force_of( c, dt ), weight = weight_of( w, s );
+          const vec3   middle = middle_on_sleeper( w, c );
+          if( c.from_resting ) { // both slept, and now the other one is awake
+            c.asleep_force =
+              std::fmax( c.asleep_force, force_of( w.resting.items[c.from].contact, dt ) );
+            c.asleep_middle = middle;
+          } else if( c.asleep_force < 0 ) {
+            c.asleep_force  = s.slept_at == w.searches ? force : 0;
+            c.asleep_middle = middle;
+          }
+          const bool leans = c.asleep_force > leaning_share * weight;
+          const bool gone =
+            has_gap( c ) || len( middle - c.asleep_middle ) > o.gentle_shift * s.bound;
+          if( force > c.asleep_force + o.gentle_push * weight || ( leans && gone ) ) {
+            wake_body( w, slot );
+          }
+        }
+        for( uint32 i = 0; i < old.count; ++i ) {
+          const contact_pair &c = old.items[i];
+          if( c.asleep_force < 0 || goes[i] || w.bodies[c.a].asleep == w.bodies[c.b].asleep ) {
+            continue;
+          }
+          const uint32 slot = w.bodies[c.a].asleep ? c.a : c.b;
+          if( c.asleep_force > leaning_share * weight_of( w, w.bodies[slot] ) ) {
+            wake_body( w, slot );
+          }
+        }
+      }
+
       // Wakes the island of the one that sleeps if the other is awake.
       inline bool wake_other( world &w, uint32 a, uint32 b ) {
         const uint32 slot = w.bodies[a].asleep ? a : b, other = slot == a ? b : a;
@@ -56008,8 +56170,9 @@ namespace styx {
         return true;
       }
 
-      // Wakes the islands that something awake touches, is joined to or belongs to.
-      inline void wake_touched_islands( world &w ) {
+      // Wakes the islands that something awake is joined to or belongs to; the search has woken
+      // what is touched.
+      inline void wake_joined_islands( world &w ) {
         for( uint32 at = 0; at < w.active.count; ++at ) {
           const uint32 i = w.active.slots[at];
           if( !w.bodies[i].asleep && w.bodies[i].next_asleep != no_island ) {
@@ -56019,10 +56182,6 @@ namespace styx {
         bool more = true;
         while( more ) {
           more = false;
-          for( uint32 i = 0; i < w.contacts.count; ++i ) {
-            const contact_pair &c = w.contacts.items[i];
-            more                  = ( c.m.count > 0 && wake_other( w, c.a, c.b ) ) || more;
-          }
           for( uint32 i = 0; i < w.joint_count; ++i ) {
             const joint &j = w.joints[i];
             more           = ( j.used && wake_other( w, j.a, j.b ) ) || more;
@@ -56060,6 +56219,66 @@ namespace styx {
         }
         return islands.root.data;
       }
+
+      // Which bodies fall asleep now, by slot: the islands that have been slow for long enough, and
+      // of the others the bodies that have been so for longer and touch nothing that hasn't been
+      // for long enough. Those on joints only with all that they are joined to.
+      struct sleepers {
+        uint8              *sleeps;
+        algo::disjoint_sets rings; // those that touch or are joined, and fall asleep together
+      };
+      inline sleepers find_sleepers(
+        const world &w, const uint32 *island, const fp64 *least, const sleep_options &o,
+        mem::arena_ref scratch
+      ) {
+        const fp64 longer = o.time + o.gentle_wait;
+        sleepers   r;
+        r.sleeps = scratch.push_array<uint8>( w.body_count );
+        r.rings.root =
+          col::slice<uint32>{ scratch.push_array<uint32>( w.body_count ), w.body_count };
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i  = w.active.slots[at];
+          r.sleeps[i]     = w.bodies[i].sleep_time >= longer && o.gentle_speed > 0 ? 1 : 0;
+          r.rings.root[i] = i;
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used && both_move( w, j.a, j.b ) ) {
+            algo::join( r.rings, j.a, j.b );
+          }
+        }
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          const contact_pair &c = w.contacts.items[i];
+          if( c.m.count > 0 && both_move( w, c.a, c.b ) ) {
+            r.sleeps[c.a] &= w.bodies[c.b].sleep_time >= o.time ? 1 : 0;
+            r.sleeps[c.b] &= w.bodies[c.a].sleep_time >= o.time ? 1 : 0;
+          }
+        }
+        // one that stays awake keeps all that it is joined to
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i = w.active.slots[at];
+          r.sleeps[algo::find( r.rings, i )] &= r.sleeps[i];
+        }
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i = w.active.slots[at];
+          r.sleeps[i]    = r.sleeps[algo::find( r.rings, i )];
+        }
+        for( uint32 at = 0; at < w.active.count; ++at ) {
+          const uint32 i = w.active.slots[at];
+          if( w.bodies[i].inverse_mass == 0 ) {
+            r.sleeps[i] = 0;
+          } else if( least[island[i]] >= o.time ) {
+            r.sleeps[i] = 1;
+          }
+        }
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          const contact_pair &c = w.contacts.items[i];
+          if( c.m.count > 0 && both_move( w, c.a, c.b ) && r.sleeps[c.a] && r.sleeps[c.b] ) {
+            algo::join( r.rings, c.a, c.b );
+          }
+        }
+        return r;
+      }
     } // namespace helpers
   } // namespace physics
 } // namespace styx
@@ -56067,7 +56286,7 @@ namespace styx {
 namespace styx {
   namespace physics {
     inline const uint32 *wake_islands( world &w, mem::arena_ref scratch ) {
-      helpers::wake_touched_islands( w );
+      helpers::wake_joined_islands( w );
       helpers::sort_active( w, scratch );
       return helpers::find_islands( w, scratch );
     }
@@ -56075,8 +56294,9 @@ namespace styx {
     inline void sleep_islands(
       world &w, const uint32 *island, fp64 dt, const sleep_options &o, mem::arena_ref scratch
     ) {
-      const usize mark  = scratch.pos();
-      fp64       *least = scratch.push_array<fp64>( w.body_count );
+      const usize mark = scratch.pos();
+      w.gentle_speed   = o.gentle_speed;
+      fp64 *least      = scratch.push_array<fp64>( w.body_count );
       for( uint32 at = 0; at < w.active.count; ++at ) {
         least[w.active.slots[at]] = 1e300;
       }
@@ -56086,17 +56306,19 @@ namespace styx {
         if( b.inverse_mass == 0 ) {
           continue;
         }
-        const fp64 fastest = len( b.velocity ) + b.bound * len( b.angular_velocity );
+        const fp64 fastest = helpers::speed_of( b );
         b.sleep_time       = fastest < o.speed ? b.sleep_time + dt : 0;
         b.slept_at         = 0;
         least[island[i]]   = std::fmin( least[island[i]], b.sleep_time );
       }
+      helpers::sleepers now = helpers::find_sleepers( w, island, least, o, scratch );
       for( uint32 at = 0; at < w.active.count; ++at ) {
-        const uint32 i = w.active.slots[at], first = island[i];
-        body        &b = w.bodies[i];
-        if( b.inverse_mass == 0 || least[first] < o.time ) {
+        const uint32 i = w.active.slots[at];
+        if( !now.sleeps[i] ) {
           continue;
         }
+        const uint32 first = algo::find( now.rings, i );
+        body        &b     = w.bodies[i];
         helpers::sleep_body( b );
         b.slept_at = w.searches;
         // the island's first body comes first, and the ring grows from it
@@ -56106,6 +56328,7 @@ namespace styx {
           head.next_asleep = i;
         }
       }
+      helpers::wake_leaned_on( w, dt, o, scratch );
       scratch.pop( scratch.pos() - mark );
     }
   } // namespace physics
@@ -56705,13 +56928,14 @@ namespace styx {
             continue;
           }
           const contact_pair &c = w.contacts.items[r.source[i]];
-          const softness     &s = ba.inverse_mass == 0 || bb.inverse_mass == 0 ? static_soft : soft;
-          const fp64          bounce = std::fmax( ba.restitution, bb.restitution );
-          normal[i]                  = -c.m.normal;
-          t1[i]                      = any_perpendicular( normal[i] );
-          t2[i]                      = cross( normal[i], t1[i] );
-          pushed[i]                  = c.impulse.friction * -share;
-          r.bounces                  = r.bounces || bounce != 0;
+          // one that sleeps keeps its spring, or it would push what touches it away
+          const softness &s      = is_static( ba ) || is_static( bb ) ? static_soft : soft;
+          const fp64      bounce = std::fmax( ba.restitution, bb.restitution );
+          normal[i]              = -c.m.normal;
+          t1[i]                  = any_perpendicular( normal[i] );
+          t2[i]                  = cross( normal[i], t1[i] );
+          pushed[i]              = c.impulse.friction * -share;
+          r.bounces              = r.bounces || bounce != 0;
           set_lane( r.friction, i, std::sqrt( ba.friction * bb.friction ) );
           set_lane( r.restitution, i, bounce );
           set_lane( r.bias_rate, i, s.bias_rate );
@@ -57483,6 +57707,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_pair, from );
       STYX_LAYOUT_FIELD( h, contact_pair, from_point );
       STYX_LAYOUT_FIELD( h, contact_pair, from_resting );
+      STYX_LAYOUT_FIELD( h, contact_pair, asleep_force );
+      STYX_LAYOUT_FIELD( h, contact_pair, asleep_middle );
       STYX_LAYOUT_TYPE( h, resting_contact );
       STYX_LAYOUT_FIELD( h, resting_contact, contact );
       STYX_LAYOUT_FIELD( h, resting_contact, next );
@@ -57583,6 +57809,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, last_contacts );
       STYX_LAYOUT_FIELD( h, world, resting );
       STYX_LAYOUT_FIELD( h, world, active );
+      STYX_LAYOUT_FIELD( h, world, gentle_speed );
       STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
       STYX_LAYOUT_FIELD( h, world, broad );
