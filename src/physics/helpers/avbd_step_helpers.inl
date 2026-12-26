@@ -274,10 +274,9 @@ namespace styx {
       }
 
       // Per body, whether it can move and its group has a pair that hits; null when none does.
-      // Those groups' contacts forget the last step's pushes, which friction would hold by.
       // 1 byte per body from scratch.
       inline const uint8 *mark_hits(
-        const world &w, avbd_contact *pairs, uint32 count, const uint32 *group,
+        const world &w, const avbd_contact *pairs, uint32 count, const uint32 *group,
         const avbd_options &o, fp64 h, mem::arena_ref scratch
       ) {
         uint8 *hit = scratch.push_array_zeroed<uint8>( w.body_count );
@@ -295,15 +294,6 @@ namespace styx {
         // a group is named by its first body, so its mark is read before it is a body's own
         for( uint32 i = w.body_count; i-- > 0; ) {
           hit[i] = w.bodies[i].inverse_mass > 0 ? hit[group[i]] : 0;
-        }
-        for( uint32 i = 0; i < count; ++i ) {
-          avbd_contact &c = pairs[i];
-          if( hit[c.a] || hit[c.b] ) {
-            for( uint32 k = 0; k < c.count; ++k ) {
-              c.last[k] = 0;
-            }
-            set_friction_bounds( c, o );
-          }
         }
         return hit;
       }

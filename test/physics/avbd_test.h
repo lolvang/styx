@@ -220,6 +220,35 @@ namespace styx {
       }
     }
 
+    // Cubes that slide, bounce and tumble down a slope get no more friction than their pushes
+    // allow, though the push comes and goes from step to step. Going by the last step's push as
+    // well gave them up to 5 % more over the way.
+    TEST_CASE( "physics_avbd_tumbling_down" ) {
+      const quat tilt = quat::rotation_z( -0.63 );
+      const vec3 up = rotate( vec3( 0, 1, 0 ), tilt ), down = rotate( vec3( 1, 0, 0 ), tilt );
+      avbd_scene s( 13 );
+      s.add( geo::make_box( up * -0.5, tilt, vec3( 60, 0.5, 60 ) ), 0 );
+      for( int i = 0; i < 12; ++i ) {
+        const quat turn = quat::rotation_z( 0.5 * i ) * quat::rotation_x( 0.7 * i );
+        const vec3 at   = up * 0.8 + vec3( 0, 0, 4 * i - 22 );
+        s.add( geo::make_box( at, turn, vec3( 0.4 ) ), 2500 ).velocity = down * 3;
+      }
+      fp64 pushed = 0, held = 0;
+      for( int i = 0; i < 180; ++i ) {
+        s.run( 1 );
+        for( uint32 k = 0; k < s.w.contacts.count; ++k ) {
+          const contact_pair &c = s.w.contacts.items[k];
+          for( uint32 q = 0; q < c.m.count; ++q ) {
+            pushed += c.impulse.normal[q];
+          }
+          held += len( c.impulse.friction );
+        }
+      }
+      const fp64 share = held / ( s.w.bodies[1].friction * pushed );
+      CHECK( share > 0.9 );
+      CHECK( share < 1.005 );
+    }
+
     // A box slides v^2 / ( 2 mu g ), and stays on a slope below the friction's angle.
     TEST_CASE( "physics_avbd_friction" ) {
       avbd_scene s( 3 );

@@ -33,12 +33,15 @@ namespace styx {
       fp64 normal_fade   = 0.001; // the share of a normal's that fades per step, for each iteration
       // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
       // evenly, else lighter neighbours get less of it. The bodies that touch it, straight or
-      // through others, then take more passes (avbd_options), and their friction holds as hard
-      // as this step's pushes allow, not the last step's too: those of a hit are gone by then, and
-      // would brake what slides and tumbles.
+      // through others, then take more passes (avbd_options).
       fp64 impact_speed = 0.5;
-      // In such a step, how many times stiffer one side of the pair's normals may be before both
-      // sides are drawn towards the same stiffness, and from where they have it. Until the
+      // m/s: a contact that slides slower than this holds as hard as the larger of this step's push
+      // and the last one's allows, which steadies heavy loads that few iterations don't carry
+      // whole. From twice this speed it goes by this step's push alone: under a body that slides
+      // and tumbles the push comes and goes, and the larger of two would brake it too much.
+      fp64 slide_speed = 0.1;
+      // In a step with a hit, how many times stiffer one side of the pair's normals may be before
+      // both sides are drawn towards the same stiffness, and from where they have it. Until the
       // iterations converge the stiffer side is pushed harder than the other, so a ball that hits
       // a wall of far lighter bricks would lose its momentum without giving it to them.
       fp64 uneven_from = 4;

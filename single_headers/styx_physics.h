@@ -48222,12 +48222,15 @@ namespace styx {
       fp64 normal_fade   = 0.001; // the share of a normal's that fades per step, for each iteration
       // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
       // evenly, else lighter neighbours get less of it. The bodies that touch it, straight or
-      // through others, then take more passes (avbd_options), and their friction holds as hard
-      // as this step's pushes allow, not the last step's too: those of a hit are gone by then, and
-      // would brake what slides and tumbles.
+      // through others, then take more passes (avbd_options).
       fp64 impact_speed = 0.5;
-      // In such a step, how many times stiffer one side of the pair's normals may be before both
-      // sides are drawn towards the same stiffness, and from where they have it. Until the
+      // m/s: a contact that slides slower than this holds as hard as the larger of this step's push
+      // and the last one's allows, which steadies heavy loads that few iterations don't carry
+      // whole. From twice this speed it goes by this step's push alone: under a body that slides
+      // and tumbles the push comes and goes, and the larger of two would brake it too much.
+      fp64 slide_speed = 0.1;
+      // In a step with a hit, how many times stiffer one side of the pair's normals may be before
+      // both sides are drawn towards the same stiffness, and from where they have it. Until the
       // iterations converge the stiffer side is pushed harder than the other, so a ball that hits
       // a wall of far lighter bricks would lose its momentum without giving it to them.
       fp64 uneven_from = 4;
@@ -48676,7 +48679,7 @@ namespace styx {
         avbd_line twist;
         avbd_line roll[2];
         fp64 last[geometric::manifold_point_room];  // each point's whole normal force at the end of
-                                                    // last step, 0 or more
+                                                    // last step, 0 or more, less when sliding
         fp64 lever[geometric::manifold_point_room]; // each point's distance from the friction
                                                     // centre
         // what only the step's start and end read
@@ -48704,10 +48707,10 @@ namespace styx {
       }
 
       // The friction bounds from the points, each pushing with the larger of its multiplier and
-      // last step's whole force: the multiplier alone lacks what the stiffness carries, half the
-      // load at 2 iterations. The tangents to mu times the summed pushes, the twist to mu times
-      // each one by its lever (Box3D's), the rolling to its share of mu times each one by its
-      // lever, up to the reach.
+      // last step's whole force, unless it slides: the multiplier alone lacks what the stiffness
+      // carries, half the load at 2 iterations. The tangents to mu times the summed pushes, the
+      // twist to mu times each one by its lever (Box3D's), the rolling to its share of mu times
+      // each one by its lever, up to the reach.
       inline void set_friction_bounds( avbd_contact &c, const avbd_options &o ) {
         fp64 total = 0, twist = 0, rolling = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
@@ -48897,6 +48900,14 @@ namespace styx {
         }
         c.twist =
           line_of( held.twisted, held.lambda_w * keep, held.penalty[0][2], held.penalty[1][2] );
+        // the last step's pushes count less the faster the pair slides (avbd_tuning)
+        const vec3 slip  = ba.velocity + cross( ba.angular_velocity, centre_a ) - bb.velocity -
+                           cross( bb.angular_velocity, centre_b );
+        const fp64 speed = len( slip - n * dot( slip, n ) );
+        const fp64 fade  = 2 - speed / o.tuning.slide_speed;
+        for( uint32 k = 0; k < c.count; ++k ) {
+          c.last[k] *= std::fmin( std::fmax( fade, 0.0 ), 1.0 );
+        }
         set_friction_bounds( c, o );
       }
 
@@ -53006,10 +53017,9 @@ namespace styx {
       }
 
       // Per body, whether it can move and its group has a pair that hits; null when none does.
-      // Those groups' contacts forget the last step's pushes, which friction would hold by.
       // 1 byte per body from scratch.
       inline const uint8 *mark_hits(
-        const world &w, avbd_contact *pairs, uint32 count, const uint32 *group,
+        const world &w, const avbd_contact *pairs, uint32 count, const uint32 *group,
         const avbd_options &o, fp64 h, mem::arena_ref scratch
       ) {
         uint8 *hit = scratch.push_array_zeroed<uint8>( w.body_count );
@@ -53027,15 +53037,6 @@ namespace styx {
         // a group is named by its first body, so its mark is read before it is a body's own
         for( uint32 i = w.body_count; i-- > 0; ) {
           hit[i] = w.bodies[i].inverse_mass > 0 ? hit[group[i]] : 0;
-        }
-        for( uint32 i = 0; i < count; ++i ) {
-          avbd_contact &c = pairs[i];
-          if( hit[c.a] || hit[c.b] ) {
-            for( uint32 k = 0; k < c.count; ++k ) {
-              c.last[k] = 0;
-            }
-            set_friction_bounds( c, o );
-          }
         }
         return hit;
       }

@@ -52,7 +52,7 @@ namespace styx {
         avbd_line twist;
         avbd_line roll[2];
         fp64 last[geometric::manifold_point_room];  // each point's whole normal force at the end of
-                                                    // last step, 0 or more
+                                                    // last step, 0 or more, less when sliding
         fp64 lever[geometric::manifold_point_room]; // each point's distance from the friction
                                                     // centre
         // what only the step's start and end read
@@ -80,10 +80,10 @@ namespace styx {
       }
 
       // The friction bounds from the points, each pushing with the larger of its multiplier and
-      // last step's whole force: the multiplier alone lacks what the stiffness carries, half the
-      // load at 2 iterations. The tangents to mu times the summed pushes, the twist to mu times
-      // each one by its lever (Box3D's), the rolling to its share of mu times each one by its
-      // lever, up to the reach.
+      // last step's whole force, unless it slides: the multiplier alone lacks what the stiffness
+      // carries, half the load at 2 iterations. The tangents to mu times the summed pushes, the
+      // twist to mu times each one by its lever (Box3D's), the rolling to its share of mu times
+      // each one by its lever, up to the reach.
       inline void set_friction_bounds( avbd_contact &c, const avbd_options &o ) {
         fp64 total = 0, twist = 0, rolling = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
@@ -273,6 +273,14 @@ namespace styx {
         }
         c.twist =
           line_of( held.twisted, held.lambda_w * keep, held.penalty[0][2], held.penalty[1][2] );
+        // the last step's pushes count less the faster the pair slides (avbd_tuning)
+        const vec3 slip  = ba.velocity + cross( ba.angular_velocity, centre_a ) - bb.velocity -
+                           cross( bb.angular_velocity, centre_b );
+        const fp64 speed = len( slip - n * dot( slip, n ) );
+        const fp64 fade  = 2 - speed / o.tuning.slide_speed;
+        for( uint32 k = 0; k < c.count; ++k ) {
+          c.last[k] *= std::fmin( std::fmax( fade, 0.0 ), 1.0 );
+        }
         set_friction_bounds( c, o );
       }
 
