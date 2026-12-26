@@ -66,8 +66,12 @@ namespace styx {
       fp64   joint_kept   = 0.99;
       fp64   joint_closed = 0.95;
       uint32 joint_passes = 20;
+      // Where a tree of joints is hit, by a contact or a limit that closes faster than
+      // impact_speed, the passes over its contacts, joints and limits that take the impact's speed
+      // before the step; 1 or more.
+      uint32 impact_passes = 4;
       // How much of its speed's energy a chain that swings freely may get back for what a step
-      // lost, in its first step and in one after a hit. In the others it gets all of it back.
+      // lost in its first step. In the others it gets all of it back.
       fp64   energy_back        = 0.2;
       uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
     };
@@ -187,7 +191,8 @@ namespace styx {
     // scratch held. Meanwhile scratch holds about 320 bytes per body, 5 KB per contact of four
     // points between two bodies that move, and 2 KB per joint. Bodies whose joints or contacts make
     // loops take more: 1 KB per link in a ring, and up to the square of the bodies held together
-    // where many touch, 288 bytes for every two. It is given back.
+    // where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5 KB
+    // more per joint and per contact of joined bodies. It is given back.
     void avbd_step(
       world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
     );

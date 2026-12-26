@@ -48267,8 +48267,12 @@ namespace styx {
       fp64   joint_kept   = 0.99;
       fp64   joint_closed = 0.95;
       uint32 joint_passes = 20;
+      // Where a tree of joints is hit, by a contact or a limit that closes faster than
+      // impact_speed, the passes over its contacts, joints and limits that take the impact's speed
+      // before the step; 1 or more.
+      uint32 impact_passes = 4;
       // How much of its speed's energy a chain that swings freely may get back for what a step
-      // lost, in its first step and in one after a hit. In the others it gets all of it back.
+      // lost in its first step. In the others it gets all of it back.
       fp64   energy_back        = 0.2;
       uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
     };
@@ -48388,7 +48392,8 @@ namespace styx {
     // scratch held. Meanwhile scratch holds about 320 bytes per body, 5 KB per contact of four
     // points between two bodies that move, and 2 KB per joint. Bodies whose joints or contacts make
     // loops take more: 1 KB per link in a ring, and up to the square of the bodies held together
-    // where many touch, 288 bytes for every two. It is given back.
+    // where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5 KB
+    // more per joint and per contact of joined bodies. It is given back.
     void avbd_step(
       world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
     );
@@ -50889,8 +50894,7 @@ namespace styx {
 } // namespace styx
 
 // The energy that AVBD's joints lose: an implicit step damps what swings. Joint trees therefore
-// step by BDF2 where nothing hits them, which damps far less, and one that only swings gets back
-// what is still lost.
+// step by BDF2, which damps far less, and one that only swings gets back what is still lost.
 
 namespace styx {
   namespace physics {
@@ -50959,43 +50963,10 @@ namespace styx {
         return s;
       }
 
-      // The bodies that may step by BDF2: those whose joint tree has no impact this step, neither a
-      // contact that closes faster than `impact_speed` nor a limit held. Its velocity remembers the
-      // last move, so after an impact a body would get part of its old speed back. Trees are bodies
-      // held by joints alone, so a contact doesn't merge two; nor does a static body.
-      inline uint8 *smooth_trees(
-        const world &w, const avbd_contact *pairs, uint32 pair_count, const joint_rows &js,
-        fp64 impact_speed, fp64 h, mem::arena_ref scratch
-      ) {
-        uint8              *smooth = scratch.push_array_zeroed<uint8>( w.body_count );
-        uint8              *hit    = scratch.push_array_zeroed<uint8>( w.body_count );
-        algo::disjoint_sets trees  = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 i = 0; i < pair_count; ++i ) {
-          const avbd_contact &c = pairs[i];
-          if( hits( c, impact_speed, h ) ) {
-            hit[c.a] = hit[c.b] = 1;
-          }
-        }
-        for( uint32 i = 0; i < js.count; ++i ) {
-          const avbd_joint &j = js.items[i];
-          if( j.side != 0 ) {
-            hit[j.a] = hit[j.b] = 1;
-          }
-          if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( trees, j.a, j.b );
-          }
-        }
-        algo::flatten( trees );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( hit[i] ) {
-            hit[trees.root[i]] = 1;
-          }
-        }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const bool joined = js.by_body.first[i] < js.by_body.first[i + 1];
-          smooth[i]         = joined && !hit[trees.root[i]] ? 1 : 0;
-        }
-        return smooth;
+      // Whether joints hold a body that moves. Such bodies step by BDF2, where a step behind them
+      // allows it.
+      inline bool is_joined( const joint_rows &js, uint32 body ) {
+        return js.by_body.first[body] < js.by_body.first[body + 1];
       }
 
       // Gives each free group the energy that the step lost, by scaling its speeds. A step by
@@ -51238,171 +51209,6 @@ namespace styx {
             hold_contact( w, s.pairs[g.pair], g, h );
           }
         }
-      }
-    } // namespace helpers
-  } // namespace physics
-} // namespace styx
-
-
-// What AVBD remembers from step to step, brought to the contacts of the latest search.
-
-namespace styx {
-  namespace physics {
-    namespace helpers {
-      inline avbd_body_memory fresh_body() {
-        const vec3 none( 0, 0, 0 );
-        return avbd_body_memory{ none, none, none, none, none, none, 0, 0, 0, 0, false };
-      }
-
-      inline avbd_contact_memory fresh_contact( uint64 search ) {
-        const vec3          none( 0, 0, 0 );
-        avbd_contact_memory c;
-        for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
-          c.point[k] = avbd_point_memory{ 0, 0, { 0, 0 } };
-        }
-        c.friction =
-          avbd_friction_memory{ none, none, 0, { { 0, 0, 0 }, { 0, 0, 0 } }, { { 0, 0 }, { 0, 0 } },
-                                none, none, 0 };
-        c.search = search;
-        return c;
-      }
-
-      // The stiffnesses when another solver's impulses are taken over, as multiples of the two
-      // bodies' mass over h^2: from their usual start piles are kicked. Much stiffer is worse,
-      // though not at once, as a pyramid creeps apart when solvers take turns.
-      constexpr fp64 takeover_normal   = 2;
-      constexpr fp64 takeover_friction = 3;
-
-      // The two bodies' mass over h^2, 0 between two static ones. An asleep body counts with the
-      // mass it wakes with (sleep.h): the memory made now is what it wakes to.
-      inline fp64 pair_stiffness( const world &w, uint32 a, uint32 b, fp64 h ) {
-        const body &ba = w.bodies[a], &bb = w.bodies[b];
-        const fp64  im = ( ba.asleep ? ba.awake_inverse_mass : ba.inverse_mass ) +
-                         ( bb.asleep ? bb.awake_inverse_mass : bb.inverse_mass );
-        return im > 0 ? 1 / ( im * h * h ) : 0;
-      }
-
-      // Another solver's impulses as this one's memory. A multiplier is the force over the step h,
-      // divided by the share that a step carries over, so that the first step starts with all of
-      // it.
-      inline avbd_contact_memory contact_from(
-        const world &w, const contact_pair &c, fp64 h, const avbd_options &o
-      ) {
-        avbd_contact_memory m   = fresh_contact( w.searches );
-        const fp64          per = -1 / ( h * o.tuning.force_kept );
-        const fp64          k   = pair_stiffness( w, c.a, c.b, h );
-        for( uint32 i = 0; i < c.m.count; ++i ) {
-          avbd_point_memory &p = m.point[i];
-          p.lambda_n           = c.impulse.normal[i] * per;
-          p.push               = c.impulse.normal[i] / h;
-          p.penalty[0] = p.penalty[1] = takeover_normal * k;
-        }
-        m.friction.lambda_t = c.impulse.friction * per;
-        m.friction.lambda_w = c.impulse.twist * per;
-        m.friction.lambda_r = c.impulse.rolling * per;
-        for( int axis = 0; axis < 3; ++axis ) {
-          m.friction.penalty[0][axis] = m.friction.penalty[1][axis] = takeover_friction * k;
-        }
-        return m;
-      }
-
-      // The same for a joint. Its stiffness starts higher: from the usual start hanging chains sag
-      // and bounce, while closer to its cap the last iteration's small error makes a large force,
-      // which the next solver would start from.
-      constexpr fp64 takeover_joint = 100;
-
-      // The share of last step's forces that joints start with. A joint's holds the correction of
-      // its gap as well as its load, so fewer iterations, which leave more of that, carry less.
-      inline fp64 joint_keep( const avbd_options &o ) {
-        return ( 1 - 1.0 / fp64( o.iterations > 0 ? o.iterations : 1 ) ) * o.tuning.joint_kept;
-      }
-
-      inline avbd_joint_memory joint_from( const world &w, const joint &j, fp64 h, fp64 keep ) {
-        const joint_impulse &p   = j.impulse;
-        const fp64           per = keep > 0 ? 1 / ( h * keep ) : 0;
-        const fp64           k   = takeover_joint * pair_stiffness( w, j.a, j.b, h );
-        avbd_joint_memory    m;
-        m.lambda[0] = p.force.x * -per;
-        m.lambda[1] = p.force.y * -per;
-        m.lambda[2] = p.force.z * -per;
-        m.lambda[3] = p.align[0] * per;
-        m.lambda[4] = p.align[1] * per;
-        m.lambda[5] = -std::fabs( p.limit ) * per;
-        m.side      = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
-        for( int i = 0; i < 6; ++i ) {
-          m.penalty[0][i] = m.penalty[1][i] = k;
-        }
-        return m;
-      }
-
-      // Whether a joint gave nothing last step, as a new one.
-      inline bool gave_nothing( const joint_impulse &p ) {
-        return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0;
-      }
-
-      inline void carry_joints( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint       &j = w.joints[i];
-          avbd_joint_memory &m = s.joints[i];
-          if( !j.used ) {
-            continue;
-          }
-          const bool same = m.generation == j.generation;
-          if( !same && gave_nothing( j.impulse ) ) {
-            m = avbd_joint_memory{};
-          } else if( !same || m.search + 1 < w.searches ) {
-            m = joint_from( w, j, h, joint_keep( o ) );
-          }
-          m.generation = j.generation;
-          m.search     = w.searches;
-        }
-      }
-
-      // Brings the memory to the world's bodies, joints and latest contacts, each contact and point
-      // taking what it continues had. What this solver didn't step last time remembers another
-      // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
-      // step left.
-      inline void carry_memory( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          avbd_body_memory &m = s.bodies[i];
-          if( m.generation != w.bodies[i].generation || m.search + 1 < w.searches ) {
-            m            = fresh_body();
-            m.generation = w.bodies[i].generation;
-          }
-          m.search = w.searches;
-        }
-        carry_joints( w, s, o, h );
-        if( s.search == w.searches ) {
-          return; // the same contacts, stepped again
-        }
-        const bool             knows = s.search + 1 == w.searches;
-        const avbd_contact_set old   = s.contacts;
-        avbd_contact_set       to    = s.spare;
-        to.arena.pop( usize( to.count ) * sizeof( avbd_contact_memory ) );
-        to.count = w.contacts.count;
-        to.items = to.arena.push_array<avbd_contact_memory>( to.count );
-        for( uint32 i = 0; i < to.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
-          if( c.from == no_contact ) {
-            to.items[i] = fresh_contact( w.searches );
-            continue;
-          }
-          if( !knows || old.items[c.from].search != s.search ) {
-            to.items[i] = contact_from( w, c, h, o );
-            continue;
-          }
-          const avbd_contact_memory &last = old.items[c.from];
-          for( uint32 k = 0; k < c.m.count; ++k ) {
-            to.items[i].point[k] = c.from_point[k] == no_point ?
-                                     avbd_point_memory{ 0, 0, { 0, 0 } } :
-                                     last.point[c.from_point[k]];
-          }
-          to.items[i].friction = last.friction;
-          to.items[i].search   = w.searches;
-        }
-        s.spare    = old;
-        s.contacts = to;
-        s.search   = w.searches;
       }
     } // namespace helpers
   } // namespace physics
@@ -51878,6 +51684,418 @@ namespace styx {
     } // namespace helpers
   } // namespace physics
 } // namespace styx
+
+// Impacts of jointed bodies, taken before the step. BDF2 goes on from a body's last move, so one
+// that the step stops would leave with half the speed it came with, and an implicit Euler step
+// instead damps all of a tumbling tree. So the speed that an impact takes is taken first, by equal
+// and opposite pushes along the contacts, joints and limits of the trees that are hit, and the
+// bodies' past gets the same change, as if they had always gone that way.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Changes a body's past by what its velocity changed, as if it had always gone that way.
+      inline void change_past( avbd_body_memory &m, const vec3 &dv, const vec3 &dw, fp64 h ) {
+        m.previous_velocity = m.previous_velocity + dv;
+        m.previous_angular  = m.previous_angular + dw;
+        m.last_moved        = m.last_moved + dv * h;
+        m.last_turned       = m.last_turned + dw * h;
+      }
+
+      enum impact_kind : uint8 {
+        impact_joint, // both ways
+        impact_push,  // apart only
+        impact_slide, // friction, within what its contact point pushes
+      };
+
+      // One row of the passes: its Jacobians, along jl on A and against it on B, the speed it is
+      // to have and its impulse so far. A slide has the row of its point's push and the friction.
+      struct impact_row {
+        uint32      a, b;
+        vec3        jl, ja, jb;
+        fp64        mass, target, impulse;
+        impact_kind kind;
+        uint32      push;
+        fp64        friction;
+      };
+
+      inline impact_row impact_row_of(
+        const world &w, uint32 a, uint32 b, impact_kind kind, const vec3 &jl, const vec3 &ja,
+        const vec3 &jb
+      ) {
+        const body &ba = w.bodies[a];
+        const body &bb = w.bodies[b];
+        const fp64  k  = dot( jl, jl ) * ( ba.inverse_mass + bb.inverse_mass ) +
+                         dot( ja, ba.inverse_inertia * ja ) + dot( jb, bb.inverse_inertia * jb );
+        impact_row  r;
+        r.a      = a;
+        r.b      = b;
+        r.jl     = jl;
+        r.ja     = ja;
+        r.jb     = jb;
+        r.mass   = k > 0 ? 1 / k : 0;
+        r.target = r.impulse = 0;
+        r.kind               = kind;
+        r.push               = 0;
+        r.friction           = 0;
+        return r;
+      }
+
+      // How fast a row's value grows before the passes, as they start with no impulse.
+      inline fp64 speed_of( const world &w, const impact_row &r ) {
+        return row_speed( w.bodies[r.a], w.bodies[r.b], r.jl, r.ja, r.jb );
+      }
+
+      inline void solve_impact_row( world &w, impact_row *rows, impact_row &r ) {
+        const fp64 wanted = r.impulse - r.mass * ( speed_of( w, r ) - r.target );
+        fp64       held   = wanted;
+        switch( r.kind ) {
+          case impact_joint: {
+          } break;
+          case impact_push: {
+            held = std::fmax( wanted, 0.0 );
+          } break;
+          case impact_slide: {
+            const fp64 most = r.friction * rows[r.push].impulse;
+            held            = std::fmin( std::fmax( wanted, -most ), most );
+          } break;
+        }
+        push_pair( w.bodies[r.a], w.bodies[r.b], r.jl, r.ja, r.jb, held - r.impulse );
+        r.impulse = held;
+      }
+
+      // The normal row of a contact's point k. It may close its gap within the step, and bounces
+      // where it would close it faster than the world's threshold.
+      inline impact_row point_row(
+        const world &w, const contact_pair &c, const contact_points &points, uint32 k, fp64 h
+      ) {
+        const geometric::manifold_point &p  = points.p[k];
+        const body                      &ba = w.bodies[c.a];
+        const body                      &bb = w.bodies[c.b];
+        const vec3                       n  = c.m.normal;
+        const vec3 mid = ( p.point_a + p.point_b ) * 0.5, half = n * ( p.distance * 0.5 );
+        const vec3 ra = mid + half - ba.position, rb = mid - half - bb.position;
+        impact_row r =
+          impact_row_of( w, c.a, c.b, impact_push, n, cross( ra, n ), -cross( rb, n ) );
+        r.target         = -std::fmax( p.distance, 0.0 ) / h;
+        const fp64 speed = speed_of( w, r );
+        const fp64 give  = std::fmax( ba.restitution, bb.restitution );
+        if( give > 0 && speed < r.target && speed <= -w.restitution_threshold ) {
+          r.target = -give * speed;
+        }
+        return r;
+      }
+
+      // The friction row of the same point, along the way it slides.
+      inline impact_row slide_row(
+        const world &w, const contact_pair &c, const contact_points &points, uint32 k
+      ) {
+        const geometric::manifold_point &p   = points.p[k];
+        const body                      &ba  = w.bodies[c.a];
+        const body                      &bb  = w.bodies[c.b];
+        const vec3                       n   = c.m.normal;
+        const vec3                       mid = ( p.point_a + p.point_b ) * 0.5;
+        const vec3                       ra = mid - ba.position, rb = mid - bb.position;
+        const vec3 slip  = ba.velocity + cross( ba.angular_velocity, ra ) - bb.velocity -
+                           cross( bb.angular_velocity, rb );
+        const vec3 along = slip - n * dot( slip, n );
+        const fp64 speed = len( along );
+        const vec3 t     = speed > 1e-6 ? along / speed : any_perpendicular( n );
+        impact_row r =
+          impact_row_of( w, c.a, c.b, impact_slide, t, cross( ra, t ), -cross( rb, t ) );
+        r.friction = std::sqrt( ba.friction * bb.friction );
+        return r;
+      }
+
+      // The row of the limit that a hinge is nearer to.
+      inline impact_row limit_row( const world &w, const avbd_joint &j, fp64 h ) {
+        const vec3 none( 0, 0, 0 );
+        impact_row r = impact_row_of( w, j.a, j.b, impact_push, none, j.turn[0][2], j.turn[1][2] );
+        r.target     = -std::fmax( j.stop.c0, 0.0 ) / h;
+        return r;
+      }
+
+      // What the impacts pushed, for the contacts' reported impulses: point k of contact i is at
+      // manifold_point_room * i + k. Null when nothing hit.
+      //
+      // Takes the speed that impacts take from the trees of joints, before the step: those with a
+      // contact or a limit that closes faster than impact_speed. Takes 5 bytes per body, and where
+      // a tree is hit a row of 192 bytes for each line of its joints and two for each point of its
+      // contacts, 48 bytes per body and 32 per contact from scratch.
+      inline const fp64 *take_impacts(
+        world &w, avbd_state &state, const joint_rows &js, const contact_points *points,
+        const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+      ) {
+        const contact_set  &cs    = w.contacts;
+        algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
+        for( uint32 i = 0; i < js.count; ++i ) {
+          join_moving( trees, w, js.items[i].a, js.items[i].b );
+        }
+        algo::flatten( trees );
+        const uint32 *root = trees.root.data;
+        uint8        *hit  = scratch.push_array_zeroed<uint8>( w.body_count );
+        bool          any  = false;
+        usize         room = 1;
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c        = cs.items[i];
+          const bool          joined_a = is_joined( js, c.a ), joined_b = is_joined( js, c.b );
+          if( !joined_a && !joined_b ) {
+            continue;
+          }
+          room += 2 * c.m.count;
+          for( uint32 k = 0; k < c.m.count; ++k ) {
+            const impact_row r = point_row( w, c, points[i], k, h );
+            if( speed_of( w, r ) - r.target < -t.impact_speed ) {
+              hit[root[c.a]] |= joined_a ? 1 : 0;
+              hit[root[c.b]] |= joined_b ? 1 : 0;
+              any = true;
+            }
+          }
+        }
+        for( uint32 i = 0; i < js.count; ++i ) {
+          const avbd_joint &j = js.items[i];
+          room += 6;
+          if( j.side != 0 ) {
+            const impact_row r     = limit_row( w, j, h );
+            const fp64       reach = std::fmax( len( j.arm[0] ), len( j.arm[1] ) );
+            if( ( speed_of( w, r ) - r.target ) * reach < -t.impact_speed ) {
+              hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] = 1;
+              any                                                   = true;
+            }
+          }
+        }
+        if( !any ) {
+          return nullptr;
+        }
+        // the rows of the trees that are hit: contacts first, so that the joints get the last word
+        const uint32 most  = geometric::manifold_point_room;
+        impact_row  *rows  = scratch.push_array<impact_row>( room );
+        uint32      *point = scratch.push_array<uint32>( room );
+        uint32       count = 0;
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c    = cs.items[i];
+          const bool          in_a = is_joined( js, c.a ) && hit[root[c.a]];
+          const bool          in_b = is_joined( js, c.b ) && hit[root[c.b]];
+          for( uint32 k = 0; k < c.m.count && ( in_a || in_b ); ++k ) {
+            point[count]         = most * i + k;
+            rows[count]          = point_row( w, c, points[i], k, h );
+            rows[count + 1]      = slide_row( w, c, points[i], k );
+            rows[count + 1].push = count;
+            count += 2;
+          }
+        }
+        const uint32 touching = count;
+        const vec3   none( 0, 0, 0 );
+        for( uint32 i = 0; i < js.count; ++i ) {
+          const avbd_joint &j = js.items[i];
+          if( j.spring || !hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] ) {
+            continue;
+          }
+          for( uint32 k = 0; k < 3; ++k ) {
+            rows[count++] = impact_row_of(
+              w, j.a, j.b, impact_joint, world_axis( k ), pin_turn( j, k, 0 ), pin_turn( j, k, 1 )
+            );
+          }
+          for( uint32 k = 0; k < 2 && j.source->hinge; ++k ) {
+            rows[count++] =
+              impact_row_of( w, j.a, j.b, impact_joint, none, j.turn[0][k], j.turn[1][k] );
+          }
+          if( j.side != 0 ) {
+            rows[count++] = limit_row( w, j, h );
+          }
+        }
+        vec3 *velocity = scratch.push_array<vec3>( w.body_count );
+        vec3 *angular  = scratch.push_array<vec3>( w.body_count );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          velocity[i] = w.bodies[i].velocity;
+          angular[i]  = w.bodies[i].angular_velocity;
+        }
+        // back and forth, so that a push gets through a tree either way
+        for( uint32 pass = 0; pass < t.impact_passes; ++pass ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            solve_impact_row( w, rows, rows[pass % 2 == 0 ? i : count - 1 - i] );
+          }
+        }
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const vec3 dv = w.bodies[i].velocity - velocity[i];
+          const vec3 dw = w.bodies[i].angular_velocity - angular[i];
+          change_past( state.bodies[i], dv, dw, h );
+        }
+        fp64 *pushed = scratch.push_array_zeroed<fp64>( usize( cs.count ) * most );
+        for( uint32 i = 0; i < touching; i += 2 ) {
+          pushed[point[i]] = rows[i].impulse;
+        }
+        return pushed;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+
+// What AVBD remembers from step to step, brought to the contacts of the latest search.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      inline avbd_body_memory fresh_body() {
+        const vec3 none( 0, 0, 0 );
+        return avbd_body_memory{ none, none, none, none, none, none, 0, 0, 0, 0, false };
+      }
+
+      inline avbd_contact_memory fresh_contact( uint64 search ) {
+        const vec3          none( 0, 0, 0 );
+        avbd_contact_memory c;
+        for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
+          c.point[k] = avbd_point_memory{ 0, 0, { 0, 0 } };
+        }
+        c.friction =
+          avbd_friction_memory{ none, none, 0, { { 0, 0, 0 }, { 0, 0, 0 } }, { { 0, 0 }, { 0, 0 } },
+                                none, none, 0 };
+        c.search = search;
+        return c;
+      }
+
+      // The stiffnesses when another solver's impulses are taken over, as multiples of the two
+      // bodies' mass over h^2: from their usual start piles are kicked. Much stiffer is worse,
+      // though not at once, as a pyramid creeps apart when solvers take turns.
+      constexpr fp64 takeover_normal   = 2;
+      constexpr fp64 takeover_friction = 3;
+
+      // The two bodies' mass over h^2, 0 between two static ones. An asleep body counts with the
+      // mass it wakes with (sleep.h): the memory made now is what it wakes to.
+      inline fp64 pair_stiffness( const world &w, uint32 a, uint32 b, fp64 h ) {
+        const body &ba = w.bodies[a], &bb = w.bodies[b];
+        const fp64  im = ( ba.asleep ? ba.awake_inverse_mass : ba.inverse_mass ) +
+                         ( bb.asleep ? bb.awake_inverse_mass : bb.inverse_mass );
+        return im > 0 ? 1 / ( im * h * h ) : 0;
+      }
+
+      // Another solver's impulses as this one's memory. A multiplier is the force over the step h,
+      // divided by the share that a step carries over, so that the first step starts with all of
+      // it.
+      inline avbd_contact_memory contact_from(
+        const world &w, const contact_pair &c, fp64 h, const avbd_options &o
+      ) {
+        avbd_contact_memory m   = fresh_contact( w.searches );
+        const fp64          per = -1 / ( h * o.tuning.force_kept );
+        const fp64          k   = pair_stiffness( w, c.a, c.b, h );
+        for( uint32 i = 0; i < c.m.count; ++i ) {
+          avbd_point_memory &p = m.point[i];
+          p.lambda_n           = c.impulse.normal[i] * per;
+          p.push               = c.impulse.normal[i] / h;
+          p.penalty[0] = p.penalty[1] = takeover_normal * k;
+        }
+        m.friction.lambda_t = c.impulse.friction * per;
+        m.friction.lambda_w = c.impulse.twist * per;
+        m.friction.lambda_r = c.impulse.rolling * per;
+        for( int axis = 0; axis < 3; ++axis ) {
+          m.friction.penalty[0][axis] = m.friction.penalty[1][axis] = takeover_friction * k;
+        }
+        return m;
+      }
+
+      // The same for a joint. Its stiffness starts higher: from the usual start hanging chains sag
+      // and bounce, while closer to its cap the last iteration's small error makes a large force,
+      // which the next solver would start from.
+      constexpr fp64 takeover_joint = 100;
+
+      // The share of last step's forces that joints start with. A joint's holds the correction of
+      // its gap as well as its load, so fewer iterations, which leave more of that, carry less.
+      inline fp64 joint_keep( const avbd_options &o ) {
+        return ( 1 - 1.0 / fp64( o.iterations > 0 ? o.iterations : 1 ) ) * o.tuning.joint_kept;
+      }
+
+      inline avbd_joint_memory joint_from( const world &w, const joint &j, fp64 h, fp64 keep ) {
+        const joint_impulse &p   = j.impulse;
+        const fp64           per = keep > 0 ? 1 / ( h * keep ) : 0;
+        const fp64           k   = takeover_joint * pair_stiffness( w, j.a, j.b, h );
+        avbd_joint_memory    m;
+        m.lambda[0] = p.force.x * -per;
+        m.lambda[1] = p.force.y * -per;
+        m.lambda[2] = p.force.z * -per;
+        m.lambda[3] = p.align[0] * per;
+        m.lambda[4] = p.align[1] * per;
+        m.lambda[5] = -std::fabs( p.limit ) * per;
+        m.side      = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
+        for( int i = 0; i < 6; ++i ) {
+          m.penalty[0][i] = m.penalty[1][i] = k;
+        }
+        return m;
+      }
+
+      // Whether a joint gave nothing last step, as a new one.
+      inline bool gave_nothing( const joint_impulse &p ) {
+        return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0;
+      }
+
+      inline void carry_joints( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint       &j = w.joints[i];
+          avbd_joint_memory &m = s.joints[i];
+          if( !j.used ) {
+            continue;
+          }
+          const bool same = m.generation == j.generation;
+          if( !same && gave_nothing( j.impulse ) ) {
+            m = avbd_joint_memory{};
+          } else if( !same || m.search + 1 < w.searches ) {
+            m = joint_from( w, j, h, joint_keep( o ) );
+          }
+          m.generation = j.generation;
+          m.search     = w.searches;
+        }
+      }
+
+      // Brings the memory to the world's bodies, joints and latest contacts, each contact and point
+      // taking what it continues had. What this solver didn't step last time remembers another
+      // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
+      // step left.
+      inline void carry_memory( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          avbd_body_memory &m = s.bodies[i];
+          if( m.generation != w.bodies[i].generation || m.search + 1 < w.searches ) {
+            m            = fresh_body();
+            m.generation = w.bodies[i].generation;
+          }
+          m.search = w.searches;
+        }
+        carry_joints( w, s, o, h );
+        if( s.search == w.searches ) {
+          return; // the same contacts, stepped again
+        }
+        const bool             knows = s.search + 1 == w.searches;
+        const avbd_contact_set old   = s.contacts;
+        avbd_contact_set       to    = s.spare;
+        to.arena.pop( usize( to.count ) * sizeof( avbd_contact_memory ) );
+        to.count = w.contacts.count;
+        to.items = to.arena.push_array<avbd_contact_memory>( to.count );
+        for( uint32 i = 0; i < to.count; ++i ) {
+          const contact_pair &c = w.contacts.items[i];
+          if( c.from == no_contact ) {
+            to.items[i] = fresh_contact( w.searches );
+            continue;
+          }
+          if( !knows || old.items[c.from].search != s.search ) {
+            to.items[i] = contact_from( w, c, h, o );
+            continue;
+          }
+          const avbd_contact_memory &last = old.items[c.from];
+          for( uint32 k = 0; k < c.m.count; ++k ) {
+            to.items[i].point[k] = c.from_point[k] == no_point ?
+                                     avbd_point_memory{ 0, 0, { 0, 0 } } :
+                                     last.point[c.from_point[k]];
+          }
+          to.items[i].friction = last.friction;
+          to.items[i].search   = w.searches;
+        }
+        s.spare    = old;
+        s.contacts = to;
+        s.search   = w.searches;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
 
 // Overlaps pushed apart before AVBD's solve: bodies are moved along their contacts' normals by
 // position only, before the step records its start, so the move adds no speed and no energy.
@@ -53038,8 +53256,7 @@ namespace styx {
         joint_rows   rows;
         joint_groups groups;
         tree_set     trees;
-        uint8       *second; // per body, whether it may step by BDF2
-        uint8       *smooth; // and whether it does
+        uint8       *smooth; // per body, whether it steps by BDF2
         uint32       free_iterations;
       };
 
@@ -53092,10 +53309,9 @@ namespace styx {
             }
           }
         }
-        j.second = smooth_trees( w, pairs, pair_count, js, o.tuning.impact_speed, h, scratch );
         j.smooth = scratch.push_array<uint8>( w.body_count );
         for( uint32 i = 0; i < w.body_count; ++i ) {
-          j.smooth[i] = j.second[i] && state.bodies[i].has_last ? 1 : 0;
+          j.smooth[i] = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
         }
         j.trees = make_trees( w, js, is_free, pair_ends, pair_count, scratch );
       }
@@ -53117,12 +53333,7 @@ namespace styx {
             m.last_moved  = m.last_moved * ( h / state.step );
             m.last_turned = m.last_turned * ( h / state.step );
           }
-          const vec3 dv       = b.velocity - m.left_velocity;
-          const vec3 dw       = b.angular_velocity - m.left_angular;
-          m.previous_velocity = m.previous_velocity + dv;
-          m.previous_angular  = m.previous_angular + dw;
-          m.last_moved        = m.last_moved + dv * h;
-          m.last_turned       = m.last_turned + dw * h;
+          change_past( m, b.velocity - m.left_velocity, b.angular_velocity - m.left_angular, h );
         }
       }
 
@@ -53191,14 +53402,14 @@ namespace styx {
             }
           }
         }
-        const uint8 *second = joints != nullptr ? joints->second : nullptr;
         for( uint32 i = 0; i < count; ++i ) {
           avbd_contact &c     = pairs[i];
           const uint32  at[2] = { c.a, c.b };
           const body   &ba = w.bodies[c.a], &bb = w.bodies[c.b];
-          const bool    hit      = hits( c, o.tuning.impact_speed, h );
-          const bool    by_bdf2  = second != nullptr && ( second[c.a] || second[c.b] );
-          fp64          share[2] = { 1, 1 }; // a body that can't move takes the other's stiffness
+          const bool    hit  = hits( c, o.tuning.impact_speed, h );
+          const bool by_bdf2 = joints != nullptr &&
+                               ( is_joined( joints->rows, c.a ) || is_joined( joints->rows, c.b ) );
+          fp64       share[2] = { 1, 1 }; // a body that can't move takes the other's stiffness
           for( int side = 0; side < 2; ++side ) {
             if( touching[at[side]] > 0 ) {
               share[side] = hit ? 1 / fp64( touching[at[side]] ) :
@@ -53213,13 +53424,11 @@ namespace styx {
         }
         for( uint32 i = 0; joints != nullptr && i < joints->rows.count; ++i ) {
           avbd_joint  &j       = joints->rows.items[i];
-          const bool   by_bdf2 = second[j.a] || second[j.b];
           const uint8 *is_free = joints->groups.is_free;
           const fp64   share[2] =
             { weights[j.a] > 0 ? 1 / weights[j.a] : 1, weights[j.b] > 0 ? 1 / weights[j.b] : 1 };
           prepare_joint(
-            j, w, o.tuning, by_bdf2 ? smooth_step( h ) : h, share, !is_free[j.a] && !is_free[j.b],
-            by_bdf2 ? memory : nullptr
+            j, w, o.tuning, smooth_step( h ), share, !is_free[j.a] && !is_free[j.b], memory
           );
         }
       }
@@ -53529,7 +53738,7 @@ namespace styx {
           }
           m.last_moved  = st.moved[i];
           m.last_turned = st.turned[i];
-          m.has_last    = joints != nullptr && joints->second[i];
+          m.has_last    = joints != nullptr && is_joined( joints->rows, i );
         }
       }
 
@@ -53587,6 +53796,12 @@ namespace styx {
         }
         push_overlaps_apart( w, points, state.contacts.items, o, h, scratch );
         update_inertia( w );
+        joint_step with_joints;
+        with_joints.rows = take_joints( w, state, o, scratch );
+        const fp64 *hits =
+          with_joints.rows.count > 0 ?
+            take_impacts( w, state, with_joints.rows, points, o.tuning, h, scratch ) :
+            nullptr;
         avbd_start st;
         st.position = scratch.push_array<vec3>( w.body_count );
         st.rotation = scratch.push_array<quat>( w.body_count );
@@ -53612,9 +53827,7 @@ namespace styx {
           }
         }
         const algo::key_groups by_pair = touching_of( w, ends, pair_count, scratch );
-        joint_step             with_joints;
-        with_joints.rows   = take_joints( w, state, o, scratch );
-        joint_step *joints = with_joints.rows.count > 0 ? &with_joints : nullptr;
+        joint_step            *joints  = with_joints.rows.count > 0 ? &with_joints : nullptr;
         if( joints != nullptr ) {
           begin_joints( *joints, w, state, pairs, ends, pair_count, o, h, scratch );
         }
@@ -53679,9 +53892,11 @@ namespace styx {
           contact_impulse     &gave   = cs.items[c.pair].impulse;
           store_contact( c, memory, st, o );
           store_impulse( c, memory, gave, h );
-          for( uint32 k = 0; k < c.count && pushed != nullptr; ++k ) {
+          const usize room = geometric::manifold_point_room;
+          for( uint32 k = 0; k < c.count; ++k ) {
             gave.given[k] +=
-              pushed[usize( i ) * geometric::manifold_point_room + k] + c.push[k].lambda * h;
+              pushed != nullptr ? pushed[usize( i ) * room + k] + c.push[k].lambda * h : 0;
+            gave.given[k] += hits != nullptr ? hits[usize( c.pair ) * room + k] : 0;
           }
         }
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {

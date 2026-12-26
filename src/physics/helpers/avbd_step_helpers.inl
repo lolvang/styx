@@ -2,6 +2,7 @@
 
 #include "avbd_energy_helpers.inl"
 #include "avbd_hit_helpers.inl"
+#include "avbd_impact_helpers.inl"
 #include "avbd_memory_helpers.inl"
 #include "avbd_overlap_helpers.inl"
 #include "avbd_wide_helpers.inl"
@@ -33,8 +34,7 @@ namespace styx {
         joint_rows   rows;
         joint_groups groups;
         tree_set     trees;
-        uint8       *second; // per body, whether it may step by BDF2
-        uint8       *smooth; // and whether it does
+        uint8       *smooth; // per body, whether it steps by BDF2
         uint32       free_iterations;
       };
 
@@ -87,10 +87,9 @@ namespace styx {
             }
           }
         }
-        j.second = smooth_trees( w, pairs, pair_count, js, o.tuning.impact_speed, h, scratch );
         j.smooth = scratch.push_array<uint8>( w.body_count );
         for( uint32 i = 0; i < w.body_count; ++i ) {
-          j.smooth[i] = j.second[i] && state.bodies[i].has_last ? 1 : 0;
+          j.smooth[i] = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
         }
         j.trees = make_trees( w, js, is_free, pair_ends, pair_count, scratch );
       }
@@ -112,12 +111,7 @@ namespace styx {
             m.last_moved  = m.last_moved * ( h / state.step );
             m.last_turned = m.last_turned * ( h / state.step );
           }
-          const vec3 dv       = b.velocity - m.left_velocity;
-          const vec3 dw       = b.angular_velocity - m.left_angular;
-          m.previous_velocity = m.previous_velocity + dv;
-          m.previous_angular  = m.previous_angular + dw;
-          m.last_moved        = m.last_moved + dv * h;
-          m.last_turned       = m.last_turned + dw * h;
+          change_past( m, b.velocity - m.left_velocity, b.angular_velocity - m.left_angular, h );
         }
       }
 
@@ -186,14 +180,14 @@ namespace styx {
             }
           }
         }
-        const uint8 *second = joints != nullptr ? joints->second : nullptr;
         for( uint32 i = 0; i < count; ++i ) {
           avbd_contact &c     = pairs[i];
           const uint32  at[2] = { c.a, c.b };
           const body   &ba = w.bodies[c.a], &bb = w.bodies[c.b];
-          const bool    hit      = hits( c, o.tuning.impact_speed, h );
-          const bool    by_bdf2  = second != nullptr && ( second[c.a] || second[c.b] );
-          fp64          share[2] = { 1, 1 }; // a body that can't move takes the other's stiffness
+          const bool    hit  = hits( c, o.tuning.impact_speed, h );
+          const bool by_bdf2 = joints != nullptr &&
+                               ( is_joined( joints->rows, c.a ) || is_joined( joints->rows, c.b ) );
+          fp64       share[2] = { 1, 1 }; // a body that can't move takes the other's stiffness
           for( int side = 0; side < 2; ++side ) {
             if( touching[at[side]] > 0 ) {
               share[side] = hit ? 1 / fp64( touching[at[side]] ) :
@@ -208,13 +202,11 @@ namespace styx {
         }
         for( uint32 i = 0; joints != nullptr && i < joints->rows.count; ++i ) {
           avbd_joint  &j       = joints->rows.items[i];
-          const bool   by_bdf2 = second[j.a] || second[j.b];
           const uint8 *is_free = joints->groups.is_free;
           const fp64   share[2] =
             { weights[j.a] > 0 ? 1 / weights[j.a] : 1, weights[j.b] > 0 ? 1 / weights[j.b] : 1 };
           prepare_joint(
-            j, w, o.tuning, by_bdf2 ? smooth_step( h ) : h, share, !is_free[j.a] && !is_free[j.b],
-            by_bdf2 ? memory : nullptr
+            j, w, o.tuning, smooth_step( h ), share, !is_free[j.a] && !is_free[j.b], memory
           );
         }
       }
@@ -524,7 +516,7 @@ namespace styx {
           }
           m.last_moved  = st.moved[i];
           m.last_turned = st.turned[i];
-          m.has_last    = joints != nullptr && joints->second[i];
+          m.has_last    = joints != nullptr && is_joined( joints->rows, i );
         }
       }
 
@@ -582,6 +574,12 @@ namespace styx {
         }
         push_overlaps_apart( w, points, state.contacts.items, o, h, scratch );
         update_inertia( w );
+        joint_step with_joints;
+        with_joints.rows = take_joints( w, state, o, scratch );
+        const fp64 *hits =
+          with_joints.rows.count > 0 ?
+            take_impacts( w, state, with_joints.rows, points, o.tuning, h, scratch ) :
+            nullptr;
         avbd_start st;
         st.position = scratch.push_array<vec3>( w.body_count );
         st.rotation = scratch.push_array<quat>( w.body_count );
@@ -607,9 +605,7 @@ namespace styx {
           }
         }
         const algo::key_groups by_pair = touching_of( w, ends, pair_count, scratch );
-        joint_step             with_joints;
-        with_joints.rows   = take_joints( w, state, o, scratch );
-        joint_step *joints = with_joints.rows.count > 0 ? &with_joints : nullptr;
+        joint_step            *joints  = with_joints.rows.count > 0 ? &with_joints : nullptr;
         if( joints != nullptr ) {
           begin_joints( *joints, w, state, pairs, ends, pair_count, o, h, scratch );
         }
@@ -674,9 +670,11 @@ namespace styx {
           contact_impulse     &gave   = cs.items[c.pair].impulse;
           store_contact( c, memory, st, o );
           store_impulse( c, memory, gave, h );
-          for( uint32 k = 0; k < c.count && pushed != nullptr; ++k ) {
+          const usize room = geometric::manifold_point_room;
+          for( uint32 k = 0; k < c.count; ++k ) {
             gave.given[k] +=
-              pushed[usize( i ) * geometric::manifold_point_room + k] + c.push[k].lambda * h;
+              pushed != nullptr ? pushed[usize( i ) * room + k] + c.push[k].lambda * h : 0;
+            gave.given[k] += hits != nullptr ? hits[usize( c.pair ) * room + k] : 0;
           }
         }
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {

@@ -565,6 +565,66 @@ namespace styx {
       CHECK( std::fabs( j.impulse.force.y / s.dt ) < weight * 1.02 );
     }
 
+    // Three bars in a row that tumble with nothing around them, their hinges held at the limits.
+    // Resting on a limit takes no energy. As implicit Euler steps this kept 0.4 of it.
+    TEST_CASE( "physics_avbd_held_limits_keep_energy" ) {
+      avbd_scene s( 3 );
+      s.w.gravity = vec3( 0, 0, 0 );
+      for( uint32 i = 0; i < 3; ++i ) {
+        body &b = s.add(
+          geo::make_box( vec3( i - 1.0, 0, 0 ), quat::identity(), vec3( 0.45, 0.1, 0.15 ) ), 1000
+        );
+        b.velocity         = vec3( 0, 6 * ( i - 1.0 ), 0 );
+        b.angular_velocity = vec3( 0, 0, 6 );
+      }
+      for( uint32 i = 0; i < 2; ++i ) {
+        const joint_id id = add_hinge(
+          s.w, id_of_body( s.w, i ), id_of_body( s.w, i + 1 ), vec3( i - 0.5, 0, 0 ),
+          vec3( 0, 0, 1 )
+        );
+        joint &j = s.w.joints[id.slot];
+        j.limit  = true;
+        j.lower  = i == 0 ? 0 : -2;
+        j.upper  = i == 0 ? 2 : 0;
+      }
+      s.run( 2 );
+      const fp64 before = s.energy();
+      s.run( 120 );
+      CHECK( s.energy() > before * 0.8 );
+      CHECK( s.energy() < before * 1.001 );
+      CHECK( s.worst_joint() < 2e-3 );
+    }
+
+    // Two joined balls land. They stop, or bounce by their restitution, and what the contacts
+    // report is what stopped them. BDF2 alone would send them up again at half the speed.
+    TEST_CASE( "physics_avbd_joined_landing" ) {
+      for( uint32 i = 0; i < 2; ++i ) {
+        avbd_scene s( 3 );
+        s.add_ground();
+        for( uint32 k = 0; k < 2; ++k ) {
+          body &ball       = s.add( geo::make_sphere( vec3( k * 1.0, 0.62, 0 ), 0.5 ), 1000 );
+          ball.velocity    = vec3( 0, -4, 0 );
+          ball.restitution = i * 0.5;
+          ball.group       = 1;
+        }
+        add_ball( s.w, id_of_body( s.w, 1 ), id_of_body( s.w, 2 ), vec3( 0.5, 0.62, 0 ) );
+        const fp64 mass  = 1 / s.w.bodies[1].inverse_mass;
+        fp64       given = 0, up = 0;
+        for( uint32 k = 0; k < 6; ++k ) {
+          s.run( 1 );
+          up = std::fmax( up, s.w.bodies[1].velocity.y );
+          for( uint32 c = 0; c < s.w.contacts.count; ++c ) {
+            given += s.w.contacts.items[c].impulse.given[0];
+          }
+        }
+        CAPTURE( i, up, given / mass );
+        const fp64 change = s.w.bodies[1].velocity.y + 4 + 6 * 10 * s.dt;
+        CHECK( ( i == 0 ? up < 0.05 : std::fabs( up - 2.05 ) < 0.15 ) );
+        CHECK( std::fabs( given / ( 2 * mass * change ) - 1 ) < 0.05 );
+        CHECK( s.worst_joint() < 1e-3 );
+      }
+    }
+
     TEST_CASE( "physics_avbd_spring" ) {
       avbd_scene s( 2 );
       s.add( geo::make_sphere( vec3( 0, 5, 0 ), 0.2 ), 0 );

@@ -1,0 +1,251 @@
+#pragma once
+
+#include "avbd_energy_helpers.inl"
+#include "avbd_hit_helpers.inl"
+#include "avbd_joint_overlap_helpers.inl"
+
+// Impacts of jointed bodies, taken before the step. BDF2 goes on from a body's last move, so one
+// that the step stops would leave with half the speed it came with, and an implicit Euler step
+// instead damps all of a tumbling tree. So the speed that an impact takes is taken first, by equal
+// and opposite pushes along the contacts, joints and limits of the trees that are hit, and the
+// bodies' past gets the same change, as if they had always gone that way.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Changes a body's past by what its velocity changed, as if it had always gone that way.
+      inline void change_past( avbd_body_memory &m, const vec3 &dv, const vec3 &dw, fp64 h ) {
+        m.previous_velocity = m.previous_velocity + dv;
+        m.previous_angular  = m.previous_angular + dw;
+        m.last_moved        = m.last_moved + dv * h;
+        m.last_turned       = m.last_turned + dw * h;
+      }
+
+      enum impact_kind : uint8 {
+        impact_joint, // both ways
+        impact_push,  // apart only
+        impact_slide, // friction, within what its contact point pushes
+      };
+
+      // One row of the passes: its Jacobians, along jl on A and against it on B, the speed it is
+      // to have and its impulse so far. A slide has the row of its point's push and the friction.
+      struct impact_row {
+        uint32      a, b;
+        vec3        jl, ja, jb;
+        fp64        mass, target, impulse;
+        impact_kind kind;
+        uint32      push;
+        fp64        friction;
+      };
+
+      inline impact_row impact_row_of(
+        const world &w, uint32 a, uint32 b, impact_kind kind, const vec3 &jl, const vec3 &ja,
+        const vec3 &jb
+      ) {
+        const body &ba = w.bodies[a];
+        const body &bb = w.bodies[b];
+        const fp64  k  = dot( jl, jl ) * ( ba.inverse_mass + bb.inverse_mass ) +
+                         dot( ja, ba.inverse_inertia * ja ) + dot( jb, bb.inverse_inertia * jb );
+        impact_row  r;
+        r.a      = a;
+        r.b      = b;
+        r.jl     = jl;
+        r.ja     = ja;
+        r.jb     = jb;
+        r.mass   = k > 0 ? 1 / k : 0;
+        r.target = r.impulse = 0;
+        r.kind               = kind;
+        r.push               = 0;
+        r.friction           = 0;
+        return r;
+      }
+
+      // How fast a row's value grows before the passes, as they start with no impulse.
+      inline fp64 speed_of( const world &w, const impact_row &r ) {
+        return row_speed( w.bodies[r.a], w.bodies[r.b], r.jl, r.ja, r.jb );
+      }
+
+      inline void solve_impact_row( world &w, impact_row *rows, impact_row &r ) {
+        const fp64 wanted = r.impulse - r.mass * ( speed_of( w, r ) - r.target );
+        fp64       held   = wanted;
+        switch( r.kind ) {
+          case impact_joint: {
+          } break;
+          case impact_push: {
+            held = std::fmax( wanted, 0.0 );
+          } break;
+          case impact_slide: {
+            const fp64 most = r.friction * rows[r.push].impulse;
+            held            = std::fmin( std::fmax( wanted, -most ), most );
+          } break;
+        }
+        push_pair( w.bodies[r.a], w.bodies[r.b], r.jl, r.ja, r.jb, held - r.impulse );
+        r.impulse = held;
+      }
+
+      // The normal row of a contact's point k. It may close its gap within the step, and bounces
+      // where it would close it faster than the world's threshold.
+      inline impact_row point_row(
+        const world &w, const contact_pair &c, const contact_points &points, uint32 k, fp64 h
+      ) {
+        const geometric::manifold_point &p  = points.p[k];
+        const body                      &ba = w.bodies[c.a];
+        const body                      &bb = w.bodies[c.b];
+        const vec3                       n  = c.m.normal;
+        const vec3 mid = ( p.point_a + p.point_b ) * 0.5, half = n * ( p.distance * 0.5 );
+        const vec3 ra = mid + half - ba.position, rb = mid - half - bb.position;
+        impact_row r =
+          impact_row_of( w, c.a, c.b, impact_push, n, cross( ra, n ), -cross( rb, n ) );
+        r.target         = -std::fmax( p.distance, 0.0 ) / h;
+        const fp64 speed = speed_of( w, r );
+        const fp64 give  = std::fmax( ba.restitution, bb.restitution );
+        if( give > 0 && speed < r.target && speed <= -w.restitution_threshold ) {
+          r.target = -give * speed;
+        }
+        return r;
+      }
+
+      // The friction row of the same point, along the way it slides.
+      inline impact_row slide_row(
+        const world &w, const contact_pair &c, const contact_points &points, uint32 k
+      ) {
+        const geometric::manifold_point &p   = points.p[k];
+        const body                      &ba  = w.bodies[c.a];
+        const body                      &bb  = w.bodies[c.b];
+        const vec3                       n   = c.m.normal;
+        const vec3                       mid = ( p.point_a + p.point_b ) * 0.5;
+        const vec3                       ra = mid - ba.position, rb = mid - bb.position;
+        const vec3 slip  = ba.velocity + cross( ba.angular_velocity, ra ) - bb.velocity -
+                           cross( bb.angular_velocity, rb );
+        const vec3 along = slip - n * dot( slip, n );
+        const fp64 speed = len( along );
+        const vec3 t     = speed > 1e-6 ? along / speed : any_perpendicular( n );
+        impact_row r =
+          impact_row_of( w, c.a, c.b, impact_slide, t, cross( ra, t ), -cross( rb, t ) );
+        r.friction = std::sqrt( ba.friction * bb.friction );
+        return r;
+      }
+
+      // The row of the limit that a hinge is nearer to.
+      inline impact_row limit_row( const world &w, const avbd_joint &j, fp64 h ) {
+        const vec3 none( 0, 0, 0 );
+        impact_row r = impact_row_of( w, j.a, j.b, impact_push, none, j.turn[0][2], j.turn[1][2] );
+        r.target     = -std::fmax( j.stop.c0, 0.0 ) / h;
+        return r;
+      }
+
+      // What the impacts pushed, for the contacts' reported impulses: point k of contact i is at
+      // manifold_point_room * i + k. Null when nothing hit.
+      //
+      // Takes the speed that impacts take from the trees of joints, before the step: those with a
+      // contact or a limit that closes faster than impact_speed. Takes 5 bytes per body, and where
+      // a tree is hit a row of 192 bytes for each line of its joints and two for each point of its
+      // contacts, 48 bytes per body and 32 per contact from scratch.
+      inline const fp64 *take_impacts(
+        world &w, avbd_state &state, const joint_rows &js, const contact_points *points,
+        const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+      ) {
+        const contact_set  &cs    = w.contacts;
+        algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
+        for( uint32 i = 0; i < js.count; ++i ) {
+          join_moving( trees, w, js.items[i].a, js.items[i].b );
+        }
+        algo::flatten( trees );
+        const uint32 *root = trees.root.data;
+        uint8        *hit  = scratch.push_array_zeroed<uint8>( w.body_count );
+        bool          any  = false;
+        usize         room = 1;
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c        = cs.items[i];
+          const bool          joined_a = is_joined( js, c.a ), joined_b = is_joined( js, c.b );
+          if( !joined_a && !joined_b ) {
+            continue;
+          }
+          room += 2 * c.m.count;
+          for( uint32 k = 0; k < c.m.count; ++k ) {
+            const impact_row r = point_row( w, c, points[i], k, h );
+            if( speed_of( w, r ) - r.target < -t.impact_speed ) {
+              hit[root[c.a]] |= joined_a ? 1 : 0;
+              hit[root[c.b]] |= joined_b ? 1 : 0;
+              any = true;
+            }
+          }
+        }
+        for( uint32 i = 0; i < js.count; ++i ) {
+          const avbd_joint &j = js.items[i];
+          room += 6;
+          if( j.side != 0 ) {
+            const impact_row r     = limit_row( w, j, h );
+            const fp64       reach = std::fmax( len( j.arm[0] ), len( j.arm[1] ) );
+            if( ( speed_of( w, r ) - r.target ) * reach < -t.impact_speed ) {
+              hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] = 1;
+              any                                                   = true;
+            }
+          }
+        }
+        if( !any ) {
+          return nullptr;
+        }
+        // the rows of the trees that are hit: contacts first, so that the joints get the last word
+        const uint32 most  = geometric::manifold_point_room;
+        impact_row  *rows  = scratch.push_array<impact_row>( room );
+        uint32      *point = scratch.push_array<uint32>( room );
+        uint32       count = 0;
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_pair &c    = cs.items[i];
+          const bool          in_a = is_joined( js, c.a ) && hit[root[c.a]];
+          const bool          in_b = is_joined( js, c.b ) && hit[root[c.b]];
+          for( uint32 k = 0; k < c.m.count && ( in_a || in_b ); ++k ) {
+            point[count]         = most * i + k;
+            rows[count]          = point_row( w, c, points[i], k, h );
+            rows[count + 1]      = slide_row( w, c, points[i], k );
+            rows[count + 1].push = count;
+            count += 2;
+          }
+        }
+        const uint32 touching = count;
+        const vec3   none( 0, 0, 0 );
+        for( uint32 i = 0; i < js.count; ++i ) {
+          const avbd_joint &j = js.items[i];
+          if( j.spring || !hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] ) {
+            continue;
+          }
+          for( uint32 k = 0; k < 3; ++k ) {
+            rows[count++] = impact_row_of(
+              w, j.a, j.b, impact_joint, world_axis( k ), pin_turn( j, k, 0 ), pin_turn( j, k, 1 )
+            );
+          }
+          for( uint32 k = 0; k < 2 && j.source->hinge; ++k ) {
+            rows[count++] =
+              impact_row_of( w, j.a, j.b, impact_joint, none, j.turn[0][k], j.turn[1][k] );
+          }
+          if( j.side != 0 ) {
+            rows[count++] = limit_row( w, j, h );
+          }
+        }
+        vec3 *velocity = scratch.push_array<vec3>( w.body_count );
+        vec3 *angular  = scratch.push_array<vec3>( w.body_count );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          velocity[i] = w.bodies[i].velocity;
+          angular[i]  = w.bodies[i].angular_velocity;
+        }
+        // back and forth, so that a push gets through a tree either way
+        for( uint32 pass = 0; pass < t.impact_passes; ++pass ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            solve_impact_row( w, rows, rows[pass % 2 == 0 ? i : count - 1 - i] );
+          }
+        }
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const vec3 dv = w.bodies[i].velocity - velocity[i];
+          const vec3 dw = w.bodies[i].angular_velocity - angular[i];
+          change_past( state.bodies[i], dv, dw, h );
+        }
+        fp64 *pushed = scratch.push_array_zeroed<fp64>( usize( cs.count ) * most );
+        for( uint32 i = 0; i < touching; i += 2 ) {
+          pushed[point[i]] = rows[i].impulse;
+        }
+        return pushed;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx

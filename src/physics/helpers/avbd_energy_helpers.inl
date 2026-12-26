@@ -3,8 +3,7 @@
 #include "avbd_tree_helpers.inl"
 
 // The energy that AVBD's joints lose: an implicit step damps what swings. Joint trees therefore
-// step by BDF2 where nothing hits them, which damps far less, and one that only swings gets back
-// what is still lost.
+// step by BDF2, which damps far less, and one that only swings gets back what is still lost.
 
 namespace styx {
   namespace physics {
@@ -73,43 +72,10 @@ namespace styx {
         return s;
       }
 
-      // The bodies that may step by BDF2: those whose joint tree has no impact this step, neither a
-      // contact that closes faster than `impact_speed` nor a limit held. Its velocity remembers the
-      // last move, so after an impact a body would get part of its old speed back. Trees are bodies
-      // held by joints alone, so a contact doesn't merge two; nor does a static body.
-      inline uint8 *smooth_trees(
-        const world &w, const avbd_contact *pairs, uint32 pair_count, const joint_rows &js,
-        fp64 impact_speed, fp64 h, mem::arena_ref scratch
-      ) {
-        uint8              *smooth = scratch.push_array_zeroed<uint8>( w.body_count );
-        uint8              *hit    = scratch.push_array_zeroed<uint8>( w.body_count );
-        algo::disjoint_sets trees  = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 i = 0; i < pair_count; ++i ) {
-          const avbd_contact &c = pairs[i];
-          if( hits( c, impact_speed, h ) ) {
-            hit[c.a] = hit[c.b] = 1;
-          }
-        }
-        for( uint32 i = 0; i < js.count; ++i ) {
-          const avbd_joint &j = js.items[i];
-          if( j.side != 0 ) {
-            hit[j.a] = hit[j.b] = 1;
-          }
-          if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( trees, j.a, j.b );
-          }
-        }
-        algo::flatten( trees );
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( hit[i] ) {
-            hit[trees.root[i]] = 1;
-          }
-        }
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          const bool joined = js.by_body.first[i] < js.by_body.first[i + 1];
-          smooth[i]         = joined && !hit[trees.root[i]] ? 1 : 0;
-        }
-        return smooth;
+      // Whether joints hold a body that moves. Such bodies step by BDF2, where a step behind them
+      // allows it.
+      inline bool is_joined( const joint_rows &js, uint32 body ) {
+        return js.by_body.first[body] < js.by_body.first[body + 1];
       }
 
       // Gives each free group the energy that the step lost, by scaling its speeds. A step by
