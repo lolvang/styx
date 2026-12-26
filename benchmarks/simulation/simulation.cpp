@@ -214,9 +214,10 @@ struct Runner {
       shortest = t / 1e6 < shortest ? t / 1e6 : shortest;
       longest  = t / 1e6 > longest ? t / 1e6 : longest;
     }
-    std::printf(
-      "%s (%s)\t%s\t%s\t%.3f\n", precision, sim, code_path( is_float, type ), row, best / units
-    );
+    print( row, type, best / units );
+  }
+  void print( const char *row, const char *type, double ns ) const {
+    std::printf( "%s (%s)\t%s\t%s\t%.3f\n", precision, sim, code_path( is_float, type ), row, ns );
   }
 };
 
@@ -333,6 +334,7 @@ template <class T> static void local_to_world( BenchBlock &block, Runner &r ) {
 }
 
 #include "maps.h"
+#include "worlds.h"
 
 // ---- the simulations --------------------------------------------------------------------------
 
@@ -353,6 +355,13 @@ static const Simulation SIMULATIONS[] = {
   { "name-map",
     "entities by name in col::hash_map and std::unordered_map: build, find hit, find miss",
     name_map<Float>, name_map<Double> },
+  { "physics-pyramid", "a pyramid of 210 boxes at rest, the soft step and AVBD (double only)",
+    no_float, physics_pyramid },
+  { "physics-pit", "216 boxes, balls and hulls dropped into a pit (double only)", no_float,
+    physics_pit },
+  { "physics-chain", "10 chains of 20 capsules swinging (double only)", no_float, physics_chain },
+  { "physics-mixed", "384 bodies of every kind in one world (double only)", no_float,
+    physics_mixed },
 };
 static const int NSIM = int( sizeof( SIMULATIONS ) / sizeof( SIMULATIONS[0] ) );
 
@@ -490,6 +499,9 @@ int main( int argc, char **argv ) {
     for( const Simulation *sim : chosen ) {
       Runner r = { runs, p == 0, p == 0 ? "float" : "double", sim->name, 1e300, 0 };
       ( p == 0 ? sim->run_float : sim->run_double )( block, r );
+      if( r.longest == 0 ) { // no rows in this precision
+        continue;
+      }
       std::printf(
         "note\t%s %s: %d run%s per row, the fastest counting; runs took %.1f-%.1f ms\n",
         r.precision, sim->name, runs, runs == 1 ? "" : "s", r.shortest, r.longest

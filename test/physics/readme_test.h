@@ -1,0 +1,71 @@
+#pragma once
+
+// The code of the README's Physics chapter, block by block as it stands there: change both.
+// Between the blocks are checks that it does what the text says.
+namespace styx {
+  namespace physics_test {
+    TEST_CASE( "physics_readme" ) {
+      mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 28 );
+      contact_arenas     contacts, kept;
+      mem::arena_ref     contacts_a = contacts.a, contacts_b = contacts.b;
+      mem::arena_ref     avbd_a = kept.a, avbd_b = kept.b;
+
+      // room for bodies and joints, and two arenas of their own for the contacts
+      physics::world   w = physics::make_world( 1000, 100, arena, contacts_a, contacts_b );
+      geometric::shape ground =
+        geometric::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 50, 1, 50 ) );
+      geometric::shape ball = geometric::make_sphere( vec3( 0, 3, 0 ), 0.5 );
+
+      physics::body_id  a = physics::add_body( w, ground, 0, scratch );    // no density: static
+      physics::body_id  b = physics::add_body( w, ball, 700, scratch );    // kg/m^3
+      physics::joint_id j = physics::add_ball( w, a, b, vec3( 0, 5, 0 ) ); // held at a world point
+
+      physics::find_body( w, b )->velocity = vec3( 1, 0, 0 );
+      physics::remove_body( w, b ); // and its joints
+      bool gone =
+        physics::find_body( w, b ) == nullptr; // true, also when a new body takes its place
+
+      CHECK( find_joint( w, j ) == nullptr );
+      CHECK( gone );
+      CHECK( physics::find_body( w, a ) != nullptr );
+
+      b = physics::add_body( w, ball, 700, scratch );
+
+      physics::step_options o; // 22 substeps, resting bodies fall asleep
+
+      for( uint32 frame = 0; frame < 60; ++frame ) {
+        physics::step( w, nullptr, 1.0 / 60, o, scratch ); // nullptr: see the solvers
+
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          const physics::contact_pair &c =
+            w.contacts.items[i];                // slots c.a and c.b, the manifold c.m
+          if( c.from == physics::no_contact ) { // these two didn't touch last time
+            fp64 push = 0;                      // N s, bounces included
+            for( uint32 k = 0; k < c.m.count; ++k ) {
+              push += c.impulse.given[k];
+            }
+            // a sound, damage
+          }
+        }
+      }
+
+      CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
+
+      physics::avbd_state state = physics::make_avbd_state( w, arena, avbd_a, avbd_b );
+      o.solver                  = physics::solver_avbd;
+      physics::step( w, &state, 1.0 / 60, o, scratch );
+
+      CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
+
+      const col::slice<physics::body_pair> pairs =
+        physics::find_pairs( w, o.contacts.reach, scratch );
+      physics::find_contacts( w, pairs, o.contacts, scratch );
+      const uint32 *island = physics::wake_islands( w, scratch );
+      physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step
+      physics::sleep_islands( w, island, 1.0 / 60, o.sleep, scratch );
+
+      CHECK( w.contacts.count == 1 );
+      CHECK( pairs.count == 1 );
+    }
+  } // namespace physics_test
+} // namespace styx

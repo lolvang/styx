@@ -74,7 +74,8 @@ namespace {
   uint32 manifold_seeds = 20; // the sets of random hulls in the manifolds scene
   solver_kind       solver_now = solver_soft;
 
-  fp64 step_rate = 60; // rate=N, steps per second
+  fp64 step_rate   = 60; // rate=N, steps per second
+  fp64 reach_given = 0;  // contactreach=X, m, in place of the mode's
 
   // The manifold of the scenes that run on one only; manifold=face or manifold=cap.
   manifold_kind common_kind = contact_options().kind;
@@ -84,7 +85,7 @@ namespace {
     s.dt                     = 1 / step_rate;
     s.contacts               = contact_overrides;
     s.contacts.kind          = kind;
-    s.contacts.reach         = mode.reach;
+    s.contacts.reach         = reach_given > 0 ? reach_given : mode.reach;
     s.solver.kind            = solver_now;
     s.solver.soft            = overrides;
     s.solver.soft.slop       = mode.slop;
@@ -3420,6 +3421,12 @@ int main( int argc, char **argv ) {
     }
     if( std::strncmp( argv[i], "damping=", 8 ) == 0 ) {
       overrides.contact_damping = std::atof( argv[i] + 8 );
+    }
+    if( std::strncmp( argv[i], "contactreach=", 13 ) == 0 ) {
+      reach_given = std::atof( argv[i] + 13 );
+    }
+    if( std::strncmp( argv[i], "jointdamping=", 13 ) == 0 ) {
+      overrides.joint_damping = std::atof( argv[i] + 13 );
     }
     if( std::strncmp( argv[i], "lanes=", 6 ) == 0 ) {
       overrides.lanes = avbd_overrides.lanes = uint32( std::atoi( argv[i] + 6 ) );

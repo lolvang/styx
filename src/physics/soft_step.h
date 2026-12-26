@@ -11,7 +11,9 @@ namespace styx {
       // contacts stiffer. 1/8 held piles best of the shares tried.
       fp64 contact_rate = 0.125;
       // How much the springs are damped, 1 being critical, and half of it against a static body.
-      fp64   contact_damping    = 10;
+      // It doesn't change how deep bodies rest, only how fast they come out from deeper. Less
+      // throws piles up that another solver left a little deeper; from 30 up they start to rock.
+      fp64   contact_damping    = 20;
       fp64   push_out           = 3; // m/s, the most overlapping bodies are pushed apart with
       uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
       // The springs that hold a joint's anchors and a hinge's axes together, as the contacts': a

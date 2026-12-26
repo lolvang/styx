@@ -169,8 +169,8 @@ namespace styx {
     // The shape's centre of mass must be at its core's origin, as the generators and hull builders
     // put it. Rounding a lopsided hull moves it; hull_rounded_copy (hull.h) moves it back.
     //
-    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Scratch is
-    // used as by shape_mass_properties and given back.
+    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Only
+    // a hull takes scratch, about 210 bytes per vertex, and gives it back.
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in

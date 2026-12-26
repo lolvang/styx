@@ -12,10 +12,11 @@ python zig.py validate collision
 python msvc.py validate all
 ```
 
-A name can be one validation, a group (`hull`, `collision`, `shape`, `memory`, `vecmath`) or `all`.
+A name can be one validation, a group (`hull`, `collision`, `shape`, `memory`, `physics`,
+`vecmath`) or `all`.
 Arguments after the names go to Catch, such as `-d yes` for each case's time. The program is
 built in release unless an optimize mode is given, at `-Dlevel` for the target CPU, into
-`build/clang/validate/` or `build/msvc/validate/`. All of them take about a second.
+`build/clang/validate/` or `build/msvc/validate/`. All of them take about two seconds.
 
 ## How it is built
 

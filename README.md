@@ -1657,7 +1657,9 @@ physics::step( w, &state, 1.0 / 60, o, scratch );
 
 It goes through the bodies `o.avbd.iterations` times, fewer where they have come to rest. The solver
 may change from one step to the next, in either direction: AVBD starts from the impulses that the
-soft step left, and the other way round.
+soft step left, and the other way round. Sleeping bodies sleep on. Bodies rest a little deeper in
+each other under AVBD, so a pile that is awake settles by a few millimetres at a change. Change when
+the player enters another level or region, for example, and not back and forth on its border.
 
 **The parts of a step** are functions of their own, for a caller who wants to do something in
 between:
@@ -1683,7 +1685,10 @@ Bodies and joints take their memory once, in `make_world`: 836 bytes for each bo
 for, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
 with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more
 for each body, 168 for each joint and 1,024 for each contact, the contacts' again in two arenas of
-their own. A world can be moved but not copied. It points only into its arenas and at the hulls of
+their own. The scratch arena holds the most in the solver: about 1.3 KB per contact with the soft
+step and 5 KB with AVBD. Each function's comment says what it takes.
+
+A world can be moved but not copied. It points only into its arenas and at the hulls of
 its shapes, so one in a `mem::region` can be dumped and restored if the hulls are there too. Pass
 `physics::layout_fingerprint()` as the layout.
 
@@ -1977,7 +1982,7 @@ The validations (`validations/`) are the exhaustive checks: the tests' own check
 inputs, such as the grid hull against Quickhull on 3,000 points or every collision pair in many
 poses. They run only by name, in release unless an optimize mode is given, so the tests stay
 quick. `python zig.py validate -l` lists them; a group name (`hull`, `collision`, `memory`,
-`vecmath`) or `all` runs several. [validations/README.md](validations/README.md) explains how to
+`physics`, `vecmath`) or `all` runs several. [validations/README.md](validations/README.md) explains how to
 add one.
 `test-min-cpu` builds each level with the oldest target CPU it runs on (see
 [Choosing the CPU level](#choosing-the-cpu-level)), which checks that no level uses instructions

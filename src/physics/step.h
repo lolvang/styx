@@ -37,7 +37,10 @@ namespace styx {
     // no_contact).
     //
     // For a force on a body, add force x inverse_mass x dt to its velocity before the step, and
-    // wake it (wake, world.h). Scratch is given back.
+    // wake it (wake, world.h).
+    //
+    // Scratch is given back. It holds the pairs and one manifold, and then the solver's: 1.3 KB per
+    // contact with the soft step or 5 KB with AVBD, and what else soft_step and avbd_step say.
     void step(
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
     );

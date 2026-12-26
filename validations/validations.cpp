@@ -17,6 +17,7 @@
 #include "./geometric/hull_validation.h"
 #include "./geometric/shape_validation.h"
 #include "./memory/memory_validation.h"
+#include "./physics/turns_validation.h"
 #include "./vecmath/vecmath_validation.h"
 
 #include <cstring>
@@ -56,6 +57,8 @@ namespace {
     { "mem-copy-stream", "memory", "mem::copy_stream, every size up to 300 bytes" },
     { "mem-equal", "memory", "mem::equal, every size and difference up to 300 bytes" },
     { "mem-compare", "memory", "mem::compare, every size and difference up to 300 bytes" },
+    { "physics-turns", "physics",
+      "a pyramid, a stack and a chain for a minute, the solver changing every second" },
     { "vecmath-mat", "vecmath", "mat2, mat3 and their float twins on 20,000 inputs" },
     { "vecmath-vec", "vecmath", "the vectors and quaternions on 20,000 inputs" },
   };

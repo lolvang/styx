@@ -230,25 +230,6 @@ namespace styx {
       CHECK( speed < 5 );
     }
 
-    // The solvers take turns, with neither told of it, and the pile stays.
-    TEST_CASE( "physics_avbd_takes_turns" ) {
-      avbd_scene s( 8 );
-      s.add_ground();
-      for( uint32 i = 0; i < 5; ++i ) {
-        s.add_cube( vec3( 0, i + 0.5, 0 ), 1000 );
-      }
-      const body &top = s.w.bodies[5];
-      s.run( 60 );
-      fp64 speed = 0;
-      for( uint32 i = 0; i < 90; ++i ) {
-        s.o.solver = i / 15 % 2 == 0 ? solver_soft : solver_avbd;
-        s.run( 1 );
-        speed = std::fmax( speed, len( top.velocity ) );
-      }
-      CHECK( speed < 0.1 );
-      CHECK( len( top.position - vec3( 0, 4.5, 0 ) ) < 0.03 );
-    }
-
     // A body in a place that was freed starts afresh, as it does in a new world.
     TEST_CASE( "physics_avbd_forgets_removed_bodies" ) {
       vec3 ended[2];

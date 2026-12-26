@@ -46502,8 +46502,8 @@ namespace styx {
     // The shape's centre of mass must be at its core's origin, as the generators and hull builders
     // put it. Rounding a lopsided hull moves it; hull_rounded_copy (hull.h) moves it back.
     //
-    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Scratch is
-    // used as by shape_mass_properties and given back.
+    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Only
+    // a hull takes scratch, about 210 bytes per vertex, and gives it back.
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
@@ -52078,7 +52078,8 @@ namespace styx {
     // ball that rolls).
     //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
-    // turns. Scratch is used as by the manifold and given back.
+    // turns. Scratch holds one pair's manifold at a time and is given back: 60 KB, or 90 KB with
+    // hulls of 128 vertices.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, mem::arena_ref scratch
     );
@@ -52580,7 +52581,9 @@ namespace styx {
       // contacts stiffer. 1/8 held piles best of the shares tried.
       fp64 contact_rate = 0.125;
       // How much the springs are damped, 1 being critical, and half of it against a static body.
-      fp64   contact_damping    = 10;
+      // It doesn't change how deep bodies rest, only how fast they come out from deeper. Less
+      // throws piles up that another solver left a little deeper; from 30 up they start to rock.
+      fp64   contact_damping    = 20;
       fp64   push_out           = 3; // m/s, the most overlapping bodies are pushed apart with
       uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
       // The springs that hold a joint's anchors and a hinge's axes together, as the contacts': a
@@ -53708,7 +53711,10 @@ namespace styx {
     // no_contact).
     //
     // For a force on a body, add force x inverse_mass x dt to its velocity before the step, and
-    // wake it (wake, world.h). Scratch is given back.
+    // wake it (wake, world.h).
+    //
+    // Scratch is given back. It holds the pairs and one manifold, and then the solver's: 1.3 KB per
+    // contact with the soft step or 5 KB with AVBD, and what else soft_step and avbd_step say.
     void step(
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
     );

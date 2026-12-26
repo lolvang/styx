@@ -55,7 +55,8 @@ namespace styx {
     // ball that rolls).
     //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
-    // turns. Scratch is used as by the manifold and given back.
+    // turns. Scratch holds one pair's manifold at a time and is given back: 60 KB, or 90 KB with
+    // hulls of 128 vertices.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, mem::arena_ref scratch
     );

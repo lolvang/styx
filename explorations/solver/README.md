@@ -46,6 +46,9 @@ soft avbd                one solver only
 lanes=N                  both solvers in SIMD lanes, N at once: 4 (default), or 8 at AVX-512 (0: one at a time; 1: the
                          soft step one at a time in the lanes' order)
 substeps=N hertz=X damping=X notwist     the soft step's options
+hertzshare=X             its contacts at X times the substep rate in place of 30 Hz, its joints at twice that
+jointdamping=X           its joints' damping ratio (default 2)
+contactreach=X           how far apart contact points may be, m (default 0.02); a contact starts 1 cm closer
 iterations=N params=paper|demo|derived   AVBD's iterations and parameter set
 stopat=X                 AVBD: a group of touching bodies stops before its last iteration once a sweep moved
                          none of them by more than X mm (default 0.01; 0 never, for a fixed count)
@@ -2929,6 +2932,34 @@ goes there one and a half to fifteen times slower.
 What sleeps through a change wakes as if it had been awake. At first it didn't: AVBD's starting stiffnesses come
 from the bodies' masses ("AVBD's stiffness at a takeover", below), and a sleeping body's is set to 0. A hanging chain woke at
 490 mm/s, not 60. Now they come from the mass that the body wakes with.
+
+---
+
+### More substeps, and the soft step's damping
+
+At 22 substeps, with the springs following the substep rate, a change into the soft step jolts more. The
+springs are 5.5 times faster, and so is their push on overlaps: a pyramid that AVBD left about 1 mm deeper per
+row is thrown up. The damping ratio sets that speed and leaves the depth at rest alone.
+
+| damping | stack of 10 mm/s | pyramid of 20 rows mm/s | out of 0.2 m, over mm |
+|---:|---:|---:|---:|
+| 5 | 135.7 | 769.8 | - |
+| 10 | 85.5 | 540.9 | 49.0 |
+| 20 | 46.0 | 328.0 | 21.0 |
+| 35 | 33.6 | 203.3 | - |
+| 55 | 25.1 | 133.9 | - |
+| 80 | 19.1 | 93.2 | - |
+
+mm/s: the fastest any body moved in the half second after AVBD handed over (`swap substeps=22 hertzshare=0.125
+damping=X`). Over: how far above its resting height a box placed 0.2 m into the ground rose (`overlap`; - not
+run). Lower is better.
+
+The library takes 20. Everything that lies still in the mixed scene still does, tall stacks stand as high (10 of 10
+noisy ones of 35, 6 of 40 against 5), and tipping and friction are unchanged. From 30 up, the pyramid of 12 rows creeps by
+1.5 mm at 22 substeps where it didn't move, and a heavy box on a light one starts to rock.
+
+For joints more damping gives little. At 4 in place of 2, a hanging chain moves at 92 mm/s after a change in
+place of 122, and a swinging one gaps 0.72 mm in place of 0.50, so they keep 2.
 
 ---
 

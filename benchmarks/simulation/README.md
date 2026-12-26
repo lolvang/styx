@@ -70,6 +70,10 @@ locals it is 0.33.
 | `local-to-world` | stored mat4, rotate, rotate_fast, quat to mat4; 1, 8 and 64 points per object | ns per point | a mesh drawn as many objects, moved to world space for 8192 frames |
 | `entity-map` | build, find, iterate, iterate with a quarter erased; `col::hash_map` and `std::unordered_map`; 4,096 and 262,144 entities | ns per entity | entities by 64-bit id, moved through the map |
 | `name-map` | build, find hit, find miss; `col::hash_map` and `std::unordered_map` with styx's hash and with `std::hash`; 1,024 and 65,536 names | ns per name | entities by name |
+| `physics-pyramid` | for the soft step and AVBD: pairs, contacts, solver with 4 and 8 lanes | ns per moving body and step | a pyramid of 210 boxes at rest, 240 steps |
+| `physics-pit` | as above | ns per moving body and step | 216 boxes, balls and hulls dropped into a pit |
+| `physics-chain` | as above | ns per moving body and step | 10 chains of 20 capsules swinging, without contacts |
+| `physics-mixed` | as above | ns per moving body and step | 384 bodies of every kind, in piles, chains, on hinges and springs and alone |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -180,3 +184,42 @@ Iteration: MSVC called the iterator's step for every entry and kept the iterator
 String finds: a hit compared the key with a call to `memcmp`, which cost both compilers about 3 ns, and MSVC also called the hash out of line, passing the text through memory. Texts of up to 32 bytes are now compared by `==` itself, in two or four overlapping 8-byte words (or two 4-byte words, or three bytes), and the string hash is forced inline. The comparison has no loop: written as a loop, clang vectorised it and set it up in front of the map's probe, which made every find 0.8 ns slower, misses included. Longer texts still go to `memcmp`.
 
 Finds by integer id were already level with the std maps on a hit in cache; misses and the rows that wait on memory favour the col map, since its probe reads one 8-byte slot where std follows a list of nodes. Building is 2-7 times faster than std on both compilers (the least for 65,536 names, the most for 4,096 entities): the map grows into its arena with no allocation per entry.
+
+## Results: physics (2026-12-25, Ryzen 9 9950X3D, 3 runs)
+
+One world stepped at 60 Hz with the default options, on one thread, with nothing asleep. The soft step takes 22
+substeps, AVBD up to 6 iterations. The builds are clang's, for each level's oldest CPU.
+
+| scene | part | scalar | v1 | v3 | v4 | v4, 8 lanes |
+|---|---|---:|---:|---:|---:|---:|
+| pyramid, 210 boxes | pairs | 122 | 75 | 58 | 56 | - |
+| pyramid | contacts, soft step | 421 | 491 | 363 | 355 | - |
+| pyramid | contacts, AVBD | 542 | 599 | 469 | 462 | - |
+| pyramid | soft step | 2622 | 2901 | 1884 | 1819 | 1334 |
+| pyramid | AVBD | 1857 | 2451 | 1453 | 1345 | 1230 |
+| pit, 216 bodies | pairs | 198 | 155 | 110 | 106 | - |
+| pit | contacts, soft step | 1109 | 1149 | 942 | 907 | - |
+| pit | contacts, AVBD | 1146 | 1193 | 992 | 970 | - |
+| pit | soft step | 1481 | 1598 | 999 | 965 | 765 |
+| pit | AVBD | 1165 | 1442 | 892 | 808 | 804 |
+| 10 chains of 20 | pairs | 71 | 45 | 30 | 30 | - |
+| 10 chains of 20 | soft step | 1653 | 1804 | 1504 | 1502 | 1503 |
+| 10 chains of 20 | AVBD | 669 | 647 | 609 | 569 | 564 |
+| mixed, 384 bodies | pairs | 206 | 134 | 93 | 90 | - |
+| mixed | contacts, soft step | 365 | 383 | 308 | 298 | - |
+| mixed | contacts, AVBD | 385 | 403 | 325 | 320 | - |
+| mixed | soft step | 1458 | 1606 | 1102 | 1078 | 890 |
+| mixed | AVBD | 1029 | 1193 | 838 | 787 | 739 |
+
+Legend: ns per moving body and step, lower is better. The solvers' rows are the solver alone; a step is the
+pairs, the contacts and the solver together. The scalar column is built for v3's oldest CPU. That CPU has FMA,
+which v1's doesn't, so v1 can be the slower of the two; against scalar code for its own CPU v1 is faster in
+every row here. -: the lanes change only the solver.
+
+At v4 a step of the mixed world takes 0.49 ms with the soft step in 8 lanes and 0.44 ms with AVBD, the pairs
+and the contacts included. Eight lanes gain most where many contacts can be solved together: 27 % in the
+pyramid for the soft step, 9 % for AVBD, and nothing for the chains, which have no contacts. The time
+for the pairs per body grows with the number of bodies, since every body is compared with every other.
+
+MSVC's solvers take 1.06 to 1.21 times as long as clang's with the soft step, and 1.18 to 1.35 times with
+AVBD (v4, 4 lanes).
