@@ -220,6 +220,44 @@ static void record_frame(
   end_frame( r );
 }
 
+// ---- Whether what sleeps would stay where it is ----
+
+struct woken {
+  uint32 asleep, moved; // the bodies that slept, and those that went further than 10 mm
+  fp64   furthest;      // mm
+};
+
+// Wakes everything, goes on for a second without sleep, and says how far what slept has gone. A
+// body that fell asleep with nothing below it falls. One that something hits in that second counts
+// too.
+static woken wake_all(
+  stage &s, physics::avbd_state &state, fp64 dt, uint32 steps, physics::step_options o
+) {
+  physics::world &w     = s.w;
+  const uint32    count = w.body_count;
+  vec3           *from  = s.arena.push_array<vec3>( count );
+  uint8          *slept = s.arena.push_array<uint8>( count );
+  woken           r     = {};
+  for( uint32 i = 0; i < count; ++i ) {
+    from[i]  = w.bodies[i].position;
+    slept[i] = w.bodies[i].used && w.bodies[i].asleep ? 1 : 0;
+    r.asleep += slept[i];
+  }
+  o.sleep.enabled = false; // which wakes them
+  for( uint32 n = 0; n < 60 * steps; ++n ) {
+    act( s, s.seconds + n * dt, dt );
+    physics::step( w, &state, dt, o, s.scratch );
+  }
+  for( uint32 i = 0; i < count; ++i ) {
+    if( slept[i] && w.bodies[i].used ) {
+      const fp64 way = 1000 * len( w.bodies[i].position - from[i] );
+      r.moved += way > 10 ? 1 : 0;
+      r.furthest = std::fmax( r.furthest, way );
+    }
+  }
+  return r;
+}
+
 // ---- Running ----
 
 static void run_scene( const scene &which, recorder *r ) {
@@ -298,14 +336,20 @@ static void run_scene( const scene &which, recorder *r ) {
         end_frame( *r );
       }
     }
-    if( r == nullptr ) {
+    if( r == nullptr || motion ) {
+      const woken after = wake_all( s, state, dt, steps, o );
+      if( motion ) {
+        std::fprintf( r->file, "woken %u %u %.1f\n", after.asleep, after.moved, after.furthest );
+        continue;
+      }
       const fp64 whole =
         mean.ms[part_pairs] + mean.ms[part_contacts] + mean.ms[part_islands] + mean.ms[part_solver];
       std::printf(
-        "| %s | %u | %s | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.1f | %.1f | %s: %.1f |%s\n",
+        "| %s | %u | %s | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.1f | %.1f | %u of %u, %.0f | "
+        "%s: %.1f |%s\n",
         which.name, count, k.name, mean.ms[part_pairs], mean.ms[part_contacts],
-        mean.ms[part_islands], mean.ms[part_solver], whole, worst, gap, overlap, s.done.name, done,
-        lost ? " LOST A BODY" : ""
+        mean.ms[part_islands], mean.ms[part_solver], whole, worst, gap, overlap, after.moved,
+        after.asleep, after.furthest, s.done.name, done, lost ? " LOST A BODY" : ""
       );
       std::fflush( stdout );
     }
@@ -355,10 +399,14 @@ int main( int argc, char **argv ) {
   } else {
     std::printf(
       "ms per frame of 1/60 s, the mean of each part, and all together the mean and the worst; the "
-      "widest joint gap and the deepest overlap of the run, mm. Lower is better.\n\n"
+      "widest joint gap and the deepest overlap of the run, mm. Lower is better. Woken: how many "
+      "of the "
+      "bodies asleep at the end go further than 10 mm in a second when all are woken, and the "
+      "furthest way, mm; many or far means that they slept where nothing held them.\n\n"
       "| scene | bodies | run | pairs | contacts | islands and seams | solver | all | worst | gap "
       "| "
-      "overlap | at the end |\n|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+      "overlap | woken | at the end "
+      "|\n|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
     );
   }
   for( const scene &s : all_scenes ) {

@@ -55,6 +55,16 @@ One run is one sample. In the landslide the crates knocked over at the bottom we
 between two soft step runs whose rocks started with slightly different speeds, so small differences
 say nothing.
 
+## Whether what sleeps would stay
+
+After its last frame every run wakes everything and goes on for a second without sleep. The table,
+the page and `playback.py` say how many of the bodies that slept then went further than 10 mm, and
+the furthest way. A body that slept with nothing below it falls, so this finds faults in the rules
+for sleeping, whichever change they came from.
+
+Something may also hit a sleeper in that second. `playback.py` therefore only says to look at a run
+where one went further than 100 mm.
+
 ## The recording
 
 The motion and the times come from separate runs. The scenes' motion is recorded several at a time;

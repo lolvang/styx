@@ -65,6 +65,8 @@ def read_record(path: pathlib.Path) -> dict:
             scene["frames"] = frames
             scene["runs"][-1]["data"] = packed(data[at:at + size])
             at += size
+        elif kind == "woken":
+            scene["runs"][-1]["woken"] = [float(v) for v in words]
         else:
             raise ValueError(f"{path}: unknown line {kind!r}")
     return scene
@@ -73,6 +75,20 @@ def read_record(path: pathlib.Path) -> dict:
 def run(name: str, file: str, *more: str) -> None:
     command = [str(PROGRAM), name, f"record={(RECORDS / file).as_posix()}", *more]
     subprocess.run(command, cwd=ROOT, check=True)
+
+
+def report_woken(scenes: list[dict]) -> None:
+    """What went far when everything was woken after the recording: it may have slept in the air."""
+    print("Woken after the end, everything: how many of those asleep went further than 10 mm in a second,")
+    print("and the furthest way, mm. Lower is better; what something hits meanwhile counts too.\n")
+    print("| scene | run | asleep | moved | furthest | |\n|---|---|---:|---:|---:|---|")
+    for scene in scenes:
+        for made in scene["runs"]:
+            asleep, moved, furthest = made.get("woken", (0, 0, 0))
+            if asleep > 0:
+                note = "LOOK AT IT" if furthest > 100 else ""
+                print(f"| {scene['id']} | {made['name']} | {asleep:.0f} | {moved:.0f} | {furthest:.0f} | {note} |")
+    print()
 
 
 def workers() -> int:
@@ -108,6 +124,7 @@ def main(argv: list[str]) -> int:
             raise SystemExit(f"{scene['id']}: the times are of other runs than the motion; record both again")
         for made, clocked in zip(scene["runs"], times["runs"]):
             made["times"] = clocked["data"]
+    report_woken([s for s in scenes if s["id"] in chosen])
     template = pathlib.Path(__file__).with_name("playback.html").read_text(encoding="utf-8")
     page = template.replace("/*SCENES*/[]", json.dumps(scenes, separators=(",", ":")))
     PAGE.write_text(page, encoding="utf-8")

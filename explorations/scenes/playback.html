@@ -75,6 +75,9 @@
   metres, clumps of five rocks or more. The line in the graph is this run's count over time, on one scale for
   all runs. The dashed one is the same solver's fine run: where they part, the steps are too long. Under a fine
   run it is the other solver's: where those part, one of the solvers is wrong, or it is chance.</p>
+  <p>Woken: after the last frame everything is woken and goes on for a second. This is how many of the bodies
+  that slept went further than 10 mm, and the furthest way. Lower is better: many, or a long way, means that
+  they slept where nothing held them. What something hits in that second counts too.</p>
   <p>These scenes are chaotic: after a while no two runs agree, and a fine run is only one way that it could
   have gone. Judge how the motion looks.</p>
   <p>Drag a panel to turn all of them, drag with shift held to move them, and use the mouse wheel to zoom. Lines
@@ -624,6 +627,7 @@ function draw() {
       ["mean", `${run.mean.toFixed(2)} ms`], ["contacts", String(contacts)],
       ["worst", `${run.worst.toFixed(2)} ms`], ["overlap", `${(deep / 10).toFixed(1)} mm`],
       [item.counts, String(done / 10)], ["joint gap", `${(gap / 10).toFixed(1)} mm`],
+      ...(run.woken && run.woken[0] > 0 ? [["woken", `${run.woken[1]} of ${run.woken[0]}, ${run.woken[2].toFixed(0)} mm`]] : []),
     ]);
   }
 }
