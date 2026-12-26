@@ -28,7 +28,8 @@ namespace styx {
     } // namespace helpers
 
     inline avbd_state make_avbd_state(
-      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b
+      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b,
+      mem::arena_ref resting
     ) {
       avbd_body_memory *bodies = memory.push_array<avbd_body_memory>( w.body_capacity );
       for( uint32 i = 0; i < w.body_capacity; ++i ) {
@@ -41,7 +42,8 @@ namespace styx {
         0,
         0,
         avbd_contact_set{ nullptr, 0, contacts_a },
-        avbd_contact_set{ nullptr, 0, contacts_b }
+        avbd_contact_set{ nullptr, 0, contacts_b },
+        avbd_contact_set{ nullptr, 0, resting }
       };
     }
 

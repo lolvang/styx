@@ -110,7 +110,7 @@ namespace styx {
     ) {
       step_scene     s( 200 );
       contact_arenas kept;
-      avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b );
+      avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
       s.o.solver           = avbd ? solver_avbd : solver_soft;
       s.o.seams.enabled    = enabled;
       add_seam_ground( s, g, length );
@@ -214,12 +214,13 @@ namespace styx {
       REQUIRE( s.at( id ).asleep );
       s.run( 2 );
       CHECK( s.at( id ).asleep );
-      CHECK( s.w.contacts.count == 1 );
-      CHECK( s.w.contacts.items[0].from == 0 );
+      CHECK( s.w.contacts.count == 0 );
+      CHECK( s.w.resting.held == 1 );
+      wake( s.w, id );
       search( s.w, s.o.contacts, s.scratch );
       CHECK( s.w.contacts.count == 2 );
+      CHECK( s.w.resting.held == 0 );
       drop_covered_contacts( s.w, s.o.seams, s.scratch );
-      wake( s.w, id );
       s.run( 1 );
       CHECK( s.w.contacts.count == 1 );
       CHECK( s.at( id ).position.y == Approx( 0.5 ).margin( 0.001 ) );

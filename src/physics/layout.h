@@ -43,6 +43,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, used );
       STYX_LAYOUT_FIELD( h, body, gyroscopic );
       STYX_LAYOUT_FIELD( h, body, asleep );
+      STYX_LAYOUT_FIELD( h, body, island );
       STYX_LAYOUT_FIELD( h, body, sleep_time );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
@@ -109,6 +110,22 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_pair, impulse );
       STYX_LAYOUT_FIELD( h, contact_pair, from );
       STYX_LAYOUT_FIELD( h, contact_pair, from_point );
+      STYX_LAYOUT_FIELD( h, contact_pair, from_resting );
+      STYX_LAYOUT_TYPE( h, resting_contact );
+      STYX_LAYOUT_FIELD( h, resting_contact, contact );
+      STYX_LAYOUT_FIELD( h, resting_contact, next );
+      STYX_LAYOUT_FIELD( h, resting_contact, held );
+      STYX_LAYOUT_FIELD( h, resting_contact, search );
+      STYX_LAYOUT_FIELD( h, resting_contact, place );
+      STYX_LAYOUT_FIELD( h, resting_contact, later );
+      STYX_LAYOUT_TYPE( h, resting_set );
+      STYX_LAYOUT_FIELD( h, resting_set, items );
+      STYX_LAYOUT_FIELD( h, resting_set, count );
+      STYX_LAYOUT_FIELD( h, resting_set, held );
+      STYX_LAYOUT_FIELD( h, resting_set, spare );
+      STYX_LAYOUT_FIELD( h, resting_set, latest );
+      STYX_LAYOUT_FIELD( h, resting_set, first );
+      STYX_LAYOUT_FIELD( h, resting_set, arena );
       STYX_LAYOUT_TYPE( h, contact_set );
       STYX_LAYOUT_FIELD( h, contact_set, items );
       STYX_LAYOUT_FIELD( h, contact_set, count );
@@ -186,6 +203,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, free_joint_count );
       STYX_LAYOUT_FIELD( h, world, contacts );
       STYX_LAYOUT_FIELD( h, world, last_contacts );
+      STYX_LAYOUT_FIELD( h, world, resting );
       STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
       STYX_LAYOUT_FIELD( h, world, broad );
@@ -235,6 +253,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, avbd_state, step );
       STYX_LAYOUT_FIELD( h, avbd_state, contacts );
       STYX_LAYOUT_FIELD( h, avbd_state, spare );
+      STYX_LAYOUT_FIELD( h, avbd_state, resting );
       return h;
     }
   } // namespace physics

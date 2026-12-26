@@ -52,10 +52,10 @@ namespace scenes {
 
     stage(
       mem::arena_ref memory, mem::arena_ref temporary, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b
+      mem::arena_ref contacts_b, mem::arena_ref resting
     )
     : arena( memory ), scratch( temporary ),
-      w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b ) ), rng( 12345 ),
+      w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b, resting ) ), rng( 12345 ),
       seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, motor_count( 0 ), gate( physics::no_body ),
       gate_time( 0 ), attraction( 0 ), sleep( true ), done{ nullptr, nullptr },
       start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),

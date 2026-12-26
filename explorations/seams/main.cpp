@@ -205,8 +205,8 @@ static void take_out_hidden(
 }
 
 struct Test {
-  mem::growing_arena    memory, scratch, contacts_a, contacts_b, kept_a, kept_b;
-  physics::world        w;
+  mem::growing_arena memory, scratch, contacts_a, contacts_b, resting, kept_a, kept_b, kept_resting;
+  physics::world     w;
   physics::avbd_state   state;
   physics::step_options step;
   SeamOptions           seams;
@@ -216,10 +216,11 @@ struct Test {
   Test( bool with_avbd, const SeamOptions &o )
   : memory( 1 << 20, 1 << 20, usize( 1 ) << 30 ), scratch( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
     contacts_a( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
-    contacts_b( 1 << 20, 1 << 20, usize( 1 ) << 32 ), kept_a( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
-    kept_b( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
-    w( physics::make_world( 4000, 1, memory, contacts_a, contacts_b ) ),
-    state( physics::make_avbd_state( w, memory, kept_a, kept_b ) ), seams( o ), n(),
+    contacts_b( 1 << 20, 1 << 20, usize( 1 ) << 32 ), resting( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
+    kept_resting( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
+    kept_a( 1 << 20, 1 << 20, usize( 1 ) << 32 ), kept_b( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
+    w( physics::make_world( 4000, 1, memory, contacts_a, contacts_b, resting ) ),
+    state( physics::make_avbd_state( w, memory, kept_a, kept_b, kept_resting ) ), seams( o ), n(),
     avbd( with_avbd ) {}
 
   physics::body_id add( const geometric::shape &s, fp64 density ) {

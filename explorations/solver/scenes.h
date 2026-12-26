@@ -32,6 +32,7 @@ namespace solver {
     sleep_options   sleep;    // off unless a scene turns it on
     // "library": the contacts found by styx::physics too and compared (library.h)
     std::shared_ptr<library_mirror> mirror;
+    bool                            mirror_done = false; // something fell asleep
   };
 
   inline sim make_sim( uint32 bodies, uint32 contacts, manifold_kind kind, mem::arena_ref arena ) {
@@ -80,7 +81,14 @@ namespace solver {
     if( s.frozen ) {
       refresh_contacts( s.w );
     } else {
-      const bool compared = compare_library && has_library_options( s.contacts );
+      // the library sets the contacts of sleeping bodies aside
+      for( uint32 i = 0; i < s.w.count && s.mirror != nullptr; ++i ) {
+        if( s.w.bodies[i].asleep ) {
+          s.mirror_done = true;
+          s.mirror      = nullptr;
+        }
+      }
+      const bool compared = compare_library && !s.mirror_done && has_library_options( s.contacts );
       if( compared && s.mirror == nullptr ) {
         s.mirror = std::make_shared<library_mirror>( s.w );
       }

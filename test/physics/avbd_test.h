@@ -17,8 +17,8 @@ namespace styx {
 
       explicit avbd_scene( uint32 bodies )
       : memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 28 ),
-        w( make_world( bodies, bodies, memory, contacts.a, contacts.b ) ),
-        state( make_avbd_state( w, memory, kept.a, kept.b ) ) {
+        w( make_world( bodies, bodies, memory, contacts.a, contacts.b, contacts.resting ) ),
+        state( make_avbd_state( w, memory, kept.a, kept.b, kept.resting ) ) {
         o.solver        = solver_avbd;
         o.sleep.enabled = false;
       }

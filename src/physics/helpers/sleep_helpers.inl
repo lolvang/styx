@@ -17,6 +17,12 @@ namespace styx {
             algo::join( islands, c.a, c.b );
           }
         }
+        // the contacts between sleepers aren't there to join them
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( w.bodies[i].asleep && w.bodies[i].island != no_island ) {
+            algo::join( islands, i, w.bodies[i].island );
+          }
+        }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
           if( j.used && !is_static( w.bodies[j.a] ) && !is_static( w.bodies[j.b] ) ) {

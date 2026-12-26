@@ -116,6 +116,40 @@ namespace styx {
         }
       }
 
+      // Sets the memory of the contacts aside that the latest search did, in the same places.
+      inline void set_memory_aside( const world &w, avbd_state &s, const avbd_contact_set &old ) {
+        const resting_set &r  = w.resting;
+        avbd_contact_set  &to = s.resting;
+        for( uint32 at = r.latest; at != no_contact; at = r.items[at].later ) {
+          const avbd_contact_memory &last = old.items[r.items[at].place];
+          if( last.search != s.search ) {
+            continue;
+          }
+          while( to.count <= at ) {
+            // with a search that none is from, until its place is used
+            avbd_contact_memory *added = to.arena.push_array<avbd_contact_memory>( 1 );
+            *added                     = fresh_contact( 0 );
+            to.items                   = to.count == 0 ? added : to.items;
+            ++to.count;
+          }
+          to.items[at]        = last;
+          to.items[at].search = r.items[at].search;
+        }
+      }
+
+      // What a contact continues, or nullptr when this solver didn't step that last.
+      inline const avbd_contact_memory *memory_before(
+        const world &w, const avbd_state &s, const avbd_contact_set &old, bool knows,
+        const contact_pair &c
+      ) {
+        if( c.from_resting ) {
+          const bool there = c.from < s.resting.count &&
+                             s.resting.items[c.from].search == w.resting.items[c.from].search;
+          return there ? &s.resting.items[c.from] : nullptr;
+        }
+        return knows && old.items[c.from].search == s.search ? &old.items[c.from] : nullptr;
+      }
+
       // Brings the memory to the world's bodies, joints and latest contacts, each contact and point
       // taking what it continues had. What this solver didn't step last time remembers another
       // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
@@ -136,6 +170,9 @@ namespace styx {
         const bool             knows = s.search + 1 == w.searches;
         const avbd_contact_set old   = s.contacts;
         avbd_contact_set       to    = s.spare;
+        if( knows ) {
+          set_memory_aside( w, s, old );
+        }
         to.arena.pop( usize( to.count ) * sizeof( avbd_contact_memory ) );
         to.count = w.contacts.count;
         to.items = to.arena.push_array<avbd_contact_memory>( to.count );
@@ -145,11 +182,12 @@ namespace styx {
             to.items[i] = fresh_contact( w.searches );
             continue;
           }
-          if( !knows || old.items[c.from].search != s.search ) {
+          const avbd_contact_memory *before = memory_before( w, s, old, knows, c );
+          if( before == nullptr ) {
             to.items[i] = contact_from( w, c, h, o );
             continue;
           }
-          const avbd_contact_memory &last = old.items[c.from];
+          const avbd_contact_memory &last = *before;
           for( uint32 k = 0; k < c.m.count; ++k ) {
             to.items[i].point[k] = c.from_point[k] == no_point ?
                                      avbd_point_memory{ 0, 0, { 0, 0 } } :

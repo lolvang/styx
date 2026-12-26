@@ -142,6 +142,7 @@ namespace styx {
         b.used                        = false;
         b.gyroscopic                  = false;
         b.asleep                      = false;
+        b.island                      = no_island;
         b.sleep_time                  = 0;
         b.awake_inverse_mass          = 0;
         b.awake_inverse_inertia_local = mat3( 0.0 );

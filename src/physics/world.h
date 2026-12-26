@@ -54,10 +54,11 @@ namespace styx {
       bool   used;       // false in a free slot, which then counts as static
       bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
-      bool asleep;
-      fp64 sleep_time; // how long it has been slow, s
-      fp64 awake_inverse_mass;
-      mat3 awake_inverse_inertia_local;
+      bool   asleep;
+      uint32 island;     // the lowest slot of those it fell asleep with, or no_island
+      fp64   sleep_time; // how long it has been slow, s
+      fp64   awake_inverse_mass;
+      mat3   awake_inverse_inertia_local;
     };
 
     // What a joint gave body A over the last step, in N s and N m s; B got the opposite.
@@ -91,6 +92,7 @@ namespace styx {
     };
 
     constexpr uint32 no_contact = 0xFFFFFFFFu;
+    constexpr uint32 no_island  = 0xFFFFFFFFu;
     constexpr uint8  no_point   = 0xFF;
 
     // What a contact gave body A over the last step, in N s and N m s; B got the opposite.
@@ -116,9 +118,10 @@ namespace styx {
       vec3            normal_b;                                // the normal in B's frame
       contact_impulse impulse;
       // the contact of last_contacts that this one continues, or no_contact; and the point there
-      // that each point continues, or no_point
+      // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
       uint8  from_point[geometric::manifold_point_room];
+      bool   from_resting;
     };
 
     // The contacts of one search, sorted by a, then b.
@@ -127,6 +130,29 @@ namespace styx {
       uint32         count;
       fp64           reach; // how far apart its points may be (contact_options, contacts.h)
       mem::arena_ref arena; // what items lies in
+    };
+
+    // The contacts of sleeping bodies with each other and with static ones, as they were when the
+    // bodies fell asleep. Nothing about them changes, so no search computes them again until one of
+    // the bodies wakes: they are then found anew, and continue these.
+    struct resting_contact {
+      contact_pair contact;
+      uint32       next[2]; // the next one of body a that is held here, and of body b
+      bool         held;    // false in a free place
+      // the search that set it aside, its place among that one's last_contacts, and the next one
+      // that the same search set aside
+      uint64 search;
+      uint32 place, later;
+    };
+
+    struct resting_set {
+      resting_contact *items;  // in no order
+      uint32           count;  // places used at some time, free ones included
+      uint32           held;   // contacts there are
+      uint32           spare;  // the first free place, or no_contact; the next is in next[0]
+      uint32           latest; // the first that the latest search set aside, or no_contact
+      uint32          *first;  // per slot: a sleeping body's first contact, or no_contact
+      mem::arena_ref   arena;  // what items lies in
     };
 
     // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
@@ -150,8 +176,10 @@ namespace styx {
       uint32  free_body_count;
       uint32 *free_joints;
       uint32  free_joint_count;
-      // the latest search's (contacts.h), and the one's before it, which they continue
+      // the latest search's (contacts.h), and the one's before it, which they continue; without
+      // those in resting
       contact_set contacts, last_contacts;
+      resting_set resting;  // the contacts of sleeping bodies, which are in neither
       uint64      searches; // how many there were: tells AVBD whether it was away (avbd.h)
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
@@ -168,10 +196,12 @@ namespace styx {
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
     // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
-    // 2.3 KB.
+    // 2.3 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
+    // each and slightly more than that; it keeps its size when they wake, for the next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b, const broad_phase_options &o = broad_phase_options()
+      mem::arena_ref contacts_b, mem::arena_ref resting,
+      const broad_phase_options &o = broad_phase_options()
     );
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,

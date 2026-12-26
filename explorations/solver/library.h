@@ -11,8 +11,9 @@
 //
 // Solved are the worlds where the options are ones the library has: the soft step's with
 // hertzshare=X and AVBD's, both in four or eight lanes. Waking and
-// falling asleep are compared too where a scene sleeps. Rolling resistance has no lanes here, so
-// with lanes=1, which solves in the lanes' order, the largest difference is reported in place of
+// falling asleep are compared too, up to the first body that sleeps: the library then sets the
+// contacts of what sleeps aside, and the scene goes on alone. Rolling resistance has no lanes here,
+// so with lanes=1, which solves in the lanes' order, the largest difference is reported in place of
 // the bits.
 //
 // The library never leaves it to the compiler which multiply-adds to fuse, and clang does so here
@@ -109,19 +110,20 @@ namespace solver {
 
   // A library world that follows a scene's.
   struct library_mirror {
-    mem::growing_arena  memory, contacts_a, contacts_b, avbd_a, avbd_b;
+    mem::growing_arena  memory, contacts_a, contacts_b, resting, avbd_a, avbd_b, avbd_resting;
     physics::world      w;
     physics::avbd_state avbd;
     uint32              joints = 0;
 
     explicit library_mirror( const world &from )
     : memory( 1 << 16, 1 << 16, 1ull << 30 ), contacts_a( 1 << 16, 1 << 16, 1ull << 30 ),
-      contacts_b( 1 << 16, 1 << 16, 1ull << 30 ), avbd_a( 1 << 16, 1 << 16, 1ull << 30 ),
-      avbd_b( 1 << 16, 1 << 16, 1ull << 30 ),
-      w(
-        physics::make_world( from.capacity, from.joints.capacity, memory, contacts_a, contacts_b )
-      ),
-      avbd( physics::make_avbd_state( w, memory, avbd_a, avbd_b ) ) {}
+      contacts_b( 1 << 16, 1 << 16, 1ull << 30 ), resting( 1 << 16, 1 << 16, 1ull << 30 ),
+      avbd_a( 1 << 16, 1 << 16, 1ull << 30 ), avbd_b( 1 << 16, 1 << 16, 1ull << 30 ),
+      avbd_resting( 1 << 16, 1 << 16, 1ull << 30 ),
+      w( physics::make_world(
+        from.capacity, from.joints.capacity, memory, contacts_a, contacts_b, resting
+      ) ),
+      avbd( physics::make_avbd_state( w, memory, avbd_a, avbd_b, avbd_resting ) ) {}
 
     // The bodies as they are now, with the exploration's bounds, which the library makes in
     // another way; `last` holds the impulses that the solver has given the last contacts.

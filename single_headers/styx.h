@@ -46511,10 +46511,11 @@ namespace styx {
       bool   used;       // false in a free slot, which then counts as static
       bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
-      bool asleep;
-      fp64 sleep_time; // how long it has been slow, s
-      fp64 awake_inverse_mass;
-      mat3 awake_inverse_inertia_local;
+      bool   asleep;
+      uint32 island;     // the lowest slot of those it fell asleep with, or no_island
+      fp64   sleep_time; // how long it has been slow, s
+      fp64   awake_inverse_mass;
+      mat3   awake_inverse_inertia_local;
     };
 
     // What a joint gave body A over the last step, in N s and N m s; B got the opposite.
@@ -46548,6 +46549,7 @@ namespace styx {
     };
 
     constexpr uint32 no_contact = 0xFFFFFFFFu;
+    constexpr uint32 no_island  = 0xFFFFFFFFu;
     constexpr uint8  no_point   = 0xFF;
 
     // What a contact gave body A over the last step, in N s and N m s; B got the opposite.
@@ -46573,9 +46575,10 @@ namespace styx {
       vec3            normal_b;                                // the normal in B's frame
       contact_impulse impulse;
       // the contact of last_contacts that this one continues, or no_contact; and the point there
-      // that each point continues, or no_point
+      // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
       uint8  from_point[geometric::manifold_point_room];
+      bool   from_resting;
     };
 
     // The contacts of one search, sorted by a, then b.
@@ -46584,6 +46587,29 @@ namespace styx {
       uint32         count;
       fp64           reach; // how far apart its points may be (contact_options, contacts.h)
       mem::arena_ref arena; // what items lies in
+    };
+
+    // The contacts of sleeping bodies with each other and with static ones, as they were when the
+    // bodies fell asleep. Nothing about them changes, so no search computes them again until one of
+    // the bodies wakes: they are then found anew, and continue these.
+    struct resting_contact {
+      contact_pair contact;
+      uint32       next[2]; // the next one of body a that is held here, and of body b
+      bool         held;    // false in a free place
+      // the search that set it aside, its place among that one's last_contacts, and the next one
+      // that the same search set aside
+      uint64 search;
+      uint32 place, later;
+    };
+
+    struct resting_set {
+      resting_contact *items;  // in no order
+      uint32           count;  // places used at some time, free ones included
+      uint32           held;   // contacts there are
+      uint32           spare;  // the first free place, or no_contact; the next is in next[0]
+      uint32           latest; // the first that the latest search set aside, or no_contact
+      uint32          *first;  // per slot: a sleeping body's first contact, or no_contact
+      mem::arena_ref   arena;  // what items lies in
     };
 
     // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
@@ -46607,8 +46633,10 @@ namespace styx {
       uint32  free_body_count;
       uint32 *free_joints;
       uint32  free_joint_count;
-      // the latest search's (contacts.h), and the one's before it, which they continue
+      // the latest search's (contacts.h), and the one's before it, which they continue; without
+      // those in resting
       contact_set contacts, last_contacts;
+      resting_set resting;  // the contacts of sleeping bodies, which are in neither
       uint64      searches; // how many there were: tells AVBD whether it was away (avbd.h)
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
@@ -46625,10 +46653,12 @@ namespace styx {
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
     // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
-    // 2.3 KB.
+    // 2.3 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
+    // each and slightly more than that; it keeps its size when they wake, for the next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b, const broad_phase_options &o = broad_phase_options()
+      mem::arena_ref contacts_b, mem::arena_ref resting,
+      const broad_phase_options &o = broad_phase_options()
     );
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,
@@ -47690,6 +47720,7 @@ namespace styx {
         b.used                        = false;
         b.gyroscopic                  = false;
         b.asleep                      = false;
+        b.island                      = no_island;
         b.sleep_time                  = 0;
         b.awake_inverse_mass          = 0;
         b.awake_inverse_inertia_local = mat3( 0.0 );
@@ -48123,12 +48154,206 @@ namespace styx {
   } // namespace physics
 } // namespace styx
 
+
+// The contacts between sleeping bodies, and between them and static ones: nothing about them
+// changes, so the search for contacts sets them aside until one of the bodies wakes.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // The island a sleeping body fell asleep with, or itself when it was put to sleep by hand.
+      inline uint32 island_of( const world &w, uint32 slot ) {
+        const uint32 island = w.bodies[slot].island;
+        return island == no_island ? slot : island;
+      }
+
+      // Per slot, whether its body moves in the step that the search is for: awake, or woken by it.
+      inline uint8 *moving_bodies( const world &w, mem::arena_ref scratch ) {
+        uint8 *up = scratch.push_array<uint8>( w.body_count );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const body &b = w.bodies[i];
+          up[i]         = b.used && !b.asleep && !is_static( b ) ? 1 : 0;
+        }
+        return up;
+      }
+
+      // Whether neither body moves, and one of them only because it sleeps.
+      inline bool rests( const world &w, const uint8 *up, uint32 a, uint32 b ) {
+        return !up[a] && !up[b] && ( w.bodies[a].asleep || w.bodies[b].asleep );
+      }
+
+      // The contact at `place` of the last search's.
+      inline void set_aside( world &w, uint32 place ) {
+        const contact_pair &c  = w.last_contacts.items[place];
+        resting_set        &r  = w.resting;
+        uint32              at = r.spare;
+        if( at != no_contact ) {
+          r.spare = r.items[at].next[0];
+        } else {
+          void *room = r.arena.push_bytes( sizeof( resting_contact ), alignof( resting_contact ) );
+          resting_contact *added = new( room ) resting_contact();
+          at                     = r.count++;
+          if( at == 0 ) {
+            r.items = added;
+          }
+        }
+        resting_contact &to      = r.items[at];
+        const uint32     ends[2] = { c.a, c.b };
+        to.contact               = c;
+        to.held                  = true;
+        to.search                = w.searches;
+        to.place                 = place;
+        to.later                 = r.latest;
+        r.latest                 = at;
+        ++r.held;
+        for( uint32 side = 0; side < 2; ++side ) {
+          to.next[side] = no_contact;
+          // not a static one's: the ground's list would be as long as all the others together
+          if( w.bodies[ends[side]].asleep ) {
+            to.next[side]       = r.first[ends[side]];
+            r.first[ends[side]] = at;
+          }
+        }
+      }
+
+      // The last search's contacts of bodies that rest now.
+      inline void set_resting_aside( world &w, const uint8 *up ) {
+        w.resting.latest = no_contact;
+        for( uint32 i = 0; i < w.last_contacts.count; ++i ) {
+          const contact_pair &c = w.last_contacts.items[i];
+          if(
+            rests( w, up, c.a, c.b ) && c.generation_a == w.bodies[c.a].generation &&
+            c.generation_b == w.bodies[c.b].generation
+          ) {
+            set_aside( w, i );
+          }
+        }
+      }
+
+      // The next contact in a body's list.
+      inline uint32 next_resting( const world &w, uint32 at, uint32 slot ) {
+        const resting_contact &c = w.resting.items[at];
+        return c.next[c.contact.a == slot ? 0 : 1];
+      }
+
+      // Where the contact lies that a pair had when it was set aside, or no_contact.
+      inline uint32 resting_contact_of( const world &w, uint32 a, uint32 b ) {
+        for( uint32 side = 0; side < 2; ++side ) {
+          const uint32 slot = side == 0 ? a : b;
+          for( uint32 at = w.resting.first[slot]; at != no_contact;
+               at        = next_resting( w, at, slot ) ) {
+            const contact_pair &c = w.resting.items[at].contact;
+            if( c.a == a && c.b == b ) {
+              return at;
+            }
+          }
+        }
+        return no_contact;
+      }
+
+      // Touches the island of `b` if that sleeps and `a` moves, or the other way round.
+      inline bool touch( const world &w, const uint8 *up, uint8 *touched, uint32 a, uint32 b ) {
+        const uint32 slot = up[a] ? b : a;
+        if( up[a] == up[b] || !w.bodies[slot].asleep ) {
+          return false;
+        }
+        touched[island_of( w, slot )] = 1;
+        return true;
+      }
+
+      // Marks the sleeping bodies of the islands in `touched` as moving, and those of every island
+      // with a joint to a body that moves.
+      inline void raise_islands( const world &w, uint8 *up, uint8 *touched ) {
+        bool more = true;
+        while( more ) {
+          more = false;
+          for( uint32 i = 0; i < w.body_count; ++i ) {
+            if( w.bodies[i].asleep && touched[island_of( w, i )] ) {
+              up[i] = 1;
+            }
+          }
+          for( uint32 i = 0; i < w.joint_count; ++i ) {
+            if( w.joints[i].used ) {
+              more = touch( w, up, touched, w.joints[i].a, w.joints[i].b ) || more;
+            }
+          }
+        }
+      }
+
+      // The islands that wake before anything is searched for: a body of theirs was woken since the
+      // last search or is gone, or one is joined to a body that is awake.
+      inline void raise_woken( const world &w, uint8 *up, uint8 *touched ) {
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          touched[i] = 0;
+        }
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( w.bodies[i].asleep || w.resting.first[i] == no_contact ) {
+            continue;
+          }
+          touched[island_of( w, i )] = 1;
+          for( uint32 at = w.resting.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
+            const contact_pair &c                         = w.resting.items[at].contact;
+            touched[island_of( w, c.a == i ? c.b : c.a )] = 1;
+          }
+        }
+        raise_islands( w, up, touched );
+      }
+
+      // Gives back the contacts of the bodies that sleep no longer, or are gone: all of a body's at
+      // once, as those of an island wake together. Scratch holds 4 bytes for each.
+      inline void release_resting( world &w, const uint8 *up, mem::arena_ref scratch ) {
+        resting_set &r     = w.resting;
+        const usize  mark  = scratch.pos();
+        uint32      *freed = scratch.push_array<uint32>( r.count );
+        uint32       count = 0;
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( r.first[i] == no_contact || ( w.bodies[i].asleep && !up[i] ) ) {
+            continue;
+          }
+          for( uint32 at = r.first[i]; at != no_contact; at = next_resting( w, at, i ) ) {
+            if( r.items[at].held ) {
+              r.items[at].held = false;
+              freed[count++]   = at;
+            }
+          }
+          r.first[i] = no_contact;
+        }
+        // only now, as a contact may be in both its bodies' lists
+        for( uint32 i = 0; i < count; ++i ) {
+          r.items[freed[i]].next[0] = r.spare;
+          r.spare                   = freed[i];
+        }
+        r.held -= count;
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // For remove_body: wakes what the body touched when it fell asleep.
+      inline void wake_resting_neighbours( world &w, body_id id ) {
+        for( uint32 i = 0; i < w.resting.count; ++i ) {
+          const resting_contact &r = w.resting.items[i];
+          const contact_pair    &c = r.contact;
+          if( r.held && c.a == id.slot && c.generation_a == id.generation ) {
+            wake_touched( w, c.b, c.generation_b );
+          }
+          if( r.held && c.b == id.slot && c.generation_b == id.generation ) {
+            wake_touched( w, c.a, c.generation_a );
+          }
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
 namespace styx {
   namespace physics {
     inline world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b, const broad_phase_options &o
+      mem::arena_ref contacts_b, mem::arena_ref resting, const broad_phase_options &o
     ) {
+      uint32 *first_resting = memory.push_array<uint32>( bodies );
+      for( uint32 i = 0; i < bodies; ++i ) {
+        first_resting[i] = no_contact;
+      }
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
@@ -48148,6 +48373,7 @@ namespace styx {
         0,
         contact_set{ nullptr, 0, 0, contacts_a },
         contact_set{ nullptr, 0, 0, contacts_b },
+        resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         helpers::make_broad_phase( bodies, o, memory )
@@ -48209,6 +48435,7 @@ namespace styx {
           helpers::wake_touched( w, c.a, c.generation_a );
         }
       }
+      helpers::wake_resting_neighbours( w, id );
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
       helpers::note_removed( w, id.slot );
@@ -48417,14 +48644,17 @@ namespace styx {
       uint64             search; // the search whose contacts it holds
       fp64               step;   // the last step's length, s
       avbd_contact_set   contacts, spare;
+      avbd_contact_set   resting; // of sleeping bodies, in the places of world::resting
     };
 
     // The memory for w, which must be the world it is used with. Takes sizeof( avbd_body_memory )
     // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 168, from
-    // the first arena. The contacts lie in the other two by turns, sizeof( avbd_contact_memory )
-    // each, about 0.5 KB: give them arenas of their own, as make_world's.
+    // the first arena. The contacts lie in the next two by turns, sizeof( avbd_contact_memory )
+    // each, about 0.5 KB, and those of sleeping bodies in the last: give them arenas of their own,
+    // as make_world's.
     avbd_state make_avbd_state(
-      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b
+      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b,
+      mem::arena_ref resting
     );
 
     // Moves the world's bodies by dt seconds, above 0, with the contacts that find_contacts found
@@ -52111,6 +52341,40 @@ namespace styx {
         }
       }
 
+      // Sets the memory of the contacts aside that the latest search did, in the same places.
+      inline void set_memory_aside( const world &w, avbd_state &s, const avbd_contact_set &old ) {
+        const resting_set &r  = w.resting;
+        avbd_contact_set  &to = s.resting;
+        for( uint32 at = r.latest; at != no_contact; at = r.items[at].later ) {
+          const avbd_contact_memory &last = old.items[r.items[at].place];
+          if( last.search != s.search ) {
+            continue;
+          }
+          while( to.count <= at ) {
+            // with a search that none is from, until its place is used
+            avbd_contact_memory *added = to.arena.push_array<avbd_contact_memory>( 1 );
+            *added                     = fresh_contact( 0 );
+            to.items                   = to.count == 0 ? added : to.items;
+            ++to.count;
+          }
+          to.items[at]        = last;
+          to.items[at].search = r.items[at].search;
+        }
+      }
+
+      // What a contact continues, or nullptr when this solver didn't step that last.
+      inline const avbd_contact_memory *memory_before(
+        const world &w, const avbd_state &s, const avbd_contact_set &old, bool knows,
+        const contact_pair &c
+      ) {
+        if( c.from_resting ) {
+          const bool there = c.from < s.resting.count &&
+                             s.resting.items[c.from].search == w.resting.items[c.from].search;
+          return there ? &s.resting.items[c.from] : nullptr;
+        }
+        return knows && old.items[c.from].search == s.search ? &old.items[c.from] : nullptr;
+      }
+
       // Brings the memory to the world's bodies, joints and latest contacts, each contact and point
       // taking what it continues had. What this solver didn't step last time remembers another
       // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
@@ -52131,6 +52395,9 @@ namespace styx {
         const bool             knows = s.search + 1 == w.searches;
         const avbd_contact_set old   = s.contacts;
         avbd_contact_set       to    = s.spare;
+        if( knows ) {
+          set_memory_aside( w, s, old );
+        }
         to.arena.pop( usize( to.count ) * sizeof( avbd_contact_memory ) );
         to.count = w.contacts.count;
         to.items = to.arena.push_array<avbd_contact_memory>( to.count );
@@ -52140,11 +52407,12 @@ namespace styx {
             to.items[i] = fresh_contact( w.searches );
             continue;
           }
-          if( !knows || old.items[c.from].search != s.search ) {
+          const avbd_contact_memory *before = memory_before( w, s, old, knows, c );
+          if( before == nullptr ) {
             to.items[i] = contact_from( w, c, h, o );
             continue;
           }
-          const avbd_contact_memory &last = old.items[c.from];
+          const avbd_contact_memory &last = *before;
           for( uint32 k = 0; k < c.m.count; ++k ) {
             to.items[i].point[k] = c.from_point[k] == no_point ?
                                      avbd_point_memory{ 0, 0, { 0, 0 } } :
@@ -54005,7 +54273,8 @@ namespace styx {
     } // namespace helpers
 
     inline avbd_state make_avbd_state(
-      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b
+      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b,
+      mem::arena_ref resting
     ) {
       avbd_body_memory *bodies = memory.push_array<avbd_body_memory>( w.body_capacity );
       for( uint32 i = 0; i < w.body_capacity; ++i ) {
@@ -54018,7 +54287,8 @@ namespace styx {
         0,
         0,
         avbd_contact_set{ nullptr, 0, contacts_a },
-        avbd_contact_set{ nullptr, 0, contacts_b }
+        avbd_contact_set{ nullptr, 0, contacts_b },
+        avbd_contact_set{ nullptr, 0, resting }
       };
     }
 
@@ -54107,9 +54377,16 @@ namespace styx {
     // own, or else one body's (a point that slides). A lone point always continues a lone one (a
     // ball that rolls).
     //
+    // Pairs of which neither body moves give nothing. The contacts of a body that fell asleep are
+    // set aside in w.resting, unless the other body is awake, and nothing looks at them again. When
+    // one of the bodies wakes, or something awake touches its island, the search finds the whole
+    // island's contacts where they are now, and they continue those that were set aside
+    // (contact_pair::from_resting). It wakes no body itself: wake_islands (sleep.h) does.
+    //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
-    // turns. Scratch holds one pair's manifold at a time and is given back: 60 KB, or 90 KB with
-    // hulls of 128 vertices.
+    // turns, and sizeof( resting_contact ) per contact set aside from the third. Scratch is given
+    // back: 60 KB for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 3 bytes
+    // per body, and when an island wakes its contacts once more.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch
@@ -54412,7 +54689,8 @@ namespace styx {
         c.b            = p.b;
         c.generation_a = ba.generation;
         c.generation_b = bb.generation;
-        c.from         = no_contact;
+        c.from = no_contact;
+        c.from_resting = false;
         c.impulse      = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
           c.from_point[k] = no_point;
@@ -54575,6 +54853,7 @@ namespace styx {
     } // namespace helpers
   } // namespace physics
 } // namespace styx
+#include <cstring>
 
 namespace styx {
   namespace physics {
@@ -54585,6 +54864,72 @@ namespace styx {
                                        helpers::compare_all( w, reach, ahead, scratch );
     }
 
+    namespace helpers {
+      // The contacts of the pairs with a body that moves, `up`; with `before`, only of those that
+      // had none then.
+      inline void search_pairs(
+        world &w, col::slice<body_pair> pairs, const uint8 *up, const uint8 *before,
+        const contact_options &o, fp64 ahead, mem::arena_ref scratch
+      ) {
+        const contact_set &old = w.last_contacts;
+        // both lists are sorted by slots, so they are walked side by side
+        uint32 next = 0;
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const body_pair p = pairs.data[i];
+          if( rests( w, up, p.a, p.b ) || ( before != nullptr && !rests( w, before, p.a, p.b ) ) ) {
+            continue;
+          }
+          while( next < old.count && comes_before( old.items[next], p ) ) {
+            ++next;
+          }
+          const contact_pair *from = nullptr;
+          uint32              at   = next;
+          if( next < old.count && continues( w, old.items[next], p ) ) {
+            from = &old.items[next];
+          } else if( w.resting.held > 0 ) {
+            at = resting_contact_of( w, p.a, p.b );
+            if( at != no_contact && continues( w, w.resting.items[at].contact, p ) ) {
+              from = &w.resting.items[at].contact;
+            }
+          }
+          contact_pair c = contact_of( w, p, from, o, scratch );
+          if( c.m.count == 0 && ahead > 0 ) {
+            c = coming_contact( w, p, from, o, ahead, scratch );
+          }
+          if( c.m.count == 0 ) {
+            continue;
+          }
+          if( from != nullptr ) {
+            c.from         = at;
+            c.from_resting = from != &old.items[next];
+            match_points( c, *from );
+          }
+          add_contact( w.contacts, c );
+        }
+      }
+
+      // Brings the contacts from `first` on, sorted like those before them, into their order.
+      // Scratch holds them meanwhile.
+      inline void merge_contacts( contact_set &s, uint32 first, mem::arena_ref scratch ) {
+        const usize   mark = scratch.pos();
+        uint32        b = s.count - first, a = first, to = s.count;
+        contact_pair *later = scratch.push_array<contact_pair>( b );
+        for( uint32 i = 0; i < b; ++i ) {
+          later[i] = s.items[first + i];
+        }
+        while( b > 0 ) {
+          const contact_pair &last = later[b - 1];
+          if( a > 0 && !comes_before( s.items[a - 1], body_pair{ last.a, last.b } ) ) {
+            s.items[--to] = s.items[--a];
+          } else {
+            s.items[--to] = last;
+            --b;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+    } // namespace helpers
+
     inline void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch
@@ -54594,31 +54939,36 @@ namespace styx {
       w.contacts            = out;
       w.contacts.reach      = o.reach;
       ++w.searches;
-      const contact_set &old = w.last_contacts;
-      // both lists are sorted by slots, so they are walked side by side
-      uint32 next = 0;
-      for( usize i = 0; i < pairs.count; ++i ) {
-        const body_pair p = pairs.data[i];
-        while( next < old.count && helpers::comes_before( old.items[next], p ) ) {
-          ++next;
-        }
-        const contact_pair *from = nullptr;
-        if( next < old.count && helpers::continues( w, old.items[next], p ) ) {
-          from = &old.items[next];
-        }
-        contact_pair c = helpers::contact_of( w, p, from, o, scratch );
-        if( c.m.count == 0 && ahead > 0 ) {
-          c = helpers::coming_contact( w, p, from, o, ahead, scratch );
-        }
-        if( c.m.count == 0 ) {
-          continue;
-        }
-        if( from != nullptr ) {
-          c.from = next;
-          helpers::match_points( c, *from );
-        }
-        helpers::add_contact( w.contacts, c );
+      const usize mark = scratch.pos();
+      uint8      *up   = helpers::moving_bodies( w, scratch );
+      helpers::set_resting_aside( w, up );
+      if( w.resting.held == 0 ) {
+        helpers::search_pairs( w, pairs, up, nullptr, o, ahead, scratch );
+        scratch.pop( scratch.pos() - mark );
+        return;
       }
+      uint8 *touched = scratch.push_array<uint8>( w.body_count );
+      helpers::raise_woken( w, up, touched );
+      helpers::search_pairs( w, pairs, up, nullptr, o, ahead, scratch );
+      // what these contacts wake has contacts of its own, which may wake more
+      uint8 *before = scratch.push_array<uint8>( w.body_count );
+      while( true ) {
+        const uint32 found = w.contacts.count;
+        bool         woke  = false;
+        for( uint32 i = 0; i < found; ++i ) {
+          const contact_pair &c = w.contacts.items[i];
+          woke                  = helpers::touch( w, up, touched, c.a, c.b ) || woke;
+        }
+        if( !woke ) {
+          break;
+        }
+        std::memcpy( before, up, w.body_count );
+        helpers::raise_islands( w, up, touched );
+        helpers::search_pairs( w, pairs, up, before, o, ahead, scratch );
+        helpers::merge_contacts( w.contacts, found, scratch );
+      }
+      helpers::release_resting( w, up, scratch );
+      scratch.pop( scratch.pos() - mark );
     }
   } // namespace physics
 } // namespace styx
@@ -55314,6 +55664,12 @@ namespace styx {
             algo::join( islands, c.a, c.b );
           }
         }
+        // the contacts between sleepers aren't there to join them
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( w.bodies[i].asleep && w.bodies[i].island != no_island ) {
+            algo::join( islands, i, w.bodies[i].island );
+          }
+        }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
           if( j.used && !is_static( w.bodies[j.a] ) && !is_static( w.bodies[j.b] ) ) {
@@ -55369,6 +55725,7 @@ namespace styx {
         body &b = w.bodies[i];
         if( !is_static( b ) && !b.asleep && least[island[i]] >= o.time ) {
           helpers::sleep_body( b );
+          b.island = island[i];
         }
       }
       scratch.pop( scratch.pos() - mark );
@@ -56608,6 +56965,11 @@ namespace styx {
     inline void step(
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
     ) {
+      for( uint32 i = 0; i < w.body_count && !o.sleep.enabled; ++i ) {
+        if( w.bodies[i].asleep ) {
+          helpers::wake_body( w.bodies[i] );
+        }
+      }
       const usize                 mark  = scratch.pos();
       const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
       const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
@@ -56619,11 +56981,6 @@ namespace styx {
         helpers::solve( w, state, dt, o, scratch );
         sleep_islands( w, island, dt, o.sleep, scratch );
       } else {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( w.bodies[i].asleep ) {
-            helpers::wake_body( w.bodies[i] );
-          }
-        }
         helpers::smooth_seams( w, o, scratch );
         helpers::solve( w, state, dt, o, scratch );
       }
@@ -56674,6 +57031,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, used );
       STYX_LAYOUT_FIELD( h, body, gyroscopic );
       STYX_LAYOUT_FIELD( h, body, asleep );
+      STYX_LAYOUT_FIELD( h, body, island );
       STYX_LAYOUT_FIELD( h, body, sleep_time );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
@@ -56740,6 +57098,22 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_pair, impulse );
       STYX_LAYOUT_FIELD( h, contact_pair, from );
       STYX_LAYOUT_FIELD( h, contact_pair, from_point );
+      STYX_LAYOUT_FIELD( h, contact_pair, from_resting );
+      STYX_LAYOUT_TYPE( h, resting_contact );
+      STYX_LAYOUT_FIELD( h, resting_contact, contact );
+      STYX_LAYOUT_FIELD( h, resting_contact, next );
+      STYX_LAYOUT_FIELD( h, resting_contact, held );
+      STYX_LAYOUT_FIELD( h, resting_contact, search );
+      STYX_LAYOUT_FIELD( h, resting_contact, place );
+      STYX_LAYOUT_FIELD( h, resting_contact, later );
+      STYX_LAYOUT_TYPE( h, resting_set );
+      STYX_LAYOUT_FIELD( h, resting_set, items );
+      STYX_LAYOUT_FIELD( h, resting_set, count );
+      STYX_LAYOUT_FIELD( h, resting_set, held );
+      STYX_LAYOUT_FIELD( h, resting_set, spare );
+      STYX_LAYOUT_FIELD( h, resting_set, latest );
+      STYX_LAYOUT_FIELD( h, resting_set, first );
+      STYX_LAYOUT_FIELD( h, resting_set, arena );
       STYX_LAYOUT_TYPE( h, contact_set );
       STYX_LAYOUT_FIELD( h, contact_set, items );
       STYX_LAYOUT_FIELD( h, contact_set, count );
@@ -56817,6 +57191,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, free_joint_count );
       STYX_LAYOUT_FIELD( h, world, contacts );
       STYX_LAYOUT_FIELD( h, world, last_contacts );
+      STYX_LAYOUT_FIELD( h, world, resting );
       STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
       STYX_LAYOUT_FIELD( h, world, broad );
@@ -56866,6 +57241,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, avbd_state, step );
       STYX_LAYOUT_FIELD( h, avbd_state, contacts );
       STYX_LAYOUT_FIELD( h, avbd_state, spare );
+      STYX_LAYOUT_FIELD( h, avbd_state, resting );
       return h;
     }
   } // namespace physics

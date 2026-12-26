@@ -1,14 +1,19 @@
 #pragma once
 
 #include "helpers/broad_phase_helpers.inl"
+#include "helpers/resting_helpers.inl"
 #include "helpers/world_helpers.inl"
 
 namespace styx {
   namespace physics {
     inline world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b, const broad_phase_options &o
+      mem::arena_ref contacts_b, mem::arena_ref resting, const broad_phase_options &o
     ) {
+      uint32 *first_resting = memory.push_array<uint32>( bodies );
+      for( uint32 i = 0; i < bodies; ++i ) {
+        first_resting[i] = no_contact;
+      }
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
@@ -28,6 +33,7 @@ namespace styx {
         0,
         contact_set{ nullptr, 0, 0, contacts_a },
         contact_set{ nullptr, 0, 0, contacts_b },
+        resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         helpers::make_broad_phase( bodies, o, memory )
@@ -89,6 +95,7 @@ namespace styx {
           helpers::wake_touched( w, c.a, c.generation_a );
         }
       }
+      helpers::wake_resting_neighbours( w, id );
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
       helpers::note_removed( w, id.slot );

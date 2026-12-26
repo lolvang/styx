@@ -15,10 +15,12 @@ namespace styx {
       return a.slot == b.slot && a.generation == b.generation;
     }
 
-    // The two arenas a world's contacts take turns in.
+    // The two arenas a world's contacts take turns in, and the one for those of sleeping bodies.
     struct contact_arenas {
-      mem::growing_arena a, b;
-      contact_arenas() : a( 1 << 16, 1 << 16, 1 << 28 ), b( 1 << 16, 1 << 16, 1 << 28 ) {}
+      mem::growing_arena a, b, resting;
+      contact_arenas()
+      : a( 1 << 16, 1 << 16, 1 << 28 ), b( 1 << 16, 1 << 16, 1 << 28 ),
+        resting( 1 << 16, 1 << 16, 1 << 28 ) {}
     };
 
     inline vec3 random_vec3( split_mix::Rng64 &rng ) {
@@ -73,7 +75,7 @@ namespace styx {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
       for( uint32 rounded = 0; rounded < 2; ++rounded ) {
         const shape_kinds k = every_kind( rounded * 0.1, memory, scratch );
-        world             w = make_world( 2 * kind_count, 0, memory, contacts.a, contacts.b );
+        world w = make_world( 2 * kind_count, 0, memory, contacts.a, contacts.b, contacts.resting );
         for( uint32 i = 0; i < kind_count; ++i ) {
           const usize                before = scratch.pos();
           const body                &b      = *find_body( w, add_body( w, k.s[i], 700, scratch ) );
@@ -104,7 +106,7 @@ namespace styx {
         }
       }
       // even inertia needs no gyroscopic step, a long box's does
-      world       w = make_world( 2, 0, memory, contacts.a, contacts.b );
+      world       w = make_world( 2, 0, memory, contacts.a, contacts.b, contacts.resting );
       const quat  q = quat::identity();
       const vec3  o( 0, 0, 0 );
       const shape cube  = geo::make_box( o, q, vec3( 1, 1, 1 ) );
@@ -120,7 +122,7 @@ namespace styx {
       split_mix::Rng64   rng( 5 );
       for( uint32 rounded = 0; rounded < 2; ++rounded ) {
         const shape_kinds k = every_kind( rounded * 0.1, memory, scratch );
-        world             w = make_world( kind_count, 0, memory, contacts.a, contacts.b );
+        world w = make_world( kind_count, 0, memory, contacts.a, contacts.b, contacts.resting );
         for( uint32 i = 0; i < kind_count; ++i ) {
           const body &b    = *find_body( w, add_body( w, k.s[i], 1, scratch ) );
           fp64        most = 0;
@@ -138,7 +140,7 @@ namespace styx {
     TEST_CASE( "physics_body_ids" ) {
       contact_arenas     contacts;
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
-      world              w = make_world( 3, 0, memory, contacts.a, contacts.b );
+      world              w = make_world( 3, 0, memory, contacts.a, contacts.b, contacts.resting );
       const shape        s = geo::make_sphere( vec3( 0, 1, 0 ), 0.5 );
       CHECK( find_body( w, body_id{ 0, 0 } ) == nullptr );
       const body_id a = add_body( w, s, 1, scratch ), b = add_body( w, s, 1, scratch );
@@ -180,11 +182,11 @@ namespace styx {
       const uint32   joints[5] = { 0, 1, 64, 65, 1000 };
       for( uint32 k = 0; k < 5; ++k ) {
         mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
-        world              w = make_world( 100, joints[k], memory, contacts.a, contacts.b );
-        const usize        n = joints[k];
+        world w = make_world( 100, joints[k], memory, contacts.a, contacts.b, contacts.resting );
+        const usize n = joints[k];
         CHECK( w.body_capacity == 100 );
         const usize broad  = sizeof( box_node ) + sizeof( broad_body ) + sizeof( axis_box ) + 148;
-        const usize bodies = 100 * ( sizeof( body ) + 4 + broad );
+        const usize bodies = 100 * ( sizeof( body ) + 8 + broad );
         const usize each   = sizeof( joint ) + 4;
         CHECK( memory.pos() >= bodies + n * each + n * 20 * 4 / 3 );
         CHECK( memory.pos() <= bodies + n * each + n * 20 * 8 / 3 + 300 );
@@ -192,8 +194,8 @@ namespace styx {
       mem::growing_arena  memory( 1 << 16, 1 << 16, 1 << 26 );
       broad_phase_options o;
       o.enabled = false;
-      make_world( 100, 0, memory, contacts.a, contacts.b, o );
-      CHECK( memory.pos() <= 100 * ( sizeof( body ) + 4 ) + 200 );
+      make_world( 100, 0, memory, contacts.a, contacts.b, contacts.resting, o );
+      CHECK( memory.pos() <= 100 * ( sizeof( body ) + 8 ) + 200 );
     }
 
     // A world in a region, with a hull in it too, is dumped and restored whole: ids still find
@@ -214,9 +216,10 @@ namespace styx {
         arena_ref   memory = r.add_arena( 1 << 16, 1 << 16, 16 << 20 );
         arena_ref   at_a   = r.add_arena( 1 << 16, 1 << 16, 1 << 20 );
         arena_ref   at_b   = r.add_arena( 1 << 16, 1 << 16, 1 << 20 );
+        arena_ref   at_c   = r.add_arena( 1 << 16, 1 << 16, 1 << 20 );
         shape_kinds k      = every_kind( 0.05, memory, scratch );
         void       *place  = memory.push_bytes( sizeof( world ), alignof( world ) );
-        world      *w      = new( place ) world( make_world( 8, 4, memory, at_a, at_b ) );
+        world      *w      = new( place ) world( make_world( 8, 4, memory, at_a, at_b, at_c ) );
         r.set_root( 0, w );
         gone  = add_body( *w, k.s[5], 1, scratch );
         hull  = add_body( *w, k.s[9], 1, scratch );

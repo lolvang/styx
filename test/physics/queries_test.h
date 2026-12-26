@@ -23,7 +23,7 @@ namespace styx {
       split_mix::Rng64      rng( 9 );
       const shape_kinds     k      = every_kind( 0.05, memory, scratch );
       const uint32          bodies = 60;
-      world                 w      = make_world( bodies, 10, memory, contacts.a, contacts.b );
+      world w = make_world( bodies, 10, memory, contacts.a, contacts.b, contacts.resting );
       for( uint32 i = 0; i < bodies; ++i ) {
         shape s    = k.s[i % kind_count];
         s.position = random_vec3( rng ) * 3;
@@ -122,22 +122,35 @@ namespace styx {
         }
         wrong += next != pairs.count ? 1 : 0;
         next = 0;
-        for( uint32 j = 0; j < w.contacts.count; ++j ) {
-          const contact_pair &c = w.contacts.items[j];
-          if( c.a == i || c.b == i ) {
-            if( next < cs.count ) {
-              contact_pair have = cs[next], want = c;
-              wrong += !same_contacts(
-                         contact_set{ &have, 1, 0, found }, contact_set{ &want, 1, 0, found }
-                       ) ?
-                         1 :
-                         0;
-            }
+        // the search passes over the pairs of which neither body moves
+        uint32 at = 0;
+        for( usize j = 0; j < cs.count; ++j ) {
+          contact_pair have = cs[j];
+          while( at < w.contacts.count &&
+                 ph::comes_before( w.contacts.items[at], body_pair{ have.a, have.b } ) ) {
+            ++at;
+          }
+          if(
+            at < w.contacts.count && w.contacts.items[at].a == have.a &&
+            w.contacts.items[at].b == have.b
+          ) {
+            contact_pair want = w.contacts.items[at];
+            wrong += !same_contacts(
+                       contact_set{ &have, 1, 0, found }, contact_set{ &want, 1, 0, found }
+                     ) ?
+                       1 :
+                       0;
             ++next;
+          } else {
+            const body &a = w.bodies[have.a], &b = w.bodies[have.b];
+            wrong += a.inverse_mass != 0 || b.inverse_mass != 0 ? 1 : 0;
           }
         }
-        wrong += next != cs.count ? 1 : 0;
-        touching += next;
+        for( uint32 j = 0; j < w.contacts.count; ++j ) {
+          next -= w.contacts.items[j].a == i || w.contacts.items[j].b == i ? 1 : 0;
+        }
+        wrong += next != 0 ? 1 : 0;
+        touching += uint32( cs.count );
         found.pop( found.pos() - mark );
         scratch.pop( scratch.pos() - scratch_mark );
       }
@@ -149,7 +162,7 @@ namespace styx {
     TEST_CASE( "physics_queries_simple" ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
       contact_arenas     contacts;
-      world              w = make_world( 3, 0, memory, contacts.a, contacts.b );
+      world              w = make_world( 3, 0, memory, contacts.a, contacts.b, contacts.resting );
       const body_filter  any;
       const vec3         half( 1, 1, 1 );
       CHECK( find_closest( w, geo::make_point( vec3( 0, 0, 0 ) ), 1e300, any ).slot == no_body );

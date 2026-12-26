@@ -29,6 +29,11 @@ namespace styx {
     inline void step(
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
     ) {
+      for( uint32 i = 0; i < w.body_count && !o.sleep.enabled; ++i ) {
+        if( w.bodies[i].asleep ) {
+          helpers::wake_body( w.bodies[i] );
+        }
+      }
       const usize                 mark  = scratch.pos();
       const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
       const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
@@ -40,11 +45,6 @@ namespace styx {
         helpers::solve( w, state, dt, o, scratch );
         sleep_islands( w, island, dt, o.sleep, scratch );
       } else {
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( w.bodies[i].asleep ) {
-            helpers::wake_body( w.bodies[i] );
-          }
-        }
         helpers::smooth_seams( w, o, scratch );
         helpers::solve( w, state, dt, o, scratch );
       }

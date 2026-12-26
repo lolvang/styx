@@ -67,9 +67,16 @@ namespace styx {
     // own, or else one body's (a point that slides). A lone point always continues a lone one (a
     // ball that rolls).
     //
+    // Pairs of which neither body moves give nothing. The contacts of a body that fell asleep are
+    // set aside in w.resting, unless the other body is awake, and nothing looks at them again. When
+    // one of the bodies wakes, or something awake touches its island, the search finds the whole
+    // island's contacts where they are now, and they continue those that were set aside
+    // (contact_pair::from_resting). It wakes no body itself: wake_islands (sleep.h) does.
+    //
     // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
-    // turns. Scratch holds one pair's manifold at a time and is given back: 60 KB, or 90 KB with
-    // hulls of 128 vertices.
+    // turns, and sizeof( resting_contact ) per contact set aside from the third. Scratch is given
+    // back: 60 KB for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 3 bytes
+    // per body, and when an island wakes its contacts once more.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch

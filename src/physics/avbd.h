@@ -162,14 +162,17 @@ namespace styx {
       uint64             search; // the search whose contacts it holds
       fp64               step;   // the last step's length, s
       avbd_contact_set   contacts, spare;
+      avbd_contact_set   resting; // of sleeping bodies, in the places of world::resting
     };
 
     // The memory for w, which must be the world it is used with. Takes sizeof( avbd_body_memory )
     // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 168, from
-    // the first arena. The contacts lie in the other two by turns, sizeof( avbd_contact_memory )
-    // each, about 0.5 KB: give them arenas of their own, as make_world's.
+    // the first arena. The contacts lie in the next two by turns, sizeof( avbd_contact_memory )
+    // each, about 0.5 KB, and those of sleeping bodies in the last: give them arenas of their own,
+    // as make_world's.
     avbd_state make_avbd_state(
-      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b
+      const world &w, mem::arena_ref memory, mem::arena_ref contacts_a, mem::arena_ref contacts_b,
+      mem::arena_ref resting
     );
 
     // Moves the world's bodies by dt seconds, above 0, with the contacts that find_contacts found

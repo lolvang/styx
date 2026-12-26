@@ -44,6 +44,7 @@ namespace styx {
         body &b = w.bodies[i];
         if( !is_static( b ) && !b.asleep && least[island[i]] >= o.time ) {
           helpers::sleep_body( b );
+          b.island = island[i];
         }
       }
       scratch.pop( scratch.pos() - mark );

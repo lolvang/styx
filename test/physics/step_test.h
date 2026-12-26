@@ -14,7 +14,7 @@ namespace styx {
 
       explicit step_scene( uint32 bodies )
       : memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 28 ),
-        w( make_world( bodies, bodies, memory, contacts.a, contacts.b ) ) {}
+        w( make_world( bodies, bodies, memory, contacts.a, contacts.b, contacts.resting ) ) {}
 
       body_id add( const shape &s, fp64 density ) { return add_body( w, s, density, scratch ); }
       body_id add_ground() {
@@ -40,7 +40,7 @@ namespace styx {
       for( uint32 i = 0; i < 16; ++i ) {
         step_scene     s( 4 );
         contact_arenas kept;
-        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b );
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
         s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
         const fp64 way       = ( i / 2 ) / 8.0; // of a step
         s.add_ground();
@@ -289,6 +289,149 @@ namespace styx {
         apart = std::fmax( apart, len( a.w.bodies[i].velocity - b.w.bodies[i].velocity ) );
       }
       CHECK( apart == 0 );
+    }
+
+    // How many of the lists of contacts set aside don't add up.
+    inline uint32 faults_of_resting( const world &w ) {
+      const resting_set &r    = w.resting;
+      uint32             held = 0, ends = 0, wrong = 0;
+      for( uint32 i = 0; i < r.count; ++i ) {
+        if( r.items[i].held ) {
+          const contact_pair &c = r.items[i].contact;
+          ++held;
+          ends += ( w.bodies[c.a].asleep ? 1 : 0 ) + ( w.bodies[c.b].asleep ? 1 : 0 );
+          wrong += w.bodies[c.a].asleep || is_static( w.bodies[c.a] ) ? 0 : 1;
+          wrong += w.bodies[c.b].asleep || is_static( w.bodies[c.b] ) ? 0 : 1;
+        }
+      }
+      wrong += held != r.held ? 1 : 0;
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        for( uint32 at = r.first[i]; at != no_contact; at = ph::next_resting( w, at, i ) ) {
+          wrong +=
+            !r.items[at].held || ( r.items[at].contact.a != i && r.items[at].contact.b != i ) ? 1 :
+                                                                                                0;
+          --ends;
+        }
+      }
+      return wrong + ( ends != 0 ? 1 : 0 );
+    }
+
+    // Heaps that sleep, are hit, woken, taken from and added to, some bodies put to sleep by hand:
+    // whatever a search wakes has all its contacts in that search, and none with a sleeping body.
+    TEST_CASE( "physics_step_resting_contacts" ) {
+      split_mix::Rng64   rng( 5 );
+      step_scene         s( 60 );
+      mem::growing_arena found( 1 << 16, 1 << 16, 1 << 26 );
+      s.o.sleep.time = 0.1;
+      s.add_ground();
+      uint32 missing = 0, split = 0, faults = 0, rested = 0, woken = 0;
+      for( uint32 k = 0; k < 400; ++k ) {
+        if( k < 40 || k % 8 == 0 ) {
+          const uint32 slot = uint32( rng.next() % s.w.body_count );
+          const uint64 what = k < 40 ? 0 : rng.next() % 5;
+          body        &b    = s.w.bodies[slot];
+          const bool   any  = slot != 0 && b.used;
+          if( what == 0 && ( s.w.body_count < 60 || s.w.free_body_count > 0 ) ) {
+            const vec3 at( 2 * rng.drand( -1, 1 ), 0.5 + 0.1 * ( k % 40 ), 2 * rng.drand( -1, 1 ) );
+            const body_id id = k % 2 == 0 ? s.add_cube( at ) : s.add_ball_at( at, 1000 );
+            if( k >= 40 && rng.next() % 2 == 0 ) {
+              ph::sleep_body( s.at( id ) ); // where it is, inside others or in the air
+            }
+          } else if( what == 1 && any ) {
+            remove_body( s.w, id_of_body( s.w, slot ) );
+          } else if( what == 2 && any ) {
+            wake( s.w, id_of_body( s.w, slot ) );
+          } else if( what == 3 && any ) {
+            wake( s.w, id_of_body( s.w, slot ) );
+            b.velocity = 4.0 * random_vec3( rng );
+          }
+        }
+        uint32 slept = 0;
+        for( uint32 i = 0; i < s.w.body_count; ++i ) {
+          slept += s.w.bodies[i].asleep ? 1 : 0;
+        }
+        const usize           mark = s.scratch.pos();
+        const contact_options o    = s.o.contacts;
+        find_contacts( s.w, find_pairs( s.w, o.reach, 0, s.scratch ), o, 0, s.scratch );
+        const uint32 *island = wake_islands( s.w, s.scratch );
+        faults += faults_of_resting( s.w );
+        rested += s.w.resting.held;
+        for( uint32 i = 0; i < s.w.body_count; ++i ) {
+          const body &b = s.w.bodies[i];
+          slept -= b.asleep ? 1 : 0;
+          if( !b.used || b.asleep || is_static( b ) ) {
+            continue;
+          }
+          const usize from = found.pos();
+          uint32      have = 0;
+          for( uint32 j = 0; j < s.w.contacts.count; ++j ) {
+            const contact_pair &c = s.w.contacts.items[j];
+            if( c.a == i || c.b == i ) {
+              ++have;
+              split += s.w.bodies[c.a == i ? c.b : c.a].asleep ? 1 : 0;
+            }
+          }
+          const body_id id = id_of_body( s.w, i );
+          missing += find_contacts_of( s.w, id, o, found, s.scratch ).count != have ? 1 : 0;
+          found.pop( found.pos() - from );
+        }
+        woken += slept;
+        soft_step( s.w, s.dt, s.o.soft, s.scratch );
+        sleep_islands( s.w, island, s.dt, s.o.sleep, s.scratch );
+        s.scratch.pop( s.scratch.pos() - mark );
+      }
+      CHECK( missing == 0 );
+      CHECK( split == 0 );
+      CHECK( faults == 0 );
+      CHECK( woken > 20 );
+      CHECK( rested > 1000 );
+      CHECK( s.w.resting.count < 400 ); // the places are used again
+    }
+
+    // A pyramid that slept for long goes on as one that was woken at once: what the solver knew of
+    // its contacts was kept.
+    TEST_CASE( "physics_step_wakes_as_it_slept" ) {
+      for( uint32 k = 0; k < 2; ++k ) {
+        step_scene     s( 40 ), t( 40 );
+        contact_arenas kept_s, kept_t;
+        avbd_state     ss = make_avbd_state( s.w, s.memory, kept_s.a, kept_s.b, kept_s.resting );
+        avbd_state     st = make_avbd_state( t.w, t.memory, kept_t.a, kept_t.b, kept_t.resting );
+        s.o.solver        = k == 0 ? solver_soft : solver_avbd;
+        t.o.solver        = s.o.solver;
+        s.add_ground();
+        t.add_ground();
+        for( uint32 row = 0; row < 7; ++row ) {
+          for( uint32 i = 0; i < 7 - row; ++i ) {
+            const vec3 at( 1.1 * i + 0.55 * row, 0.5 + row, 0 );
+            s.add_cube( at );
+            t.add_cube( at );
+          }
+        }
+        uint32 steps = 0;
+        while( !s.w.bodies[1].asleep && steps < 300 ) {
+          step( s.w, &ss, s.dt, s.o, s.scratch );
+          step( t.w, &st, t.dt, t.o, t.scratch );
+          ++steps;
+        }
+        REQUIRE( s.w.bodies[1].asleep );
+        for( uint32 i = 0; i < 20; ++i ) {
+          step( t.w, &st, t.dt, t.o, t.scratch );
+        }
+        CHECK( t.w.resting.held > 30 );
+        CHECK( t.w.contacts.count == 0 );
+        wake( s.w, id_of_body( s.w, 1 ) );
+        wake( t.w, id_of_body( t.w, 1 ) );
+        fp64 apart = 0;
+        for( uint32 i = 0; i < 5; ++i ) {
+          step( s.w, &ss, s.dt, s.o, s.scratch );
+          step( t.w, &st, t.dt, t.o, t.scratch );
+          for( uint32 j = 1; j < s.w.body_count; ++j ) {
+            CHECK_FALSE( t.w.bodies[j].asleep );
+            apart = std::fmax( apart, len( s.w.bodies[j].velocity - t.w.bodies[j].velocity ) );
+          }
+        }
+        CHECK( apart < 1e-9 );
+      }
     }
   } // namespace physics_test
 } // namespace styx

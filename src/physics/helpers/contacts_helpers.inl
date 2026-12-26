@@ -294,7 +294,8 @@ namespace styx {
         c.b            = p.b;
         c.generation_a = ba.generation;
         c.generation_b = bb.generation;
-        c.from         = no_contact;
+        c.from = no_contact;
+        c.from_resting = false;
         c.impulse      = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
           c.from_point[k] = no_point;

@@ -27,10 +27,11 @@ struct PhysicsWorld {
 
   PhysicsWorld(
     uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref temporary,
-    mem::arena_ref contacts_a, mem::arena_ref contacts_b
+    mem::arena_ref contacts_a, mem::arena_ref contacts_b, mem::arena_ref resting
   )
   : arena( memory ), scratch( temporary ),
-    w( physics::make_world( bodies, joints, memory, contacts_a, contacts_b ) ), rng( 12345 ) {}
+    w( physics::make_world( bodies, joints, memory, contacts_a, contacts_b, resting ) ),
+    rng( 12345 ) {}
 
   physics::body_id add( const geometric::shape &s, fp64 density = 1000 ) {
     return physics::add_body( w, s, density, scratch );
@@ -242,6 +243,7 @@ static void time_world( Runner &r, void ( *build )( PhysicsWorld & ) ) {
   const usize        room = usize( 1 ) << 30;
   mem::growing_arena memory( 1 << 20, 1 << 20, room ), scratch( 1 << 20, 1 << 20, room );
   mem::growing_arena contacts_a( 1 << 20, 1 << 20, room ), contacts_b( 1 << 20, 1 << 20, room );
+  mem::growing_arena resting( 1 << 20, 1 << 20, room ), avbd_resting( 1 << 20, 1 << 20, room );
   mem::growing_arena avbd_a( 1 << 20, 1 << 20, room ), avbd_b( 1 << 20, 1 << 20, room );
   const char        *names[2] = { "soft step", "AVBD" };
   for( uint32 k = 0; k < 4; ++k ) {
@@ -254,11 +256,14 @@ static void time_world( Runner &r, void ( *build )( PhysicsWorld & ) ) {
       memory.reset();
       contacts_a.reset();
       contacts_b.reset();
+      resting.reset();
+      avbd_resting.reset();
       avbd_a.reset();
       avbd_b.reset();
-      PhysicsWorld p( 512, 512, memory, scratch, contacts_a, contacts_b );
+      PhysicsWorld p( 512, 512, memory, scratch, contacts_a, contacts_b, resting );
       build( p );
-      physics::avbd_state   state = physics::make_avbd_state( p.w, memory, avbd_a, avbd_b );
+      physics::avbd_state state =
+        physics::make_avbd_state( p.w, memory, avbd_a, avbd_b, avbd_resting );
       physics::step_options o;
       o.soft.lanes = o.avbd.lanes = lanes;
       moving                      = 0;

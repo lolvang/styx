@@ -8,10 +8,11 @@ namespace styx {
       mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 28 );
       contact_arenas     contacts, kept;
       mem::arena_ref     contacts_a = contacts.a, contacts_b = contacts.b;
-      mem::arena_ref     avbd_a = kept.a, avbd_b = kept.b;
+      mem::arena_ref     resting = contacts.resting;
+      mem::arena_ref     avbd_a = kept.a, avbd_b = kept.b, avbd_resting = kept.resting;
 
-      // room for bodies and joints, and two arenas of their own for the contacts
-      physics::world   w = physics::make_world( 1000, 100, arena, contacts_a, contacts_b );
+      // room for bodies and joints, and three arenas of their own for the contacts
+      physics::world   w = physics::make_world( 1000, 100, arena, contacts_a, contacts_b, resting );
       geometric::shape ground =
         geometric::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 50, 1, 50 ) );
       geometric::shape ball = geometric::make_sphere( vec3( 0, 3, 0 ), 0.5 );
@@ -51,8 +52,9 @@ namespace styx {
 
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
 
-      physics::avbd_state state = physics::make_avbd_state( w, arena, avbd_a, avbd_b );
-      o.solver                  = physics::solver_avbd;
+      physics::avbd_state state =
+        physics::make_avbd_state( w, arena, avbd_a, avbd_b, avbd_resting );
+      o.solver = physics::solver_avbd;
       physics::step( w, &state, 1.0 / 60, o, scratch );
 
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
@@ -67,10 +69,11 @@ namespace styx {
       physics::update_boxes( w, scratch ); // for the searches further down
 
       mem::growing_arena           all_a( 1 << 16, 1 << 16, 1 << 26 );
+      mem::growing_arena           all_c( 1 << 16, 1 << 16, 1 << 26 );
       mem::growing_arena           all_b( 1 << 16, 1 << 16, 1 << 26 );
       physics::broad_phase_options all;
       all.enabled      = false;
-      physics::world s = physics::make_world( 100, 0, arena, all_a, all_b, all );
+      physics::world s = physics::make_world( 100, 0, arena, all_a, all_b, all_c, all );
       CHECK( s.broad.nodes == nullptr );
 
       CHECK( w.contacts.count == 1 );

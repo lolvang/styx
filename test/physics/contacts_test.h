@@ -49,7 +49,7 @@ namespace styx {
       body_pair         *expected = memory.push_array<body_pair>( 70 * 70 );
       uint32             wrong = 0, found = 0, touching = 0;
       for( uint32 bodies = 0; bodies < 70; ++bodies ) {
-        world w = make_world( bodies, 20, memory, contacts.a, contacts.b );
+        world w = make_world( bodies, 20, memory, contacts.a, contacts.b, contacts.resting );
         for( uint32 i = 0; i < bodies; ++i ) {
           const fp64 x = fp64( rng.next() % 9 ), y = fp64( rng.next() % 9 );
           const vec3 at( x, y, fp64( rng.next() % 9 ) );
@@ -106,7 +106,7 @@ namespace styx {
       for( uint32 kind = 0; kind < 2; ++kind ) {
         contact_options o;
         o.kind       = kind == 0 ? manifold_kind_face : manifold_kind_cap;
-        world      w = make_world( 2, 0, memory, contacts.a, contacts.b );
+        world      w = make_world( 2, 0, memory, contacts.a, contacts.b, contacts.resting );
         const vec3 half( 0.5, 0.25, 0.75 );
         add_body(
           w, geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 5, 1, 5 ) ), 0, scratch
@@ -164,26 +164,26 @@ namespace styx {
       }
     }
 
-    // The quick test before a coming contact is looked for: pairs that it rules out never overlap by
-    // more than the margin on their way, however round shapes spin.
+    // The quick test before a coming contact is looked for: pairs that it rules out never overlap
+    // by more than the margin on their way, however round shapes spin.
     TEST_CASE( "physics_contacts_may_hit" ) {
       mem::growing_arena    scratch( 1 << 16, 1 << 16, 1 << 26 );
       split_mix::Rng64      rng( 17 );
       const contact_options o;
-      const fp64            ahead = 1.0 / 60;
+      const fp64            ahead   = 1.0 / 60;
       fp64                  deepest = 0;
       uint32                out = 0, in = 0;
       for( uint32 i = 0; i < 1500; ++i ) {
         body b[2];
         for( uint32 k = 0; k < 2; ++k ) {
-          const vec3   at = k == 0 ? vec3( 0, 0, 0 ) : 1.6 * random_vec3( rng );
-          const quat   q  = random_turn( rng );
-          const uint32 kind = uint32( rng.next() % 5 );
-          const shape  s  = kind == 0 ? geo::make_sphere( at, 0.4 ) :
-                            kind == 1 ? geo::make_segment( at, q, 0.4, 0.15 ) :
-                            kind == 2 ? geo::make_cylinder( at, q, 0.1, 0.5 ) :
-                            kind == 3 ? geo::make_box( at, q, vec3( 0.5, 0.2, 0.3 ), 0.05 ) :
-                                        geo::make_frustum( at, q, 0.6, 0.4, 0.1 );
+          const vec3   at       = k == 0 ? vec3( 0, 0, 0 ) : 1.6 * random_vec3( rng );
+          const quat   q        = random_turn( rng );
+          const uint32 kind     = uint32( rng.next() % 5 );
+          const shape  s        = kind == 0 ? geo::make_sphere( at, 0.4 ) :
+                                  kind == 1 ? geo::make_segment( at, q, 0.4, 0.15 ) :
+                                  kind == 2 ? geo::make_cylinder( at, q, 0.1, 0.5 ) :
+                                  kind == 3 ? geo::make_box( at, q, vec3( 0.5, 0.2, 0.3 ), 0.05 ) :
+                                              geo::make_frustum( at, q, 0.6, 0.4, 0.1 );
           b[k]                  = body();
           b[k].inverse_mass     = 1;
           b[k].position         = s.position;
@@ -203,10 +203,10 @@ namespace styx {
         }
         ++out;
         for( uint32 k = 1; k <= 8; ++k ) {
-          const shape sa = shape_of( ph::body_after( b[0], ahead * k / 8 ) );
-          const shape sb = shape_of( ph::body_after( b[1], ahead * k / 8 ) );
-          const geo::contact_res c = geo::contact( sa, sb, scratch, 0 );
-          deepest                  = std::fmax( deepest, -c.distance );
+          const shape            sa = shape_of( ph::body_after( b[0], ahead * k / 8 ) );
+          const shape            sb = shape_of( ph::body_after( b[1], ahead * k / 8 ) );
+          const geo::contact_res c  = geo::contact( sa, sb, scratch, 0 );
+          deepest                   = std::fmax( deepest, -c.distance );
         }
       }
       CHECK( deepest <= contact_margin + 1e-6 );
@@ -221,7 +221,7 @@ namespace styx {
       contact_arenas     contacts;
       const fp64         ahead = 1.0 / 60;
       const contact_options o;
-      world                 w = make_world( 2, 0, memory, contacts.a, contacts.b );
+      world w = make_world( 2, 0, memory, contacts.a, contacts.b, contacts.resting );
       add_body( w, geo::make_box( vec3( 0 ), quat::identity(), vec3( 0.02, 1, 1 ) ), 0, scratch );
       body &b = *find_body( w, add_body( w, geo::make_sphere( vec3( 0 ), 0.2 ), 1, scratch ) );
       struct flight {
@@ -229,13 +229,13 @@ namespace styx {
         bool meets;
       };
       const flight flights[7] = {
-        { vec3( -0.72, 0, 0 ), vec3( 1.5, 0.5, 0 ), true },      // right through
-        { vec3( -0.72, 0, 0 ), vec3( 0.49, 0, 0 ), false },      // stops short
-        { vec3( -0.72, 0, 0 ), vec3( 0.505, 0, 0 ), false },     // 5 mm in
-        { vec3( -0.72, 0, 0 ), vec3( 0.53, 0, 0 ), true },       // 30 mm in
-        { vec3( -0.72, 1.25, 0 ), vec3( 1.5, 0, 0 ), false },    // over the top
-        { vec3( -0.72, 1.1, 0 ), vec3( 1.5, 0, 0 ), true },      // against the edge
-        { vec3( -0.72, 0, 0 ), vec3( -1.5, 0, 0 ), false },      // away
+        { vec3( -0.72, 0, 0 ), vec3( 1.5, 0.5, 0 ), true },   // right through
+        { vec3( -0.72, 0, 0 ), vec3( 0.49, 0, 0 ), false },   // stops short
+        { vec3( -0.72, 0, 0 ), vec3( 0.505, 0, 0 ), false },  // 5 mm in
+        { vec3( -0.72, 0, 0 ), vec3( 0.53, 0, 0 ), true },    // 30 mm in
+        { vec3( -0.72, 1.25, 0 ), vec3( 1.5, 0, 0 ), false }, // over the top
+        { vec3( -0.72, 1.1, 0 ), vec3( 1.5, 0, 0 ), true },   // against the edge
+        { vec3( -0.72, 0, 0 ), vec3( -1.5, 0, 0 ), false },   // away
       };
       for( uint32 i = 0; i < 7; ++i ) {
         CAPTURE( i );
@@ -270,8 +270,8 @@ namespace styx {
       mem::growing_arena    scratch( 1 << 16, 1 << 16, 1 << 26 );
       contact_arenas        contacts;
       const contact_options o;
-      world                 w = make_world( 3, 0, memory, contacts.a, contacts.b );
-      const geo::shape      box =
+      world            w = make_world( 3, 0, memory, contacts.a, contacts.b, contacts.resting );
+      const geo::shape box =
         geo::make_box( vec3( 0, 0.5, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) );
       add_body(
         w, geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 50, 1, 50 ) ), 0, scratch
@@ -392,7 +392,7 @@ namespace styx {
       const contact_options o;
       split_mix::Rng64      rng( 4 );
       const shape_kinds     k = every_kind( 0.05, memory, scratch );
-      world                 w = make_world( 40, 0, memory, contacts.a, contacts.b );
+      world w = make_world( 40, 0, memory, contacts.a, contacts.b, contacts.resting );
       fill_heap( w, k, 40, scratch );
       uint32 wrong = 0, continued = 0;
       for( uint32 step = 0; step < 3; ++step ) {
@@ -455,7 +455,7 @@ namespace styx {
       const contact_options     o;
       d.bytes                 = buffer.push_array( d.cap );
       const shape_kinds outer = every_kind( 0.05, memory, scratch );
-      world             kept  = make_world( 26, 0, memory, contacts.a, contacts.b );
+      world kept = make_world( 26, 0, memory, contacts.a, contacts.b, contacts.resting );
       fill_heap( kept, outer, 26, scratch );
       split_mix::Rng64 rng( 8 );
       {
@@ -463,9 +463,10 @@ namespace styx {
         arena_ref         inside = r.add_arena( 1 << 16, 1 << 16, 8 << 20 );
         arena_ref         at_a   = r.add_arena( 1 << 16, 1 << 16, 4 << 20 );
         arena_ref         at_b   = r.add_arena( 1 << 16, 1 << 16, 4 << 20 );
+        arena_ref         at_c   = r.add_arena( 1 << 16, 1 << 16, 4 << 20 );
         const shape_kinds k      = every_kind( 0.05, inside, scratch );
         void             *place  = inside.push_bytes( sizeof( world ), alignof( world ) );
-        world            *w      = new( place ) world( make_world( 26, 0, inside, at_a, at_b ) );
+        world            *w = new( place ) world( make_world( 26, 0, inside, at_a, at_b, at_c ) );
         r.set_root( 0, w );
         fill_heap( *w, k, 26, scratch );
         for( uint32 step = 0; step < 3; ++step ) {

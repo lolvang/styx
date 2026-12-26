@@ -121,9 +121,9 @@ namespace styx {
       for( uint32 k = 0; k < 3; ++k ) {
         split_mix::Rng64    rng( 3 + k );
         broad_phase_options o;
-        o.pairs_per_body   = room[k];
-        o.rebuild_steps    = k == 2 ? 1 : 16;
-        world  w           = make_world( 300, 10, memory, contacts.a, contacts.b, o );
+        o.pairs_per_body = room[k];
+        o.rebuild_steps  = k == 2 ? 1 : 16;
+        world  w = make_world( 300, 10, memory, contacts.a, contacts.b, contacts.resting, o );
         uint32 wrong_pairs = 0, faults = 0, wrong_searches = 0, kept = 0;
         for( uint32 step = 0; step < 100; ++step ) {
           const uint32 changes = step == 0 ? 200 : uint32( rng.next() % 6 );
@@ -187,7 +187,7 @@ namespace styx {
       contact_arenas     contacts;
       split_mix::Rng64   rng( 9 );
       const uint32       count = 2500;
-      world              w     = make_world( count, 0, memory, contacts.a, contacts.b );
+      world w = make_world( count, 0, memory, contacts.a, contacts.b, contacts.resting );
       for( uint32 i = 0; i < count; ++i ) {
         const vec3    at( 1.0 * i, 0, 0 );
         const body_id id             = add_body( w, geo::make_sphere( at, 0.4 ), 1, scratch );
@@ -226,7 +226,7 @@ namespace styx {
     TEST_CASE( "physics_broad_phase_far_out" ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
       contact_arenas     contacts;
-      world              w     = make_world( 40, 0, memory, contacts.a, contacts.b );
+      world              w = make_world( 40, 0, memory, contacts.a, contacts.b, contacts.resting );
       const fp64         inf   = std::numeric_limits<fp64>::infinity();
       const fp64         x[8]  = { 0, 0.5, 1e18, 1e18 + 200, 1e200, inf, -inf, std::nan( "" ) };
       uint32             wrong = 0;
@@ -252,15 +252,15 @@ namespace styx {
       for( uint32 solver = 0; solver < 2; ++solver ) {
         contact_arenas contacts[2], avbd[2];
         uint32         wrong = 0, faults = 0;
-        world          w[2] = {
-          make_world( 80, 4, memory, contacts[0].a, contacts[0].b ),
-          make_world(
-            80, 4, memory, contacts[1].a, contacts[1].b, broad_phase_options{ false, 0, 0, 0, 0, 0 }
-          )
-        };
+        world          w[2] =
+          { make_world( 80, 4, memory, contacts[0].a, contacts[0].b, contacts[0].resting ),
+            make_world(
+              80, 4, memory, contacts[1].a, contacts[1].b, contacts[1].resting,
+              broad_phase_options{ false, 0, 0, 0, 0, 0 }
+            ) };
         avbd_state state[2] =
-          { make_avbd_state( w[0], memory, avbd[0].a, avbd[0].b ),
-            make_avbd_state( w[1], memory, avbd[1].a, avbd[1].b ) };
+          { make_avbd_state( w[0], memory, avbd[0].a, avbd[0].b, avbd[0].resting ),
+            make_avbd_state( w[1], memory, avbd[1].a, avbd[1].b, avbd[1].resting ) };
         step_options o;
         o.solver = solver == 0 ? solver_soft : solver_avbd;
         for( uint32 k = 0; k < 2; ++k ) {

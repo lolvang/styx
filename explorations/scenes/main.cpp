@@ -226,21 +226,25 @@ static void run_scene( const scene &which, recorder *r ) {
   const usize        room = usize( 1 ) << 32;
   mem::growing_arena memory( 1 << 20, 1 << 20, room ), scratch( 1 << 20, 1 << 20, room );
   mem::growing_arena contacts_a( 1 << 20, 1 << 20, room ), contacts_b( 1 << 20, 1 << 20, room );
+  mem::growing_arena resting( 1 << 20, 1 << 20, room ), avbd_resting( 1 << 20, 1 << 20, room );
   mem::growing_arena avbd_a( 1 << 20, 1 << 20, room ), avbd_b( 1 << 20, 1 << 20, room );
   for( const run_kind &k : runs ) {
     memory.reset();
     scratch.reset();
     contacts_a.reset();
     contacts_b.reset();
+    resting.reset();
+    avbd_resting.reset();
     avbd_a.reset();
     avbd_b.reset();
-    stage s( memory, scratch, contacts_a, contacts_b );
+    stage s( memory, scratch, contacts_a, contacts_b, resting );
     which.build( s );
     for( uint32 i = 0; i < s.w.body_count; ++i ) {
       s.start[i] = s.w.bodies[i].position;
     }
-    const uint32          frames = uint32( s.seconds * 60 ), steps = k.per_frame;
-    physics::avbd_state   state = physics::make_avbd_state( s.w, memory, avbd_a, avbd_b );
+    const uint32        frames = uint32( s.seconds * 60 ), steps = k.per_frame;
+    physics::avbd_state state =
+      physics::make_avbd_state( s.w, memory, avbd_a, avbd_b, avbd_resting );
     physics::step_options o;
     o.solver         = k.solver;
     o.sleep.enabled  = s.sleep;

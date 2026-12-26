@@ -15,7 +15,7 @@ namespace styx {
 
       explicit soft_scene( uint32 bodies )
       : memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 28 ),
-        w( make_world( bodies, 0, memory, contacts.a, contacts.b ) ) {}
+        w( make_world( bodies, 0, memory, contacts.a, contacts.b, contacts.resting ) ) {}
 
       body &add( const shape &s, fp64 density ) {
         return *find_body( w, add_body( w, s, density, scratch ) );

@@ -1592,8 +1592,8 @@ rest. More is on its way, and the types may still change.
 ```cpp
 using namespace styx;
 
-// room for bodies and joints, and two arenas of their own for the contacts
-physics::world w = physics::make_world( 1000, 100, arena, contacts_a, contacts_b );
+// room for bodies and joints, and three arenas of their own for the contacts
+physics::world w = physics::make_world( 1000, 100, arena, contacts_a, contacts_b, resting );
 geometric::shape ground =
   geometric::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 50, 1, 50 ) );
 geometric::shape ball = geometric::make_sphere( vec3( 0, 3, 0 ), 0.5 );
@@ -1641,9 +1641,10 @@ There are no callbacks. A joint's `impulse` holds what it gave over the step in 
 joints that should break.
 
 **Sleep.** Bodies that touch or are joined, and have all been slow for half a second, fall asleep
-together and cost the solver next to nothing. They wake when something awake touches them, or when
-a body or joint that held them is removed. Before you change a sleeping body yourself, call `wake`
-on it. Wake bodies too after changing gravity or moving a static body.
+together and cost the solver next to nothing. While they sleep, their contacts are in `w.resting`
+and not in `w.contacts`. They wake when something awake touches them, or when a body or joint that
+held them is removed. Before you change a sleeping body yourself, call `wake` on it. Wake bodies too
+after changing gravity or moving a static body.
 
 **Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
@@ -1664,7 +1665,7 @@ its energy. AVBD remembers more of each contact, joint and body than the world d
 its own that `step` then takes:
 
 ```cpp
-physics::avbd_state state = physics::make_avbd_state( w, arena, avbd_a, avbd_b );
+physics::avbd_state state = physics::make_avbd_state( w, arena, avbd_a, avbd_b, avbd_resting );
 o.solver                  = physics::solver_avbd;
 physics::step( w, &state, 1.0 / 60, o, scratch );
 ```
@@ -1726,7 +1727,7 @@ other. A world can do that instead:
 ```cpp
 physics::broad_phase_options all;
 all.enabled      = false;
-physics::world s = physics::make_world( 100, 0, arena, contacts_a, contacts_b, all );
+physics::world s = physics::make_world( 100, 0, arena, contacts_a, contacts_b, resting, all );
 ```
 
 That takes less memory, and is as fast up to a couple of hundred bodies:
@@ -1773,12 +1774,13 @@ each goes through all bodies, 25 to 60 us at 10,000. The broad phase knows where
 the bodies, and of those added and removed since. If you moved a body yourself, call `update_boxes`
 before you search; `step` needs no such call.
 
-Bodies and joints take their memory once, in `make_world`: 1,424 bytes for each body there is room
+Bodies and joints take their memory once, in `make_world`: 1,428 bytes for each body there is room
 for, 580 of them the broad phase's, and at most 538 for each joint. Contacts take 2,336 bytes each,
-in the two arenas by turns, with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more
-for each body, 168 for each joint and 1,024 for each contact, the contacts' again in two arenas of
-their own. The scratch arena holds the most in the solver: about 1.3 KB per contact with the soft
-step and 5 KB with AVBD. Each function's comment says what it takes.
+in two arenas by turns, and those of sleeping bodies 2,368 in the third, with no limit but the
+arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 168
+for each joint and 1,024 for each contact, the contacts' again in three arenas of their own. The
+scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 5 KB
+with AVBD. Each function's comment says what it takes.
 
 A world can be moved but not copied. It points only into its arenas and at the hulls of
 its shapes, so one in a `mem::region` can be dumped and restored if the hulls are there too. Pass
