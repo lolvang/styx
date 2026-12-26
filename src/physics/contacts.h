@@ -4,11 +4,6 @@
 
 namespace styx {
   namespace physics {
-    // Two bodies' slots, a below b.
-    struct body_pair {
-      uint32 a, b;
-    };
-
     // Half a centimetre, for lengths in m: how far a contact point may move over a body in a step
     // and still be the same point, and the size of errors that don't matter.
     constexpr fp64 linear_slop = 0.005;
@@ -37,11 +32,15 @@ namespace styx {
     // out are pairs of two static bodies, of one group other than 0, and with a joint between them.
     // Sleeping bodies are looked at as awake ones are.
     //
-    // Tests every pair's spheres, so the time grows with the square of the number of bodies.
+    // The broad phase, which this brings up to date, looks at each body, but searches only for
+    // those that have moved some way since they were last searched for. A world without one gives
+    // the same list, but compares the spheres of every pair, so the time grows with the square of
+    // the number of bodies.
     //
-    // The list lies in scratch, for the caller to give back: at most 85 bytes per body and 8 per
-    // pair, and under 300 more. While it runs the list takes up to twice that and 8 per body more.
-    col::slice<body_pair> find_pairs( const world &w, fp64 reach, mem::arena_ref scratch );
+    // The list lies in scratch, for the caller to give back: 8 bytes per pair. Without a broad
+    // phase, or while it has no room for the pairs it keeps (broad_phase_options), other things lie
+    // before it: up to 85 bytes per body and 300 more, or 28 for each pair that would be kept.
+    col::slice<body_pair> find_pairs( world &w, fp64 reach, mem::arena_ref scratch );
 
     // Finds the contacts of the pairs, from where the bodies are now, into w.contacts; those that
     // were there become w.last_contacts, and the ones before them are gone.

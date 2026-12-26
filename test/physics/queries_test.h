@@ -40,6 +40,7 @@ namespace styx {
       for( uint32 i = 0; i < 5; ++i ) {
         remove_body( w, id_of_body( w, 11 * i + 3 ) );
       }
+      update_boxes( w, scratch ); // some static bodies sleep now, which no step does
 
       uint32       wrong = 0, near_bodies = 0, within = 0, closest = 0, none = 0, deep = 0;
       const fp64   reaches[] = { 0, 0.1, 1.5 };

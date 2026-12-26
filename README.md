@@ -1676,12 +1676,11 @@ const uint32 *island = physics::wake_islands( w, scratch );
 physics::drop_covered_contacts( w, o.seams, scratch );
 physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step
 physics::sleep_islands( w, island, 1.0 / 60, o.sleep, scratch );
+physics::update_boxes( w, scratch ); // for the searches further down
 ```
 
 `find_pairs` gives the pairs whose bounding spheres and boxes come within the reach, sorted by
-slot. It compares every body with every other, 4 at a time with AVX: 0.2 ms at 1,000 bodies but 15
-ms at 10,000, on one thread of an AMD Ryzen 9 9950X3D. A search of your own can replace it, if it
-gives the pairs in the same order.
+slot. A search of your own can replace it, if it gives the pairs in the same order.
 
 `find_contacts` makes a manifold for each pair. It keeps the contacts of the search before in
 `last_contacts`, and each new contact says which old one it continues, point by point, and starts
@@ -1690,6 +1689,33 @@ with that one's impulses.
 `drop_covered_contacts` looks at all contacts of one body together, and takes out those with an edge
 in the ground that another piece covers. That costs next to nothing on ground without seams. With 200
 boxes over seams it takes 28 us, where `find_contacts` takes 140.
+
+**The broad phase** decides which bodies are close enough to compare. Every world has one, and keeps
+it by itself: two trees of boxes, one of the static bodies and one of the others. A moving body has a
+box a little larger than it needs, and as long as it stays inside, nothing is searched for again. The
+pairs, and so the whole simulation, are the same to the bit as when every body is compared with every
+other. A world can do that instead:
+
+```cpp
+physics::broad_phase_options all;
+all.enabled      = false;
+physics::world s = physics::make_world( 100, 0, arena, contacts_a, contacts_b, all );
+```
+
+That takes less memory, and is as fast up to a couple of hundred bodies:
+
+| bodies | at rest, with | without | flying at 2 m/s, with | without |
+|---:|---:|---:|---:|---:|
+| 1,000 | 0.03 | 0.18 | 0.06 | 0.16 |
+| 10,000 | 0.25 | 14 | 0.6 | 14 |
+| 100,000 | 3.6 | 1,400 | 12 | - |
+
+Milliseconds per step for all of `find_pairs` and `update_boxes`, lower is better, on one thread of
+an AMD Ryzen 9 9950X3D at v4 with clang. At rest: stacks of 4 boxes on ground in pieces, awake.
+Asleep they take 2.1 ms at 100,000. Flying: every body moves, none touch for long.
+
+The options also say how much larger the boxes are, and in how many steps a tree is rebuilt once its
+boxes have grown too large.
 
 **Searches from one body or shape** ask the world between steps, or in the middle of one. The shape
 need not be a body:
@@ -1714,11 +1740,14 @@ const col::slice<physics::contact_pair> touched =
 
 `find_near` gives the bodies whose bounds come within a reach of the shape, `find_within` those that
 are, `find_closest` the closest one and where, and `find_pairs_of` and `find_contacts_of` what
-`find_pairs` and `find_contacts` would give for one body. Each goes through all bodies: 1 to 3 us at
-1,000 bodies and 10 to 25 us at 10,000, on the same processor.
+`find_pairs` and `find_contacts` would give for one body. They ask the broad phase which bodies are
+close: 0.1 to 1 us at 10,000 bodies and little more at 100,000, on the same processor. Without one
+each goes through all bodies, 25 to 60 us at 10,000. The broad phase knows where the last step left
+the bodies, and of those added and removed since. If you moved a body yourself, call `update_boxes`
+before you search; `step` needs no such call.
 
-Bodies and joints take their memory once, in `make_world`: 836 bytes for each body there is room
-for, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
+Bodies and joints take their memory once, in `make_world`: 1,416 bytes for each body there is room
+for, 580 of them the broad phase's, and at most 538 for each joint. Contacts take 2,336 bytes each, in the two arenas by turns,
 with no limit but the arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more
 for each body, 168 for each joint and 1,024 for each contact, the contacts' again in two arenas of
 their own. The scratch arena holds the most in the solver: about 1.3 KB per contact with the soft

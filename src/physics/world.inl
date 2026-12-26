@@ -1,12 +1,13 @@
 #pragma once
 
+#include "helpers/broad_phase_helpers.inl"
 #include "helpers/world_helpers.inl"
 
 namespace styx {
   namespace physics {
     inline world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b
+      mem::arena_ref contacts_b, const broad_phase_options &o
     ) {
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
@@ -27,7 +28,8 @@ namespace styx {
         contact_set{ nullptr, 0, 0, contacts_a },
         contact_set{ nullptr, 0, 0, contacts_b },
         0,
-        col::fixed_unstable_map<uint64, uint32>( memory, joints )
+        col::fixed_unstable_map<uint64, uint32>( memory, joints ),
+        helpers::make_broad_phase( bodies, o, memory )
       };
     }
 
@@ -63,6 +65,7 @@ namespace styx {
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;
       w.bodies[slot]                = b;
+      helpers::note_added( w, slot, scratch );
       return body_id{ slot, generation };
     }
 
@@ -87,6 +90,7 @@ namespace styx {
       }
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
+      helpers::note_removed( w, id.slot );
       return true;
     }
 
@@ -114,6 +118,12 @@ namespace styx {
 
     inline body_id id_of_body( const world &w, uint32 slot ) {
       return body_id{ slot, w.bodies[slot].generation };
+    }
+
+    inline void update_boxes( world &w, mem::arena_ref scratch ) {
+      if( w.broad.options.enabled ) {
+        helpers::update_trees( w, w.broad.reach, scratch );
+      }
     }
 
     inline geometric::shape shape_of( const body &b ) {

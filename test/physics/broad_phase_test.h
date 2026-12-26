@@ -1,0 +1,313 @@
+#pragma once
+
+namespace styx {
+  namespace physics_test {
+    // Whether a tree is whole: every box holds what lies below it, everything knows its place,
+    // nodes hold two or more, and the counts and the sum of the areas are right.
+    struct tree_tally {
+      uint32 bodies, nodes, wrong, deepest;
+      fp64   area;
+    };
+    inline void tally_node( const broad_phase &p, uint32 node, uint32 depth, tree_tally &t ) {
+      uint32 children = 0;
+      ++t.nodes;
+      t.deepest           = depth > t.deepest ? depth : t.deepest;
+      const axis_boxf all = ph::node_box( p, node );
+      t.area += ph::area_of( all );
+      t.wrong += p.area[node] != ph::area_of( all ) ? 1 : 0;
+      for( uint32 j = 0; j < 8; ++j ) {
+        const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
+        if( c == no_box ) {
+          t.wrong += ph::box_in( p, place ).lower[0] != ph::beyond ? 1 : 0;
+          continue;
+        }
+        ++children;
+        const axis_boxf b = ph::box_in( p, place );
+        if( ( c & box_leaf ) != 0 ) {
+          const broad_body &k = p.bodies[c & ~box_leaf];
+          ++t.bodies;
+          t.wrong += k.place != place || std::memcmp( &b, &k.larger, sizeof( b ) ) != 0 ? 1 : 0;
+        } else {
+          const axis_boxf below = ph::node_box( p, c );
+          t.wrong += p.above[c] != place || std::memcmp( &b, &below, sizeof( b ) ) != 0 ? 1 : 0;
+          tally_node( p, c, depth + 1, t );
+        }
+      }
+      t.wrong += children < 2 && p.above[node] != no_box ? 1 : 0;
+    }
+
+    inline uint32 faults_of_trees( const world &w ) {
+      const broad_phase &p     = w.broad;
+      uint32             wrong = 0, nodes = 0, bodies = 0, used = 0, spare = 0;
+      for( uint32 tree = 0; tree < 2; ++tree ) {
+        tree_tally t = {};
+        if( p.trees[tree].root != no_box ) {
+          wrong += p.above[p.trees[tree].root] != no_box ? 1 : 0;
+          tally_node( p, p.trees[tree].root, 1, t );
+        }
+        wrong += t.wrong + ( t.bodies != p.trees[tree].count ? 1 : 0 );
+        wrong += std::fabs( t.area - p.trees[tree].area ) > 1e-6 * ( 1 + t.area ) ? 1 : 0;
+        nodes += t.nodes;
+        bodies += t.bodies;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        used += w.bodies[i].used ? 1 : 0;
+      }
+      for( uint32 n = p.spare_node; n != no_box; n = p.above[n] ) {
+        ++spare;
+      }
+      wrong += bodies != used || nodes + spare != p.node_count ? 1 : 0;
+      return wrong + ( p.node_count > w.body_capacity ? 1 : 0 );
+    }
+
+    // The pairs against every body compared with every other.
+    inline uint32 pairs_that_differ( world &w, fp64 reach, mem::arena_ref scratch ) {
+      const usize                 mark  = scratch.pos();
+      const col::slice<body_pair> found = find_pairs( w, reach, scratch );
+      const col::slice<body_pair> all   = ph::compare_all( w, reach, scratch );
+      const bool                  same =
+        found.count == all.count &&
+        ( all.count == 0 || std::memcmp( found.data, all.data, 8 * all.count ) == 0 );
+      const uint32 count = uint32( all.count );
+      scratch.pop( scratch.pos() - mark );
+      return same ? 0 : count + 1;
+    }
+
+    // Searches from a shape and from a body, with the broad phase and without.
+    inline uint32 searches_that_differ( world &w, split_mix::Rng64 &rng, mem::arena_ref scratch ) {
+      const usize mark  = scratch.pos();
+      uint32      wrong = 0;
+      for( uint32 i = 0; i < 8; ++i ) {
+        const vec3  at    = 12.0 * random_vec3( rng );
+        const shape s     = i % 2 == 0 ? geo::make_sphere( at, rng.drand( 0, 2 ) ) :
+                                         geo::make_box( at, random_turn( rng ), vec3( 2, 1, 0.5 ) );
+        const fp64  reach = i < 2 ? 0 : i < 7 ? rng.drand( 0, 3 ) : 1e300;
+        body_filter f;
+        f.kinds                  = body_kinds( 1 + rng.next() % 3 );
+        f.group                  = uint32( rng.next() % 3 );
+        f.except                 = uint32( rng.next() % w.body_count );
+        const body_id         id = id_of_body( w, uint32( rng.next() % w.body_count ) );
+        col::slice<uint32>    near_by[2], within[2];
+        col::slice<body_pair> pairs[2];
+        closest_body          closest[2];
+        for( uint32 k = 0; k < 2; ++k ) {
+          w.broad.options.enabled = k == 0;
+          near_by[k]              = find_near( w, s, reach, f, scratch );
+          within[k]               = find_within( w, s, reach, f, scratch );
+          pairs[k]                = find_pairs_of( w, id, reach, scratch );
+          closest[k]              = find_closest( w, s, reach, f );
+        }
+        w.broad.options.enabled = true;
+        const usize a = near_by[1].count, b = within[1].count, c = pairs[1].count;
+        wrong += near_by[0].count != a || within[0].count != b || pairs[0].count != c ? 1 : 0;
+        if( wrong == 0 ) {
+          wrong += a > 0 && std::memcmp( near_by[0].data, near_by[1].data, 4 * a ) != 0 ? 1 : 0;
+          wrong += b > 0 && std::memcmp( within[0].data, within[1].data, 4 * b ) != 0 ? 1 : 0;
+          wrong += c > 0 && std::memcmp( pairs[0].data, pairs[1].data, 8 * c ) != 0 ? 1 : 0;
+        }
+        wrong += closest[0].slot != closest[1].slot ? 1 : 0;
+        wrong += closest[0].d.distance != closest[1].d.distance ? 1 : 0;
+      }
+      scratch.pop( scratch.pos() - mark );
+      return wrong;
+    }
+
+    // Bodies that fly, are moved, added, removed, put to sleep, woken and made static, with room
+    // for all pairs that are kept, or not always, or never.
+    TEST_CASE( "physics_broad_phase_random" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      contact_arenas     contacts;
+      const uint32       room[3] = { 16, 2, 0 };
+      for( uint32 k = 0; k < 3; ++k ) {
+        split_mix::Rng64    rng( 3 + k );
+        broad_phase_options o;
+        o.pairs_per_body   = room[k];
+        o.rebuild_steps    = k == 2 ? 1 : 16;
+        world  w           = make_world( 300, 10, memory, contacts.a, contacts.b, o );
+        uint32 wrong_pairs = 0, faults = 0, wrong_searches = 0, kept = 0;
+        for( uint32 step = 0; step < 100; ++step ) {
+          const uint32 changes = step == 0 ? 200 : uint32( rng.next() % 6 );
+          for( uint32 i = 0; i < changes; ++i ) {
+            const uint32 slot = w.body_count == 0 ? 0 : uint32( rng.next() % w.body_count );
+            const uint64 what = step == 0 ? 0 : rng.next() % 8;
+            body        *b    = what > 1 && w.bodies[slot].used ? &w.bodies[slot] : nullptr;
+            if( what == 0 && ( w.body_count < 300 || w.free_body_count > 0 ) ) {
+              const vec3    at = 10.0 * random_vec3( rng );
+              const quat    q  = random_turn( rng );
+              const vec3    h( rng.drand( 0.1, 1 ), rng.drand( 0.1, 1 ), rng.drand( 0.1, 3 ) );
+              const body_id id =
+                add_body( w, geo::make_box( at, q, h ), fp64( rng.next() % 3 ), scratch );
+              find_body( w, id )->velocity = 5.0 * random_vec3( rng );
+              find_body( w, id )->group    = uint32( rng.next() % 4 );
+            } else if( what == 1 && w.bodies[slot].used ) {
+              remove_body( w, id_of_body( w, slot ) );
+            } else if( what == 2 && b != nullptr && !is_static( *b ) && !b->asleep ) {
+              ph::sleep_body( *b );
+            } else if( what == 3 && b != nullptr ) {
+              ph::wake_body( *b );
+            } else if( what == 4 && b != nullptr ) { // the other sort of body
+              ph::wake_body( *b );
+              b->inverse_mass = b->inverse_mass == 0 ? 1 : 0;
+            } else if( what == 5 && b != nullptr ) {
+              b->position = 10.0 * random_vec3( rng );
+            } else if( what == 6 && b != nullptr ) {
+              b->core  = geo::make_sphere( b->position, rng.drand( 0.1, 2 ) ).core;
+              b->bound = ph::bound_of( b->core );
+            }
+          }
+          for( uint32 i = 0; i < w.body_count; ++i ) {
+            body &b = w.bodies[i];
+            if( b.used && !is_static( b ) && !b.asleep ) {
+              b.position += b.velocity * ( 1.0 / 60 );
+              b.rotation = norm( b.rotation + 0.01 * random_turn( rng ) );
+            }
+          }
+          if( step % 3 != 0 ) { // else find_pairs does
+            update_boxes( w, scratch );
+            wrong_searches += searches_that_differ( w, rng, scratch );
+          }
+          faults += step % 3 != 0 ? faults_of_trees( w ) : 0;
+          const fp64 reach = step < 50 ? 0.02 : fp64( rng.next() % 3 );
+          wrong_pairs += pairs_that_differ( w, reach, scratch ) > 0 ? 1 : 0;
+          faults += faults_of_trees( w );
+          kept += w.broad.pairs_known ? 1 : 0;
+        }
+        CHECK( wrong_pairs == 0 );
+        CHECK( wrong_searches == 0 );
+        CHECK( faults == 0 );
+        CHECK( ( k == 0 ? kept == 100 : k == 1 ? kept > 0 && kept < 100 : kept == 0 ) );
+        CHECK( scratch.pos() == 0 );
+      }
+    }
+
+    // Enough bodies that a tree is rebuilt in parts, thrown together and apart again, and put in
+    // one by one in the order that makes the deepest tree.
+    TEST_CASE( "physics_broad_phase_rebuilds" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      contact_arenas     contacts;
+      split_mix::Rng64   rng( 9 );
+      const uint32       count = 2500;
+      world              w     = make_world( count, 0, memory, contacts.a, contacts.b );
+      for( uint32 i = 0; i < count; ++i ) {
+        const vec3    at( 1.0 * i, 0, 0 );
+        const body_id id             = add_body( w, geo::make_sphere( at, 0.4 ), 1, scratch );
+        find_body( w, id )->velocity = 100.0 * random_vec3( rng ) - 0.5 * at;
+      }
+      tree_tally t = {};
+      tally_node( w.broad, w.broad.trees[1].root, 1, t );
+      CHECK( t.deepest <= ph::most_depth( count ) );
+      uint32 wrong = 0, faults = 0, in_parts = 0;
+      for( uint32 step = 0; step < 60; ++step ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          body &b = w.bodies[i];
+          b.position += b.velocity * ( 1.0 / 60 );
+        }
+        if( step % 20 == 10 ) { // while the parts are waiting
+          for( uint32 i = 0; i < 400; ++i ) {
+            remove_body( w, id_of_body( w, uint32( rng.next() % count ) ) );
+          }
+        }
+        if( step % 10 == 0 ) {
+          wrong += pairs_that_differ( w, 0.02, scratch ) > 0 ? 1 : 0;
+        } else {
+          const usize mark = scratch.pos();
+          find_pairs( w, 0.02, scratch );
+          scratch.pop( scratch.pos() - mark );
+        }
+        faults += faults_of_trees( w );
+        in_parts += w.broad.rebuilding != 2 ? 1 : 0;
+      }
+      CHECK( wrong == 0 );
+      CHECK( faults == 0 );
+      CHECK( in_parts > 10 );
+    }
+
+    // Bodies whose place is no number, or beyond what a float holds, disturb no others.
+    TEST_CASE( "physics_broad_phase_far_out" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      contact_arenas     contacts;
+      world              w     = make_world( 40, 0, memory, contacts.a, contacts.b );
+      const fp64         inf   = std::numeric_limits<fp64>::infinity();
+      const fp64         x[8]  = { 0, 0.5, 1e18, 1e18 + 200, 1e200, inf, -inf, std::nan( "" ) };
+      uint32             wrong = 0;
+      for( uint32 i = 0; i < 40; ++i ) {
+        const vec3 at( x[i % 8], fp64( i / 8 ), 0 );
+        add_body( w, geo::make_sphere( at, 0.6 ), i % 3, scratch );
+        w.bodies[i].velocity = vec3( x[( i / 3 ) % 8], 0, 0 );
+      }
+      for( uint32 step = 0; step < 4; ++step ) {
+        wrong += pairs_that_differ( w, 0.02, scratch ) > 0 ? 1 : 0;
+        for( uint32 i = 0; i < 40; ++i ) {
+          w.bodies[i].position.y += 0.3;
+        }
+      }
+      CHECK( wrong == 0 );
+      CHECK( pairs_that_differ( w, 0.02, scratch ) == 0 );
+    }
+
+    // A pile falls and comes to rest the same to the bit with a broad phase and without, under both
+    // solvers, and a searched body is found where the step left it.
+    TEST_CASE( "physics_broad_phase_same_steps" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 28 );
+      for( uint32 solver = 0; solver < 2; ++solver ) {
+        contact_arenas contacts[2], avbd[2];
+        uint32         wrong = 0, faults = 0;
+        world          w[2] = {
+          make_world( 80, 4, memory, contacts[0].a, contacts[0].b ),
+          make_world(
+            80, 4, memory, contacts[1].a, contacts[1].b, broad_phase_options{ false, 0, 0, 0, 0, 0 }
+          )
+        };
+        avbd_state state[2] =
+          { make_avbd_state( w[0], memory, avbd[0].a, avbd[0].b ),
+            make_avbd_state( w[1], memory, avbd[1].a, avbd[1].b ) };
+        step_options o;
+        o.solver = solver == 0 ? solver_soft : solver_avbd;
+        for( uint32 k = 0; k < 2; ++k ) {
+          const quat same = quat::identity();
+          for( uint32 i = 0; i < 4; ++i ) {
+            const vec3 at( i % 2 * 4.0 - 2, -1, i / 2 * 4.0 - 2 );
+            add_body( w[k], geo::make_box( at, same, vec3( 2, 1, 2 ) ), 0, scratch );
+          }
+          for( uint32 i = 0; i < 48; ++i ) {
+            const vec3  at( i % 4 * 0.9 - 1.3, 0.6 + i / 16 * 0.9, i / 4 % 4 * 0.9 - 1.3 );
+            const shape s = i % 3 == 0 ? geo::make_sphere( at, 0.4 ) :
+                                         geo::make_box( at, same, vec3( 0.4, 0.4, 0.4 ) );
+            add_body( w[k], s, 1000, scratch );
+          }
+          add_ball( w[k], id_of_body( w[k], 10 ), id_of_body( w[k], 11 ), vec3( 1, 1, 0 ) );
+        }
+        for( uint32 i = 0; i < 60; ++i ) {
+          for( uint32 k = 0; k < 2; ++k ) {
+            if( i == 40 ) {
+              remove_body( w[k], id_of_body( w[k], 5 ) );
+              add_body( w[k], geo::make_sphere( vec3( 0, 5, 0 ), 0.5 ), 5000, scratch );
+              w[k].bodies[5].velocity = vec3( 0, -20, 0 );
+            }
+            step( w[k], &state[k], 1.0 / 60, o, scratch );
+          }
+          faults += faults_of_trees( w[0] );
+          wrong += w[0].contacts.count != w[1].contacts.count ? 1 : 0;
+          for( uint32 j = 0; j < w[0].body_count; ++j ) {
+            const body &a = w[0].bodies[j], &b = w[1].bodies[j];
+            wrong += std::memcmp( &a.position, &b.position, sizeof( vec3 ) ) != 0 ||
+                         std::memcmp( &a.rotation, &b.rotation, sizeof( quat ) ) != 0 ?
+                       1 :
+                       0;
+            if( i % 10 != 9 ) {
+              continue;
+            }
+            const shape        here = geo::make_point( a.position );
+            const body_filter  any;
+            const closest_body c = find_closest( w[0], here, 1, any );
+            wrong += c.slot != find_closest( w[1], here, 1, any ).slot ? 1 : 0;
+          }
+        }
+        CHECK( wrong == 0 );
+        CHECK( faults == 0 );
+        CHECK( w[0].contacts.count > 20 );
+        CHECK( w[1].broad.nodes == nullptr );
+      }
+    }
+  } // namespace physics_test
+} // namespace styx

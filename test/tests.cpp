@@ -171,6 +171,7 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
 #include "./physics/joints_test.h"
 
 #include "./physics/avbd_test.h"
+#include "./physics/broad_phase_test.h"
 #include "./physics/contacts_test.h"
 #include "./physics/queries_test.h"
 #include "./physics/readme_test.h"

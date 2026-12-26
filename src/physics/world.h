@@ -2,6 +2,8 @@
 
 #include "../geometric/geometric.h"
 
+#include "broad_phase.h"
+
 #if defined( _MSC_VER )
 // MSVC warns of the padding that the alignment of mat3 and vec3 gives body and world.
 #pragma warning( push )
@@ -24,7 +26,8 @@ namespace styx {
     //
     // The fields are for the caller to read and write between steps: move a body, set its
     // velocity or change its friction. The mass goes with the inertia: set them together or not at
-    // all. A sleeping body must be woken before it is changed.
+    // all. A sleeping body must be woken before it is changed. After moving bodies, call
+    // update_boxes before a search from one body or shape (queries.h); a step needs no such call.
     struct body {
       vec3 position; // of the centre of mass
       quat rotation; // of length 1
@@ -146,12 +149,14 @@ namespace styx {
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
+      broad_phase                             broad; // kept by the functions here (broad_phase.h)
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
-    // to 8/3 slots per joint of `joined`, and under 200 more: 836 bytes per body and at most 538
-    // per joint.
+    // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
+    // pairs_per_body: 1,416 bytes per body, or 836 without a broad phase, and at most 538 per
+    // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
@@ -159,7 +164,7 @@ namespace styx {
     // 2.3 KB.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b
+      mem::arena_ref contacts_b, const broad_phase_options &o = broad_phase_options()
     );
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6 and
@@ -169,8 +174,9 @@ namespace styx {
     // The shape's centre of mass must be at its core's origin, as the generators and hull builders
     // put it. Rounding a lopsided hull moves it; hull_rounded_copy (hull.h) moves it back.
     //
-    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Only
-    // a hull takes scratch, about 210 bytes per vertex, and gives it back.
+    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Scratch is
+    // given back. A hull takes about 210 bytes per vertex of it, and the broad phase, which now and
+    // then makes a tree anew, up to 32 per body in the world.
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
@@ -189,6 +195,13 @@ namespace styx {
 
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );
+
+    // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
+    // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
+    // step, add_body, remove_body and find_pairs see to it themselves. Looks at every body, but
+    // only the changed ones take more time than that. Scratch holds 16 bytes per body, or up to 48
+    // when many are new, and is given back.
+    void update_boxes( world &w, mem::arena_ref scratch );
 
     // The body's shape where it is now.
     geometric::shape shape_of( const body &b );

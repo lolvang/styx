@@ -7,36 +7,26 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     ) {
-      const helpers::search_shape q = helpers::searched( s, reach );
-      col::slice<uint32>          found{ nullptr, 0 };
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if( helpers::may_reach( q, b, i, f ) ) {
-          helpers::add_slot( found, i, arena );
-        }
-      }
-      return found;
+      return helpers::slots_reached( w, helpers::searched( s, reach ), f, arena );
     }
 
     inline col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     ) {
-      const helpers::search_shape q = helpers::searched( s, reach );
-      col::slice<uint32>          found{ nullptr, 0 };
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if( !helpers::may_reach( q, b, i, f ) ) {
-          continue;
-        }
-        const geometric::shape there = shape_of( b );
+      const col::slice<uint32> close = find_near( w, s, reach, f, arena );
+      usize                    count = 0;
+      for( usize i = 0; i < close.count; ++i ) {
+        const uint32           slot  = close.data[i];
+        const geometric::shape there = shape_of( w.bodies[slot] );
         const bool             in = reach > 0 ? geometric::distance( s, there ).distance <= reach :
                                                 geometric::gjk_intersect( s, there );
         if( in ) {
-          helpers::add_slot( found, i, arena );
+          close.data[count++] = slot;
         }
       }
-      return found;
+      arena.pop( ( close.count - count ) * sizeof( uint32 ) );
+      return col::slice<uint32>{ close.data, count };
     }
 
     inline closest_body find_closest(
@@ -46,26 +36,19 @@ namespace styx {
       closest_body          best;
       best.slot = no_body;
       best.d    = geometric::distance_res{};
+      if( w.broad.options.enabled ) {
+        const axis_boxf at = helpers::rounded_out( helpers::box_of( s, 0 ) );
+        for( uint32 tree = 0; tree < 2; ++tree ) {
+          const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
+          const uint32 root = w.broad.trees[tree].root;
+          if( ( f.kinds & kind ) != 0 && root != no_box ) {
+            helpers::find_closest_in_node( w, root, reach, f, at, q, best );
+          }
+        }
+        return best;
+      }
       for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if( !helpers::may_reach( q, b, i, f ) ) {
-          continue;
-        }
-        const geometric::distance_res d = geometric::distance( s, shape_of( b ) );
-        if( d.distance > reach || !helpers::is_closer( d, best ) ) {
-          continue;
-        }
-        best.slot = i;
-        best.d    = d;
-        if( d.status == geometric::gjk_deep ) {
-          break;
-        }
-        // Only what may come closer is looked at from here on. The slop is far above the rounding
-        // of the bounds.
-        const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
-        if( closer < q.reach ) {
-          q = helpers::searched( s, closer );
-        }
+        helpers::try_closest( w, i, reach, f, q, best );
       }
       return best;
     }
@@ -73,32 +56,37 @@ namespace styx {
     inline col::slice<body_pair> find_pairs_of(
       const world &w, body_id id, fp64 reach, mem::arena_ref arena
     ) {
-      col::slice<body_pair> pairs{ nullptr, 0 };
-      const body           *m = find_body( w, id );
+      const body *m = find_body( w, id );
       if( m == nullptr ) {
-        return pairs;
+        return col::slice<body_pair>{ nullptr, 0 };
       }
-      const helpers::axis_box box = helpers::box_of( *m, reach );
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if(
-          i == id.slot || !b.used ||
-          !helpers::spheres_meet( m->position - b.position, m->bound, b.bound, reach )
-        ) {
-          continue;
-        }
-        const body_pair p = i < id.slot ? body_pair{ i, id.slot } : body_pair{ id.slot, i };
-        if(
-          helpers::may_collide( w, p.a, p.b ) &&
-          helpers::boxes_meet( box, helpers::box_of( b, reach ) )
-        ) {
-          body_pair *place = arena.push_array<body_pair>( 1 );
-          *place           = p;
-          pairs.data       = pairs.count == 0 ? place : pairs.data;
-          ++pairs.count;
+      const geometric::shape s = shape_of( *m );
+      helpers::search_shape  q = helpers::searched( s, reach );
+      q.bound                  = m->bound;
+      body_filter f;
+      f.except                       = id.slot;
+      const col::slice<uint32> found = helpers::slots_reached( w, q, f, arena );
+      usize                    count = 0;
+      for( usize i = 0; i < found.count; ++i ) {
+        const uint32 slot = found.data[i];
+        if( helpers::may_collide( w, id.slot, slot ) ) {
+          found.data[count++] = slot;
         }
       }
-      return pairs;
+      // each slot becomes a pair: they are moved to the end of the pairs' memory, and the pairs
+      // written from its beginning never pass them
+      arena.pop( ( found.count - count ) * sizeof( uint32 ) );
+      if( count == 0 ) {
+        return col::slice<body_pair>{ nullptr, 0 };
+      }
+      arena.push_array<uint32>( count );
+      std::memmove( found.data + count, found.data, count * sizeof( uint32 ) );
+      body_pair *pairs = reinterpret_cast<body_pair *>( found.data );
+      for( usize i = 0; i < count; ++i ) {
+        const uint32 other = found.data[count + i];
+        pairs[i] = other < id.slot ? body_pair{ other, id.slot } : body_pair{ id.slot, other };
+      }
+      return col::slice<body_pair>{ pairs, count };
     }
 
     inline col::slice<contact_pair> find_contacts_of(

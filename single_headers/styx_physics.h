@@ -46324,7 +46324,8 @@ namespace styx {
 // A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
 // parts can be called on their own: the contact search (contacts.h), the pass that keeps bodies
 // from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), and waking
-// and sleeping (sleep.h). Searches from one body or shape are in queries.h.
+// and sleeping (sleep.h). Searches from one body or shape are in queries.h. Which bodies are close
+// enough to look at is kept in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -46335,6 +46336,120 @@ namespace styx {
 #endif
 
 
+
+
+
+#if defined( _MSC_VER )
+// MSVC warns of the padding that the alignment of vec3 and box_node gives.
+#pragma warning( push )
+#pragma warning( disable : 4324 )
+#endif
+
+namespace styx {
+  namespace physics {
+    // The broad phase: which bodies are close enough to look at. A world has one unless
+    // make_world is told otherwise, and keeps it itself; this is what it holds.
+    //
+    // Every body lies in one of two trees of boxes, one of the static bodies and one of the others.
+    // A body that moves gets a larger box than it needs, and nothing changes in the trees as long
+    // as it stays inside. The pairs of bodies whose larger boxes meet are kept from search to
+    // search, and only a body that left its box is searched for again.
+    //
+    // It only decides what is compared: the pairs found, and so all that follows, are the same to
+    // the bit as when every body is compared with every other.
+
+    // Two bodies' slots, a below b.
+    struct body_pair {
+      uint32 a, b;
+    };
+
+    struct broad_phase_options {
+      // Without one, find_pairs compares all bodies with each other and the searches in queries.h
+      // look at them all. That takes no memory, and is as fast up to a couple of hundred bodies.
+      bool enabled = true;
+      // The room that a moving body's box has to each side, m, and how far ahead along its velocity
+      // it reaches, s. The latter varies between half and one and a half times this, or bodies that
+      // started together would all leave their boxes in the same step.
+      fp64 margin = 0.05;
+      fp64 ahead  = 4.0 / 60;
+      // Room for the pairs that are kept, per body that the world has room for. While there are
+      // more, every body is searched for in every step.
+      uint32 pairs_per_body = 16;
+      // As bodies move, the boxes in a tree grow and searches get slower. Once they have grown this
+      // many times in all, the tree is rebuilt, a part in each of so many steps; 1 for all at once.
+      fp64   rebuild_grown = 1.5;
+      uint32 rebuild_steps = 16;
+    };
+
+    // A box along the world's axes that holds a shape.
+    struct axis_box {
+      fp64 lower[3], upper[3];
+    };
+    // The same in the trees, rounded outwards.
+    struct axis_boxf {
+      fp32 lower[3], upper[3];
+    };
+
+    // Up to eight boxes, compared at once: each of a node below, or of a body.
+    struct box_node {
+      alignas( 32 ) fp32 lower[3][8];
+      fp32   upper[3][8];
+      uint32 child[8]; // a node, or box_leaf | a body's slot, or no_box
+    };
+    constexpr uint32 box_leaf = 0x80000000u;
+    constexpr uint32 no_box   = 0xFFFFFFFFu;
+
+    struct box_tree {
+      uint32 root;  // no_box when empty
+      uint32 count; // bodies
+      uint32 added; // of them, since the whole tree was made
+      // the area of all nodes' boxes now, about what a search costs, and after the last rebuild
+      fp64 area, made_area;
+    };
+
+    // What the broad phase knows of the body in a slot: where it was when last looked at.
+    struct broad_body {
+      vec3                  position;
+      quat                  rotation;
+      geometric::shape_core core;
+      axis_boxf             larger;  // its box in the tree
+      uint32                place;   // there: node << 3 | which of its boxes
+      uint8                 tree;    // 0 the static bodies', 1 the others', 2 in none
+      bool                  changed; // to be searched for again; then in broad_phase::changed
+    };
+
+    struct broad_phase {
+      broad_phase_options options;
+      fp64                reach;   // the largest that pairs were searched for with, m
+      uint32              updates; // times the boxes were brought up to date
+      // per slot
+      broad_body *bodies;
+      axis_box   *exact; // its shape's box, where it was when last looked at
+      uint32     *changed;
+      uint32      changed_count;
+      // the trees, whose nodes lie together; there are never more of them than bodies
+      box_tree  trees[2];
+      box_node *nodes;
+      uint32   *above;     // per node: where its box is, as broad_body::place; no_box for a root
+      fp32     *area;      // per node: its box's area now, below 0 for a spare one
+      fp32     *made_area; // per node: when it was made
+      uint32    node_count;
+      uint32    spare_node; // the first, or no_box; the next is in above
+      // the tree that is being rebuilt, or 2, and the nodes left to do
+      uint32  rebuilding;
+      uint32 *parts;
+      uint32  part_count, next_part;
+      // the pairs whose larger boxes meet, sorted, when pairs_known
+      body_pair *pairs;
+      usize      pair_count, pair_room;
+      bool       pairs_known;
+    };
+  } // namespace physics
+} // namespace styx
+
+#if defined( _MSC_VER )
+#pragma warning( pop )
+#endif
 
 #if defined( _MSC_VER )
 // MSVC warns of the padding that the alignment of mat3 and vec3 gives body and world.
@@ -46358,7 +46473,8 @@ namespace styx {
     //
     // The fields are for the caller to read and write between steps: move a body, set its
     // velocity or change its friction. The mass goes with the inertia: set them together or not at
-    // all. A sleeping body must be woken before it is changed.
+    // all. A sleeping body must be woken before it is changed. After moving bodies, call
+    // update_boxes before a search from one body or shape (queries.h); a step needs no such call.
     struct body {
       vec3 position; // of the centre of mass
       quat rotation; // of length 1
@@ -46480,12 +46596,14 @@ namespace styx {
       // how many joints each pair of bodies with any has, by the lower slot in the high half and
       // the other in the low half: they don't collide
       col::fixed_unstable_map<uint64, uint32> joined;
+      broad_phase                             broad; // kept by the functions here (broad_phase.h)
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 4 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
-    // to 8/3 slots per joint of `joined`, and under 200 more: 836 bytes per body and at most 538
-    // per joint.
+    // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
+    // pairs_per_body: 1,416 bytes per body, or 836 without a broad phase, and at most 538 per
+    // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
@@ -46493,7 +46611,7 @@ namespace styx {
     // 2.3 KB.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b
+      mem::arena_ref contacts_b, const broad_phase_options &o = broad_phase_options()
     );
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6 and
@@ -46503,8 +46621,9 @@ namespace styx {
     // The shape's centre of mass must be at its core's origin, as the generators and hull builders
     // put it. Rounding a lopsided hull moves it; hull_rounded_copy (hull.h) moves it back.
     //
-    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Only
-    // a hull takes scratch, about 210 bytes per vertex, and gives it back.
+    // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Scratch is
+    // given back. A hull takes about 210 bytes per vertex of it, and the broad phase, which now and
+    // then makes a tree anew, up to 32 per body in the world.
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
@@ -46524,6 +46643,13 @@ namespace styx {
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );
 
+    // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
+    // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
+    // step, add_body, remove_body and find_pairs see to it themselves. Looks at every body, but
+    // only the changed ones take more time than that. Scratch holds 16 bytes per body, or up to 48
+    // when many are new, and is given back.
+    void update_boxes( world &w, mem::arena_ref scratch );
+
     // The body's shape where it is now.
     geometric::shape shape_of( const body &b );
 
@@ -46537,6 +46663,1200 @@ namespace styx {
 #endif
 
 
+#include <cmath>
+#include <cstring>
+
+#include <cmath>
+#include <cstring>
+
+// The broad phase's trees of boxes (namespace styx::physics::helpers, not part of the API).
+
+#if defined( VECMATH_HAS_AVX )
+
+// A box against a node's eight from the avx level up (helpers/box_tree_helpers.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Which of the node's boxes meet b, as bits. Never those of empty places.
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+        __m256 r = _mm256_castsi256_ps( _mm256_set1_epi32( -1 ) );
+        for( uint32 k = 0; k < 3; ++k ) {
+          const __m256 lower = _mm256_load_ps( n.lower[k] ), upper = _mm256_load_ps( n.upper[k] );
+          r = _mm256_and_ps( r, _mm256_cmp_ps( lower, _mm256_set1_ps( b.upper[k] ), _CMP_LE_OQ ) );
+          r = _mm256_and_ps( r, _mm256_cmp_ps( upper, _mm256_set1_ps( b.lower[k] ), _CMP_GE_OQ ) );
+        }
+        return uint32( _mm256_movemask_ps( r ) );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#else
+#if defined( VECMATH_HAS_SSE2 )
+
+// A box against a node's eight at v1 and v2 (helpers/box_tree_helpers.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Which of the node's boxes meet b, as bits. Never those of empty places.
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+        uint32 bits = 0;
+        for( uint32 half = 0; half < 8; half += 4 ) {
+          __m128 r = _mm_castsi128_ps( _mm_set1_epi32( -1 ) );
+          for( uint32 k = 0; k < 3; ++k ) {
+            const __m128 lower = _mm_load_ps( n.lower[k] + half );
+            const __m128 upper = _mm_load_ps( n.upper[k] + half );
+            r                  = _mm_and_ps( r, _mm_cmple_ps( lower, _mm_set1_ps( b.upper[k] ) ) );
+            r                  = _mm_and_ps( r, _mm_cmpge_ps( upper, _mm_set1_ps( b.lower[k] ) ) );
+          }
+          bits |= uint32( _mm_movemask_ps( r ) ) << half;
+        }
+        return bits;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#else
+#if defined( VECMATH_HAS_NEON )
+
+// A box against a node's eight on ARM64 (helpers/box_tree_helpers.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Which of the node's boxes meet b, as bits. Never those of empty places.
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+        const uint32     lane_bits[4] = { 1, 2, 4, 8 };
+        const uint32x4_t each         = vld1q_u32( lane_bits );
+        uint32           bits         = 0;
+        for( uint32 half = 0; half < 8; half += 4 ) {
+          uint32x4_t r = each;
+          for( uint32 k = 0; k < 3; ++k ) {
+            r = vandq_u32(
+              r, vcleq_f32( vld1q_f32( n.lower[k] + half ), vdupq_n_f32( b.upper[k] ) )
+            );
+            r = vandq_u32(
+              r, vcgeq_f32( vld1q_f32( n.upper[k] + half ), vdupq_n_f32( b.lower[k] ) )
+            );
+          }
+          bits |= uint32( vaddvq_u32( r ) ) << half;
+        }
+        return bits;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#else
+
+// A box against a node's eight without SIMD (helpers/box_tree_helpers.inl).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Which of the node's boxes meet b, as bits. Never those of empty places.
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+        uint32 bits = 0;
+        for( uint32 i = 0; i < 8; ++i ) {
+          bool meet = true;
+          for( uint32 k = 0; k < 3; ++k ) {
+            meet = meet & ( n.lower[k][i] <= b.upper[k] ) & ( n.upper[k][i] >= b.lower[k] );
+          }
+          bits |= meet ? 1u << i : 0;
+        }
+        return bits;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+#endif
+#endif
+#endif
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // ---- Boxes in floats ----
+
+      // Larger than any box: what an empty place has, so that it meets nothing and adds nothing.
+      constexpr fp32 beyond = 1e30f;
+
+      inline axis_boxf empty_box() {
+        return axis_boxf{ { beyond, beyond, beyond }, { -beyond, -beyond, -beyond } };
+      }
+
+      // To floats, outwards. Anything further out than this is moved in to it, which keeps the
+      // order of any two numbers, so boxes that met still do; and no area is more than a float
+      // holds.
+      constexpr fp64 furthest_box = 1e18;
+
+      // One or two floats below x. Not std::nextafter, which is a call and ten times as slow.
+      inline fp32 stepped_down( fp32 x ) { return x - ( std::fabs( x ) * 1.2e-7f + 1e-37f ); }
+
+      inline fp32 rounded_down( fp64 x ) {
+        const fp64 in = x < -furthest_box ? -furthest_box : x > furthest_box ? furthest_box : x;
+        const fp32 r  = fp32( in );
+        return fp64( r ) > in ? stepped_down( r ) : r;
+      }
+      inline fp32 rounded_up( fp64 x ) { return -rounded_down( -x ); }
+
+      // A box with a coordinate that isn't a number meets nothing, so where it lies is no matter.
+      inline axis_boxf rounded_out( const axis_box &b ) {
+        axis_boxf r = { { 0, 0, 0 }, { 0, 0, 0 } };
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( !( b.lower[k] <= b.upper[k] ) ) {
+            return axis_boxf{ { 0, 0, 0 }, { 0, 0, 0 } };
+          }
+          r.lower[k] = rounded_down( b.lower[k] );
+          r.upper[k] = rounded_up( b.upper[k] );
+        }
+        return r;
+      }
+
+      inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {
+        axis_boxf r;
+        for( uint32 k = 0; k < 3; ++k ) {
+          r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
+          r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
+        }
+        return r;
+      }
+
+      // Whether a holds b, and so also b rounded outwards. Never when b has a coordinate that isn't
+      // a number.
+      inline bool holds( const axis_boxf &a, const axis_box &b ) {
+        bool in = true;
+        for( uint32 k = 0; k < 3; ++k ) {
+          in = in & ( fp64( a.lower[k] ) <= b.lower[k] ) & ( b.upper[k] <= fp64( a.upper[k] ) );
+        }
+        return in;
+      }
+
+      // Half the surface.
+      inline fp32 area_of( const axis_boxf &b ) {
+        const fp32 x = b.upper[0] - b.lower[0], y = b.upper[1] - b.lower[1];
+        const fp32 z = b.upper[2] - b.lower[2];
+        return x < 0 ? 0 : x * y + y * z + z * x;
+      }
+
+      // ---- Nodes ----
+
+      inline void set_box( broad_phase &p, uint32 place, const axis_boxf &b ) {
+        box_node &n = p.nodes[place >> 3];
+        for( uint32 k = 0; k < 3; ++k ) {
+          n.lower[k][place & 7] = b.lower[k];
+          n.upper[k][place & 7] = b.upper[k];
+        }
+      }
+
+      inline axis_boxf box_in( const broad_phase &p, uint32 place ) {
+        const box_node &n = p.nodes[place >> 3];
+        axis_boxf       b;
+        for( uint32 k = 0; k < 3; ++k ) {
+          b.lower[k] = n.lower[k][place & 7];
+          b.upper[k] = n.upper[k][place & 7];
+        }
+        return b;
+      }
+
+      // The box of all that a node holds.
+      inline axis_boxf node_box( const broad_phase &p, uint32 node ) {
+        const box_node &n = p.nodes[node];
+        axis_boxf       b;
+        for( uint32 k = 0; k < 3; ++k ) {
+          fp32 lower = n.lower[k][0], upper = n.upper[k][0];
+          for( uint32 j = 1; j < 8; ++j ) {
+            lower = n.lower[k][j] < lower ? n.lower[k][j] : lower;
+            upper = n.upper[k][j] > upper ? n.upper[k][j] : upper;
+          }
+          b.lower[k] = lower;
+          b.upper[k] = upper;
+        }
+        return b;
+      }
+
+      // Puts a node or a body in a place, which it then knows.
+      inline void hang( broad_phase &p, uint32 place, uint32 child ) {
+        p.nodes[place >> 3].child[place & 7] = child;
+        if( child == no_box ) {
+          return;
+        }
+        if( ( child & box_leaf ) != 0 ) {
+          p.bodies[child & ~box_leaf].place = place;
+        } else {
+          p.above[child] = place;
+        }
+      }
+
+      // A node for the caller to fill.
+      inline uint32 take_node( broad_phase &p ) {
+        uint32 n = p.spare_node;
+        if( n != no_box ) {
+          p.spare_node = p.above[n];
+        } else {
+          n = p.node_count++;
+        }
+        p.area[n]      = 0;
+        p.made_area[n] = 0;
+        return n;
+      }
+
+      inline uint32 empty_node( broad_phase &p ) {
+        const uint32 n = take_node( p );
+        for( uint32 j = 0; j < 8; ++j ) {
+          p.nodes[n].child[j] = no_box;
+          set_box( p, n << 3 | j, empty_box() );
+        }
+        return n;
+      }
+
+      inline void free_node( broad_phase &p, box_tree &t, uint32 n ) {
+        t.area -= p.area[n];
+        p.area[n]    = -1;
+        p.above[n]   = p.spare_node;
+        p.spare_node = n;
+      }
+
+      // Brings a node's area up to date, given its box.
+      inline void set_area( broad_phase &p, box_tree &t, uint32 node, const axis_boxf &b ) {
+        const fp32 now = area_of( b );
+        t.area += fp64( now ) - p.area[node];
+        p.area[node] = now;
+      }
+
+      // The boxes above a node, after some in it changed.
+      inline void climb( broad_phase &p, box_tree &t, uint32 node ) {
+        for( ;; ) {
+          const axis_boxf now = node_box( p, node );
+          set_area( p, t, node, now );
+          const uint32 place = p.above[node];
+          if( place == no_box ) {
+            return;
+          }
+          const axis_boxf old = box_in( p, place );
+          if( std::memcmp( &now, &old, sizeof( axis_boxf ) ) == 0 ) {
+            return;
+          }
+          set_box( p, place, now );
+          node = place >> 3;
+        }
+      }
+
+      // ---- Bodies in and out ----
+
+      // Puts a body in a tree by its larger box, below the nodes that grow the least. Returns how
+      // many nodes lie above it.
+      inline uint32 insert_box( broad_phase &p, uint32 tree, uint32 slot ) {
+        box_tree        &t  = p.trees[tree];
+        const axis_boxf &b  = p.bodies[slot].larger;
+        p.bodies[slot].tree = uint8( tree );
+        ++t.count;
+        if( t.root == no_box ) {
+          t.root          = empty_node( p );
+          p.above[t.root] = no_box;
+        }
+        uint32 node = t.root, depth = 1;
+        for( ;; ++depth ) {
+          uint32 best = 8, open = 8;
+          fp32   least = 0;
+          for( uint32 j = 0; j < 8; ++j ) {
+            if( p.nodes[node].child[j] == no_box ) {
+              open = j;
+              continue;
+            }
+            const axis_boxf c      = box_in( p, node << 3 | j );
+            const fp32      growth = area_of( joined( c, b ) ) - area_of( c );
+            if( best == 8 || growth < least ) {
+              least = growth;
+              best  = j;
+            }
+          }
+          const bool inner = best < 8 && ( p.nodes[node].child[best] & box_leaf ) == 0;
+          if( open < 8 && !( inner && least < area_of( b ) ) ) {
+            hang( p, node << 3 | open, box_leaf | slot );
+            set_box( p, node << 3 | open, b );
+            const fp32 now    = area_of( node_box( p, node ) );
+            p.made_area[node] = now > p.made_area[node] ? now : p.made_area[node];
+            climb( p, t, node );
+            return depth;
+          }
+          if( inner ) {
+            node = p.nodes[node].child[best];
+            continue;
+          }
+          // full of bodies: the closest one and this share a node of their own
+          const uint32 place = node << 3 | best, pair = empty_node( p );
+          set_box( p, pair << 3, box_in( p, place ) );
+          hang( p, pair << 3, p.nodes[node].child[best] );
+          set_box( p, pair << 3 | 1, b );
+          hang( p, pair << 3 | 1, box_leaf | slot );
+          p.made_area[pair] = area_of( node_box( p, pair ) );
+          hang( p, place, pair );
+          climb( p, t, pair );
+          return depth + 1;
+        }
+      }
+
+      inline void remove_box( broad_phase &p, uint32 slot ) {
+        box_tree    &t      = p.trees[p.bodies[slot].tree];
+        const uint32 place  = p.bodies[slot].place;
+        uint32       node   = place >> 3;
+        p.bodies[slot].tree = 2;
+        --t.count;
+        set_box( p, place, empty_box() );
+        p.nodes[node].child[place & 7] = no_box;
+        uint32 left = 0, last = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          if( p.nodes[node].child[j] != no_box ) {
+            ++left;
+            last = j;
+          }
+        }
+        if( p.above[node] == no_box ) {
+          if( left == 0 ) {
+            free_node( p, t, node );
+            t.root = no_box;
+            return;
+          }
+        } else if( left == 1 ) { // what is left takes the node's place, so all have two or more
+          const uint32 up = p.above[node];
+          set_box( p, up, box_in( p, node << 3 | last ) );
+          hang( p, up, p.nodes[node].child[last] );
+          free_node( p, t, node );
+          node = up >> 3;
+        }
+        climb( p, t, node );
+      }
+
+      // ---- Making a tree of many at once ----
+
+      // Splits items[0 .. n) in two where the parts' areas times their numbers are least, of 15
+      // planes across each axis, or in the middle where all lie in one point. Returns how many
+      // are in the first part.
+      inline uint32 split_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
+        constexpr uint32 bins    = 16;
+        axis_boxf        centres = empty_box(); // of twice the centres
+        for( uint32 i = 0; i < n; ++i ) {
+          const axis_boxf &b = box[items[i]];
+          for( uint32 k = 0; k < 3; ++k ) {
+            const fp32 c     = b.lower[k] + b.upper[k];
+            centres.lower[k] = c < centres.lower[k] ? c : centres.lower[k];
+            centres.upper[k] = c > centres.upper[k] ? c : centres.upper[k];
+          }
+        }
+        fp64   best       = 0;
+        fp32   best_scale = 0;
+        uint32 axis = 3, cut = 0;
+        for( uint32 k = 0; k < 3; ++k ) {
+          const fp32 wide = centres.upper[k] - centres.lower[k];
+          if( !( wide > 1e-20f ) ) {
+            continue;
+          }
+          const fp32 scale = 15.999f / wide;
+          axis_boxf  bin[bins];
+          uint32     in[bins] = {};
+          for( uint32 j = 0; j < bins; ++j ) {
+            bin[j] = empty_box();
+          }
+          for( uint32 i = 0; i < n; ++i ) {
+            const axis_boxf &b = box[items[i]];
+            const uint32     j = uint32( ( b.lower[k] + b.upper[k] - centres.lower[k] ) * scale );
+            bin[j]             = joined( bin[j], b );
+            ++in[j];
+          }
+          fp64      after[bins];
+          axis_boxf all   = empty_box();
+          uint32    count = 0;
+          for( uint32 j = bins - 1; j > 0; --j ) {
+            all = joined( all, bin[j] );
+            count += in[j];
+            after[j] = fp64( area_of( all ) ) * count;
+          }
+          all   = empty_box();
+          count = 0;
+          for( uint32 j = 0; j + 1 < bins; ++j ) {
+            all = joined( all, bin[j] );
+            count += in[j];
+            const fp64 cost = fp64( area_of( all ) ) * count + after[j + 1];
+            if( count > 0 && count < n && ( axis == 3 || cost < best ) ) {
+              best       = cost;
+              best_scale = scale;
+              axis       = k;
+              cut        = j;
+            }
+          }
+        }
+        if( axis == 3 ) {
+          return n / 2;
+        }
+        const fp32 from  = centres.lower[axis];
+        uint32     first = 0;
+        for( uint32 i = 0; i < n; ++i ) {
+          const axis_boxf &b = box[items[i]];
+          if( uint32( ( b.lower[axis] + b.upper[axis] - from ) * best_scale ) <= cut ) {
+            const uint32 t = items[i];
+            items[i]       = items[first];
+            items[first++] = t;
+          }
+        }
+        return first;
+      }
+
+      // Makes the node hold items[0 .. n), two or more, with new nodes below it. An item i becomes
+      // the child box_leaf | i. Sets children only: no boxes, and no places.
+      inline void make_node(
+        broad_phase &p, uint32 node, uint32 *items, uint32 n, const axis_boxf *box
+      ) {
+        uint32 start[9] = { 0, n }, count = 1;
+        while( count < 8 && count < n ) {
+          uint32 most = 0, which = 0;
+          for( uint32 i = 0; i < count; ++i ) {
+            if( start[i + 1] - start[i] > most ) {
+              most  = start[i + 1] - start[i];
+              which = i;
+            }
+          }
+          const uint32 first = split_boxes( items + start[which], most, box );
+          for( uint32 i = count; i > which; --i ) {
+            start[i + 1] = start[i];
+          }
+          start[which + 1] = start[which] + first;
+          ++count;
+        }
+        for( uint32 i = 0; i < 8; ++i ) {
+          const uint32 many  = i < count ? start[i + 1] - start[i] : 0;
+          uint32       child = no_box;
+          if( many == 1 ) {
+            child = box_leaf | items[start[i]];
+          } else if( many > 1 ) {
+            child = take_node( p );
+            make_node( p, child, items + start[i], many, box );
+          }
+          p.nodes[node].child[i] = child;
+        }
+      }
+
+      // The boxes in a node and all below it, from the bodies' up. When the nodes are `fresh` from
+      // make_node, the bodies' own too, the places, and the areas to grow from.
+      inline axis_boxf refit( broad_phase &p, box_tree &t, uint32 node, bool fresh ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
+          if( c != no_box && ( c & box_leaf ) == 0 ) {
+            set_box( p, place, refit( p, t, c, fresh ) );
+          } else if( fresh ) {
+            set_box( p, place, c == no_box ? empty_box() : p.bodies[c & ~box_leaf].larger );
+          }
+          if( fresh ) {
+            hang( p, place, c );
+          }
+        }
+        const axis_boxf all = node_box( p, node );
+        set_area( p, t, node, all );
+        if( fresh ) {
+          p.made_area[node] = p.area[node];
+        }
+        return all;
+      }
+
+      // Lists the bodies below a node from `count` on, frees the nodes there, and returns how many
+      // there are then.
+      inline uint32 empty_out(
+        broad_phase &p, box_tree &t, uint32 node, uint32 *slots, uint32 count
+      ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j];
+          if( c == no_box ) {
+            continue;
+          }
+          if( ( c & box_leaf ) != 0 ) {
+            slots[count++] = c & ~box_leaf;
+          } else {
+            count = empty_out( p, t, c, slots, count );
+            free_node( p, t, c );
+          }
+        }
+        return count;
+      }
+
+      // Gives the leaves of make_node's nodes, items of a list, the slots that the list has there.
+      inline void name_bodies( broad_phase &p, uint32 node, const uint32 *slots ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          uint32 &c = p.nodes[node].child[j];
+          if( c == no_box ) {
+            continue;
+          }
+          if( ( c & box_leaf ) != 0 ) {
+            c = box_leaf | slots[c & ~box_leaf];
+          } else {
+            name_bodies( p, c, slots );
+          }
+        }
+      }
+
+      // Makes all below a node anew, with more bodies in it, which the tree already counts. Returns
+      // how many bodies it then holds. Scratch holds 32 bytes for each in the tree and is given
+      // back.
+      inline uint32 remake(
+        broad_phase &p, box_tree &t, uint32 node, const uint32 *more, uint32 more_count,
+        mem::arena_ref scratch
+      ) {
+        const usize mark  = scratch.pos();
+        uint32     *slots = scratch.push_array<uint32>( t.count );
+        uint32      count = empty_out( p, t, node, slots, 0 );
+        for( uint32 i = 0; i < more_count; ++i ) {
+          slots[count++] = more[i];
+        }
+        axis_boxf *box   = scratch.push_array<axis_boxf>( count );
+        uint32    *items = scratch.push_array<uint32>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          box[i]   = p.bodies[slots[i]].larger;
+          items[i] = i;
+        }
+        make_node( p, node, items, count, box );
+        name_bodies( p, node, slots );
+        refit( p, t, node, true );
+        climb( p, t, node );
+        scratch.pop( scratch.pos() - mark );
+        return count;
+      }
+
+      // Makes a whole tree anew, with more bodies, which are not in any (remake).
+      inline void remake_tree(
+        broad_phase &p, uint32 tree, const uint32 *more, uint32 more_count, mem::arena_ref scratch
+      ) {
+        box_tree &t = p.trees[tree];
+        for( uint32 i = 0; i < more_count; ++i ) {
+          p.bodies[more[i]].tree = uint8( tree );
+        }
+        t.count += more_count;
+        if( p.rebuilding == tree ) {
+          p.rebuilding = 2;
+        }
+        if( t.count == 0 ) {
+          return;
+        }
+        if( t.root == no_box ) {
+          t.root          = empty_node( p );
+          p.above[t.root] = no_box;
+        }
+        remake( p, t, t.root, more, more_count, scratch );
+        t.added     = 0;
+        t.made_area = t.area;
+      }
+
+      inline uint32 bodies_below( const broad_phase &p, uint32 node ) {
+        uint32 sum = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j];
+          if( c != no_box ) {
+            sum += ( c & box_leaf ) != 0 ? 1 : bodies_below( p, c );
+          }
+        }
+        return sum;
+      }
+
+      // How many nodes above each other `bodies` may take: more than a tree made at once has.
+      inline fp64 most_depth( uint32 bodies ) { return 4 + std::log2( fp64( bodies + 1 ) ); }
+
+      // Makes the part of the tree that has become too deep at the body anew: from the first node
+      // above it with too few bodies for the nodes on the way down to it.
+      inline void flatten( broad_phase &p, box_tree &t, uint32 slot, mem::arena_ref scratch ) {
+        uint32 node = p.bodies[slot].place >> 3, bodies = bodies_below( p, node );
+        for( uint32 depth = 1;; ++depth ) {
+          const uint32 place = p.above[node];
+          if( depth > most_depth( bodies ) || place == no_box ) {
+            remake( p, t, node, nullptr, 0, scratch );
+            return;
+          }
+          const uint32 up = place >> 3;
+          for( uint32 j = 0; j < 8; ++j ) {
+            const uint32 c = p.nodes[up].child[j];
+            if( c != no_box && c != node ) {
+              bodies += ( c & box_leaf ) != 0 ? 1 : bodies_below( p, c );
+            }
+          }
+          node = up;
+        }
+      }
+
+      // Puts a body in a tree and keeps it shallow. Bodies put in one by one, in the order that
+      // they lie in, would else make a tree with nearly as many nodes above each other as bodies.
+      inline void insert_shallow(
+        broad_phase &p, uint32 tree, uint32 slot, mem::arena_ref scratch
+      ) {
+        box_tree &t = p.trees[tree];
+        if( insert_box( p, tree, slot ) > most_depth( t.count ) ) {
+          flatten( p, t, slot, scratch );
+        }
+      }
+
+      // Adds one body, and makes the tree anew when half of it came like this.
+      inline void add_box( broad_phase &p, uint32 tree, uint32 slot, mem::arena_ref scratch ) {
+        box_tree  &t      = p.trees[tree];
+        const fp64 before = t.area;
+        insert_shallow( p, tree, slot, scratch );
+        t.made_area += t.area - before;
+        if( ++t.added > t.count / 2 + 32 ) {
+          remake_tree( p, tree, nullptr, 0, scratch );
+        }
+      }
+
+      // Takes a body out of its tree for good.
+      inline void take_out_box( broad_phase &p, uint32 slot ) {
+        box_tree  &t      = p.trees[p.bodies[slot].tree];
+        const fp64 before = t.area;
+        remove_box( p, slot );
+        const fp64 left = t.made_area - ( before - t.area );
+        t.made_area     = left > 0 ? left : 0;
+      }
+
+      // ---- Rebuilding a tree in parts ----
+      //
+      // The top is made anew first, with groups of a few bodies as its leaves, which puts groups
+      // that lie close together below the same nodes. Then the parts below it are made anew, some
+      // at a time. A part holds many groups, so a body can change group. The tree is whole after
+      // each of them.
+
+      constexpr uint32 group_bodies = 64, part_bodies = 4096;
+
+      // Each node's number of bodies, into `held`.
+      inline uint32 count_bodies( const broad_phase &p, uint32 node, uint32 *held ) {
+        uint32 sum = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j];
+          if( c != no_box ) {
+            sum += ( c & box_leaf ) != 0 ? 1 : count_bodies( p, c, held );
+          }
+        }
+        held[node] = sum;
+        return sum;
+      }
+
+      // The groups under a new top: nodes and bodies, with their boxes.
+      struct box_groups {
+        uint32    *child;
+        axis_boxf *box;
+        uint32     count;
+      };
+
+      inline void take_groups(
+        broad_phase &p, box_tree &t, uint32 node, const uint32 *held, box_groups &g
+      ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j];
+          if( c == no_box ) {
+            continue;
+          }
+          if( ( c & box_leaf ) != 0 || held[c] <= group_bodies ) {
+            g.box[g.count]     = box_in( p, node << 3 | j );
+            g.child[g.count++] = c;
+          } else {
+            take_groups( p, t, c, held, g );
+            free_node( p, t, c );
+          }
+        }
+      }
+
+      inline axis_boxf hang_groups(
+        broad_phase &p, box_tree &t, uint32 node, const box_groups &g
+      ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
+          if( c == no_box ) {
+            set_box( p, place, empty_box() );
+          } else if( ( c & box_leaf ) != 0 ) {
+            set_box( p, place, g.box[c & ~box_leaf] );
+            hang( p, place, g.child[c & ~box_leaf] );
+          } else {
+            set_box( p, place, hang_groups( p, t, c, g ) );
+            hang( p, place, c );
+          }
+        }
+        const axis_boxf all = node_box( p, node );
+        set_area( p, t, node, all );
+        p.made_area[node] = p.area[node];
+        return all;
+      }
+
+      inline void list_parts( broad_phase &p, uint32 node, const uint32 *held ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j];
+          if( c == no_box || ( c & box_leaf ) != 0 ) {
+            continue;
+          }
+          if( held[c] <= part_bodies ) {
+            p.parts[p.part_count++] = c;
+          } else {
+            list_parts( p, c, held );
+          }
+        }
+      }
+
+      // Makes the top anew and lists the parts. Scratch holds up to 36 bytes per body and
+      // is given back.
+      inline void begin_rebuild( broad_phase &p, uint32 tree, mem::arena_ref scratch ) {
+        const usize mark = scratch.pos();
+        box_tree   &t    = p.trees[tree];
+        uint32     *held = scratch.push_array<uint32>( p.node_count );
+        p.rebuilding     = tree;
+        p.part_count     = 0;
+        p.next_part      = 0;
+        if( count_bodies( p, t.root, held ) > group_bodies ) {
+          box_groups g;
+          g.child = scratch.push_array<uint32>( t.count );
+          g.box   = scratch.push_array<axis_boxf>( t.count );
+          g.count = 0;
+          take_groups( p, t, t.root, held, g );
+          uint32 *items = scratch.push_array<uint32>( g.count );
+          for( uint32 i = 0; i < g.count; ++i ) {
+            items[i] = i;
+          }
+          make_node( p, t.root, items, g.count, g.box );
+          hang_groups( p, t, t.root, g );
+          count_bodies( p, t.root, held );
+        }
+        list_parts( p, t.root, held );
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      inline uint32 root_above( const broad_phase &p, uint32 node ) {
+        while( p.above[node] != no_box ) {
+          node = p.above[node] >> 3;
+        }
+        return node;
+      }
+
+      // Makes parts anew until `work` runs out, a body in a part of n taking log2 n of it. The tree
+      // changes in the meantime: a listed node may be gone, and is then left out, or used anew
+      // elsewhere in the tree, where remaking it does no harm.
+      inline void go_on_rebuilding( broad_phase &p, fp64 work, mem::arena_ref scratch ) {
+        box_tree &t = p.trees[p.rebuilding];
+        while( p.next_part < p.part_count && work > 0 ) {
+          const uint32 n = p.parts[p.next_part++];
+          if( p.area[n] < 0 || root_above( p, n ) != t.root ) {
+            continue;
+          }
+          const uint32 count = remake( p, t, n, nullptr, 0, scratch );
+          work -= count * std::log2( fp64( count + 2 ) );
+        }
+        if( p.next_part == p.part_count ) {
+          p.rebuilding = 2;
+          t.added      = 0;
+          t.made_area  = t.area;
+        }
+      }
+
+      // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call.
+      inline void tend_trees( broad_phase &p, mem::arena_ref scratch ) {
+        for( uint32 tree = 0; tree < 2 && p.rebuilding == 2; ++tree ) {
+          const box_tree &t = p.trees[tree];
+          if( t.count <= 8 || !( t.area > p.options.rebuild_grown * t.made_area ) ) {
+            continue;
+          }
+          if( p.options.rebuild_steps <= 1 || t.count <= part_bodies / 4 ) {
+            remake_tree( p, tree, nullptr, 0, scratch );
+          } else {
+            begin_rebuild( p, tree, scratch );
+            return;
+          }
+        }
+        if( p.rebuilding != 2 ) {
+          const fp64 count = p.trees[p.rebuilding].count + 1.0; // it may be empty by now
+          const fp64 part  = count < part_bodies ? count : part_bodies;
+          go_on_rebuilding( p, count * std::log2( part + 2 ) / p.options.rebuild_steps, scratch );
+        }
+      }
+
+      // ---- Searches ----
+
+      // Slots found, the arena's last block, with room to grow.
+      struct slot_list {
+        uint32        *data;
+        usize          count, room;
+        mem::arena_ref arena;
+      };
+      inline slot_list no_slots( mem::arena_ref arena ) {
+        void *place = arena.push_bytes( 0, alignof( body_pair ) );
+        return slot_list{ static_cast<uint32 *>( place ), 0, 0, arena };
+      }
+      // Makes room for eight more.
+      STYX_FORCE_INLINE void make_room( slot_list &l ) {
+        if( l.room >= l.count + 8 ) {
+          return;
+        }
+        const usize to = 2 * l.room + 64, had = l.room * sizeof( uint32 );
+        if( !l.arena.resize_last( l.data, had, to * sizeof( uint32 ) ) ) {
+          // no room to double: what is needed, or the full arena is reported
+          l.arena.push_bytes( ( l.count + 8 - l.room ) * sizeof( uint32 ), alignof( uint32 ) );
+          l.room = l.count + 8;
+          return;
+        }
+        l.room = to;
+      }
+
+      // Adds the bodies below a node whose larger boxes meet b, in no order.
+      inline void find_in_node(
+        const broad_phase &p, uint32 node, const axis_boxf &b, slot_list &out
+      ) {
+        uint32 stack[256], top = 0;
+        stack[top++] = node;
+        while( top > 0 ) {
+          const box_node &n    = p.nodes[stack[--top]];
+          uint32          bits = boxes_met( n, b );
+          make_room( out );
+          while( bits != 0 ) {
+            const uint32 c = n.child[col::helpers::lowest_bit( bits )];
+            bits &= bits - 1;
+            if( ( c & box_leaf ) != 0 ) {
+              out.data[out.count++] = c & ~box_leaf;
+            } else if( top < 256 ) {
+              stack[top++] = c;
+            } else { // a very deep tree
+              find_in_node( p, c, b, out );
+              make_room( out );
+            }
+          }
+        }
+      }
+
+      // Adds the bodies of one tree.
+      inline void find_in_tree(
+        const broad_phase &p, uint32 tree, const axis_boxf &b, slot_list &out
+      ) {
+        if( p.trees[tree].root != no_box ) {
+          find_in_node( p, p.trees[tree].root, b, out );
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+// What the broad phase does with a world's bodies (namespace styx::physics::helpers, not part of
+// the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // ---- Boxes of shapes ----
+
+      // Whether the core is the same seen from the opposite side of its origin.
+      inline bool is_symmetric( geometric::shape_type type ) {
+        return type != geometric::shape_frustum && type != geometric::shape_hull &&
+               type != geometric::shape_polygon_hull && type != geometric::shape_hullf &&
+               type != geometric::shape_polygon_hullf;
+      }
+
+      inline axis_box box_of(
+        const vec3 &position, const quat &rotation, const geometric::shape_core &core
+      ) {
+        const quat back      = conj( rotation );
+        const fp64 at[3]     = { position.x, position.y, position.z };
+        const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
+        const bool symmetric = is_symmetric( core.type );
+        axis_box   r;
+        for( uint32 k = 0; k < 3; ++k ) {
+          const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
+          const fp64 up   = dot( support( core, u ), u );
+          const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
+          r.upper[k]      = at[k] + up;
+          r.lower[k]      = at[k] - down;
+        }
+        return r;
+      }
+
+      inline axis_box grown( axis_box b, fp64 by ) {
+        for( uint32 k = 0; k < 3; ++k ) {
+          b.lower[k] -= by;
+          b.upper[k] += by;
+        }
+        return b;
+      }
+
+      // Boxes whose shapes are compared within a reach are grown by half of it each.
+      inline axis_box box_of( const body &b, fp64 reach ) {
+        return grown( box_of( b.position, b.rotation, b.core ), reach / 2 );
+      }
+
+      inline axis_box box_of( const geometric::shape &s, fp64 reach ) {
+        return grown( box_of( s.position, s.rotation, s.core ), reach / 2 );
+      }
+
+      inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
+        bool meet = true;
+        for( uint32 k = 0; k < 3; ++k ) {
+          meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
+        }
+        return meet;
+      }
+
+      // ---- The state ----
+
+      inline broad_phase make_broad_phase(
+        uint32 bodies, const broad_phase_options &o, mem::arena_ref memory
+      ) {
+        broad_phase p;
+        std::memset( &p, 0, sizeof( p ) );
+        p.options    = o;
+        p.reach      = 0.02; // contact_options' own
+        p.spare_node = no_box;
+        p.rebuilding = 2;
+        for( uint32 i = 0; i < 2; ++i ) {
+          p.trees[i].root = no_box;
+        }
+        if( !o.enabled ) {
+          return p;
+        }
+        p.pair_room = usize( bodies ) * o.pairs_per_body;
+        p.nodes     = memory.push_array<box_node>( bodies );
+        p.bodies    = memory.push_array<broad_body>( bodies );
+        p.exact     = memory.push_array<axis_box>( bodies );
+        p.pairs     = memory.push_array<body_pair>( p.pair_room );
+        p.changed   = memory.push_array<uint32>( bodies );
+        p.above     = memory.push_array<uint32>( bodies );
+        p.area      = memory.push_array<fp32>( bodies );
+        p.made_area = memory.push_array<fp32>( bodies );
+        p.parts     = memory.push_array<uint32>( bodies );
+        for( uint32 i = 0; i < bodies; ++i ) {
+          p.bodies[i].tree    = 2;
+          p.bodies[i].changed = false;
+        }
+        return p;
+      }
+
+      inline void mark_changed( broad_phase &p, uint32 slot ) {
+        if( !p.bodies[slot].changed ) {
+          p.bodies[slot].changed       = true;
+          p.changed[p.changed_count++] = slot;
+        }
+      }
+
+      // Whether the body lies as it did when last looked at. A false no costs time only, so the
+      // bytes are compared, padding too.
+      inline bool lies_still( const broad_body &k, const body &b ) {
+        return std::memcmp( &k.position, &b.position, sizeof( vec3 ) ) == 0 &&
+               std::memcmp( &k.rotation, &b.rotation, sizeof( quat ) ) == 0 &&
+               std::memcmp( &k.core, &b.core, sizeof( geometric::shape_core ) ) == 0;
+      }
+
+      inline void look_at( broad_phase &p, uint32 slot, const body &b ) {
+        broad_body &k = p.bodies[slot];
+        std::memcpy( static_cast<void *>( &k.position ), &b.position, sizeof( vec3 ) );
+        std::memcpy( static_cast<void *>( &k.rotation ), &b.rotation, sizeof( quat ) );
+        std::memcpy( static_cast<void *>( &k.core ), &b.core, sizeof( geometric::shape_core ) );
+        p.exact[slot] = box_of( b.position, b.rotation, b.core );
+      }
+
+      // The larger box: a static body's leaves room for the reach alone.
+      inline axis_boxf larger_box( const broad_phase &p, uint32 slot, const body &b, uint32 tree ) {
+        axis_box r = grown( p.exact[slot], p.reach / 2 );
+        if( tree == 1 ) {
+          r = grown( p.exact[slot], p.reach / 2 + p.options.margin );
+          // a number of the slot and the update that looks random, below 1
+          const uint32 mixed = ( slot * 2654435761u ^ p.updates * 2246822519u ) * 2246822519u;
+          const fp64   time  = p.options.ahead * ( 0.5 + ( mixed >> 16 ) / 65536.0 );
+          const fp64   v[3]  = { b.velocity.x, b.velocity.y, b.velocity.z };
+          for( uint32 k = 0; k < 3; ++k ) {
+            const fp64 travel = v[k] * time;
+            r.lower[k] += travel < 0 ? travel : 0;
+            r.upper[k] += travel > 0 ? travel : 0;
+          }
+        }
+        return rounded_out( r );
+      }
+
+      // Bodies of one tree in a list.
+      struct tree_list {
+        uint32 *slots;
+        uint32  count;
+      };
+
+      // Brings the trees up to date with where the bodies are, and lists those whose larger boxes
+      // are new.
+      inline void update_trees( world &w, fp64 reach, mem::arena_ref scratch ) {
+        broad_phase &p     = w.broad;
+        const usize  mark  = scratch.pos();
+        const bool   wider = reach > p.reach;
+        p.reach            = wider ? reach : p.reach;
+        ++p.updates;
+        tree_list moved[2], added[2];
+        for( uint32 i = 0; i < 2; ++i ) {
+          moved[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
+          added[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
+        }
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const body &b = w.bodies[i];
+          broad_body &k = p.bodies[i];
+          if( !b.used ) {
+            if( k.tree != 2 ) {
+              take_out_box( p, i );
+              mark_changed( p, i );
+            }
+            continue;
+          }
+          const uint32 tree  = is_static( b ) ? 0 : 1;
+          const bool   still = k.tree != 2 && lies_still( k, b );
+          if( still && k.tree == tree && !wider ) {
+            continue;
+          }
+          if( !still ) {
+            look_at( p, i, b );
+          }
+          if( k.tree == tree && holds( k.larger, grown( p.exact[i], p.reach / 2 ) ) ) {
+            continue;
+          }
+          mark_changed( p, i );
+          tree_list &to = k.tree == tree ? moved[tree] : added[tree];
+          if( k.tree != tree && k.tree != 2 ) {
+            take_out_box( p, i );
+          }
+          k.larger             = larger_box( p, i, b, tree );
+          to.slots[to.count++] = i;
+        }
+        for( uint32 tree = 0; tree < 2; ++tree ) {
+          box_tree &t = p.trees[tree];
+          for( uint32 i = 0; i < moved[tree].count; ++i ) {
+            const broad_body &k = p.bodies[moved[tree].slots[i]];
+            set_box( p, k.place, k.larger );
+          }
+          if( 8 * usize( moved[tree].count ) > t.count ) {
+            refit( p, t, t.root, false );
+          } else {
+            for( uint32 i = 0; i < moved[tree].count; ++i ) {
+              climb( p, t, p.bodies[moved[tree].slots[i]].place >> 3 );
+            }
+          }
+          // one that stretched its node to twice what it was made with is put in anew
+          for( uint32 i = 0; i < moved[tree].count; ++i ) {
+            const uint32 slot = moved[tree].slots[i], node = p.bodies[slot].place >> 3;
+            if( p.area[node] > 2 * p.made_area[node] ) {
+              remove_box( p, slot );
+              insert_shallow( p, tree, slot, scratch );
+            }
+          }
+          if( added[tree].count > t.count / 2 + 32 ) {
+            remake_tree( p, tree, added[tree].slots, added[tree].count, scratch );
+          } else {
+            for( uint32 i = 0; i < added[tree].count; ++i ) {
+              add_box( p, tree, added[tree].slots[i], scratch );
+            }
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // For add_body: the body can be found from now on.
+      inline void note_added( world &w, uint32 slot, mem::arena_ref scratch ) {
+        broad_phase &p = w.broad;
+        if( !p.options.enabled ) {
+          return;
+        }
+        const body  &b    = w.bodies[slot];
+        const uint32 tree = is_static( b ) ? 0 : 1;
+        look_at( p, slot, b );
+        p.bodies[slot].larger = larger_box( p, slot, b, tree );
+        mark_changed( p, slot );
+        add_box( p, tree, slot, scratch );
+      }
+
+      // For remove_body.
+      inline void note_removed( world &w, uint32 slot ) {
+        broad_phase &p = w.broad;
+        if( p.options.enabled && p.bodies[slot].tree != 2 ) {
+          take_out_box( p, slot );
+          mark_changed( p, slot );
+        }
+      }
+
+      // ---- The pairs that are kept ----
+
+      struct by_slots {
+        uint64 key( const body_pair &p ) const { return uint64( p.a ) << 32 | p.b; }
+      };
+
+      // The pairs whose larger boxes meet and that have a changed body, each once, sorted:
+      // scratch's last block, with 12 bytes per pair and 4 per changed body before it.
+      inline col::slice<body_pair> changed_pairs( const broad_phase &p, mem::arena_ref scratch ) {
+        usize    *ends  = scratch.push_array<usize>( p.changed_count );
+        slot_list found = no_slots( scratch );
+        for( uint32 i = 0; i < p.changed_count; ++i ) {
+          const uint32      slot = p.changed[i];
+          const broad_body &k    = p.bodies[slot];
+          const usize       from = found.count;
+          if( k.tree != 2 ) {
+            find_in_tree( p, 1, k.larger, found );
+          }
+          if( k.tree == 1 ) {
+            find_in_tree( p, 0, k.larger, found );
+          }
+          // without itself, and those that find it too
+          usize kept = from;
+          for( usize j = from; j < found.count; ++j ) {
+            const uint32 other = found.data[j];
+            found.data[kept]   = other;
+            kept += other != slot && ( !p.bodies[other].changed || other > slot ) ? 1 : 0;
+          }
+          found.count = kept;
+          ends[i]     = kept;
+        }
+        body_pair *pairs = scratch.push_array<body_pair>( found.count );
+        usize      j     = 0;
+        for( uint32 i = 0; i < p.changed_count; ++i ) {
+          const uint32 slot = p.changed[i];
+          for( ; j < ends[i]; ++j ) {
+            const uint32 other = found.data[j];
+            pairs[j]           = other < slot ? body_pair{ other, slot } : body_pair{ slot, other };
+          }
+        }
+        algo::radix_sort( pairs, found.count, by_slots(), scratch );
+        return col::slice<body_pair>{ pairs, found.count };
+      }
+
+      // All pairs whose larger boxes meet, sorted: the kept ones without those of the changed
+      // bodies, and these bodies' pairs of now. They lie in the broad phase, or in scratch when
+      // there is no room for them there.
+      inline col::slice<body_pair> bring_pairs_up_to_date( world &w, mem::arena_ref scratch ) {
+        broad_phase &p = w.broad;
+        if( !p.pairs_known ) {
+          p.pair_count = 0;
+          for( uint32 i = 0; i < w.body_count; ++i ) {
+            mark_changed( p, i );
+          }
+        }
+        if( p.changed_count == 0 ) {
+          return col::slice<body_pair>{ p.pairs, p.pair_count };
+        }
+        const usize                 mark  = scratch.pos();
+        const col::slice<body_pair> fresh = changed_pairs( p, scratch );
+        usize                       stay  = 0;
+        for( usize i = 0; i < p.pair_count; ++i ) {
+          const body_pair q = p.pairs[i];
+          p.pairs[stay]     = q;
+          stay += ( p.bodies[q.a].changed | p.bodies[q.b].changed ) ? 0 : 1;
+        }
+        for( uint32 i = 0; i < p.changed_count; ++i ) {
+          p.bodies[p.changed[i]].changed = false;
+        }
+        p.changed_count = 0;
+        // merged from the end, which needs no other place where there is room
+        const usize count = stay + fresh.count;
+        const bool  room  = count <= p.pair_room;
+        body_pair  *to    = room ? p.pairs : scratch.push_array<body_pair>( count );
+        usize       a = stay, b = fresh.count, at = count;
+        while( b > 0 || ( a > 0 && !room ) ) {
+          const bool old = b == 0 || ( a > 0 && by_slots().key( p.pairs[a - 1] ) >
+                                                  by_slots().key( fresh.data[b - 1] ) );
+          to[--at]       = old ? p.pairs[--a] : fresh.data[--b];
+        }
+        p.pairs_known = room;
+        p.pair_count  = room ? count : 0;
+        if( room ) {
+          scratch.pop( scratch.pos() - mark );
+        }
+        return col::slice<body_pair>{ to, count };
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
 #include <cmath>
 #include <cstdio>
 
@@ -46742,7 +48062,7 @@ namespace styx {
   namespace physics {
     inline world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b
+      mem::arena_ref contacts_b, const broad_phase_options &o
     ) {
       body   *body_slots  = memory.push_array<body>( bodies );
       joint  *joint_slots = memory.push_array<joint>( joints );
@@ -46763,7 +48083,8 @@ namespace styx {
         contact_set{ nullptr, 0, 0, contacts_a },
         contact_set{ nullptr, 0, 0, contacts_b },
         0,
-        col::fixed_unstable_map<uint64, uint32>( memory, joints )
+        col::fixed_unstable_map<uint64, uint32>( memory, joints ),
+        helpers::make_broad_phase( bodies, o, memory )
       };
     }
 
@@ -46799,6 +48120,7 @@ namespace styx {
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;
       w.bodies[slot]                = b;
+      helpers::note_added( w, slot, scratch );
       return body_id{ slot, generation };
     }
 
@@ -46823,6 +48145,7 @@ namespace styx {
       }
       w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
       w.free_bodies[w.free_body_count++] = id.slot;
+      helpers::note_removed( w, id.slot );
       return true;
     }
 
@@ -46850,6 +48173,12 @@ namespace styx {
 
     inline body_id id_of_body( const world &w, uint32 slot ) {
       return body_id{ slot, w.bodies[slot].generation };
+    }
+
+    inline void update_boxes( world &w, mem::arena_ref scratch ) {
+      if( w.broad.options.enabled ) {
+        helpers::update_trees( w, w.broad.reach, scratch );
+      }
     }
 
     inline geometric::shape shape_of( const body &b ) {
@@ -52028,11 +53357,6 @@ namespace styx {
 
 namespace styx {
   namespace physics {
-    // Two bodies' slots, a below b.
-    struct body_pair {
-      uint32 a, b;
-    };
-
     // Half a centimetre, for lengths in m: how far a contact point may move over a body in a step
     // and still be the same point, and the size of errors that don't matter.
     constexpr fp64 linear_slop = 0.005;
@@ -52061,11 +53385,15 @@ namespace styx {
     // out are pairs of two static bodies, of one group other than 0, and with a joint between them.
     // Sleeping bodies are looked at as awake ones are.
     //
-    // Tests every pair's spheres, so the time grows with the square of the number of bodies.
+    // The broad phase, which this brings up to date, looks at each body, but searches only for
+    // those that have moved some way since they were last searched for. A world without one gives
+    // the same list, but compares the spheres of every pair, so the time grows with the square of
+    // the number of bodies.
     //
-    // The list lies in scratch, for the caller to give back: at most 85 bytes per body and 8 per
-    // pair, and under 300 more. While it runs the list takes up to twice that and 8 per body more.
-    col::slice<body_pair> find_pairs( const world &w, fp64 reach, mem::arena_ref scratch );
+    // The list lies in scratch, for the caller to give back: 8 bytes per pair. Without a broad
+    // phase, or while it has no room for the pairs it keeps (broad_phase_options), other things lie
+    // before it: up to 85 bytes per body and 300 more, or 28 for each pair that would be kept.
+    col::slice<body_pair> find_pairs( world &w, fp64 reach, mem::arena_ref scratch );
 
     // Finds the contacts of the pairs, from where the bodies are now, into w.contacts; those that
     // were there become w.last_contacts, and the ones before them are gone.
@@ -52152,52 +53480,6 @@ namespace styx {
                ( ( 1u << lanes::width ) - 1 );
       }
 
-      // A box along the world's axes that holds a shape, grown by half the reach.
-      struct axis_box {
-        fp64 lower[3], upper[3];
-      };
-
-      // Whether the core is the same seen from the opposite side of its origin.
-      inline bool is_symmetric( geometric::shape_type type ) {
-        return type != geometric::shape_frustum && type != geometric::shape_hull &&
-               type != geometric::shape_polygon_hull && type != geometric::shape_hullf &&
-               type != geometric::shape_polygon_hullf;
-      }
-
-      inline axis_box box_of(
-        const vec3 &position, const quat &rotation, const geometric::shape_core &core, fp64 reach
-      ) {
-        const quat back      = conj( rotation );
-        const fp64 at[3]     = { position.x, position.y, position.z };
-        const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
-        const bool symmetric = is_symmetric( core.type );
-        axis_box   r;
-        for( uint32 k = 0; k < 3; ++k ) {
-          const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-          const fp64 up   = dot( support( core, u ), u );
-          const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
-          r.upper[k]      = at[k] + up + reach / 2;
-          r.lower[k]      = at[k] - down - reach / 2;
-        }
-        return r;
-      }
-
-      inline axis_box box_of( const body &b, fp64 reach ) {
-        return box_of( b.position, b.rotation, b.core, reach );
-      }
-
-      inline axis_box box_of( const geometric::shape &s, fp64 reach ) {
-        return box_of( s.position, s.rotation, s.core, reach );
-      }
-
-      inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-        bool meet = true;
-        for( uint32 k = 0; k < 3; ++k ) {
-          meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
-        }
-        return meet;
-      }
-
       // The boxes of the bodies searched, each made when it is first asked for: a body without
       // neighbours needs none.
       struct search_boxes {
@@ -52235,6 +53517,11 @@ namespace styx {
         return to;
       }
 
+      inline bool spheres_meet( const vec3 &d, fp64 bound_a, fp64 bound_b, fp64 reach ) {
+        const fp64 most = bound_a + bound_b + reach;
+        return !( dot( d, d ) > most * most ); // as within_reach: true for bodies at infinity
+      }
+
       // Whether two bodies whose bounding spheres meet may collide at all.
       inline bool may_collide( const world &w, uint32 a, uint32 b ) {
         const body &ba = w.bodies[a], &bb = w.bodies[b];
@@ -52245,6 +53532,73 @@ namespace styx {
           return false;
         }
         return !w.joined.contains( pair_key( a, b ) );
+      }
+
+      // find_pairs without a broad phase: every body against every other.
+      inline col::slice<body_pair> compare_all(
+        const world &w, fp64 reach, mem::arena_ref scratch
+      ) {
+        const search_bodies s     = gather_bodies( w, scratch );
+        const uint32        width = uint32( batch::helpers::lanes::width );
+        search_boxes        boxes = no_boxes( s.count, scratch );
+        // The list is scratch's last block all along, with room for all of the next row's pairs.
+        usize      count = 0, room = s.count;
+        body_pair *pairs = static_cast<body_pair *>(
+          scratch.push_bytes( room * sizeof( body_pair ), alignof( body_pair ) )
+        );
+        for( uint32 i = 0; i < s.count; ++i ) {
+          if( room < count + s.count - i ) {
+            room = grow_pairs( scratch, pairs, room, count + s.count );
+          }
+          const batch::helpers::lanes::reg at[4] =
+            { batch::helpers::lanes::set1( s.x[i] ), batch::helpers::lanes::set1( s.y[i] ),
+              batch::helpers::lanes::set1( s.z[i] ), batch::helpers::lanes::set1( s.bound[i] ) };
+          const uint32 a = s.slot[i];
+          for( uint32 j = i + 1; j < s.count; j += width ) {
+            uint32 hits = within_reach( s, at, reach, j );
+            while( hits != 0 ) {
+              const uint32 k = j + uint32( col::helpers::lowest_bit( hits ) );
+              const uint32 b = s.slot[k];
+              hits &= hits - 1;
+              if(
+                may_collide( w, a, b ) &&
+                boxes_meet(
+                  box_at( boxes, i, w.bodies[a], reach ), box_at( boxes, k, w.bodies[b], reach )
+                )
+              ) {
+                pairs[count++] = body_pair{ a, b };
+              }
+            }
+          }
+        }
+        scratch.resize_last( pairs, room * sizeof( body_pair ), count * sizeof( body_pair ) );
+        return col::slice<body_pair>{ pairs, count };
+      }
+
+      // Of the pairs whose larger boxes meet, those that find_pairs gives.
+      inline col::slice<body_pair> find_kept_pairs( world &w, fp64 reach, mem::arena_ref scratch ) {
+        update_trees( w, reach, scratch );
+        tend_trees( w.broad, scratch );
+        const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
+        body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
+        usize                       count = 0;
+        for( usize i = 0; i < kept.count; ++i ) {
+          const body_pair q = kept.data[i];
+          if( !boxes_meet(
+                grown( w.broad.exact[q.a], reach / 2 ), grown( w.broad.exact[q.b], reach / 2 )
+              ) ) {
+            continue;
+          }
+          const body &a = w.bodies[q.a], &b = w.bodies[q.b];
+          if(
+            spheres_meet( a.position - b.position, a.bound, b.bound, reach ) &&
+            may_collide( w, q.a, q.b )
+          ) {
+            pairs[count++] = q;
+          }
+        }
+        scratch.resize_last( pairs, kept.count * sizeof( body_pair ), count * sizeof( body_pair ) );
+        return col::slice<body_pair>{ pairs, count };
       }
 
       inline contact_impulse no_impulse() {
@@ -52395,53 +53749,18 @@ namespace styx {
 
 namespace styx {
   namespace physics {
-    inline col::slice<body_pair> find_pairs( const world &w, fp64 reach, mem::arena_ref scratch ) {
-      const helpers::search_bodies s     = helpers::gather_bodies( w, scratch );
-      const uint32                 width = uint32( batch::helpers::lanes::width );
-      helpers::search_boxes        boxes = helpers::no_boxes( s.count, scratch );
-      // The list is scratch's last block all along, with room for all of the next row's pairs.
-      usize      count = 0, room = s.count;
-      body_pair *pairs = static_cast<body_pair *>(
-        scratch.push_bytes( room * sizeof( body_pair ), alignof( body_pair ) )
-      );
-      for( uint32 i = 0; i < s.count; ++i ) {
-        if( room < count + s.count - i ) {
-          room = helpers::grow_pairs( scratch, pairs, room, count + s.count );
-        }
-        const batch::helpers::lanes::reg at[4] = {
-          batch::helpers::lanes::set1( s.x[i] ), batch::helpers::lanes::set1( s.y[i] ),
-          batch::helpers::lanes::set1( s.z[i] ), batch::helpers::lanes::set1( s.bound[i] )
-        };
-        const uint32 a = s.slot[i];
-        for( uint32 j = i + 1; j < s.count; j += width ) {
-          uint32 hits = helpers::within_reach( s, at, reach, j );
-          while( hits != 0 ) {
-            const uint32 k = j + uint32( col::helpers::lowest_bit( hits ) );
-            const uint32 b = s.slot[k];
-            hits &= hits - 1;
-            if(
-              helpers::may_collide( w, a, b ) &&
-              helpers::boxes_meet(
-                helpers::box_at( boxes, i, w.bodies[a], reach ),
-                helpers::box_at( boxes, k, w.bodies[b], reach )
-              )
-            ) {
-              pairs[count++] = body_pair{ a, b };
-            }
-          }
-        }
-      }
-      scratch.resize_last( pairs, room * sizeof( body_pair ), count * sizeof( body_pair ) );
-      return col::slice<body_pair>{ pairs, count };
+    inline col::slice<body_pair> find_pairs( world &w, fp64 reach, mem::arena_ref scratch ) {
+      return w.broad.options.enabled ? helpers::find_kept_pairs( w, reach, scratch ) :
+                                       helpers::compare_all( w, reach, scratch );
     }
 
     inline void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, mem::arena_ref scratch
     ) {
-      const contact_set out  = helpers::emptied( w.last_contacts );
-      w.last_contacts        = w.contacts;
-      w.contacts             = out;
-      w.contacts.reach       = o.reach;
+      const contact_set out = helpers::emptied( w.last_contacts );
+      w.last_contacts       = w.contacts;
+      w.contacts            = out;
+      w.contacts.reach      = o.reach;
       ++w.searches;
       const contact_set &old = w.last_contacts;
       // both lists are sorted by slots, so they are walked side by side
@@ -52476,7 +53795,9 @@ namespace styx {
     // steps or inside one. They read where the bodies are now and change nothing. Sleeping bodies
     // are found as awake ones are.
     //
-    // Each looks at every body there is, so the time grows with their number.
+    // They ask the broad phase which bodies are close, so call update_boxes (world.h) first if you
+    // moved any since the last step. In a world without one they look at every body there is, and
+    // the time grows with their number.
 
     constexpr uint32 no_body = 0xFFFFFFFFu;
 
@@ -52495,7 +53816,8 @@ namespace styx {
 
     // The bodies that may be within `reach` of the shape: those whose bounding spheres are, and
     // whose boxes along the world's axes are along each axis. Their slots, rising, in the arena,
-    // for the caller to give back: 4 bytes each.
+    // for the caller to give back: 4 bytes each. While it runs it takes up to 8 for each body close
+    // by, whatever the filter says of it, and 256 more.
     col::slice<uint32> find_near(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
@@ -52524,7 +53846,8 @@ namespace styx {
 
     // One body's pairs: those that find_pairs gives with the body in them, in the same order. So
     // the body itself is not in them, nor are those that it can't collide with. None for a stale
-    // id. The list lies in the arena, 8 bytes per pair, for the caller to give back.
+    // id. The list lies in the arena, 8 bytes per pair, for the caller to give back; it runs in as
+    // much as find_near does.
     col::slice<body_pair> find_pairs_of(
       const world &w, body_id id, fp64 reach, mem::arena_ref arena
     );
@@ -52565,11 +53888,6 @@ namespace styx {
                ( f.group == 0 || b.group != f.group );
       }
 
-      inline bool spheres_meet( const vec3 &d, fp64 bound_a, fp64 bound_b, fp64 reach ) {
-        const fp64 most = bound_a + bound_b + reach;
-        return dot( d, d ) <= most * most;
-      }
-
       // Whether the search looks at the body and the bounds let it be within the reach. The
       // spheres come first, as they rule out most.
       inline bool may_reach(
@@ -52587,15 +53905,133 @@ namespace styx {
         ++list.count;
       }
 
-      // Whether a body at distance d is closer than the closest so far; the bodies come by slot.
-      inline bool is_closer( const geometric::distance_res &d, const closest_body &than ) {
+      // Whether a body at distance d comes before the closest so far.
+      inline bool is_closer(
+        const geometric::distance_res &d, uint32 slot, const closest_body &than
+      ) {
         if( than.slot == no_body ) {
           return true;
         }
-        if( than.d.status == geometric::gjk_deep || d.status == geometric::gjk_deep ) {
-          return than.d.status != geometric::gjk_deep;
+        const bool deep = d.status == geometric::gjk_deep;
+        if( deep != ( than.d.status == geometric::gjk_deep ) ) {
+          return deep;
         }
-        return d.distance < than.d.distance;
+        return deep || d.distance == than.d.distance ? slot < than.slot :
+                                                       d.distance < than.d.distance;
+      }
+
+      // Takes the body if it is the closest so far, and then has the search look only at what may
+      // be as close.
+      inline void try_closest(
+        const world &w, uint32 slot, fp64 reach, const body_filter &f, search_shape &q,
+        closest_body &best
+      ) {
+        const body &b = w.bodies[slot];
+        if( !may_reach( q, b, slot, f ) ) {
+          return;
+        }
+        const geometric::distance_res d = geometric::distance( *q.s, shape_of( b ) );
+        if( d.distance > reach || !is_closer( d, slot, best ) ) {
+          return;
+        }
+        best.slot = slot;
+        best.d    = d;
+        // the slop is far above the rounding of the bounds
+        const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
+        if( closer < q.reach ) {
+          q = searched( *q.s, closer );
+        }
+      }
+
+      // Goes through a node, the closest boxes first. `at` is the shape's own box.
+      inline void find_closest_in_node(
+        const world &w, uint32 node, fp64 reach, const body_filter &f, const axis_boxf &at,
+        search_shape &q, closest_body &best
+      ) {
+        const box_node &n = w.broad.nodes[node];
+        uint32          child[8];
+        fp64            gap[8]; // squared
+        uint32          count = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          if( n.child[j] == no_box ) {
+            continue;
+          }
+          fp64 sum = 0;
+          for( uint32 k = 0; k < 3; ++k ) {
+            const fp64 over  = fp64( n.lower[k][j] ) - at.upper[k];
+            const fp64 under = fp64( at.lower[k] ) - n.upper[k][j];
+            const fp64 d     = std::fmax( std::fmax( over, under ), 0.0 );
+            sum += d * d;
+          }
+          uint32 i = count++;
+          for( ; i > 0 && gap[i - 1] > sum; --i ) {
+            gap[i]   = gap[i - 1];
+            child[i] = child[i - 1];
+          }
+          gap[i]   = sum;
+          child[i] = n.child[j];
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 most = q.reach + linear_slop;
+          if( gap[i] > most * most ) {
+            return;
+          }
+          if( ( child[i] & box_leaf ) != 0 ) {
+            try_closest( w, child[i] & ~box_leaf, reach, f, q, best );
+          } else {
+            find_closest_in_node( w, child[i], reach, f, at, q, best );
+          }
+        }
+      }
+
+      struct by_slot {
+        bool before( uint32 a, uint32 b ) const { return a < b; }
+      };
+
+      // The bodies whose larger boxes meet a box, by slot, as the arena's last block.
+      inline slot_list slots_near(
+        const broad_phase &p, const axis_box &box, body_kinds kinds, mem::arena_ref arena
+      ) {
+        axis_boxf b = rounded_out( box );
+        for( uint32 k = 0; k < 3; ++k ) { // more than the bounds are rounded by
+          b.lower[k] = stepped_down( b.lower[k] );
+          b.upper[k] = -stepped_down( -b.upper[k] );
+        }
+        slot_list found = no_slots( arena );
+        if( ( kinds & body_kinds_static ) != 0 ) {
+          find_in_tree( p, 0, b, found );
+        }
+        if( ( kinds & body_kinds_moving ) != 0 ) {
+          find_in_tree( p, 1, b, found );
+        }
+        algo::quick_sort( found.data, found.count, by_slot() );
+        return found;
+      }
+
+      // The bodies that may be within the search's reach, by slot, as the arena's last block. The
+      // list holds up to twice what it needs and all bodies that are close while it is made.
+      inline col::slice<uint32> slots_reached(
+        const world &w, const search_shape &q, const body_filter &f, mem::arena_ref arena
+      ) {
+        if( w.broad.options.enabled ) {
+          const slot_list l = slots_near( w.broad, grown( q.box, q.reach / 2 ), f.kinds, arena );
+          usize           count = 0;
+          for( usize i = 0; i < l.count; ++i ) {
+            const uint32 slot = l.data[i];
+            if( may_reach( q, w.bodies[slot], slot, f ) ) {
+              l.data[count++] = slot;
+            }
+          }
+          arena.resize_last( l.data, l.room * sizeof( uint32 ), count * sizeof( uint32 ) );
+          return col::slice<uint32>{ count > 0 ? l.data : nullptr, count };
+        }
+        col::slice<uint32> found{ nullptr, 0 };
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( may_reach( q, w.bodies[i], i, f ) ) {
+            add_slot( found, i, arena );
+          }
+        }
+        return found;
       }
     } // namespace helpers
   } // namespace physics
@@ -52607,36 +54043,26 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     ) {
-      const helpers::search_shape q = helpers::searched( s, reach );
-      col::slice<uint32>          found{ nullptr, 0 };
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if( helpers::may_reach( q, b, i, f ) ) {
-          helpers::add_slot( found, i, arena );
-        }
-      }
-      return found;
+      return helpers::slots_reached( w, helpers::searched( s, reach ), f, arena );
     }
 
     inline col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     ) {
-      const helpers::search_shape q = helpers::searched( s, reach );
-      col::slice<uint32>          found{ nullptr, 0 };
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if( !helpers::may_reach( q, b, i, f ) ) {
-          continue;
-        }
-        const geometric::shape there = shape_of( b );
+      const col::slice<uint32> close = find_near( w, s, reach, f, arena );
+      usize                    count = 0;
+      for( usize i = 0; i < close.count; ++i ) {
+        const uint32           slot  = close.data[i];
+        const geometric::shape there = shape_of( w.bodies[slot] );
         const bool             in = reach > 0 ? geometric::distance( s, there ).distance <= reach :
                                                 geometric::gjk_intersect( s, there );
         if( in ) {
-          helpers::add_slot( found, i, arena );
+          close.data[count++] = slot;
         }
       }
-      return found;
+      arena.pop( ( close.count - count ) * sizeof( uint32 ) );
+      return col::slice<uint32>{ close.data, count };
     }
 
     inline closest_body find_closest(
@@ -52646,26 +54072,19 @@ namespace styx {
       closest_body          best;
       best.slot = no_body;
       best.d    = geometric::distance_res{};
+      if( w.broad.options.enabled ) {
+        const axis_boxf at = helpers::rounded_out( helpers::box_of( s, 0 ) );
+        for( uint32 tree = 0; tree < 2; ++tree ) {
+          const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
+          const uint32 root = w.broad.trees[tree].root;
+          if( ( f.kinds & kind ) != 0 && root != no_box ) {
+            helpers::find_closest_in_node( w, root, reach, f, at, q, best );
+          }
+        }
+        return best;
+      }
       for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if( !helpers::may_reach( q, b, i, f ) ) {
-          continue;
-        }
-        const geometric::distance_res d = geometric::distance( s, shape_of( b ) );
-        if( d.distance > reach || !helpers::is_closer( d, best ) ) {
-          continue;
-        }
-        best.slot = i;
-        best.d    = d;
-        if( d.status == geometric::gjk_deep ) {
-          break;
-        }
-        // Only what may come closer is looked at from here on. The slop is far above the rounding
-        // of the bounds.
-        const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
-        if( closer < q.reach ) {
-          q = helpers::searched( s, closer );
-        }
+        helpers::try_closest( w, i, reach, f, q, best );
       }
       return best;
     }
@@ -52673,32 +54092,37 @@ namespace styx {
     inline col::slice<body_pair> find_pairs_of(
       const world &w, body_id id, fp64 reach, mem::arena_ref arena
     ) {
-      col::slice<body_pair> pairs{ nullptr, 0 };
-      const body           *m = find_body( w, id );
+      const body *m = find_body( w, id );
       if( m == nullptr ) {
-        return pairs;
+        return col::slice<body_pair>{ nullptr, 0 };
       }
-      const helpers::axis_box box = helpers::box_of( *m, reach );
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        const body &b = w.bodies[i];
-        if(
-          i == id.slot || !b.used ||
-          !helpers::spheres_meet( m->position - b.position, m->bound, b.bound, reach )
-        ) {
-          continue;
-        }
-        const body_pair p = i < id.slot ? body_pair{ i, id.slot } : body_pair{ id.slot, i };
-        if(
-          helpers::may_collide( w, p.a, p.b ) &&
-          helpers::boxes_meet( box, helpers::box_of( b, reach ) )
-        ) {
-          body_pair *place = arena.push_array<body_pair>( 1 );
-          *place           = p;
-          pairs.data       = pairs.count == 0 ? place : pairs.data;
-          ++pairs.count;
+      const geometric::shape s = shape_of( *m );
+      helpers::search_shape  q = helpers::searched( s, reach );
+      q.bound                  = m->bound;
+      body_filter f;
+      f.except                       = id.slot;
+      const col::slice<uint32> found = helpers::slots_reached( w, q, f, arena );
+      usize                    count = 0;
+      for( usize i = 0; i < found.count; ++i ) {
+        const uint32 slot = found.data[i];
+        if( helpers::may_collide( w, id.slot, slot ) ) {
+          found.data[count++] = slot;
         }
       }
-      return pairs;
+      // each slot becomes a pair: they are moved to the end of the pairs' memory, and the pairs
+      // written from its beginning never pass them
+      arena.pop( ( found.count - count ) * sizeof( uint32 ) );
+      if( count == 0 ) {
+        return col::slice<body_pair>{ nullptr, 0 };
+      }
+      arena.push_array<uint32>( count );
+      std::memmove( found.data + count, found.data, count * sizeof( uint32 ) );
+      body_pair *pairs = reinterpret_cast<body_pair *>( found.data );
+      for( usize i = 0; i < count; ++i ) {
+        const uint32 other = found.data[count + i];
+        pairs[i] = other < id.slot ? body_pair{ other, id.slot } : body_pair{ id.slot, other };
+      }
+      return col::slice<body_pair>{ pairs, count };
     }
 
     inline col::slice<contact_pair> find_contacts_of(
@@ -54234,7 +55658,7 @@ namespace styx {
       solver_kind     solver = solver_soft; // may change from one step to the next
       contact_options contacts;
       seam_options    seams; // for ground made of several bodies
-      soft_options    soft; // read only when it is the solver, as avbd
+      soft_options    soft;  // read only when it is the solver, as avbd
       avbd_options    avbd;
       sleep_options   sleep;
     };
@@ -54248,6 +55672,7 @@ namespace styx {
     //   drop_covered_contacts( w, o.seams, scratch );
     //   soft_step( w, dt, o.soft, scratch ); // or avbd_step( w, *state, dt, o.avbd, scratch )
     //   sleep_islands( w, island, dt, o.sleep, scratch );
+    //   update_boxes( w, scratch ); // for the searches in queries.h
     //
     // which can be called one by one instead, to do something of your own in between: change what
     // two bodies' contact does before it is solved, or find the pairs in another way.
@@ -54316,6 +55741,7 @@ namespace styx {
         helpers::solve( w, state, dt, o, scratch );
       }
       scratch.pop( scratch.pos() - mark );
+      update_boxes( w, scratch );
     }
   } // namespace physics
 } // namespace styx
@@ -54431,6 +55857,63 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_set, count );
       STYX_LAYOUT_FIELD( h, contact_set, reach );
       STYX_LAYOUT_FIELD( h, contact_set, arena );
+      STYX_LAYOUT_TYPE( h, body_pair );
+      STYX_LAYOUT_FIELD( h, body_pair, a );
+      STYX_LAYOUT_FIELD( h, body_pair, b );
+      STYX_LAYOUT_TYPE( h, broad_phase_options );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, enabled );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, margin );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, ahead );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, pairs_per_body );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_grown );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_steps );
+      STYX_LAYOUT_TYPE( h, axis_box );
+      STYX_LAYOUT_FIELD( h, axis_box, lower );
+      STYX_LAYOUT_FIELD( h, axis_box, upper );
+      STYX_LAYOUT_TYPE( h, axis_boxf );
+      STYX_LAYOUT_FIELD( h, axis_boxf, lower );
+      STYX_LAYOUT_FIELD( h, axis_boxf, upper );
+      STYX_LAYOUT_TYPE( h, box_node );
+      STYX_LAYOUT_FIELD( h, box_node, lower );
+      STYX_LAYOUT_FIELD( h, box_node, upper );
+      STYX_LAYOUT_FIELD( h, box_node, child );
+      STYX_LAYOUT_TYPE( h, box_tree );
+      STYX_LAYOUT_FIELD( h, box_tree, root );
+      STYX_LAYOUT_FIELD( h, box_tree, count );
+      STYX_LAYOUT_FIELD( h, box_tree, added );
+      STYX_LAYOUT_FIELD( h, box_tree, area );
+      STYX_LAYOUT_FIELD( h, box_tree, made_area );
+      STYX_LAYOUT_TYPE( h, broad_body );
+      STYX_LAYOUT_FIELD( h, broad_body, position );
+      STYX_LAYOUT_FIELD( h, broad_body, rotation );
+      STYX_LAYOUT_FIELD( h, broad_body, core );
+      STYX_LAYOUT_FIELD( h, broad_body, larger );
+      STYX_LAYOUT_FIELD( h, broad_body, place );
+      STYX_LAYOUT_FIELD( h, broad_body, tree );
+      STYX_LAYOUT_FIELD( h, broad_body, changed );
+      STYX_LAYOUT_TYPE( h, broad_phase );
+      STYX_LAYOUT_FIELD( h, broad_phase, options );
+      STYX_LAYOUT_FIELD( h, broad_phase, reach );
+      STYX_LAYOUT_FIELD( h, broad_phase, updates );
+      STYX_LAYOUT_FIELD( h, broad_phase, bodies );
+      STYX_LAYOUT_FIELD( h, broad_phase, exact );
+      STYX_LAYOUT_FIELD( h, broad_phase, changed );
+      STYX_LAYOUT_FIELD( h, broad_phase, changed_count );
+      STYX_LAYOUT_FIELD( h, broad_phase, trees );
+      STYX_LAYOUT_FIELD( h, broad_phase, nodes );
+      STYX_LAYOUT_FIELD( h, broad_phase, above );
+      STYX_LAYOUT_FIELD( h, broad_phase, area );
+      STYX_LAYOUT_FIELD( h, broad_phase, made_area );
+      STYX_LAYOUT_FIELD( h, broad_phase, node_count );
+      STYX_LAYOUT_FIELD( h, broad_phase, spare_node );
+      STYX_LAYOUT_FIELD( h, broad_phase, rebuilding );
+      STYX_LAYOUT_FIELD( h, broad_phase, parts );
+      STYX_LAYOUT_FIELD( h, broad_phase, part_count );
+      STYX_LAYOUT_FIELD( h, broad_phase, next_part );
+      STYX_LAYOUT_FIELD( h, broad_phase, pairs );
+      STYX_LAYOUT_FIELD( h, broad_phase, pair_count );
+      STYX_LAYOUT_FIELD( h, broad_phase, pair_room );
+      STYX_LAYOUT_FIELD( h, broad_phase, pairs_known );
       STYX_LAYOUT_TYPE( h, world );
       STYX_LAYOUT_FIELD( h, world, bodies );
       STYX_LAYOUT_FIELD( h, world, body_count );
@@ -54447,6 +55930,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, last_contacts );
       STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
+      STYX_LAYOUT_FIELD( h, world, broad );
       STYX_LAYOUT_TYPE( h, avbd_point_memory );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, lambda_n );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, push );

@@ -22,11 +22,6 @@ namespace styx {
                ( f.group == 0 || b.group != f.group );
       }
 
-      inline bool spheres_meet( const vec3 &d, fp64 bound_a, fp64 bound_b, fp64 reach ) {
-        const fp64 most = bound_a + bound_b + reach;
-        return dot( d, d ) <= most * most;
-      }
-
       // Whether the search looks at the body and the bounds let it be within the reach. The
       // spheres come first, as they rule out most.
       inline bool may_reach(
@@ -44,15 +39,133 @@ namespace styx {
         ++list.count;
       }
 
-      // Whether a body at distance d is closer than the closest so far; the bodies come by slot.
-      inline bool is_closer( const geometric::distance_res &d, const closest_body &than ) {
+      // Whether a body at distance d comes before the closest so far.
+      inline bool is_closer(
+        const geometric::distance_res &d, uint32 slot, const closest_body &than
+      ) {
         if( than.slot == no_body ) {
           return true;
         }
-        if( than.d.status == geometric::gjk_deep || d.status == geometric::gjk_deep ) {
-          return than.d.status != geometric::gjk_deep;
+        const bool deep = d.status == geometric::gjk_deep;
+        if( deep != ( than.d.status == geometric::gjk_deep ) ) {
+          return deep;
         }
-        return d.distance < than.d.distance;
+        return deep || d.distance == than.d.distance ? slot < than.slot :
+                                                       d.distance < than.d.distance;
+      }
+
+      // Takes the body if it is the closest so far, and then has the search look only at what may
+      // be as close.
+      inline void try_closest(
+        const world &w, uint32 slot, fp64 reach, const body_filter &f, search_shape &q,
+        closest_body &best
+      ) {
+        const body &b = w.bodies[slot];
+        if( !may_reach( q, b, slot, f ) ) {
+          return;
+        }
+        const geometric::distance_res d = geometric::distance( *q.s, shape_of( b ) );
+        if( d.distance > reach || !is_closer( d, slot, best ) ) {
+          return;
+        }
+        best.slot = slot;
+        best.d    = d;
+        // the slop is far above the rounding of the bounds
+        const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
+        if( closer < q.reach ) {
+          q = searched( *q.s, closer );
+        }
+      }
+
+      // Goes through a node, the closest boxes first. `at` is the shape's own box.
+      inline void find_closest_in_node(
+        const world &w, uint32 node, fp64 reach, const body_filter &f, const axis_boxf &at,
+        search_shape &q, closest_body &best
+      ) {
+        const box_node &n = w.broad.nodes[node];
+        uint32          child[8];
+        fp64            gap[8]; // squared
+        uint32          count = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          if( n.child[j] == no_box ) {
+            continue;
+          }
+          fp64 sum = 0;
+          for( uint32 k = 0; k < 3; ++k ) {
+            const fp64 over  = fp64( n.lower[k][j] ) - at.upper[k];
+            const fp64 under = fp64( at.lower[k] ) - n.upper[k][j];
+            const fp64 d     = std::fmax( std::fmax( over, under ), 0.0 );
+            sum += d * d;
+          }
+          uint32 i = count++;
+          for( ; i > 0 && gap[i - 1] > sum; --i ) {
+            gap[i]   = gap[i - 1];
+            child[i] = child[i - 1];
+          }
+          gap[i]   = sum;
+          child[i] = n.child[j];
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 most = q.reach + linear_slop;
+          if( gap[i] > most * most ) {
+            return;
+          }
+          if( ( child[i] & box_leaf ) != 0 ) {
+            try_closest( w, child[i] & ~box_leaf, reach, f, q, best );
+          } else {
+            find_closest_in_node( w, child[i], reach, f, at, q, best );
+          }
+        }
+      }
+
+      struct by_slot {
+        bool before( uint32 a, uint32 b ) const { return a < b; }
+      };
+
+      // The bodies whose larger boxes meet a box, by slot, as the arena's last block.
+      inline slot_list slots_near(
+        const broad_phase &p, const axis_box &box, body_kinds kinds, mem::arena_ref arena
+      ) {
+        axis_boxf b = rounded_out( box );
+        for( uint32 k = 0; k < 3; ++k ) { // more than the bounds are rounded by
+          b.lower[k] = stepped_down( b.lower[k] );
+          b.upper[k] = -stepped_down( -b.upper[k] );
+        }
+        slot_list found = no_slots( arena );
+        if( ( kinds & body_kinds_static ) != 0 ) {
+          find_in_tree( p, 0, b, found );
+        }
+        if( ( kinds & body_kinds_moving ) != 0 ) {
+          find_in_tree( p, 1, b, found );
+        }
+        algo::quick_sort( found.data, found.count, by_slot() );
+        return found;
+      }
+
+      // The bodies that may be within the search's reach, by slot, as the arena's last block. The
+      // list holds up to twice what it needs and all bodies that are close while it is made.
+      inline col::slice<uint32> slots_reached(
+        const world &w, const search_shape &q, const body_filter &f, mem::arena_ref arena
+      ) {
+        if( w.broad.options.enabled ) {
+          const slot_list l = slots_near( w.broad, grown( q.box, q.reach / 2 ), f.kinds, arena );
+          usize           count = 0;
+          for( usize i = 0; i < l.count; ++i ) {
+            const uint32 slot = l.data[i];
+            if( may_reach( q, w.bodies[slot], slot, f ) ) {
+              l.data[count++] = slot;
+            }
+          }
+          arena.resize_last( l.data, l.room * sizeof( uint32 ), count * sizeof( uint32 ) );
+          return col::slice<uint32>{ count > 0 ? l.data : nullptr, count };
+        }
+        col::slice<uint32> found{ nullptr, 0 };
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( may_reach( q, w.bodies[i], i, f ) ) {
+            add_slot( found, i, arena );
+          }
+        }
+        return found;
       }
     } // namespace helpers
   } // namespace physics

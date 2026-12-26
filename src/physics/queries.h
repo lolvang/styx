@@ -8,7 +8,9 @@ namespace styx {
     // steps or inside one. They read where the bodies are now and change nothing. Sleeping bodies
     // are found as awake ones are.
     //
-    // Each looks at every body there is, so the time grows with their number.
+    // They ask the broad phase which bodies are close, so call update_boxes (world.h) first if you
+    // moved any since the last step. In a world without one they look at every body there is, and
+    // the time grows with their number.
 
     constexpr uint32 no_body = 0xFFFFFFFFu;
 
@@ -27,7 +29,8 @@ namespace styx {
 
     // The bodies that may be within `reach` of the shape: those whose bounding spheres are, and
     // whose boxes along the world's axes are along each axis. Their slots, rising, in the arena,
-    // for the caller to give back: 4 bytes each.
+    // for the caller to give back: 4 bytes each. While it runs it takes up to 8 for each body close
+    // by, whatever the filter says of it, and 256 more.
     col::slice<uint32> find_near(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
@@ -56,7 +59,8 @@ namespace styx {
 
     // One body's pairs: those that find_pairs gives with the body in them, in the same order. So
     // the body itself is not in them, nor are those that it can't collide with. None for a stale
-    // id. The list lies in the arena, 8 bytes per pair, for the caller to give back.
+    // id. The list lies in the arena, 8 bytes per pair, for the caller to give back; it runs in as
+    // much as find_near does.
     col::slice<body_pair> find_pairs_of(
       const world &w, body_id id, fp64 reach, mem::arena_ref arena
     );

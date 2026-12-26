@@ -64,52 +64,6 @@ namespace styx {
                ( ( 1u << lanes::width ) - 1 );
       }
 
-      // A box along the world's axes that holds a shape, grown by half the reach.
-      struct axis_box {
-        fp64 lower[3], upper[3];
-      };
-
-      // Whether the core is the same seen from the opposite side of its origin.
-      inline bool is_symmetric( geometric::shape_type type ) {
-        return type != geometric::shape_frustum && type != geometric::shape_hull &&
-               type != geometric::shape_polygon_hull && type != geometric::shape_hullf &&
-               type != geometric::shape_polygon_hullf;
-      }
-
-      inline axis_box box_of(
-        const vec3 &position, const quat &rotation, const geometric::shape_core &core, fp64 reach
-      ) {
-        const quat back      = conj( rotation );
-        const fp64 at[3]     = { position.x, position.y, position.z };
-        const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
-        const bool symmetric = is_symmetric( core.type );
-        axis_box   r;
-        for( uint32 k = 0; k < 3; ++k ) {
-          const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-          const fp64 up   = dot( support( core, u ), u );
-          const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
-          r.upper[k]      = at[k] + up + reach / 2;
-          r.lower[k]      = at[k] - down - reach / 2;
-        }
-        return r;
-      }
-
-      inline axis_box box_of( const body &b, fp64 reach ) {
-        return box_of( b.position, b.rotation, b.core, reach );
-      }
-
-      inline axis_box box_of( const geometric::shape &s, fp64 reach ) {
-        return box_of( s.position, s.rotation, s.core, reach );
-      }
-
-      inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-        bool meet = true;
-        for( uint32 k = 0; k < 3; ++k ) {
-          meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
-        }
-        return meet;
-      }
-
       // The boxes of the bodies searched, each made when it is first asked for: a body without
       // neighbours needs none.
       struct search_boxes {
@@ -147,6 +101,11 @@ namespace styx {
         return to;
       }
 
+      inline bool spheres_meet( const vec3 &d, fp64 bound_a, fp64 bound_b, fp64 reach ) {
+        const fp64 most = bound_a + bound_b + reach;
+        return !( dot( d, d ) > most * most ); // as within_reach: true for bodies at infinity
+      }
+
       // Whether two bodies whose bounding spheres meet may collide at all.
       inline bool may_collide( const world &w, uint32 a, uint32 b ) {
         const body &ba = w.bodies[a], &bb = w.bodies[b];
@@ -157,6 +116,73 @@ namespace styx {
           return false;
         }
         return !w.joined.contains( pair_key( a, b ) );
+      }
+
+      // find_pairs without a broad phase: every body against every other.
+      inline col::slice<body_pair> compare_all(
+        const world &w, fp64 reach, mem::arena_ref scratch
+      ) {
+        const search_bodies s     = gather_bodies( w, scratch );
+        const uint32        width = uint32( batch::helpers::lanes::width );
+        search_boxes        boxes = no_boxes( s.count, scratch );
+        // The list is scratch's last block all along, with room for all of the next row's pairs.
+        usize      count = 0, room = s.count;
+        body_pair *pairs = static_cast<body_pair *>(
+          scratch.push_bytes( room * sizeof( body_pair ), alignof( body_pair ) )
+        );
+        for( uint32 i = 0; i < s.count; ++i ) {
+          if( room < count + s.count - i ) {
+            room = grow_pairs( scratch, pairs, room, count + s.count );
+          }
+          const batch::helpers::lanes::reg at[4] =
+            { batch::helpers::lanes::set1( s.x[i] ), batch::helpers::lanes::set1( s.y[i] ),
+              batch::helpers::lanes::set1( s.z[i] ), batch::helpers::lanes::set1( s.bound[i] ) };
+          const uint32 a = s.slot[i];
+          for( uint32 j = i + 1; j < s.count; j += width ) {
+            uint32 hits = within_reach( s, at, reach, j );
+            while( hits != 0 ) {
+              const uint32 k = j + uint32( col::helpers::lowest_bit( hits ) );
+              const uint32 b = s.slot[k];
+              hits &= hits - 1;
+              if(
+                may_collide( w, a, b ) &&
+                boxes_meet(
+                  box_at( boxes, i, w.bodies[a], reach ), box_at( boxes, k, w.bodies[b], reach )
+                )
+              ) {
+                pairs[count++] = body_pair{ a, b };
+              }
+            }
+          }
+        }
+        scratch.resize_last( pairs, room * sizeof( body_pair ), count * sizeof( body_pair ) );
+        return col::slice<body_pair>{ pairs, count };
+      }
+
+      // Of the pairs whose larger boxes meet, those that find_pairs gives.
+      inline col::slice<body_pair> find_kept_pairs( world &w, fp64 reach, mem::arena_ref scratch ) {
+        update_trees( w, reach, scratch );
+        tend_trees( w.broad, scratch );
+        const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
+        body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
+        usize                       count = 0;
+        for( usize i = 0; i < kept.count; ++i ) {
+          const body_pair q = kept.data[i];
+          if( !boxes_meet(
+                grown( w.broad.exact[q.a], reach / 2 ), grown( w.broad.exact[q.b], reach / 2 )
+              ) ) {
+            continue;
+          }
+          const body &a = w.bodies[q.a], &b = w.bodies[q.b];
+          if(
+            spheres_meet( a.position - b.position, a.bound, b.bound, reach ) &&
+            may_collide( w, q.a, q.b )
+          ) {
+            pairs[count++] = q;
+          }
+        }
+        scratch.resize_last( pairs, kept.count * sizeof( body_pair ), count * sizeof( body_pair ) );
+        return col::slice<body_pair>{ pairs, count };
       }
 
       inline contact_impulse no_impulse() {

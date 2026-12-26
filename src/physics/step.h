@@ -17,7 +17,7 @@ namespace styx {
       solver_kind     solver = solver_soft; // may change from one step to the next
       contact_options contacts;
       seam_options    seams; // for ground made of several bodies
-      soft_options    soft; // read only when it is the solver, as avbd
+      soft_options    soft;  // read only when it is the solver, as avbd
       avbd_options    avbd;
       sleep_options   sleep;
     };
@@ -31,6 +31,7 @@ namespace styx {
     //   drop_covered_contacts( w, o.seams, scratch );
     //   soft_step( w, dt, o.soft, scratch ); // or avbd_step( w, *state, dt, o.avbd, scratch )
     //   sleep_islands( w, island, dt, o.sleep, scratch );
+    //   update_boxes( w, scratch ); // for the searches in queries.h
     //
     // which can be called one by one instead, to do something of your own in between: change what
     // two bodies' contact does before it is solved, or find the pairs in another way.

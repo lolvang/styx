@@ -43,7 +43,7 @@ static Nearest nearest( const vec3 &p, const geometric::shape &s, SeamCounts &n 
 }
 
 // Whether the point is within `gap` of the shape's box along the world's axes.
-static bool within_box( const vec3 &p, const physics::helpers::axis_box &b, fp64 gap ) {
+static bool within_box( const vec3 &p, const physics::axis_box &b, fp64 gap ) {
   return p.x >= b.lower[0] - gap && p.x <= b.upper[0] + gap && p.y >= b.lower[1] - gap &&
          p.y <= b.upper[1] + gap && p.z >= b.lower[2] - gap && p.z <= b.upper[2] + gap;
 }
@@ -66,7 +66,7 @@ static Side side_of( const physics::contact_pair &c, uint32 m ) {
 //  - and P doesn't rise above Q there, as a wall on a floor does.
 static uint32 hidden_by(
   const physics::world &w, uint32 m, const physics::contact_pair &c,
-  const physics::contact_pair &cq, const physics::helpers::axis_box &box_q, const SeamOptions &o,
+  const physics::contact_pair &cq, const physics::axis_box &box_q, const SeamOptions &o,
   SeamCounts &n
 ) {
   const Side sp = side_of( c, m ), sq = side_of( cq, m );
@@ -166,8 +166,7 @@ static void take_out_hidden(
         if( h == i || ( !o.moving && !physics::is_static( w.bodies[q] ) ) ) {
           continue;
         }
-        const physics::helpers::axis_box &box =
-          physics::helpers::box_at( boxes, q, w.bodies[q], 0 );
+        const physics::axis_box &box = physics::helpers::box_at( boxes, q, w.bodies[q], 0 );
         hidden |= hidden_by( w, m, c, cq, box, o, n );
         if( hidden == ( 1u << c.m.count ) - 1 ) {
           by[i] = h;

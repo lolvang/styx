@@ -48,6 +48,7 @@ namespace styx {
         helpers::solve( w, state, dt, o, scratch );
       }
       scratch.pop( scratch.pos() - mark );
+      update_boxes( w, scratch );
     }
   } // namespace physics
 } // namespace styx

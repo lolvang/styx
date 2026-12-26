@@ -64,6 +64,14 @@ namespace styx {
       physics::drop_covered_contacts( w, o.seams, scratch );
       physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step
       physics::sleep_islands( w, island, 1.0 / 60, o.sleep, scratch );
+      physics::update_boxes( w, scratch ); // for the searches further down
+
+      mem::growing_arena           all_a( 1 << 16, 1 << 16, 1 << 26 );
+      mem::growing_arena           all_b( 1 << 16, 1 << 16, 1 << 26 );
+      physics::broad_phase_options all;
+      all.enabled      = false;
+      physics::world s = physics::make_world( 100, 0, arena, all_a, all_b, all );
+      CHECK( s.broad.nodes == nullptr );
 
       CHECK( w.contacts.count == 1 );
       CHECK( pairs.count == 1 );
