@@ -300,8 +300,8 @@ namespace styx {
         for( uint32 i = 0; i < F::width; ++i ) {
           moved[0][i]  = &st.moved[r.at_a[i]];
           moved[1][i]  = &st.moved[r.at_b[i]];
-          turned[0][i] = &st.turned[r.at_a[i]];
-          turned[1][i] = &st.turned[r.at_b[i]];
+          turned[0][i] = &st.surface[r.at_a[i]];
+          turned[1][i] = &st.surface[r.at_b[i]];
         }
         const F        along = dot( take_vec3<F>( moved[1] ) - take_vec3<F>( moved[0] ), r.normal );
         const vec3x<F> na    = rotate_back( r.normal, take_quat<F>( turned[0] ) );

@@ -47,7 +47,7 @@ namespace styx {
     // without.
     //
     // The result depends only on the world and the options, not on addresses or on what scratch
-    // held. Meanwhile scratch holds about 140 bytes per body, 1 KB per joint and 1.3 KB per contact
+    // held. Meanwhile scratch holds about 170 bytes per body, 1 KB per joint and 1.3 KB per contact
     // of four points, more where few contacts can be solved together. It is given back.
     void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch );
   } // namespace physics

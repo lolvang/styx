@@ -160,6 +160,29 @@ namespace styx {
     }
 
     // A cylinder on its side rolls on, and with rolling resistance stops.
+    // Round bodies that roll fast stay on the ground: a contact point doesn't turn up their sides.
+    TEST_CASE( "physics_soft_step_fast_wheels" ) {
+      const quat       across = quat::rotation_x( 1.5707963267948966 );
+      const geo::shape round[3] =
+        { geo::make_sphere( vec3( 0, 0.5, 0 ), 0.5 ),
+          geo::make_segment( vec3( 0, 0.5, 0 ), across, 0.4, 0.5 ),
+          geo::make_cylinder( vec3( 0, 0.5, 0 ), across, 0.2, 0.5 ) };
+      for( const geo::shape &s_round : round ) {
+        soft_scene s( 2 );
+        s.add_ground();
+        body &wheel            = s.add( s_round, 1000 );
+        wheel.velocity         = vec3( 20, 0, 0 );
+        wheel.angular_velocity = vec3( 0, 0, -40 );
+        fp64 off               = 0;
+        for( uint32 i = 0; i < 20; ++i ) {
+          s.step( 1 );
+          off = std::fmax( off, std::fabs( wheel.position.y - 0.5 ) );
+        }
+        CHECK( off < 1e-3 );
+        CHECK( std::fabs( wheel.velocity.x - 20 ) < 0.05 );
+      }
+    }
+
     TEST_CASE( "physics_soft_step_rolling" ) {
       fp64 speed[2] = {};
       for( uint32 i = 0; i < 2; ++i ) {

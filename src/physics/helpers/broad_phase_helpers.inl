@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "box_tree_helpers.inl"
+#include "world_helpers.inl"
 
 // What the broad phase does with a world's bodies (namespace styx::physics::helpers, not part of
 // the API).
@@ -70,12 +71,6 @@ namespace styx {
           a.upper[k] = std::fmax( a.upper[k], b.upper[k] );
         }
         return a;
-      }
-
-      // Whether a turn about its y axis leaves the shape as it is.
-      inline bool is_round( geometric::shape_type type ) {
-        return type == geometric::shape_segment || type == geometric::shape_disc ||
-               type == geometric::shape_cylinder || type == geometric::shape_frustum;
       }
 
       // How far a body goes in the time `ahead` as it moves now, and at most how far its turning

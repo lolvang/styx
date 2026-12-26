@@ -25,6 +25,24 @@ namespace styx {
         return softness{ omega / a1, a2 * a3, a3 };
       }
 
+      // The part of a body's turn since `start` that moves its surface: all but a round body's spin
+      // about its own axle, and nothing of a ball's. A contact point goes with this, as on a body
+      // that rolls the lowest point stays the lowest: turned with a wheel, it would be up its side
+      // by the step's end, and the wheel in the ground.
+      inline quat surface_turn( const body &b, const quat &start, const quat &turned ) {
+        if( b.core.type == geometric::shape_point ) {
+          return quat::identity();
+        }
+        if( !is_round( b.core.type ) ) {
+          return turned;
+        }
+        const vec3 axle  = rotate( vec3( 0, 1, 0 ), start );
+        const fp64 along = dot( vec3( turned.x, turned.y, turned.z ), axle );
+        const fp64 l     = std::sqrt( along * along + turned.w * turned.w );
+        // turned over by half a turn: the spin is anyone's guess
+        return l > 1e-9 ? turned * conj( quat( axle * ( along / l ), turned.w / l ) ) : turned;
+      }
+
       // Per body its pose as the step began, and how far it has moved and turned since, brought up
       // to date once per substep. The motion has one place more than there are bodies: the empty
       // lanes', which never move.
@@ -33,6 +51,7 @@ namespace styx {
         quat *start_rotation;
         vec3 *moved;
         quat *turned;
+        quat *surface; // surface_turn, for the contacts
       };
 
       inline step_motion start_motion( const world &w, mem::arena_ref scratch ) {
@@ -42,13 +61,15 @@ namespace styx {
         m.start_rotation = scratch.push_array<quat>( count );
         m.moved          = scratch.push_array<vec3>( count + 1 );
         m.turned         = scratch.push_array<quat>( count + 1 );
+        m.surface        = scratch.push_array<quat>( count + 1 );
         for( uint32 i = 0; i < count; ++i ) {
           m.start_position[i] = w.bodies[i].position;
           m.start_rotation[i] = w.bodies[i].rotation;
         }
         for( uint32 i = 0; i <= count; ++i ) {
-          m.moved[i]  = vec3( 0, 0, 0 );
-          m.turned[i] = quat::identity();
+          m.moved[i]   = vec3( 0, 0, 0 );
+          m.turned[i]  = quat::identity();
+          m.surface[i] = quat::identity();
         }
         return m;
       }
@@ -57,8 +78,9 @@ namespace styx {
         for( uint32 i = 0; i < w.body_count; ++i ) {
           const body &b = w.bodies[i];
           if( b.inverse_mass > 0 ) {
-            m.moved[i]  = b.position - m.start_position[i];
-            m.turned[i] = b.rotation * conj( m.start_rotation[i] );
+            m.moved[i]   = b.position - m.start_position[i];
+            m.turned[i]  = b.rotation * conj( m.start_rotation[i] );
+            m.surface[i] = surface_turn( b, m.start_rotation[i], m.turned[i] );
           }
         }
       }

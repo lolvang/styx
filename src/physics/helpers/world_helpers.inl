@@ -7,6 +7,12 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      // Whether a turn about its y axis leaves the shape as it is.
+      inline bool is_round( geometric::shape_type type ) {
+        return type == geometric::shape_segment || type == geometric::shape_disc ||
+               type == geometric::shape_cylinder || type == geometric::shape_frustum;
+      }
+
       // One body or joint too many: reported through STYX_MEM_FAIL, then abort.
       [[noreturn]] inline void world_full( const char *what, uint32 capacity ) {
         char msg[160];
