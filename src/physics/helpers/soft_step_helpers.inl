@@ -45,6 +45,7 @@ namespace styx {
         uint32           source[F::width];               // the pair, or no_contact in an empty lane
         uint32           count;                          // the most points of its pairs
         bool             bounces;                        // one of them has restitution
+        bool             hits; // one of them closed fast as the step began
         wide_point<F>   *p;
         F                mass_a, mass_b; // inverse
         vec3x<F>         normal;         // from A towards B
@@ -497,10 +498,20 @@ namespace styx {
         uint32           count;
       };
 
+      // Whether a point of one of the pairs closed faster than `speed`, m/s, as the step began.
+      template <class F> inline bool closes_faster( const wide_contact<F> &r, fp64 speed ) {
+        for( uint32 k = 0; k < r.count; ++k ) {
+          if( bits_of( above( F( -speed ), r.p[k].relative_velocity ) ) != 0 ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
       // The contacts with a body to move as groups, prepared.
       template <class F>
       inline wide_contacts<F> make_wide_contacts(
-        world &w, const softness &soft, const softness &static_soft, fp64 share,
+        world &w, const softness &soft, const softness &static_soft, fp64 share, fp64 impact_speed,
         mem::arena_ref scratch
       ) {
         uint32 *source = scratch.push_array<uint32>( w.contacts.count + 1 );
@@ -548,6 +559,7 @@ namespace styx {
             r.p       = scratch.push_array<wide_point<F>>( r.count );
             r.rolling = rolls ? scratch.push_array<wide_rolling<F>>( 1 ) : nullptr;
             prepare_wide( w, r, soft, static_soft, share );
+            r.hits = closes_faster( r, impact_speed );
           }
         }
         return out;
@@ -570,7 +582,8 @@ namespace styx {
         }
       }
 
-      // Its second: the normals at the poses now without the bias, then the friction.
+      // Its second: the normals at the poses now without the bias, then the friction, and where a
+      // body hit another the normals again (soft_tuning's impact_speed).
       template <class F>
       inline void relax_contacts(
         const step_motion &st, wide_contacts<F> &rows, fp64 inv_h, const soft_options &o
@@ -581,6 +594,9 @@ namespace styx {
           wide_velocities<F> v = take_velocities( r );
           solve_normals( v, r, inv_h, o.tuning.push_out, false );
           solve_friction( v, r );
+          if( r.hits ) {
+            solve_normals( v, r, inv_h, o.tuning.push_out, false );
+          }
           give_velocities( r, v );
           for( uint32 k = 0; k < r.count; ++k ) {
             r.p[k].given = r.p[k].given + r.p[k].normal_impulse;
@@ -639,8 +655,9 @@ namespace styx {
         const fp64       hertz       = o.tuning.contact_rate * inv_h;
         const softness   soft        = make_soft( hertz, o.tuning.contact_damping, h );
         const softness   static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
-        wide_contacts<F> contacts = make_wide_contacts<F>( w, soft, static_soft, share, scratch );
-        const softness   joint_soft =
+        wide_contacts<F> contacts =
+          make_wide_contacts<F>( w, soft, static_soft, share, o.tuning.impact_speed, scratch );
+        const softness joint_soft =
           make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
         step_motion motion = start_motion( w, scratch );
         soft_joints joints = make_soft_joints( w, motion, h, share, scratch );

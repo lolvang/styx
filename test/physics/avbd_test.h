@@ -310,6 +310,33 @@ namespace styx {
       CHECK( std::fabs( speed[1] - ( speed[0] - 0.5 * 0.6 * 10 * 0.05 / ( 1.5 * 0.5 ) ) ) < 0.05 );
     }
 
+    // A cube's leading corner hits the ground at a slant. Without restitution it doesn't bounce
+    // off, though friction, which trips the cube, lifts that corner too. With the last word in a
+    // substep friction made it leave at 0.6 m/s on average in the soft step.
+    TEST_CASE( "physics_trips_without_a_bounce" ) {
+      for( int solver = 0; solver < 2; ++solver ) {
+        fp64 left = 0;
+        for( int i = 0; i < 6; ++i ) {
+          avbd_scene s( 3 );
+          s.o.solver  = solver == 0 ? solver_soft : solver_avbd;
+          s.w.gravity = vec3( 0, 0, 0 );
+          s.add_ground();
+          const fp64 turn = -0.35 - 0.1 * ( i % 3 ), c = 0.4 * std::cos( turn ),
+                     d = -0.4 * std::sin( turn );
+          const vec3 at( 0, c + d + 0.1, 0 );
+          body &cube    = s.add( geo::make_box( at, quat::rotation_z( turn ), vec3( 0.4 ) ), 2500 );
+          cube.velocity = vec3( i < 3 ? 2 : 4, -4, 0 );
+          for( int k = 0; k < 9 && cube.velocity.y < -3.9; ++k ) {
+            s.run( 1 );
+          }
+          s.run( 1 );
+          left += ( cube.velocity.y + cube.angular_velocity.z * ( c - d ) ) / 6;
+        }
+        CAPTURE( solver, left );
+        CHECK( std::fabs( left ) < 0.2 );
+      }
+    }
+
     // The threshold is the world's: a ball that lands at 3 m/s bounces only when it is lower.
     TEST_CASE( "physics_restitution_threshold" ) {
       for( int solver = 0; solver < 2; ++solver ) {

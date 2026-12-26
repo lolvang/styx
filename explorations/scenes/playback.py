@@ -1,4 +1,4 @@
-"""The physics layer's larger scenes side by side, as a page to watch: both solvers and a fine run.
+"""The physics layer's larger scenes side by side, as a page to watch: both solvers, and fine runs of both.
 
     python explorations/scenes/playback.py                   record every scene, write the page
     python explorations/scenes/playback.py --only hills,...  record some of them, keep the rest

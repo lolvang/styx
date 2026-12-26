@@ -1,11 +1,12 @@
 # Scenes
 
-Eight larger scenes on the physics layer, each run by the soft step, by AVBD and by a fine soft step
-to compare with. They are there to look at: a page plays the runs side by side.
+Eight larger scenes on the physics layer, each run by the soft step and by AVBD, and by both again
+with fine steps of 1/960 s to compare with. They are there to look at: a page plays the runs side by
+side.
 
-Everything goes through the library as a caller would use it, with the default options. The solver
-exploration's scenes are small and ask one question each; these mix joints, motors, many shapes and
-sleeping bodies.
+Everything goes through the library as a caller would use it, with the default options, but that
+AVBD's fine run never stops its iterations early. The solver exploration's scenes are small and ask
+one question each; these mix joints, motors, many shapes and sleeping bodies.
 
 ```
 python explorations/scenes/playback.py
@@ -46,8 +47,9 @@ Each scene has a count that says how far it has got, to compare the runs by: bri
 far the blocks lie from the cross, and clumps of five rocks or more. The clumps first grow in number
 and then fall, as they swallow each other.
 
-The page draws the count over the graph of times, with the fine run's dashed beside it. Closer to the
-dashed line is better.
+The page draws the count over the graph of times, with the same solver's fine run dashed beside it.
+Where the two part, the steps are too long. Under a fine run the dashed line is the other solver's.
+Where those part, one of the solvers is wrong, whatever its steps, or it is chance.
 
 One run is one sample. In the landslide the crates knocked over at the bottom went from 7 to 23
 between two soft step runs whose rocks started with slightly different speeds, so small differences
@@ -66,8 +68,8 @@ mostly 0 and packs well.
 ## The page
 
 Drag to turn, drag with shift held to move, and use the wheel to zoom; all runs share one view.
-Sleeping bodies are paler. The graph under each run shows what every frame's step took, and a click
-in it goes there.
+Maximize shows one run alone, and the same button brings the others back. Sleeping bodies are paler.
+The graph under each run shows what every frame's step took, and a click in it goes there.
 
-The scenes are chaotic, so after a while no two runs agree. The fine run is only one way that it
+The scenes are chaotic, so after a while no two runs agree. A fine run is only one way that it
 could have gone.

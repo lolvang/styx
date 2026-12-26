@@ -16,6 +16,10 @@ namespace styx {
       fp64   contact_damping    = 20;
       fp64   push_out           = 3; // m/s, the most overlapping bodies are pushed apart with
       uint32 restitution_passes = 2; // over the contacts, for bounces that pass through a pile
+      // m/s: in the step where a contact closes faster than this, each substep solves its normals
+      // once more after its friction. Friction on a corner that leads also lifts it, which would
+      // make bodies bounce off what they hit, however short the substeps.
+      fp64 impact_speed = 0.5;
       // The springs that hold a joint's anchors and a hinge's axes together, as the contacts': a
       // joint gives a little under a load. add_spring's joints have a frequency of their own.
       fp64 joint_rate    = 0.25;

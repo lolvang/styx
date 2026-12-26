@@ -22,6 +22,13 @@
   main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 12px; padding: 12px 16px; }
   section { background: var(--panel); border: 1px solid var(--edge); border-radius: 8px; padding: 8px 10px; min-width: 0; }
   h2 { font-size: 14px; margin: 0; }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .top button { min-width: 0; padding: 1px 8px; font-size: 12px; }
+  /* one panel alone, as large as the window */
+  main.alone { grid-template-columns: 1fr; }
+  main.alone section:not(.big) { display: none; }
+  .big .read { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .big canvas.view { aspect-ratio: auto; height: max(300px, calc(100vh - 290px)); }
   /* one cell per reading, always one line high, so that no number can move the picture below */
   .read { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 20px; column-gap: 16px; margin-bottom: 4px; color: var(--dim); font-variant-numeric: tabular-nums; }
   .read div { display: flex; justify-content: space-between; gap: 6px; min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -58,20 +65,21 @@
   <p>Step: the CPU time of this frame's step, all of it, in milliseconds on one core with nothing else
   recording; lower is better. A frame at 60 Hz has 16.7. Mean and worst are over the whole run. The graph
   shows every frame's in blue, each run on a scale of its own; click in it to go there. Hover over the numbers for
-  the parts: pairs (the broad phase), contacts, islands and seams, solver. The fine run takes 16 steps per
-  frame, and is the guide to the right motion, not to the cost.</p>
+  the parts: pairs (the broad phase), contacts, islands and seams, solver. The fine runs take 16 steps per
+  frame, and are the guide to the right motion, not to the cost.</p>
   <p>Gap: the widest gap in any joint now. Overlap: the deepest any two bodies were in each other as this
   frame's last step began. Both in mm, lower is better. Awake: the bodies that aren't asleep; those that are
   look paler.</p>
   <p>Each scene also counts how far it has got: bricks moved by more than 0.5 m, dominoes and pins fallen, the
   trucks' mean way in metres, rocks and figures at the bottom, how far the blocks lie from the spinning cross in
-  metres, clumps of five rocks or more. The line in the graph is this run's count over time and the
-  dashed one the fine run's, on one scale for all runs. Closer to the dashed one is better.</p>
-  <p>These scenes are chaotic: after a while no two runs agree, and the fine run is only one way that it could
+  metres, clumps of five rocks or more. The line in the graph is this run's count over time, on one scale for
+  all runs. The dashed one is the same solver's fine run: where they part, the steps are too long. Under a fine
+  run it is the other solver's: where those part, one of the solvers is wrong, or it is chance.</p>
+  <p>These scenes are chaotic: after a while no two runs agree, and a fine run is only one way that it could
   have gone. Judge how the motion looks.</p>
   <p>Drag a panel to turn all of them, drag with shift held to move them, and use the mouse wheel to zoom. Lines
-  on the ground are 1 m apart. Space plays and pauses; the left and right arrows step one frame. Hide
-  names shuffles the panels and hides the names and numbers.</p>
+  on the ground are 1 m apart. Space plays and pauses; the left and right arrows step one frame. Maximize
+  shows one panel alone, and the same button brings the others back. Hide names shuffles the panels and hides the names and numbers.</p>
 </details>
 <script>
 const scenes = /*SCENES*/[];
@@ -445,8 +453,12 @@ function build() {
   }
   panels = runs.map((run, i) => {
     const section = document.createElement("section"), title = document.createElement("h2");
+    const top = document.createElement("div"), grow = document.createElement("button");
     const read = document.createElement("div"), canvas = document.createElement("canvas"), graph = document.createElement("canvas");
     title.textContent = blind ? String.fromCharCode(65 + i) : run.name;
+    top.className = "top";
+    grow.onclick = () => { big = big === title.textContent ? null : title.textContent; enlarge(); draw(); };
+    top.append(title, grow);
     read.className = "read";
     canvas.className = "view";
     graph.className = "graph";
@@ -456,22 +468,34 @@ function build() {
       const mean = k => { let sum = 0; for (let f = 0; f < frames; ++f) { sum += run.spent[f * run.parts + k]; } return (sum / frames / 1000).toFixed(2); };
       read.title = `mean per frame, ms: pairs ${mean(0)}, contacts ${mean(1)}, islands and seams ${mean(2)}, solver ${mean(3)}`;
     }
-    section.append(title, read, canvas, graph);
+    section.append(top, read, canvas, graph);
     if (!blind) {
       section.append(keyOf(run));
     }
-    return { run, read, canvas, graph };
+    return { run, read, canvas, graph, section, grow, name: title.textContent };
   });
-  byId("panels").replaceChildren(...panels.map(p => p.canvas.parentElement));
+  byId("panels").replaceChildren(...panels.map(p => p.section));
+  enlarge();
   draw();
+}
+
+// Shows the panel named by `big` alone, or all of them side by side when there is none.
+let big = null;
+function enlarge() {
+  const alone = panels.some(p => p.name === big);
+  byId("panels").classList.toggle("alone", alone);
+  for (const { section, grow, name } of panels) {
+    section.classList.toggle("big", alone && name === big);
+    grow.textContent = alone ? "Side by side" : "Maximize";
+  }
 }
 
 // What the graph under a run shows, and what its full height stands for.
 function keyOf(run) {
-  const key = document.createElement("div"), fine = item.runs[item.runs.length - 1];
+  const key = document.createElement("div"), guide = guideOf(run);
   const lines = [["bars", `time per frame, top = ${run.worst.toFixed(2)} ms`], ["line", `${item.counts}, top = ${mostDone() / 10}`]];
-  if (run !== fine) {
-    lines.push(["dashes", `${item.counts}, fine run`]);
+  if (guide) {
+    lines.push(["dashes", `${item.counts}, ${guide.name}`]);
   }
   key.className = "key";
   key.append(...lines.map(([mark, text]) => {
@@ -482,6 +506,10 @@ function keyOf(run) {
   }));
   return key;
 }
+
+// The run to compare one with: the same solver's fine run, and for a fine run the other solver's.
+const isFine = run => run.name.startsWith("fine: ");
+const guideOf = run => item.runs.find(r => isFine(r) && r !== run && (isFine(run) || r.name.startsWith("fine: " + run.name)));
 
 // The highest count of any run, which all graphs' lines are drawn against.
 const mostDone = () => Math.max(1, ...item.runs.flatMap(r => r.done));
@@ -531,7 +559,7 @@ function drawScene(run, frame, canvas, sky) {
   canvas.getContext("2d").drawImage(glass, 0, 0);
 }
 
-// What every frame's step took, and over it the scene's count: this run's, and the fine run's dashed.
+// What every frame's step took, and over it the scene's count: this run's, and its guide's dashed.
 function drawGraph(run, frame, canvas, ink, dim) {
   const [w, h, ratio] = sized(canvas), g = canvas.getContext("2d");
   g.clearRect(0, 0, w, h);
@@ -543,10 +571,10 @@ function drawGraph(run, frame, canvas, ink, dim) {
     g.fillRect(x, h - high, 1, high);
   }
   g.globalAlpha = 1;
-  const most = mostDone(), fine = item.runs[item.runs.length - 1];
+  const most = mostDone(), guide = guideOf(run);
   g.strokeStyle = dim;
   g.lineWidth = 1.5 * ratio;
-  for (const r of run === fine ? [run] : [run, fine]) {
+  for (const r of guide ? [run, guide] : [run]) {
     g.setLineDash(r === run ? [] : [4 * ratio, 4 * ratio]);
     g.beginPath();
     for (let x = 0; x < w; x += 2) {
@@ -582,7 +610,10 @@ function draw() {
   const rgb = [1, 3, 5].map(k => parseInt(sky.slice(k, k + 2), 16) / 255);
   byId("time").value = frame;
   byId("clock").textContent = (frame / 60).toFixed(2) + " s";
-  for (const { run, read, canvas, graph } of panels) {
+  for (const { run, read, canvas, graph, section } of panels) {
+    if (!section.clientWidth) { // another panel is maximized
+      continue;
+    }
     drawScene(run, frame, canvas, rgb);
     if (!graph.hidden) {
       drawGraph(run, frame, graph, colour("--bar"), colour("--ink"));

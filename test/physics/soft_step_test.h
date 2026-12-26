@@ -187,11 +187,12 @@ namespace styx {
     // No group holds a moving body twice, each contact is in one group, and a body with more
     // contacts than there are colours is still solved right.
     template <class F> inline void check_groups( soft_scene &s ) {
-      const usize                mark  = s.scratch.pos();
-      const ph::softness         soft  = ph::make_soft( 30, 10, 1.0 / 240 );
-      const ph::wide_contacts<F> c     = ph::make_wide_contacts<F>( s.w, soft, soft, 1, s.scratch );
-      uint32                    *seen  = s.scratch.push_array_zeroed<uint32>( s.w.contacts.count );
-      uint32                     twice = 0, wrong = 0;
+      const usize                mark = s.scratch.pos();
+      const ph::softness         soft = ph::make_soft( 30, 10, 1.0 / 240 );
+      const ph::wide_contacts<F> c =
+        ph::make_wide_contacts<F>( s.w, soft, soft, 1, 0.5, s.scratch );
+      uint32 *seen  = s.scratch.push_array_zeroed<uint32>( s.w.contacts.count );
+      uint32  twice = 0, wrong = 0;
       for( uint32 g = 0; g < c.count; ++g ) {
         const ph::wide_contact<F> &r = c.items[g];
         for( uint32 i = 0; i < F::width; ++i ) {

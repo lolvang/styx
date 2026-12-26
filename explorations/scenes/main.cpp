@@ -1,5 +1,6 @@
-// Scenes: a small set of larger scenes on the physics layer, each run with both solvers and a fine
-// run to compare with, timed, and recorded for a page to watch them on. See README.md.
+// Scenes: a small set of larger scenes on the physics layer, each run with both solvers, and with
+// fine steps of both to compare with, timed, and recorded for a page to watch them on. See
+// README.md.
 //
 // Arguments:
 //   NAMES          the scenes to run (all without any); list gives their names
@@ -23,6 +24,7 @@ static const run_kind runs[] = {
   { "soft step", physics::solver_soft, 1 },
   { "AVBD", physics::solver_avbd, 1 },
   { "fine: soft step at 960 Hz", physics::solver_soft, 16 },
+  { "fine: AVBD at 960 Hz", physics::solver_avbd, 16 },
 };
 
 enum part : uint32 { part_pairs, part_contacts, part_islands, part_solver, part_count };
@@ -236,14 +238,17 @@ static void run_scene( const scene &which, recorder *r ) {
     for( uint32 i = 0; i < s.w.body_count; ++i ) {
       s.start[i] = s.w.bodies[i].position;
     }
+    const uint32          frames = uint32( s.seconds * 60 ), steps = k.per_frame;
     physics::avbd_state   state = physics::make_avbd_state( s.w, memory, avbd_a, avbd_b );
     physics::step_options o;
-    o.solver            = k.solver;
-    o.sleep.enabled     = s.sleep;
-    const uint32 frames = uint32( s.seconds * 60 ), steps = k.per_frame;
-    const fp64   dt    = 1.0 / ( 60 * steps );
-    uint32      *shown = s.arena.push_array<uint32>( s.w.body_count );
-    uint32       count = 0;
+    o.solver        = k.solver;
+    o.sleep.enabled = s.sleep;
+    if( steps > 1 ) {
+      o.avbd.stop_at = 0; // made for 1/60 s; about as far as gravity moves a body in 1/960
+    }
+    const fp64 dt    = 1.0 / ( 60 * steps );
+    uint32    *shown = s.arena.push_array<uint32>( s.w.body_count );
+    uint32     count = 0;
     for( uint32 i = 0; i < s.w.body_count; ++i ) {
       if( is_shown( s, i ) ) {
         shown[count++] = i;
