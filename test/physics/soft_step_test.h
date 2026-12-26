@@ -26,7 +26,7 @@ namespace styx {
       void step( uint32 steps ) {
         for( uint32 i = 0; i < steps; ++i ) {
           const usize mark = scratch.pos();
-          find_contacts( w, find_pairs( w, found.reach, scratch ), found, scratch );
+          find_contacts( w, find_pairs( w, found.reach, 0, scratch ), found, 0, scratch );
           soft_step( w, dt, soft, scratch );
           scratch.pop( scratch.pos() - mark );
         }
@@ -255,7 +255,7 @@ namespace styx {
         low.velocity = low.angular_velocity = vec3( 0, 0, 0 );
         const vec3  at                      = low.position;
         const usize mark                    = s.scratch.pos();
-        find_contacts( s.w, find_pairs( s.w, s.found.reach, s.scratch ), s.found, s.scratch );
+        find_contacts( s.w, find_pairs( s.w, s.found.reach, 0, s.scratch ), s.found, 0, s.scratch );
         const contact_impulse held = s.w.contacts.items[0].impulse;
         s.scratch.pop( s.scratch.pos() - mark );
         const usize bytes = 1 << 18;

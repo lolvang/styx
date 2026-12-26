@@ -271,9 +271,9 @@ static void time_world( Runner &r, void ( *build )( PhysicsWorld & ) ) {
         const usize mark = scratch.pos();
         t.tick();
         const col::slice<physics::body_pair> pairs =
-          physics::find_pairs( p.w, o.contacts.reach, scratch );
+          physics::find_pairs( p.w, o.contacts.reach, 1.0 / 60, scratch );
         spent[0] += t.tick();
-        physics::find_contacts( p.w, pairs, o.contacts, scratch );
+        physics::find_contacts( p.w, pairs, o.contacts, 1.0 / 60, scratch );
         physics::drop_covered_contacts( p.w, o.seams, scratch );
         spent[1] += t.tick();
         if( avbd ) {

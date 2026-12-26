@@ -30,8 +30,9 @@ namespace styx {
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
     ) {
       const usize                 mark  = scratch.pos();
-      const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, scratch );
-      find_contacts( w, pairs, o.contacts, scratch );
+      const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
+      const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
+      find_contacts( w, pairs, o.contacts, ahead, scratch );
       scratch.pop( scratch.pos() - mark );
       if( o.sleep.enabled ) {
         const uint32 *island = wake_islands( w, scratch );

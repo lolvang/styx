@@ -237,29 +237,35 @@ namespace styx {
         c.tangent[0]  = any_perpendicular( n );
         c.tangent[1]  = cross( n, c.tangent[0] );
         vec3 mid[geometric::manifold_point_room], centre( 0, 0, 0 );
+        // the same on each body: another place while the pair has yet to meet
+        vec3 centre_a( 0, 0, 0 ), centre_b( 0, 0, 0 );
         for( uint32 k = 0; k < c.count; ++k ) {
-          const geometric::manifold_point &mp = points.p[k];
-          const avbd_point_memory         &s  = memory.point[k];
-          mid[k]                              = ( mp.point_a + mp.point_b ) * 0.5;
-          centre                              = centre + mid[k];
-          c.arm_a[k]                          = mid[k] + n * ( mp.distance * 0.5 ) - ba.position;
-          c.arm_b[k]                          = mid[k] - n * ( mp.distance * 0.5 ) - bb.position;
-          c.turn[k][0]                        = cross( c.arm_a[k], n );
-          c.turn[k][1]                        = -cross( c.arm_b[k], n );
-          c.approach[k]                       = dot( n, ba.velocity - bb.velocity ) +
-                                                dot( c.turn[k][0], ba.angular_velocity ) +
-                                                dot( c.turn[k][1], bb.angular_velocity );
-          c.last[k]                           = s.push;
+          const geometric::manifold_point &mp   = points.p[k];
+          const avbd_point_memory         &s    = memory.point[k];
+          const vec3                       half = n * ( mp.distance * 0.5 );
+          mid[k]                                = ( mp.point_a + mp.point_b ) * 0.5;
+          centre                                = centre + mid[k];
+          c.arm_a[k]                            = mp.point_a - ba.position;
+          c.arm_b[k]                            = mp.point_b - bb.position;
+          centre_a                              = centre_a + ( c.arm_a[k] - half );
+          centre_b                              = centre_b + ( c.arm_b[k] + half );
+          c.turn[k][0]                          = cross( c.arm_a[k], n );
+          c.turn[k][1]                          = -cross( c.arm_b[k], n );
+          c.approach[k]                         = dot( n, ba.velocity - bb.velocity ) +
+                                                  dot( c.turn[k][0], ba.angular_velocity ) +
+                                                  dot( c.turn[k][1], bb.angular_velocity );
+          c.last[k]                             = s.push;
           c.push[k] =
             line_of( mp.distance, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push );
         }
-        centre = centre / fp64( c.count );
+        centre   = centre / fp64( c.count );
+        centre_a = centre_a / fp64( c.count );
+        centre_b = centre_b / fp64( c.count );
         for( uint32 k = 0; k < c.count; ++k ) {
           const vec3 d = mid[k] - centre;
           c.lever[k]   = len( d - n * dot( d, n ) );
         }
         const avbd_friction_memory &held = memory.friction;
-        const vec3 centre_a = centre - ba.position, centre_b = centre - bb.position;
         for( int i = 0; i < 2; ++i ) {
           c.slide[i][0] = cross( centre_a, c.tangent[i] );
           c.slide[i][1] = -cross( centre_b, c.tangent[i] );
@@ -288,7 +294,7 @@ namespace styx {
       // Whether a pair hits: one of its points closes this step at more than impact_speed.
       inline bool hits( const avbd_contact &c, fp64 impact_speed, fp64 h ) {
         for( uint32 k = 0; k < c.count; ++k ) {
-          if( c.approach[k] < -impact_speed && c.push[k].c0 + c.approach[k] * h < 0 ) {
+          if( c.approach[k] + std::fmax( c.push[k].c0, 0.0 ) / h < -impact_speed ) {
             return true;
           }
         }

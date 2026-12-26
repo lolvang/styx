@@ -336,8 +336,8 @@ namespace styx {
     // intersect agrees with it.
     inline void gjk_every_pair( int per ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
-      xor_shift::Rng32   rng( 23 );
-      fp64               worst_gap = 0, worst_sym = 0, worst_move = 0;
+      xor_shift::Rng32   rng( 23 ), ways( 29 );
+      fp64               worst_gap = 0, worst_sym = 0, worst_move = 0, worst_bound = 0;
       uint32             most      = 0;
       int                counts[3] = { 0, 0, 0 };
       bool               converged = true, agree = true, normals = true;
@@ -353,9 +353,17 @@ namespace styx {
             most                 = r.iterations > most ? r.iterations : most;
             counts[r.status] += 1;
             agree = agree && gjk_intersect( x, y ) == ( r.status != gjk_separated );
+            // no direction gives more than the distance, or above 0 to shapes that overlap
+            for( int k = 0; k < 4; ++k ) {
+              const vec3 way =
+                norm( k == 0 ? x.position - y.position : random_point( ways, 1 ) );
+              worst_bound = fmax( worst_bound, distance_along( x, y, way ) - r.distance );
+            }
             if( r.status == gjk_deep ) {
               continue;
             }
+            const fp64 off = fabs( distance_along( x, y, r.normal ) - r.distance );
+            worst_bound    = fmax( worst_bound, off );
             normals    = normals && fabs( len( r.normal ) - 1 ) < 1e-14;
             fp64 scale = 1 + len( x.position ) + len( y.position );
             fp64 gap   = optimality_gap( x, y, r, scale );
@@ -380,6 +388,7 @@ namespace styx {
       // On curved shapes rounding sometimes stops GJK before the 1e-12 tolerance, within about
       // 1e-8 of the distance (measured 1e-10 here); the order of the shapes changes nothing.
       CHECK( worst_gap < 1e-8 );
+      CHECK( worst_bound < 1e-8 );
       CHECK( worst_sym == 0 );
       CHECK( worst_move < 1e-8 );
       CHECK( most < 64 );

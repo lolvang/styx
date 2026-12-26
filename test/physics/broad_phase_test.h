@@ -61,10 +61,10 @@ namespace styx {
     }
 
     // The pairs against every body compared with every other.
-    inline uint32 pairs_that_differ( world &w, fp64 reach, mem::arena_ref scratch ) {
+    inline uint32 pairs_that_differ( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch ) {
       const usize                 mark  = scratch.pos();
-      const col::slice<body_pair> found = find_pairs( w, reach, scratch );
-      const col::slice<body_pair> all   = ph::compare_all( w, reach, scratch );
+      const col::slice<body_pair> found = find_pairs( w, reach, ahead, scratch );
+      const col::slice<body_pair> all   = ph::compare_all( w, reach, ahead, scratch );
       const bool                  same =
         found.count == all.count &&
         ( all.count == 0 || std::memcmp( found.data, all.data, 8 * all.count ) == 0 );
@@ -168,7 +168,7 @@ namespace styx {
           }
           faults += step % 3 != 0 ? faults_of_trees( w ) : 0;
           const fp64 reach = step < 50 ? 0.02 : fp64( rng.next() % 3 );
-          wrong_pairs += pairs_that_differ( w, reach, scratch ) > 0 ? 1 : 0;
+          wrong_pairs += pairs_that_differ( w, reach, step % 4 * 0.1, scratch ) > 0 ? 1 : 0;
           faults += faults_of_trees( w );
           kept += w.broad.pairs_known ? 1 : 0;
         }
@@ -208,10 +208,10 @@ namespace styx {
           }
         }
         if( step % 10 == 0 ) {
-          wrong += pairs_that_differ( w, 0.02, scratch ) > 0 ? 1 : 0;
+          wrong += pairs_that_differ( w, 0.02, 1.0 / 60, scratch ) > 0 ? 1 : 0;
         } else {
           const usize mark = scratch.pos();
-          find_pairs( w, 0.02, scratch );
+          find_pairs( w, 0.02, 0, scratch );
           scratch.pop( scratch.pos() - mark );
         }
         faults += faults_of_trees( w );
@@ -236,13 +236,13 @@ namespace styx {
         w.bodies[i].velocity = vec3( x[( i / 3 ) % 8], 0, 0 );
       }
       for( uint32 step = 0; step < 4; ++step ) {
-        wrong += pairs_that_differ( w, 0.02, scratch ) > 0 ? 1 : 0;
+        wrong += pairs_that_differ( w, 0.02, 1.0 / 60, scratch ) > 0 ? 1 : 0;
         for( uint32 i = 0; i < 40; ++i ) {
           w.bodies[i].position.y += 0.3;
         }
       }
       CHECK( wrong == 0 );
-      CHECK( pairs_that_differ( w, 0.02, scratch ) == 0 );
+      CHECK( pairs_that_differ( w, 0.02, 1.0 / 60, scratch ) == 0 );
     }
 
     // A pile falls and comes to rest the same to the bit with a broad phase and without, under both

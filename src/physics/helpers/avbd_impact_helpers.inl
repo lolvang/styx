@@ -92,15 +92,20 @@ namespace styx {
         const body                      &ba = w.bodies[c.a];
         const body                      &bb = w.bodies[c.b];
         const vec3                       n  = c.m.normal;
-        const vec3 mid = ( p.point_a + p.point_b ) * 0.5, half = n * ( p.distance * 0.5 );
-        const vec3 ra = mid + half - ba.position, rb = mid - half - bb.position;
-        impact_row r =
+        const vec3                       ra = p.point_a - ba.position, rb = p.point_b - bb.position;
+        impact_row                       r =
           impact_row_of( w, c.a, c.b, impact_push, n, cross( ra, n ), -cross( rb, n ) );
         r.target         = -std::fmax( p.distance, 0.0 ) / h;
         const fp64 speed = speed_of( w, r );
         const fp64 give  = std::fmax( ba.restitution, bb.restitution );
         if( give > 0 && speed < r.target && speed <= -w.restitution_threshold ) {
-          r.target = -give * speed;
+          // Up here it has yet to fall the gap, and has the bounce ahead of it: it gets the speed
+          // that takes it as high as if it had bounced down there.
+          const fp64 up     = ba.inverse_mass > 0 ? dot( w.gravity, n ) : 0;
+          const fp64 other  = bb.inverse_mass > 0 ? dot( w.gravity, n ) : 0;
+          const fp64 fall   = 2 * ( up - other ) * std::fmax( p.distance, 0.0 );
+          const fp64 square = give * give * ( speed * speed - fall ) + fall;
+          r.target          = square > 0 ? std::sqrt( square ) : r.target;
         }
         return r;
       }
@@ -109,12 +114,12 @@ namespace styx {
       inline impact_row slide_row(
         const world &w, const contact_pair &c, const contact_points &points, uint32 k
       ) {
-        const geometric::manifold_point &p   = points.p[k];
-        const body                      &ba  = w.bodies[c.a];
-        const body                      &bb  = w.bodies[c.b];
-        const vec3                       n   = c.m.normal;
-        const vec3                       mid = ( p.point_a + p.point_b ) * 0.5;
-        const vec3                       ra = mid - ba.position, rb = mid - bb.position;
+        const geometric::manifold_point &p    = points.p[k];
+        const body                      &ba   = w.bodies[c.a];
+        const body                      &bb   = w.bodies[c.b];
+        const vec3                       n    = c.m.normal;
+        const vec3                       half = n * ( p.distance * 0.5 );
+        const vec3 ra = p.point_a - half - ba.position, rb = p.point_b + half - bb.position;
         const vec3 slip  = ba.velocity + cross( ba.angular_velocity, ra ) - bb.velocity -
                            cross( bb.angular_velocity, rb );
         const vec3 along = slip - n * dot( slip, n );

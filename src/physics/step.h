@@ -26,7 +26,9 @@ namespace styx {
     // in `state`, made for this world (make_avbd_state); nullptr will do where only the soft step
     // is used. AVBD without one is reported through STYX_MEM_FAIL, then abort. It is
     //
-    //   find_contacts( w, find_pairs( w, o.contacts.reach, scratch ), o.contacts, scratch );
+    //   const fp64 ahead = o.contacts.look_ahead ? dt : 0;
+    //   const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
+    //   find_contacts( w, pairs, o.contacts, ahead, scratch );
     //   const uint32 *island = wake_islands( w, scratch );
     //   drop_covered_contacts( w, o.seams, scratch );
     //   soft_step( w, dt, o.soft, scratch ); // or avbd_step( w, *state, dt, o.avbd, scratch )

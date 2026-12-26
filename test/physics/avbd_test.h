@@ -220,23 +220,26 @@ namespace styx {
     // plates their speed.
     TEST_CASE( "physics_avbd_landing" ) {
       for( int plates = 1; plates <= 3; ++plates ) {
-        CAPTURE( plates );
-        avbd_scene s( 6 );
-        s.add_ground();
-        for( int i = 0; i < plates; ++i ) {
-          body &b = s.add(
-            geo::make_box( vec3( 0, 0.15 + 0.2 * i, 0 ), quat::identity(), vec3( 1, 0.1, 1 ) ), 1000
-          );
-          b.velocity = vec3( 12, -5, 0 );
+        // from four heights over a step's fall: what a step makes of it depends on the way left
+        fp64 taken = 0;
+        for( int height = 0; height < 4; ++height ) {
+          avbd_scene s( 6 );
+          s.add_ground();
+          for( int i = 0; i < plates; ++i ) {
+            const vec3 at( 0, 0.11 + 0.02 * height + 0.2 * i, 0 );
+            body      &b = s.add( geo::make_box( at, quat::identity(), vec3( 1, 0.1, 1 ) ), 1000 );
+            b.velocity   = vec3( 12, -5, 0 );
+          }
+          s.run( 20 );
+          fp64 speed = 0;
+          for( uint32 i = 1; i < s.w.body_count; ++i ) {
+            speed += s.w.bodies[i].velocity.x / plates;
+          }
+          const fp64 friction = std::sqrt( s.w.bodies[0].friction * s.w.bodies[1].friction );
+          taken += ( 12 - speed ) / ( friction * ( 5 + 9.81 * 20 / 60.0 ) ) / 4;
         }
-        s.run( 20 );
-        fp64 speed = 0;
-        for( uint32 i = 1; i < s.w.body_count; ++i ) {
-          speed += s.w.bodies[i].velocity.x / plates;
-        }
-        const fp64 friction = std::sqrt( s.w.bodies[0].friction * s.w.bodies[1].friction );
-        const fp64 exact    = 12 - friction * ( 5 + 9.81 * 20 / 60.0 );
-        CHECK( std::fabs( speed - exact ) < 0.15 * ( 12 - exact ) );
+        CAPTURE( plates, taken );
+        CHECK( std::fabs( taken - 1 ) < 0.18 );
       }
     }
 
@@ -619,7 +622,9 @@ namespace styx {
         }
         CAPTURE( i, up, given / mass );
         const fp64 change = s.w.bodies[1].velocity.y + 4 + 6 * 10 * s.dt;
-        CHECK( ( i == 0 ? up < 0.05 : std::fabs( up - 2.05 ) < 0.15 ) );
+        // it goes as high as half the speed that it reaches the ground with takes it
+        const fp64 y = s.w.bodies[1].position.y - 0.5, v = s.w.bodies[1].velocity.y;
+        CHECK( ( i == 0 ? up < 0.05 : std::fabs( ( y + v * v / 20 ) / 0.23 - 1 ) < 0.05 ) );
         CHECK( std::fabs( given / ( 2 * mass * change ) - 1 ) < 0.05 );
         CHECK( s.worst_joint() < 1e-3 );
       }

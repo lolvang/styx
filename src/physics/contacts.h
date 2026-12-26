@@ -22,7 +22,11 @@ namespace styx {
       // Shapes get contact points before they touch, so that the solver can stop a body at the
       // surface instead of inside it. A contact starts once the shapes are closer than this less
       // contact_margin, and then has points up to this far apart.
-      fp64                            reach = 4 * linear_slop;
+      fp64 reach = 4 * linear_slop;
+      // Whether a step also finds the pairs that would first touch during it, which are further
+      // apart than the reach at its start. Without, a fast body is only found once it is inside
+      // another, or is through it.
+      bool                            look_ahead = true;
       geometric::manifold_options     face; // for manifold_kind_face
       geometric::cap_manifold_options cap;  // for manifold_kind_cap
     };
@@ -32,6 +36,9 @@ namespace styx {
     // out are pairs of two static bodies, of one group other than 0, and with a joint between them.
     // Sleeping bodies are looked at as awake ones are.
     //
+    // With `ahead` above 0, s, also those that may come within the reach in that time, if they go
+    // on as they move now. A step looks as far ahead as it is long.
+    //
     // The broad phase, which this brings up to date, looks at each body, but searches only for
     // those that have moved some way since they were last searched for. A world without one gives
     // the same list, but compares the spheres of every pair, so the time grows with the square of
@@ -40,7 +47,7 @@ namespace styx {
     // The list lies in scratch, for the caller to give back: 8 bytes per pair. Without a broad
     // phase, or while it has no room for the pairs it keeps (broad_phase_options), other things lie
     // before it: up to 85 bytes per body and 300 more, or 28 for each pair that would be kept.
-    col::slice<body_pair> find_pairs( world &w, fp64 reach, mem::arena_ref scratch );
+    col::slice<body_pair> find_pairs( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch );
 
     // Finds the contacts of the pairs, from where the bodies are now, into w.contacts; those that
     // were there become w.last_contacts, and the ones before them are gone.
@@ -48,6 +55,13 @@ namespace styx {
     // The pairs are find_pairs', with at least the options' reach, or a caller's own in the same
     // order. Each pair whose shapes are close enough gives one contact (contact_options). It says
     // which contact and which points of last_contacts it continues, and starts with their impulses.
+    //
+    // With `ahead` above 0, s, which find_pairs should get too, a pair further apart than the reach
+    // that would touch within that time, if it went on as it moves now, gives a contact too: the
+    // normal and the points are those of the moment it first touches, and the points are then put
+    // on both bodies where they are now. So the two of a point needn't lie across from each other,
+    // and `distance` is how far apart they are along the normal. One that would overlap by no more
+    // than contact_margin after that time is left for the next step to find.
     //
     // A point continues the old one whose places on both bodies are within a linear_slop of its
     // own, or else one body's (a point that slides). A lone point always continues a lone one (a
@@ -57,7 +71,8 @@ namespace styx {
     // turns. Scratch holds one pair's manifold at a time and is given back: 60 KB, or 90 KB with
     // hulls of 128 vertices.
     void find_contacts(
-      world &w, col::slice<body_pair> pairs, const contact_options &o, mem::arena_ref scratch
+      world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
+      mem::arena_ref scratch
     );
   } // namespace physics
 } // namespace styx

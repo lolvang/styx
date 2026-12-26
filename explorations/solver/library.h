@@ -164,9 +164,9 @@ namespace solver {
       to.cap                                     = o.cap;
       const usize                          mark  = scratch.pos();
       const int64                          t0    = os::ticks();
-      const col::slice<physics::body_pair> pairs = physics::find_pairs( w, to.reach, scratch );
+      const col::slice<physics::body_pair> pairs = physics::find_pairs( w, to.reach, 0, scratch );
       const int64                          t1    = os::ticks();
-      physics::find_contacts( w, pairs, to, scratch );
+      physics::find_contacts( w, pairs, to, 0, scratch );
       library_pair_ticks += t1 - t0;
       library_ticks += os::ticks() - t0;
       library_pairs += pairs.count;

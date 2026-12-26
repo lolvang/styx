@@ -30,6 +30,10 @@ namespace styx {
       return res;
     }
 
+    inline fp64 distance_along( const shape &a, const shape &b, const vec3 &direction ) {
+      return dot( support( a, -direction ) - support( b, direction ), direction );
+    }
+
     inline bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction ) {
       const helpers::gjk_shape sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );

@@ -41,10 +41,11 @@ static step_times timed_step(
   const usize  mark = s.scratch.pos();
   timer::Timer clock;
   clock.tick();
+  const fp64                           ahead = o.contacts.look_ahead ? dt : 0;
   const col::slice<physics::body_pair> pairs =
-    physics::find_pairs( s.w, o.contacts.reach, s.scratch );
+    physics::find_pairs( s.w, o.contacts.reach, ahead, s.scratch );
   t.ms[part_pairs] = clock.tick();
-  physics::find_contacts( s.w, pairs, o.contacts, s.scratch );
+  physics::find_contacts( s.w, pairs, o.contacts, ahead, s.scratch );
   t.ms[part_contacts]  = clock.tick();
   const uint32 *island = o.sleep.enabled ? physics::wake_islands( s.w, s.scratch ) : nullptr;
   physics::drop_covered_contacts( s.w, o.seams, s.scratch );

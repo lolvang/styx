@@ -101,8 +101,8 @@ namespace styx {
       CHECK( none > 20 );
 
       // one body at a time against all
-      find_contacts( w, find_pairs( w, o.reach, scratch ), o, scratch );
-      const col::slice<body_pair> all      = find_pairs( w, o.reach, scratch );
+      find_contacts( w, find_pairs( w, o.reach, 0, scratch ), o, 0, scratch );
+      const col::slice<body_pair> all      = find_pairs( w, o.reach, 0, scratch );
       uint32                      touching = 0;
       for( uint32 i = 0; i < w.body_count; ++i ) {
         if( !w.bodies[i].used ) {

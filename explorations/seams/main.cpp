@@ -228,8 +228,8 @@ struct Test {
   void run() {
     const usize                          mark = mem::arena_ref( scratch ).pos();
     const col::slice<physics::body_pair> pairs =
-      physics::find_pairs( w, step.contacts.reach, scratch );
-    physics::find_contacts( w, pairs, step.contacts, scratch );
+      physics::find_pairs( w, step.contacts.reach, 0, scratch );
+    physics::find_contacts( w, pairs, step.contacts, 0, scratch );
     if( seams.on ) {
       take_out_hidden( w, seams, scratch, n );
     }
@@ -668,9 +668,9 @@ static void scene_cost() {
       for( uint32 i = 0; i < 120; ++i ) {
         const usize                          mark = mem::arena_ref( t->scratch ).pos();
         const col::slice<physics::body_pair> pairs =
-          physics::find_pairs( t->w, t->step.contacts.reach, t->scratch );
+          physics::find_pairs( t->w, t->step.contacts.reach, 0, t->scratch );
         clock.tick();
-        physics::find_contacts( t->w, pairs, t->step.contacts, t->scratch );
+        physics::find_contacts( t->w, pairs, t->step.contacts, 0, t->scratch );
         const fp64 find = clock.tick();
         take_out_hidden( t->w, o, t->scratch, t->n );
         const fp64 pass = clock.tick();

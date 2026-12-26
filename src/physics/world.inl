@@ -123,7 +123,7 @@ namespace styx {
 
     inline void update_boxes( world &w, mem::arena_ref scratch ) {
       if( w.broad.options.enabled ) {
-        helpers::update_trees( w, w.broad.reach, scratch );
+        helpers::update_trees( w, w.broad.reach, 0, scratch );
       }
     }
 

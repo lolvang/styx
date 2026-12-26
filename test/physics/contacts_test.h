@@ -71,7 +71,7 @@ namespace styx {
         }
         for( uint32 reach = 0; reach < 2; ++reach ) {
           const usize                 mark  = scratch.pos();
-          const col::slice<body_pair> pairs = find_pairs( w, reach, scratch );
+          const col::slice<body_pair> pairs = find_pairs( w, reach, 0, scratch );
           const uint32                count = pairs_one_by_one( w, reach, expected );
           wrong += pairs.count != count ? 1 : 0;
           for( uint32 i = 0; i < count && i < pairs.count; ++i ) {
@@ -94,7 +94,7 @@ namespace styx {
 
     inline void search( world &w, const contact_options &o, mem::arena_ref scratch ) {
       const usize mark = scratch.pos();
-      find_contacts( w, find_pairs( w, o.reach, scratch ), o, scratch );
+      find_contacts( w, find_pairs( w, o.reach, 0, scratch ), o, 0, scratch );
       scratch.pop( scratch.pos() - mark );
     }
 
@@ -162,6 +162,105 @@ namespace styx {
           CHECK( ( leans[l] > o.reach || most > 0.015 ) );
         }
       }
+    }
+
+    // The quick test before a coming contact is looked for: pairs that it rules out never overlap by
+    // more than the margin on their way, however round shapes spin.
+    TEST_CASE( "physics_contacts_may_hit" ) {
+      mem::growing_arena    scratch( 1 << 16, 1 << 16, 1 << 26 );
+      split_mix::Rng64      rng( 17 );
+      const contact_options o;
+      const fp64            ahead = 1.0 / 60;
+      fp64                  deepest = 0;
+      uint32                out = 0, in = 0;
+      for( uint32 i = 0; i < 1500; ++i ) {
+        body b[2];
+        for( uint32 k = 0; k < 2; ++k ) {
+          const vec3   at = k == 0 ? vec3( 0, 0, 0 ) : 1.6 * random_vec3( rng );
+          const quat   q  = random_turn( rng );
+          const uint32 kind = uint32( rng.next() % 5 );
+          const shape  s  = kind == 0 ? geo::make_sphere( at, 0.4 ) :
+                            kind == 1 ? geo::make_segment( at, q, 0.4, 0.15 ) :
+                            kind == 2 ? geo::make_cylinder( at, q, 0.1, 0.5 ) :
+                            kind == 3 ? geo::make_box( at, q, vec3( 0.5, 0.2, 0.3 ), 0.05 ) :
+                                        geo::make_frustum( at, q, 0.6, 0.4, 0.1 );
+          b[k]                  = body();
+          b[k].inverse_mass     = 1;
+          b[k].position         = s.position;
+          b[k].rotation         = s.rotation;
+          b[k].core             = s.core;
+          b[k].bound            = ph::bound_of( s.core );
+          b[k].velocity         = 20 * random_vec3( rng );
+          b[k].angular_velocity = 25 * random_vec3( rng );
+        }
+        const geo::distance_res d = geo::distance( shape_of( b[0] ), shape_of( b[1] ) );
+        if( d.distance <= o.reach - contact_margin ) {
+          continue;
+        }
+        if( ph::may_hit( b[0], b[1], o, ahead ) ) {
+          ++in;
+          continue;
+        }
+        ++out;
+        for( uint32 k = 1; k <= 8; ++k ) {
+          const shape sa = shape_of( ph::body_after( b[0], ahead * k / 8 ) );
+          const shape sb = shape_of( ph::body_after( b[1], ahead * k / 8 ) );
+          const geo::contact_res c = geo::contact( sa, sb, scratch, 0 );
+          deepest                  = std::fmax( deepest, -c.distance );
+        }
+      }
+      CHECK( deepest <= contact_margin + 1e-6 );
+      CHECK( out > 300 );
+      CHECK( in > 100 );
+    }
+
+    // A contact that is to come: the points are those that will touch, on both bodies where they
+    // are now. A body that passes by gets none, nor one that hardly gets into the other.
+    TEST_CASE( "physics_contacts_look_ahead" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      contact_arenas     contacts;
+      const fp64         ahead = 1.0 / 60;
+      const contact_options o;
+      world                 w = make_world( 2, 0, memory, contacts.a, contacts.b );
+      add_body( w, geo::make_box( vec3( 0 ), quat::identity(), vec3( 0.02, 1, 1 ) ), 0, scratch );
+      body &b = *find_body( w, add_body( w, geo::make_sphere( vec3( 0 ), 0.2 ), 1, scratch ) );
+      struct flight {
+        vec3 from, by; // where from and how far in the time looked ahead
+        bool meets;
+      };
+      const flight flights[7] = {
+        { vec3( -0.72, 0, 0 ), vec3( 1.5, 0.5, 0 ), true },      // right through
+        { vec3( -0.72, 0, 0 ), vec3( 0.49, 0, 0 ), false },      // stops short
+        { vec3( -0.72, 0, 0 ), vec3( 0.505, 0, 0 ), false },     // 5 mm in
+        { vec3( -0.72, 0, 0 ), vec3( 0.53, 0, 0 ), true },       // 30 mm in
+        { vec3( -0.72, 1.25, 0 ), vec3( 1.5, 0, 0 ), false },    // over the top
+        { vec3( -0.72, 1.1, 0 ), vec3( 1.5, 0, 0 ), true },      // against the edge
+        { vec3( -0.72, 0, 0 ), vec3( -1.5, 0, 0 ), false },      // away
+      };
+      for( uint32 i = 0; i < 7; ++i ) {
+        CAPTURE( i );
+        b.position       = flights[i].from;
+        b.velocity       = flights[i].by / ahead;
+        const usize mark = scratch.pos();
+        find_contacts( w, find_pairs( w, o.reach, ahead, scratch ), o, ahead, scratch );
+        CHECK( ( w.contacts.count == 1 ) == flights[i].meets );
+        find_contacts( w, find_pairs( w, o.reach, 0, scratch ), o, 0, scratch );
+        CHECK( w.contacts.count == 0 );
+        scratch.pop( scratch.pos() - mark );
+      }
+      b.position = flights[0].from;
+      b.velocity = flights[0].by / ahead;
+      find_contacts( w, find_pairs( w, o.reach, ahead, scratch ), o, ahead, scratch );
+      REQUIRE( w.contacts.count == 1 );
+      const contact_pair &c = w.contacts.items[0];
+      REQUIRE( c.m.count == 1 );
+      const geo::manifold_point &p = c.m.points[0];
+      CHECK( len( c.m.normal - vec3( 1, 0, 0 ) ) < 1e-6 );
+      CHECK( std::fabs( p.distance - 0.5 ) < 1e-6 );
+      CHECK( len( p.point_b - vec3( -0.52, 0, 0 ) ) < 1e-6 );
+      // where it is when it comes within the reach
+      CHECK( std::fabs( p.point_a.x + 0.02 ) < 1e-6 );
+      CHECK( std::fabs( p.point_a.y - 0.5 / 3 ) < 0.004 );
     }
 
     // A contact takes over the impulses of the one before it, point by point, while its points

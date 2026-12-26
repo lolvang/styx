@@ -58,8 +58,8 @@ namespace styx {
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
 
       const col::slice<physics::body_pair> pairs =
-        physics::find_pairs( w, o.contacts.reach, scratch );
-      physics::find_contacts( w, pairs, o.contacts, scratch );
+        physics::find_pairs( w, o.contacts.reach, 1.0 / 60, scratch );
+      physics::find_contacts( w, pairs, o.contacts, 1.0 / 60, scratch );
       const uint32 *island = physics::wake_islands( w, scratch );
       physics::drop_covered_contacts( w, o.seams, scratch );
       physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step

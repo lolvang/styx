@@ -170,7 +170,7 @@ namespace styx {
         const vec3x<F>           dv    = v.vb - v.va;
         const F                  dvn   = dot( dv, n );
         const fp64               reach = w.contacts.reach;
-        vec3x<F>                 centre{ zero, zero, zero };
+        vec3x<F>                 centre{ zero, zero, zero }, other{ zero, zero, zero };
         F                        weights = zero;
         for( uint32 k = 0; k < r.count; ++k ) {
           wide_point<F> &q = r.p[k];
@@ -186,9 +186,10 @@ namespace styx {
             set_lane( there, i, has ? 1 : 0 );
             set_lane( q.normal_impulse, i, has ? c->impulse.normal[k] * share : 0 );
           }
-          const vec3x<F> p    = ( take_vec3<F>( list[0] ) + take_vec3<F>( list[1] ) ) * F( 0.5 );
-          q.anchor_a          = p - pa;
-          q.anchor_b          = p - pb;
+          // at mid-gap, on each body: one place, unless the pair has yet to meet
+          const vec3x<F> half = n * ( distance * F( 0.5 ) );
+          q.anchor_a          = take_vec3<F>( list[0] ) - half - pa;
+          q.anchor_b          = take_vec3<F>( list[1] ) + half - pb;
           q.base_separation   = distance - dot( q.anchor_b - q.anchor_a, n );
           q.turn_a            = cross( q.anchor_a, n );
           q.turn_b            = cross( q.anchor_b, n );
@@ -205,15 +206,18 @@ namespace styx {
             weight = there * lower( higher( F( 2.0 ) - distance / F( reach ), zero ), one );
           }
           centre  = mul_add( q.anchor_a, weight, centre );
+          other   = mul_add( q.anchor_b, weight, other );
           weights = weights + weight;
         }
         const typename F::mask some  = above( weights, zero );
         const F                by    = one / pick( some, weights, one );
-        const vec3x<F>         first = r.p[0].anchor_a;
+        const vec3x<F>         first = r.p[0].anchor_a, first_b = r.p[0].anchor_b;
         const vec3x<F>         centre_a =
           { pick( some, centre.x * by, first.x ), pick( some, centre.y * by, first.y ),
             pick( some, centre.z * by, first.z ) };
-        const vec3x<F> centre_b = centre_a + ( pa - pb );
+        const vec3x<F> centre_b =
+          { pick( some, other.x * by, first_b.x ), pick( some, other.y * by, first_b.y ),
+            pick( some, other.z * by, first_b.z ) };
         for( uint32 k = 0; k < r.count; ++k ) {
           const vec3x<F> d    = r.p[k].anchor_a - centre_a;
           const vec3x<F> flat = mul_take( n, dot( d, n ), d );

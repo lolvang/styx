@@ -3,13 +3,16 @@
 
 namespace styx {
   namespace physics {
-    inline col::slice<body_pair> find_pairs( world &w, fp64 reach, mem::arena_ref scratch ) {
-      return w.broad.options.enabled ? helpers::find_kept_pairs( w, reach, scratch ) :
-                                       helpers::compare_all( w, reach, scratch );
+    inline col::slice<body_pair> find_pairs(
+      world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
+    ) {
+      return w.broad.options.enabled ? helpers::find_kept_pairs( w, reach, ahead, scratch ) :
+                                       helpers::compare_all( w, reach, ahead, scratch );
     }
 
     inline void find_contacts(
-      world &w, col::slice<body_pair> pairs, const contact_options &o, mem::arena_ref scratch
+      world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
+      mem::arena_ref scratch
     ) {
       const contact_set out = helpers::emptied( w.last_contacts );
       w.last_contacts       = w.contacts;
@@ -29,6 +32,9 @@ namespace styx {
           from = &old.items[next];
         }
         contact_pair c = helpers::contact_of( w, p, from, o, scratch );
+        if( c.m.count == 0 && ahead > 0 ) {
+          c = helpers::coming_contact( w, p, from, o, ahead, scratch );
+        }
         if( c.m.count == 0 ) {
           continue;
         }

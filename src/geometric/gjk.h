@@ -46,6 +46,12 @@ namespace styx {
       const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 )
     );
 
+    // How far apart two shapes are along a direction of length 1, from B towards A, radii included;
+    // below 0 where they overlap along it. The shapes are at least this far apart, and overlap
+    // no deeper than minus this, whatever the direction, so it rules pairs out without GJK,
+    // for two support points. Along distance()'s normal it is the distance.
+    fp64 distance_along( const shape &a, const shape &b, const vec3 &direction );
+
     // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
     // direction is found, so it is cheaper than distance() for shapes that are apart.
     bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );

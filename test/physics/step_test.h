@@ -34,6 +34,34 @@ namespace styx {
       }
     };
 
+    // Fast bodies are stopped at the surface and not inside it, also by a wall they would be
+    // through in a step, whatever way is left when the step begins.
+    TEST_CASE( "physics_step_fast_hits" ) {
+      for( uint32 i = 0; i < 16; ++i ) {
+        step_scene     s( 4 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b );
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        const fp64 way       = ( i / 2 ) / 8.0; // of a step
+        s.add_ground();
+        s.add( geo::make_box( vec3( 10, 2, 0 ), quat::identity(), vec3( 0.02, 2, 2 ) ), 0 );
+        const body_id falls    = s.add_ball_at( vec3( 0, 0.3 + 12 * s.dt * way, 0 ), 1000 );
+        const body_id shot     = s.add_ball_at( vec3( 9.7 - 60 * s.dt * way, 2, 0 ), 1000 );
+        s.at( falls ).velocity = vec3( 0, -12, 0 );
+        s.at( shot ).velocity  = vec3( 60, 0, 0 );
+        fp64 deepest = 0, furthest = 0;
+        for( uint32 k = 0; k < 10; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          deepest  = std::fmax( deepest, 0.25 - s.at( falls ).position.y );
+          furthest = std::fmax( furthest, s.at( shot ).position.x );
+        }
+        CAPTURE( i );
+        CHECK( deepest < contact_margin + 1e-3 );
+        CHECK( furthest < 9.73 + contact_margin + 1e-3 );
+        CHECK( len( s.at( falls ).velocity ) < 0.7 );
+      }
+    }
+
     // A pendulum swings with the period its mass and inertia give, and stays at its anchor.
     TEST_CASE( "physics_step_pendulum" ) {
       step_scene    s( 2 );
@@ -248,7 +276,7 @@ namespace styx {
         CHECK( a.scratch.pos() == mark );
         const usize from = b.scratch.pos();
         find_contacts(
-          b.w, find_pairs( b.w, b.o.contacts.reach, b.scratch ), b.o.contacts, b.scratch
+          b.w, find_pairs( b.w, b.o.contacts.reach, b.dt, b.scratch ), b.o.contacts, b.dt, b.scratch
         );
         const uint32 *island = wake_islands( b.w, b.scratch );
         soft_step( b.w, b.dt, b.o.soft, b.scratch );

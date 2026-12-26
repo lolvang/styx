@@ -57,7 +57,8 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
     );
 
-    // One body's pairs: those that find_pairs gives with the body in them, in the same order. So
+    // One body's pairs: those that find_pairs gives with the body in them when it doesn't look
+    // ahead (`ahead` 0), in the same order. So
     // the body itself is not in them, nor are those that it can't collide with. None for a stale
     // id. The list lies in the arena, 8 bytes per pair, for the caller to give back; it runs in as
     // much as find_near does.
@@ -66,8 +67,9 @@ namespace styx {
     );
 
     // One body's contacts with everything else in the world: those that find_contacts gives with
-    // the body in them when it has no contacts to continue, in the same order. Which side the body
-    // is on follows from the slots, as there. The world's own contacts stay as they are.
+    // the body in them when it has no contacts to continue and doesn't look ahead, in the same
+    // order. Which side the body is on follows from the slots, as there. The world's own contacts
+    // stay as they are.
     //
     // They lie in `memory`, for the caller to give back: sizeof( contact_pair ) each. Scratch,
     // another arena, holds the pairs and one manifold at a time (find_contacts) and is given back.

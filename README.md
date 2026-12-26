@@ -1267,6 +1267,15 @@ When the cores themselves touch or overlap the status is deep, and the depth nee
 Contact below). `gjk_intersect` stops as soon as it finds a direction that separates the shapes. The
 optional direction is a guess of the normal, such as last frame's.
 
+```cpp
+fp64 distance_along( const shape &a, const shape &b, const vec3 &direction );
+```
+
+`distance_along` gives how far apart the shapes are along one direction of length 1, from B towards
+A, for the price of two support points. The true distance is never less, so a pair that is far
+enough apart along any direction needs no GJK. The line between the two positions is a good first
+guess; the normal of an earlier query is a better one.
+
 Polyhedra and capsules come out within a few ulps of the exact distance. On curved shapes the
 last support points cluster, and rounding can stop GJK before its 1e-12 relative tolerance; the
 distance is then still an upper bound, and was within 1e-8 of itself in the tests. Swapping the
@@ -1681,8 +1690,9 @@ fast they solve.
 between:
 
 ```cpp
-const col::slice<physics::body_pair> pairs = physics::find_pairs( w, o.contacts.reach, scratch );
-physics::find_contacts( w, pairs, o.contacts, scratch );
+const col::slice<physics::body_pair> pairs =
+  physics::find_pairs( w, o.contacts.reach, 1.0 / 60, scratch );
+physics::find_contacts( w, pairs, o.contacts, 1.0 / 60, scratch );
 const uint32 *island = physics::wake_islands( w, scratch );
 physics::drop_covered_contacts( w, o.seams, scratch );
 physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step
@@ -1696,6 +1706,12 @@ slot. A search of your own can replace it, if it gives the pairs in the same ord
 `find_contacts` makes a manifold for each pair. It keeps the contacts of the search before in
 `last_contacts`, and each new contact says which old one it continues, point by point, and starts
 with that one's impulses.
+
+Both look ahead by the time they are given, which `step` makes the step's own length. A fast body
+that would only touch another during the step gets its contact now, as the two will meet, so the
+solver stops it at the surface. Otherwise it is found when it is already inside the other, or not at
+all where it goes through a thin wall in one step. With 0, or `look_ahead` in the contact options
+off, only bodies that are within reach of each other now get contacts.
 
 `drop_covered_contacts` looks at all contacts of one body together, and takes out those with an edge
 in the ground that another piece covers. That costs next to nothing on ground without seams. With 200

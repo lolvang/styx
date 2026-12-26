@@ -106,6 +106,19 @@ namespace styx {
         return !( dot( d, d ) > most * most ); // as within_reach: true for bodies at infinity
       }
 
+      // Whether two bodies, with their boxes, may come within the reach in the time `ahead`: each
+      // way of finding pairs asks this last, so that they give the same ones.
+      inline bool may_meet(
+        const body &a, const axis_box &box_a, const body &b, const axis_box &box_b, fp64 reach,
+        fp64 ahead
+      ) {
+        const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        const vec3   closing = ta.along - tb.along;
+        const fp64   room    = reach + ta.turned + tb.turned;
+        return boxes_meet( swept( grown( box_a, room / 2 ), closing ), grown( box_b, room / 2 ) ) &&
+               spheres_meet( a.position - b.position, a.bound, b.bound, room + len( closing ) );
+      }
+
       // Whether two bodies whose bounding spheres meet may collide at all.
       inline bool may_collide( const world &w, uint32 a, uint32 b ) {
         const body &ba = w.bodies[a], &bb = w.bodies[b];
@@ -120,11 +133,15 @@ namespace styx {
 
       // find_pairs without a broad phase: every body against every other.
       inline col::slice<body_pair> compare_all(
-        const world &w, fp64 reach, mem::arena_ref scratch
+        const world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
       ) {
-        const search_bodies s     = gather_bodies( w, scratch );
-        const uint32        width = uint32( batch::helpers::lanes::width );
-        search_boxes        boxes = no_boxes( s.count, scratch );
+        const search_bodies s = gather_bodies( w, scratch );
+        for( uint32 i = 0; i < s.count && ahead > 0; ++i ) {
+          const travel t = travel_of( w.bodies[s.slot[i]], ahead );
+          s.bound[i] += ( len( t.along ) + t.turned ) * ( 1 + 1e-12 );
+        }
+        const uint32 width = uint32( batch::helpers::lanes::width );
+        search_boxes boxes = no_boxes( s.count, scratch );
         // The list is scratch's last block all along, with room for all of the next row's pairs.
         usize      count = 0, room = s.count;
         body_pair *pairs = static_cast<body_pair *>(
@@ -140,14 +157,18 @@ namespace styx {
           const uint32 a = s.slot[i];
           for( uint32 j = i + 1; j < s.count; j += width ) {
             uint32 hits = within_reach( s, at, reach, j );
+            if( s.count - j < width ) { // a fast body may reach the padding
+              hits &= ( 1u << ( s.count - j ) ) - 1;
+            }
             while( hits != 0 ) {
               const uint32 k = j + uint32( col::helpers::lowest_bit( hits ) );
               const uint32 b = s.slot[k];
               hits &= hits - 1;
               if(
                 may_collide( w, a, b ) &&
-                boxes_meet(
-                  box_at( boxes, i, w.bodies[a], reach ), box_at( boxes, k, w.bodies[b], reach )
+                may_meet(
+                  w.bodies[a], box_at( boxes, i, w.bodies[a], 0 ), w.bodies[b],
+                  box_at( boxes, k, w.bodies[b], 0 ), reach, ahead
                 )
               ) {
                 pairs[count++] = body_pair{ a, b };
@@ -160,24 +181,20 @@ namespace styx {
       }
 
       // Of the pairs whose larger boxes meet, those that find_pairs gives.
-      inline col::slice<body_pair> find_kept_pairs( world &w, fp64 reach, mem::arena_ref scratch ) {
-        update_trees( w, reach, scratch );
+      inline col::slice<body_pair> find_kept_pairs(
+        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
+      ) {
+        update_trees( w, reach, ahead, scratch );
         tend_trees( w.broad, scratch );
         const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
         body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
         usize                       count = 0;
         for( usize i = 0; i < kept.count; ++i ) {
-          const body_pair q = kept.data[i];
-          if( !boxes_meet(
-                grown( w.broad.exact[q.a], reach / 2 ), grown( w.broad.exact[q.b], reach / 2 )
-              ) ) {
-            continue;
-          }
-          const body &a = w.bodies[q.a], &b = w.bodies[q.b];
-          if(
-            spheres_meet( a.position - b.position, a.bound, b.bound, reach ) &&
-            may_collide( w, q.a, q.b )
-          ) {
+          const body_pair q    = kept.data[i];
+          const bool      meet = may_meet(
+            w.bodies[q.a], w.broad.exact[q.a], w.bodies[q.b], w.broad.exact[q.b], reach, ahead
+          );
+          if( meet && may_collide( w, q.a, q.b ) ) {
             pairs[count++] = q;
           }
         }
@@ -268,11 +285,10 @@ namespace styx {
 
       // The two bodies' contact, with its history from `old` when that isn't null; without points
       // when they are further apart than the reach. Impulses and matches are left empty.
-      inline contact_pair contact_of(
-        const world &w, body_pair p, const contact_pair *old, const contact_options &o,
-        mem::arena_ref scratch
+      inline contact_pair contact_between(
+        const body &ba, const body &bb, body_pair p, const contact_pair *old,
+        const contact_options &o, mem::arena_ref scratch
       ) {
-        const body  &ba = w.bodies[p.a], &bb = w.bodies[p.b];
         contact_pair c;
         c.a            = p.a;
         c.b            = p.b;
@@ -326,6 +342,117 @@ namespace styx {
           c.local_b[k] = rotate( m.points[k].point_b - bb.position, conj( bb.rotation ) );
         }
         return c;
+      }
+
+      inline contact_pair contact_of(
+        const world &w, body_pair p, const contact_pair *old, const contact_options &o,
+        mem::arena_ref scratch
+      ) {
+        return contact_between( w.bodies[p.a], w.bodies[p.b], p, old, o, scratch );
+      }
+
+      // The body as it is after t seconds, if it goes on as it moves now.
+      inline body body_after( body b, fp64 t ) {
+        if( b.inverse_mass > 0 ) {
+          b.position = b.position + b.velocity * t;
+          b.rotation = rotation_step( b.rotation, b.angular_velocity, t );
+        }
+        return b;
+      }
+
+      // Whether two bodies that meet in the time `ahead` overlap by no more than the margin at its
+      // end. One that slides over the next of several bodies side by side would else catch on its
+      // edge, which it is about to pass over; and where it does stop, the next step finds it
+      // hardly deeper than bodies rest.
+      inline bool grazes(
+        const body &ba, const body &bb, body_pair p, const contact_options &o, fp64 ahead,
+        mem::arena_ref scratch
+      ) {
+        const contact_pair end = contact_between(
+          body_after( ba, ahead ), body_after( bb, ahead ), p, nullptr, o, scratch
+        );
+        fp64 deepest = 0;
+        for( uint32 k = 0; k < end.m.count; ++k ) {
+          deepest = std::fmin( deepest, end.m.points[k].distance );
+        }
+        return end.m.count > 0 && deepest >= -contact_margin;
+      }
+
+      // Whether two bodies further apart than contacts reach may overlap by more than the margin
+      // at some time in the time `ahead`; only then can they have a coming contact. Most pairs that
+      // are close can't, and this costs far less than their distance.
+      inline bool may_hit( const body &a, const body &b, const contact_options &o, fp64 ahead ) {
+        const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        const vec3   closing = ta.along - tb.along;
+        const fp64   turned  = ta.turned + tb.turned;
+        // they start further apart than the reach less the margin
+        if( len( closing ) + turned <= o.reach ) {
+          return false;
+        }
+        const vec3 between = a.position - b.position;
+        const fp64 l       = len( between );
+        if( !( l > 0 ) ) {
+          return true;
+        }
+        const vec3 n    = between / l;
+        const fp64 most = turned - dot( closing, n ); // that they come closer along n
+        return !(
+          geometric::distance_along( shape_of( a ), shape_of( b ), n ) - most >= -contact_margin
+        );
+      }
+
+      // The contact of a pair further apart than the reach that would first touch in the time
+      // `ahead`; without points when it wouldn't.
+      //
+      // The time is found by conservative advancement: the two go on for as long as they can't
+      // have met, by the distance between them and the most they close it with, until they nearly
+      // touch. A normal found where they start instead would hold back bodies that pass by.
+      inline contact_pair coming_contact(
+        const world &w, body_pair p, const contact_pair *old, const contact_options &o, fp64 ahead,
+        mem::arena_ref scratch
+      ) {
+        const body &ba = w.bodies[p.a], &bb = w.bodies[p.b];
+        const fp64  turned  = travel_of( ba, 1 ).turned + travel_of( bb, 1 ).turned;
+        const vec3  closing = travel_of( ba, 1 ).along - travel_of( bb, 1 ).along;
+        // a contact is found from this close
+        const fp64   room = std::fmax( o.reach - contact_margin, 0.0 );
+        contact_pair none;
+        none.m.count = 0;
+        if( !may_hit( ba, bb, o, ahead ) ) {
+          return none;
+        }
+        fp64 t = 0;
+        body a = ba, b = bb;
+        vec3 normal( 0, 0, 0 );
+        // 3 or 4 rounds are usual, more for a body that turns fast close by
+        for( uint32 round = 0; round < 20 && room > 0; ++round ) {
+          const geometric::distance_res d =
+            geometric::distance( shape_of( a ), shape_of( b ), normal );
+          // the most they close in a second, and whether that takes them into each other in time
+          const fp64 rate = turned - dot( closing, d.normal );
+          if( !( d.distance - rate * ( ahead - t ) < -contact_margin ) ) {
+            return none;
+          }
+          if( d.distance <= 0.8 * room ) {
+            contact_pair c = contact_between( a, b, p, old, o, scratch );
+            if( c.m.count == 0 || grazes( ba, bb, p, o, ahead, scratch ) ) {
+              return none;
+            }
+            for( uint32 k = 0; k < c.m.count; ++k ) {
+              geometric::manifold_point &q = c.m.points[k];
+              q.point_a                    = ba.position + rotate( c.local_a[k], ba.rotation );
+              q.point_b                    = bb.position + rotate( c.local_b[k], bb.rotation );
+              q.distance                   = dot( q.point_a - q.point_b, c.m.normal );
+            }
+            c.normal_b = rotate( c.m.normal, conj( bb.rotation ) );
+            return c;
+          }
+          normal = d.normal;
+          t += ( d.distance - 0.5 * room ) / rate;
+          a = body_after( ba, t );
+          b = body_after( bb, t );
+        }
+        return none;
       }
     } // namespace helpers
   } // namespace physics

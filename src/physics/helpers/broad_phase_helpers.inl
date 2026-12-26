@@ -54,6 +54,50 @@ namespace styx {
         return grown( box_of( s.position, s.rotation, s.core ), reach / 2 );
       }
 
+      // A box with all it passes over as it goes d.
+      inline axis_box swept( axis_box b, const vec3 &d ) {
+        const fp64 by[3] = { d.x, d.y, d.z };
+        for( uint32 k = 0; k < 3; ++k ) {
+          b.lower[k] += by[k] < 0 ? by[k] : 0;
+          b.upper[k] += by[k] > 0 ? by[k] : 0;
+        }
+        return b;
+      }
+
+      inline axis_box around( axis_box a, const axis_box &b ) {
+        for( uint32 k = 0; k < 3; ++k ) {
+          a.lower[k] = std::fmin( a.lower[k], b.lower[k] );
+          a.upper[k] = std::fmax( a.upper[k], b.upper[k] );
+        }
+        return a;
+      }
+
+      // Whether a turn about its y axis leaves the shape as it is.
+      inline bool is_round( geometric::shape_type type ) {
+        return type == geometric::shape_segment || type == geometric::shape_disc ||
+               type == geometric::shape_cylinder || type == geometric::shape_frustum;
+      }
+
+      // How far a body goes in the time `ahead` as it moves now, and at most how far its turning
+      // takes its surface beside that: not at all for a ball, nor for a wheel about its axle.
+      struct travel {
+        vec3 along;
+        fp64 turned;
+      };
+      inline travel travel_of( const body &b, fp64 ahead ) {
+        if( b.inverse_mass == 0 ) {
+          return travel{ vec3( 0, 0, 0 ), 0 };
+        }
+        vec3 turn = b.angular_velocity;
+        if( is_round( b.core.type ) ) {
+          const vec3 axle = rotate( vec3( 0, 1, 0 ), b.rotation );
+          turn            = turn - axle * dot( turn, axle );
+        }
+        // the radius is around the core whichever way that is turned
+        const fp64 arm = std::fmax( b.bound - b.core.radius, 0.0 );
+        return travel{ b.velocity * ahead, len( turn ) * arm * ahead };
+      }
+
       inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
         bool meet = true;
         for( uint32 k = 0; k < 3; ++k ) {
@@ -119,20 +163,17 @@ namespace styx {
         p.exact[slot] = box_of( b.position, b.rotation, b.core );
       }
 
-      // The larger box: a static body's leaves room for the reach alone.
-      inline axis_boxf larger_box( const broad_phase &p, uint32 slot, const body &b, uint32 tree ) {
-        axis_box r = grown( p.exact[slot], p.reach / 2 );
+      // The larger box, around the one `needed` now: a static body's leaves no more room.
+      inline axis_boxf larger_box(
+        const broad_phase &p, uint32 slot, const body &b, uint32 tree, const axis_box &needed
+      ) {
+        axis_box r = needed;
         if( tree == 1 ) {
           r = grown( p.exact[slot], p.reach / 2 + p.options.margin );
           // a number of the slot and the update that looks random, below 1
           const uint32 mixed = ( slot * 2654435761u ^ p.updates * 2246822519u ) * 2246822519u;
           const fp64   time  = p.options.ahead * ( 0.5 + ( mixed >> 16 ) / 65536.0 );
-          const fp64   v[3]  = { b.velocity.x, b.velocity.y, b.velocity.z };
-          for( uint32 k = 0; k < 3; ++k ) {
-            const fp64 travel = v[k] * time;
-            r.lower[k] += travel < 0 ? travel : 0;
-            r.upper[k] += travel > 0 ? travel : 0;
-          }
+          r                  = around( swept( r, b.velocity * time ), needed );
         }
         return rounded_out( r );
       }
@@ -145,7 +186,7 @@ namespace styx {
 
       // Brings the trees up to date with where the bodies are, and lists those whose larger boxes
       // are new.
-      inline void update_trees( world &w, fp64 reach, mem::arena_ref scratch ) {
+      inline void update_trees( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch ) {
         broad_phase &p     = w.broad;
         const usize  mark  = scratch.pos();
         const bool   wider = reach > p.reach;
@@ -168,13 +209,16 @@ namespace styx {
           }
           const uint32 tree  = is_static( b ) ? 0 : 1;
           const bool   still = k.tree != 2 && lies_still( k, b );
-          if( still && k.tree == tree && !wider ) {
+          const travel t     = travel_of( b, ahead );
+          const bool   stays = dot( t.along, t.along ) == 0 && t.turned == 0;
+          if( still && stays && k.tree == tree && !wider ) {
             continue;
           }
           if( !still ) {
             look_at( p, i, b );
           }
-          if( k.tree == tree && holds( k.larger, grown( p.exact[i], p.reach / 2 ) ) ) {
+          const axis_box needed = swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
+          if( k.tree == tree && holds( k.larger, needed ) ) {
             continue;
           }
           mark_changed( p, i );
@@ -182,7 +226,7 @@ namespace styx {
           if( k.tree != tree && k.tree != 2 ) {
             take_out_box( p, i );
           }
-          k.larger             = larger_box( p, i, b, tree );
+          k.larger             = larger_box( p, i, b, tree, needed );
           to.slots[to.count++] = i;
         }
         for( uint32 tree = 0; tree < 2; ++tree ) {
@@ -226,7 +270,7 @@ namespace styx {
         const body  &b    = w.bodies[slot];
         const uint32 tree = is_static( b ) ? 0 : 1;
         look_at( p, slot, b );
-        p.bodies[slot].larger = larger_box( p, slot, b, tree );
+        p.bodies[slot].larger = larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
         mark_changed( p, slot );
         add_box( p, tree, slot, scratch );
       }
