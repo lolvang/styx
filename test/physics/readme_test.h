@@ -61,6 +61,7 @@ namespace styx {
         physics::find_pairs( w, o.contacts.reach, scratch );
       physics::find_contacts( w, pairs, o.contacts, scratch );
       const uint32 *island = physics::wake_islands( w, scratch );
+      physics::drop_covered_contacts( w, o.seams, scratch );
       physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step
       physics::sleep_islands( w, island, 1.0 / 60, o.sleep, scratch );
 

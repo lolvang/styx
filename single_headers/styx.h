@@ -46322,8 +46322,9 @@ namespace styx {
 // styx::physics: rigid bodies on top of the shapes and contacts of styx::geometric.
 //
 // A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
-// parts can be called on their own: the contact search (contacts.h), the two solvers (soft_step.h,
-// avbd.h), and waking and sleeping (sleep.h). Searches from one body or shape are in queries.h.
+// parts can be called on their own: the contact search (contacts.h), the pass that keeps bodies
+// from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), and waking
+// and sleeping (sleep.h). Searches from one body or shape are in queries.h.
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -52722,6 +52723,288 @@ namespace styx {
 
 namespace styx {
   namespace physics {
+    // Ground is often made of several static bodies side by side, and a body that slides over it
+    // must not catch where two of them meet. Contacts are found for two bodies at a time, so one
+    // with the next piece may push back from an edge that the piece before it covers.
+
+    struct seam_options {
+      bool enabled = true;
+      // m: how much higher than the ground around it an edge may be and still be slid over. A
+      // higher one stops a body as a step does. At 0 pieces must be level to about rounding.
+      fp64 step = linear_slop;
+      // m: how far from a piece a contact point may be and still be covered by it. Points lie up
+      // to contact_margin / 2 in from an edge, so this less that is the widest gap slid over.
+      fp64 reach = 3 * linear_slop;
+    };
+
+    // Takes out of w.contacts those between an awake body and a static one that another static body
+    // it touches covers. A contact's point is covered when it lies on the other or close to it,
+    // when the other is the nearest surface in the direction the contact pushes, and when the
+    // static body it is with doesn't rise above the other there, as a wall on a floor does. The
+    // contact goes when all of its points are covered, by one body or several. A body keeps at
+    // least one contact of those that cover each other, with a normal between theirs.
+    //
+    // For between find_contacts and the solver, after wake_islands, whose islands stay valid.
+    // Sleeping bodies are not looked at again: a contact that comes back while its body sleeps
+    // goes the same way.
+    //
+    // Returns how many it took out. They are found again by the next search and start without
+    // impulses there. Gives scratch back, 53 bytes per body slot and 16 per contact.
+    uint32 drop_covered_contacts( world &w, const seam_options &o, mem::arena_ref scratch );
+  } // namespace physics
+} // namespace styx
+
+
+
+// Internals of seams.inl (namespace styx::physics::helpers, not part of the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      constexpr uint32 not_covered = 0xFFFFFFFFu;
+
+      // m: how far along a direction the pieces are looked at. Well below a piece's size.
+      constexpr fp64 seam_probe = 2 * linear_slop;
+
+      // The distance from a point to a shape, 0 inside, and the shape's nearest point, there the
+      // point itself.
+      struct surface_point {
+        fp64 distance;
+        vec3 at;
+      };
+
+      inline surface_point nearest_on_box( const vec3 &p, const geometric::shape &s ) {
+        const fp64 *half = s.core.params.values;
+        const vec3  l    = rotate( p - s.position, conj( s.rotation ) );
+        const vec3  c(
+          std::fmin( std::fmax( l.x, -half[0] ), half[0] ),
+          std::fmin( std::fmax( l.y, -half[1] ), half[1] ),
+          std::fmin( std::fmax( l.z, -half[2] ), half[2] )
+        );
+        const vec3 d    = l - c;
+        const fp64 away = len( d );
+        if( away <= s.core.radius ) {
+          return surface_point{ 0, p };
+        }
+        const vec3 at = c + d * ( s.core.radius / away );
+        return surface_point{ away - s.core.radius, s.position + rotate( at, s.rotation ) };
+      }
+
+      inline surface_point nearest_surface( const vec3 &p, const geometric::shape &s ) {
+        if( s.core.type == geometric::shape_box ) {
+          return nearest_on_box( p, s );
+        }
+        const geometric::distance_res d = geometric::distance( geometric::make_point( p ), s );
+        if( d.status == geometric::gjk_deep || d.distance <= 0 ) {
+          return surface_point{ 0, p };
+        }
+        return surface_point{ d.distance, d.point_b };
+      }
+
+      // Whether the point is within `gap` of the box.
+      inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
+        const fp64 at[3] = { p.x, p.y, p.z };
+        bool       in    = true;
+        for( uint32 k = 0; k < 3; ++k ) {
+          in = in & ( at[k] >= b.lower[k] - gap ) & ( at[k] <= b.upper[k] + gap );
+        }
+        return in;
+      }
+
+      // A contact as body m has it: the other body, and the normal towards m.
+      struct contact_side {
+        uint32 other;
+        vec3   normal;
+      };
+      inline contact_side side_of( const contact_pair &c, uint32 m ) {
+        return c.a == m ? contact_side{ c.b, c.m.normal } : contact_side{ c.a, -c.m.normal };
+      }
+
+      // Point k of body m's contact, on the other body's surface.
+      inline vec3 point_on_other( const contact_pair &c, uint32 m, uint32 k ) {
+        return c.a == m ? c.m.points[k].point_b : c.m.points[k].point_a;
+      }
+
+      // Which points of body m's contact c, with P, are covered by Q, which m touches in cq, as
+      // bits.
+      inline uint32 covered_points(
+        const world &w, uint32 m, const contact_pair &c, const contact_pair &cq,
+        search_boxes &boxes, const seam_options &o
+      ) {
+        const contact_side p = side_of( c, m ), q = side_of( cq, m );
+        const fp64         along  = dot( p.normal, q.normal );
+        const vec3         across = q.normal - p.normal * along;
+        const fp64         sine   = len( across );
+        // Normals within 0.8 degrees agree; straight against each other they squeeze the body.
+        if( along > 0.9999 || sine < 1e-9 ) {
+          return 0;
+        }
+        const fp64             step    = o.step + linear_slop * 1e-3; // above the rounding
+        const vec3             up      = across / sine;
+        const vec3             into    = ( q.normal * along - p.normal ) / sine; // along Q, to P
+        const vec3             touch   = point_on_other( cq, m, 0 );
+        const axis_box        &box     = box_at( boxes, q.other, w.bodies[q.other], 0 );
+        const geometric::shape sp      = shape_of( w.bodies[p.other] );
+        const geometric::shape sq      = shape_of( w.bodies[q.other] );
+        uint32                 covered = 0;
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          // On Q's surface, taken as the plane where m touches it, or close to it?
+          const vec3 at     = point_on_other( c, m, k );
+          const fp64 height = dot( at - touch, q.normal );
+          if( height > step || height < -o.reach || !in_box( at, box, o.reach ) ) {
+            continue;
+          }
+          const surface_point on = nearest_surface( at, sq );
+          if( on.distance > o.reach ) {
+            continue;
+          }
+          // The rest starts from Q's surface, so that a piece slightly higher or lower, or a point
+          // down P's side, doesn't matter. A step along a normal that Q has there leads as far
+          // from Q as the step is long; along one that leans over Q, less far.
+          const vec3 base = on.at + q.normal * dot( touch - on.at, q.normal );
+          if(
+            nearest_surface( base + p.normal * seam_probe, sq ).distance > ( 1 - 5e-5 ) * seam_probe
+          ) {
+            continue;
+          }
+          // Does P rise above Q there?
+          if( nearest_surface( base + up * seam_probe, sp ).distance < 0.25 * sine * seam_probe ) {
+            continue;
+          }
+          // Is P higher than a step, a little further in? The point may lie down its side.
+          const vec3 in_p = at + into * linear_slop + q.normal * ( step - height );
+          if( nearest_surface( in_p, sp ).distance <= 0 ) {
+            continue;
+          }
+          covered |= 1u << k;
+        }
+        return covered;
+      }
+
+      // Gives the contact another normal towards m; the points on m and their distances stay.
+      inline void turn_contact( const world &w, contact_pair &c, uint32 m, const vec3 &to_m ) {
+        const body &a = w.bodies[c.a], &b = w.bodies[c.b];
+        c.m.normal = c.a == m ? to_m : -to_m;
+        c.normal_b = rotate( c.m.normal, conj( b.rotation ) );
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          geometric::manifold_point &q = c.m.points[k];
+          if( c.a == m ) {
+            q.point_b    = q.point_a - to_m * q.distance;
+            c.local_b[k] = rotate( q.point_b - b.position, conj( b.rotation ) );
+          } else {
+            q.point_a    = q.point_b - to_m * q.distance;
+            c.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
+          }
+        }
+      }
+
+      // Per contact, the contact whose body covered its last open point, or not_covered; for the
+      // contacts of body m with static ones, listed in `own`.
+      inline void find_covers(
+        const world &w, uint32 m, col::slice<const uint32> own, search_boxes &boxes,
+        const seam_options &o, uint32 *cover
+      ) {
+        for( usize i = 0; i < own.count; ++i ) {
+          const contact_pair &c    = w.contacts.items[own[i]];
+          const uint32        all  = ( 1u << c.m.count ) - 1;
+          uint32              done = 0;
+          for( usize j = 0; j < own.count && cover[own[i]] == not_covered; ++j ) {
+            if( j == i ) {
+              continue;
+            }
+            done |= covered_points( w, m, c, w.contacts.items[own[j]], boxes, o );
+            if( done == all ) {
+              cover[own[i]] = own[j];
+            }
+          }
+        }
+      }
+
+      // Contacts can cover each other, in a ring of two or more, as when a ball is right over a
+      // seam or where four pieces meet. Then the first of the ring is kept, with the normal between
+      // all of theirs, so that something still holds the body. `seen` holds 0s for the contacts.
+      inline void open_rings(
+        const world &w, uint32 m, col::slice<const uint32> own, uint32 *cover, uint32 *seen
+      ) {
+        for( usize i = 0; i < own.count; ++i ) {
+          const uint32 walk = uint32( i ) + 1;
+          uint32       k    = own[i];
+          while( cover[k] != not_covered && seen[k] == 0 ) {
+            seen[k] = walk;
+            k       = cover[k];
+          }
+          if( cover[k] == not_covered || seen[k] != walk ) {
+            continue; // held by one that stays, or seen to on an earlier walk
+          }
+          uint32 first = k;
+          vec3   sum   = side_of( w.contacts.items[k], m ).normal;
+          for( uint32 j = cover[k]; j != k; j = cover[j] ) {
+            first = j < first ? j : first;
+            sum   = sum + side_of( w.contacts.items[j], m ).normal;
+          }
+          const fp64 l = len( sum );
+          if( l > 0.1 ) {
+            turn_contact( w, w.contacts.items[first], m, sum / l );
+          }
+          cover[first] = not_covered;
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline uint32 drop_covered_contacts( world &w, const seam_options &o, mem::arena_ref scratch ) {
+      const usize  mark  = scratch.pos();
+      const uint32 count = w.contacts.count;
+      uint32      *key   = scratch.push_array<uint32>( count ); // the moving body, if one is static
+      uint32      *cover = scratch.push_array<uint32>( count );
+      uint32      *seen  = scratch.push_array_zeroed<uint32>( count );
+      for( uint32 i = 0; i < count; ++i ) {
+        const contact_pair &c        = w.contacts.items[i];
+        const bool          a_static = is_static( w.bodies[c.a] );
+        const uint32        m        = a_static ? c.b : c.a;
+        const bool          ground   = a_static || is_static( w.bodies[c.b] );
+        const bool          asleep   = w.bodies[m].asleep;
+        key[i]                       = ground && !asleep ? m : algo::no_group;
+        // new to a body that hasn't moved: it was covered when the body fell asleep
+        const bool again = ground && asleep && c.from == no_contact;
+        cover[i]         = again ? i : helpers::not_covered;
+      }
+      const algo::key_groups by_body =
+        algo::group_by_key( col::slice<const uint32>{ key, count }, w.body_count, scratch );
+      helpers::search_boxes boxes = helpers::no_boxes( w.body_count, scratch );
+      for( uint32 m = 0; m < w.body_count; ++m ) {
+        const uint32 first = by_body.first[m], held = by_body.first[m + 1] - first;
+        if( held < 2 ) {
+          continue;
+        }
+        const col::slice<const uint32> own{ by_body.index.data + first, held };
+        helpers::find_covers( w, m, own, boxes, o, cover );
+        helpers::open_rings( w, m, own, cover, seen );
+      }
+      uint32 kept = 0;
+      for( uint32 i = 0; i < count; ++i ) {
+        if( cover[i] != helpers::not_covered ) {
+          continue;
+        }
+        if( kept != i ) {
+          w.contacts.items[kept] = w.contacts.items[i];
+        }
+        ++kept;
+      }
+      w.contacts.arena.pop( usize( count - kept ) * sizeof( contact_pair ) );
+      w.contacts.count = kept;
+      scratch.pop( scratch.pos() - mark );
+      return count - kept;
+    }
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
     // Bodies that touch or are joined form an island; static ones belong to none. When all the
     // bodies of an island have been slow for a while it falls asleep, all of it: the solvers then
     // take its bodies as static, which costs next to nothing. An island wakes, all of it, when a
@@ -53950,6 +54233,7 @@ namespace styx {
     struct step_options {
       solver_kind     solver = solver_soft; // may change from one step to the next
       contact_options contacts;
+      seam_options    seams; // for ground made of several bodies
       soft_options    soft; // read only when it is the solver, as avbd
       avbd_options    avbd;
       sleep_options   sleep;
@@ -53961,6 +54245,7 @@ namespace styx {
     //
     //   find_contacts( w, find_pairs( w, o.contacts.reach, scratch ), o.contacts, scratch );
     //   const uint32 *island = wake_islands( w, scratch );
+    //   drop_covered_contacts( w, o.seams, scratch );
     //   soft_step( w, dt, o.soft, scratch ); // or avbd_step( w, *state, dt, o.avbd, scratch )
     //   sleep_islands( w, island, dt, o.sleep, scratch );
     //
@@ -53986,6 +54271,12 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
+      inline void smooth_seams( world &w, const step_options &o, mem::arena_ref scratch ) {
+        if( o.seams.enabled ) {
+          drop_covered_contacts( w, o.seams, scratch );
+        }
+      }
+
       inline void solve(
         world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
       ) {
@@ -54012,6 +54303,7 @@ namespace styx {
       scratch.pop( scratch.pos() - mark );
       if( o.sleep.enabled ) {
         const uint32 *island = wake_islands( w, scratch );
+        helpers::smooth_seams( w, o, scratch );
         helpers::solve( w, state, dt, o, scratch );
         sleep_islands( w, island, dt, o.sleep, scratch );
       } else {
@@ -54020,6 +54312,7 @@ namespace styx {
             helpers::wake_body( w.bodies[i] );
           }
         }
+        helpers::smooth_seams( w, o, scratch );
         helpers::solve( w, state, dt, o, scratch );
       }
       scratch.pop( scratch.pos() - mark );

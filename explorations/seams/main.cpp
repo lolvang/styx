@@ -43,7 +43,7 @@ static Nearest nearest( const vec3 &p, const geometric::shape &s, SeamCounts &n 
 }
 
 // Whether the point is within `gap` of the shape's box along the world's axes.
-static bool in_box( const vec3 &p, const physics::helpers::axis_box &b, fp64 gap ) {
+static bool within_box( const vec3 &p, const physics::helpers::axis_box &b, fp64 gap ) {
   return p.x >= b.lower[0] - gap && p.x <= b.upper[0] + gap && p.y >= b.lower[1] - gap &&
          p.y <= b.upper[1] + gap && p.z >= b.lower[2] - gap && p.z <= b.upper[2] + gap;
 }
@@ -89,7 +89,7 @@ static uint32 hidden_by(
   for( uint32 k = 0; k < c.m.count; ++k ) {
     const vec3 at     = c.a == m ? c.m.points[k].point_b : c.m.points[k].point_a;
     const fp64 height = dot( at - touch, sq.normal );
-    if( height > o.step || height < -o.near_gap || !in_box( at, box_q, o.near_gap ) ) {
+    if( height > o.step || height < -o.near_gap || !within_box( at, box_q, o.near_gap ) ) {
       continue;
     }
     const Nearest on = nearest( at, q, n );

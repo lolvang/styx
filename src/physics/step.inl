@@ -3,6 +3,12 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      inline void smooth_seams( world &w, const step_options &o, mem::arena_ref scratch ) {
+        if( o.seams.enabled ) {
+          drop_covered_contacts( w, o.seams, scratch );
+        }
+      }
+
       inline void solve(
         world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
       ) {
@@ -29,6 +35,7 @@ namespace styx {
       scratch.pop( scratch.pos() - mark );
       if( o.sleep.enabled ) {
         const uint32 *island = wake_islands( w, scratch );
+        helpers::smooth_seams( w, o, scratch );
         helpers::solve( w, state, dt, o, scratch );
         sleep_islands( w, island, dt, o.sleep, scratch );
       } else {
@@ -37,6 +44,7 @@ namespace styx {
             helpers::wake_body( w.bodies[i] );
           }
         }
+        helpers::smooth_seams( w, o, scratch );
         helpers::solve( w, state, dt, o, scratch );
       }
       scratch.pop( scratch.pos() - mark );

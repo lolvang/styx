@@ -1636,6 +1636,11 @@ together and cost the solver next to nothing. They wake when something awake tou
 a body or joint that held them is removed. Before you change a sleeping body yourself, call `wake`
 on it. Wake bodies too after changing gravity or moving a static body.
 
+**Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the
+seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
+high. `o.seams.step` sets that height, and `o.seams.enabled = false` turns it off. Higher edges and
+walls stop a body as they should.
+
 **The solvers** are two, and `o.solver` picks one.
 
 The soft step, the default, is Box3D's: contacts and joints are damped springs, and the step is cut
@@ -1668,6 +1673,7 @@ between:
 const col::slice<physics::body_pair> pairs = physics::find_pairs( w, o.contacts.reach, scratch );
 physics::find_contacts( w, pairs, o.contacts, scratch );
 const uint32 *island = physics::wake_islands( w, scratch );
+physics::drop_covered_contacts( w, o.seams, scratch );
 physics::soft_step( w, 1.0 / 60, o.soft, scratch ); // or avbd_step
 physics::sleep_islands( w, island, 1.0 / 60, o.sleep, scratch );
 ```
@@ -1680,6 +1686,10 @@ gives the pairs in the same order.
 `find_contacts` makes a manifold for each pair. It keeps the contacts of the search before in
 `last_contacts`, and each new contact says which old one it continues, point by point, and starts
 with that one's impulses.
+
+`drop_covered_contacts` looks at all contacts of one body together, and takes out those with an edge
+in the ground that another piece covers. That costs next to nothing on ground without seams. With 200
+boxes over seams it takes 28 us, where `find_contacts` takes 140.
 
 **Searches from one body or shape** ask the world between steps, or in the middle of one. The shape
 need not be a body:
@@ -2156,8 +2166,8 @@ src/
                       intersect; scene_file.h scenes as text, for a renderer)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
-                      joints.h, contacts.h, queries.h, soft_step.h, avbd.h, sleep.h, step.h,
-                      layout.h; physics.h includes them all)
+                      joints.h, contacts.h, queries.h, seams.h, soft_step.h, avbd.h, sleep.h,
+                      step.h, layout.h; physics.h includes them all)
     helpers/          its internals, namespace styx::physics::helpers; the solvers' lanes of four
                       doubles are in avx, sse, neon and scalar, those of eight in avx512
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem

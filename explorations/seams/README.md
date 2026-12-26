@@ -1,7 +1,13 @@
 # Seams
 
 A body sliding over ground made of several static bodies catches where two pieces meet. This
-looks at why, and at a pass over a body's contacts that stops it. Nothing here is in the library.
+looks at why, and at a pass over a body's contacts that stops it.
+
+The library has the pass since, as `physics::drop_covered_contacts` (`src/physics/seams.h`). It
+differs in a few ways. A box's nearest point comes from a formula instead of GJK, which takes the
+worst case below from 76 to 28 us. An edge higher than the limit is told by looking a little further
+in on its piece, so 6 mm already stops a body, not only 10. When more than two contacts cover each
+other in a ring, one is kept. Sleeping bodies aren't asked about again.
 
 ```
 python zig.py explore seams

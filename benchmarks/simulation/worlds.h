@@ -9,7 +9,7 @@
 //
 // Rows, in ns per moving body and step:
 //  - pairs: find_pairs, which compares every body with every other;
-//  - contacts: find_contacts, the manifolds and what they continue;
+//  - contacts: find_contacts, the manifolds and what they continue, and drop_covered_contacts;
 //  - solver, 4 lanes and 8 lanes: soft_step or avbd_step. 8 lanes are 4 below the v4 level.
 // Nothing sleeps, so every step has all its work. The two solvers move the bodies a little
 // differently, so each has contacts of its own. Physics is in double only: float has no rows.
@@ -274,6 +274,7 @@ static void time_world( Runner &r, void ( *build )( PhysicsWorld & ) ) {
           physics::find_pairs( p.w, o.contacts.reach, scratch );
         spent[0] += t.tick();
         physics::find_contacts( p.w, pairs, o.contacts, scratch );
+        physics::drop_covered_contacts( p.w, o.seams, scratch );
         spent[1] += t.tick();
         if( avbd ) {
           physics::avbd_step( p.w, state, 1.0 / 60, o.avbd, scratch );

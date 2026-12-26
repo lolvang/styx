@@ -3,8 +3,9 @@
 // styx::physics: rigid bodies on top of the shapes and contacts of styx::geometric.
 //
 // A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
-// parts can be called on their own: the contact search (contacts.h), the two solvers (soft_step.h,
-// avbd.h), and waking and sleeping (sleep.h). Searches from one body or shape are in queries.h.
+// parts can be called on their own: the contact search (contacts.h), the pass that keeps bodies
+// from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), and waking
+// and sleeping (sleep.h). Searches from one body or shape are in queries.h.
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -20,6 +21,7 @@
 #include "contacts.h"
 #include "joints.h"
 #include "queries.h"
+#include "seams.h"
 #include "sleep.h"
 #include "soft_step.h"
 #include "step.h"

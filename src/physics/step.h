@@ -2,6 +2,7 @@
 
 #include "avbd.h"
 #include "contacts.h"
+#include "seams.h"
 #include "sleep.h"
 #include "soft_step.h"
 
@@ -15,6 +16,7 @@ namespace styx {
     struct step_options {
       solver_kind     solver = solver_soft; // may change from one step to the next
       contact_options contacts;
+      seam_options    seams; // for ground made of several bodies
       soft_options    soft; // read only when it is the solver, as avbd
       avbd_options    avbd;
       sleep_options   sleep;
@@ -26,6 +28,7 @@ namespace styx {
     //
     //   find_contacts( w, find_pairs( w, o.contacts.reach, scratch ), o.contacts, scratch );
     //   const uint32 *island = wake_islands( w, scratch );
+    //   drop_covered_contacts( w, o.seams, scratch );
     //   soft_step( w, dt, o.soft, scratch ); // or avbd_step( w, *state, dt, o.avbd, scratch )
     //   sleep_islands( w, island, dt, o.sleep, scratch );
     //
