@@ -1,6 +1,7 @@
 #pragma once
 // The scenes: each a function that fills a stage, and what goes on in it besides the physics.
 #include "../../src/styx.h"
+#include "dance.h"
 #include <cmath>
 
 namespace scenes {
@@ -42,6 +43,11 @@ namespace scenes {
     uint32                      gate; // a static body's slot, removed at gate_time; or no_body
     fp64                        gate_time;
     fp64                        attraction; // above 0, m^3/(kg s^2): every body pulls every other
+    physics::joint_id           strings[2 * dance_points]; // the springs that pull the dancers
+    uint32                      string_count;
+    physics::joint_id           grips[dance_grip_count]; // where the dancers hold each other
+    bool                        holds[dance_grip_count];
+    fp64                        clock; // s, how far the strings have been played
     bool                        sleep;
     const geometric::hull_data *rock[12]; // shared by all rocks
     progress                    done;
@@ -57,8 +63,8 @@ namespace scenes {
     : arena( memory ), scratch( temporary ),
       w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b, resting ) ), rng( 12345 ),
       seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, motor_count( 0 ), gate( physics::no_body ),
-      gate_time( 0 ), attraction( 0 ), sleep( true ), done{ nullptr, nullptr },
-      start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
+      gate_time( 0 ), attraction( 0 ), string_count( 0 ), holds{}, clock( 0 ), sleep( true ),
+      done{ nullptr, nullptr }, start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
       colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
       for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
         vec3 points[14];
@@ -182,6 +188,21 @@ namespace scenes {
     }
     return sum / count;
   }
+  inline physics::joint &string_of( stage &s, uint32 dancer, uint32 point ) {
+    return *physics::find_joint( s.w, s.strings[dancer * dance_points + point] );
+  }
+  inline fp64 mm_off( stage &s ) {
+    fp64 sum = 0;
+    for( uint32 dancer = 0; dancer < 2; ++dancer ) {
+      const dance_targets to = targets_at( s.clock, dancer );
+      for( uint32 i = 0; i < dance_points; ++i ) {
+        const physics::joint &j = string_of( s, dancer, i );
+        const physics::body  &b = s.w.bodies[j.b];
+        sum += 1000 * len( b.position + rotate( j.local_b, b.rotation ) - to.p[i] );
+      }
+    }
+    return sum / s.string_count;
+  }
   inline fp64 clumps_of_five( stage &s ) {
     const usize         mark   = s.scratch.pos();
     algo::disjoint_sets clumps = algo::make_disjoint_sets( s.w.body_count, s.scratch );
@@ -251,11 +272,57 @@ namespace scenes {
     s.scratch.pop( s.scratch.pos() - mark );
   }
 
+  constexpr fp64 string_hertz = 8;
+
+  // Moves the points that the dancers' springs pull to. A spring's damping holds against all speed
+  // of the body it pulls, as it doesn't know that its other end moves too, and so lags behind by
+  // 1 / ( pi hertz ) when damped critically: the points go ahead by that.
+  inline void play_strings( stage &s, fp64 time ) {
+    for( uint32 dancer = 0; dancer < 2; ++dancer ) {
+      const dance_targets to = targets_at( time + 1 / ( pi * string_hertz ), dancer );
+      for( uint32 i = 0; i < dance_points; ++i ) {
+        physics::joint &j = string_of( s, dancer, i );
+        j.local_a         = to.p[i] - s.w.bodies[j.a].position;
+        j.hertz           = string_hertz;
+      }
+    }
+    for( uint32 i = 0; i < dance_grip_count; ++i ) {
+      const dance_grip &g   = dance_grips[i];
+      physics::joint   &his = string_of( s, 0, g.his ), &hers = string_of( s, 1, g.hers );
+      const bool        held = is_held( i, time );
+      if( held && !s.holds[i] ) {
+        const uint32 a = his.b, b = hers.b; // the strings hold their bodies as b
+        // Held at their surfaces, so that they don't overlap when they let go: the hands at the
+        // fingertips, 45 mm on from where the string is tied, and the hips at their ends.
+        const fp64 tip  = len( his.local_b );
+        const vec3 on_a = his.local_b * ( 1 + 0.045 / tip );
+        const vec3 on_b = hers.local_b * ( g.hers < point_head ? 0.21 / 0.09 : 1 + 0.045 / tip );
+        s.grips[i]      = physics::add_spring(
+          s.w, physics::id_of_body( s.w, a ), physics::id_of_body( s.w, b ), s.w.bodies[a].position,
+          string_hertz, 1
+        );
+        physics::joint &grip = *physics::find_joint( s.w, s.grips[i] );
+        grip.local_a         = on_a;
+        grip.local_b         = on_b;
+      } else if( !held && s.holds[i] ) {
+        physics::remove_joint( s.w, s.grips[i] );
+      }
+      s.holds[i] = held;
+      if( held ) { // next to no string: the grip leads it
+        string_of( s, g.leads_him ? 0 : 1, g.leads_him ? g.his : g.hers ).hertz = 1e-3;
+      }
+    }
+  }
+
   // Returns true when it removed the gate.
   inline bool act( stage &s, fp64 time, fp64 dt ) {
     run_motors( s, dt );
     if( s.attraction > 0 ) {
       attract( s, dt );
+    }
+    if( s.string_count > 0 ) {
+      s.clock = time + dt;
+      play_strings( s, s.clock );
     }
     if( s.gate != physics::no_body && time >= s.gate_time ) {
       const bool there = s.w.bodies[s.gate].used;
@@ -537,48 +604,53 @@ namespace scenes {
     s.seconds = 26;
   }
 
+  // A figure's bodies, those in pairs with the one at -z first.
+  struct figure_parts {
+    physics::body_id pelvis, chest, head;
+    physics::body_id upper[2], lower[2], thigh[2], shin[2];
+  };
+
   // A figure of 11 capsules, its pelvis at p: hinges at elbows and knees, ball joints elsewhere,
-  // with about a person's reach. It faces +x: shoulders reach forwards and out, hips forwards.
-  // Their friction, N m, is that of a limp body: it lets the figure sink together but not swing on.
-  inline void figure( stage &s, const vec3 &p, const vec3 &velocity, uint32 group, uint32 paint ) {
-    const quat             up = quat::identity(), lying = quat::rotation_x( pi / 2 );
-    const physics::body_id pelvis =
-      s.add( geometric::make_segment( p, lying, 0.09, 0.12 ), 1000, paint );
-    const physics::body_id chest =
-      s.add( geometric::make_segment( p + vec3( 0, 0.38, 0 ), up, 0.14, 0.15 ), 1000, paint );
-    const physics::body_id head =
-      s.add( geometric::make_sphere( p + vec3( 0, 0.85, 0 ), 0.13 ), 1000, 5 );
-    s.tracked[s.tracked_count++] = pelvis.slot;
-    physics::body_id all[11]     = { pelvis, chest, head };
-    uint32           count       = 3;
-    const vec3       y( 0, 1, 0 );
-    s.ball( pelvis, chest, p + vec3( 0, 0.14, 0 ), y, vec3( 0.2, 1, 0 ), 0.7, 0.6, 12 );
-    s.ball( chest, head, p + vec3( 0, 0.7, 0 ), y, y, 0.9, 1.2, 3 );
-    for( fp64 z = -1; z < 2; z += 2 ) {
-      const vec3 shoulder = p + vec3( 0, 0.55, 0.22 * z ), hip = p + vec3( 0, -0.08, 0.11 * z );
-      const vec3 across( 0, 0, 1 );
-      const physics::body_id upper = s.add(
-        geometric::make_segment( shoulder - vec3( 0, 0.14, 0 ), up, 0.11, 0.05 ), 1000, paint
-      );
-      const physics::body_id lower =
-        s.add( geometric::make_segment( shoulder - vec3( 0, 0.42, 0 ), up, 0.1, 0.045 ), 1000, 5 );
-      const physics::body_id thigh =
-        s.add( geometric::make_segment( hip - vec3( 0, 0.2, 0 ), up, 0.14, 0.075 ), 1000, paint );
-      const physics::body_id shin =
-        s.add( geometric::make_segment( hip - vec3( 0, 0.6, 0 ), up, 0.16, 0.06 ), 1000, 5 );
-      s.ball( chest, upper, shoulder, -y, vec3( 0.6, -0.5, 0.8 * z ), 1.7, 1.2, 2 );
-      s.hinge( upper, lower, shoulder - vec3( 0, 0.28, 0 ), across, 0, 2.4, 1.5 );
-      s.ball( pelvis, thigh, hip, -y, vec3( 0.8, -1, 0.35 * z ), 1.1, 0.7, 8 );
-      s.hinge( thigh, shin, hip - vec3( 0, 0.4, 0 ), across, -2.4, 0, 4 );
-      const physics::body_id limbs[4] = { upper, lower, thigh, shin };
-      for( physics::body_id limb : limbs ) {
-        all[count++] = limb;
-      }
+  // with about a person's reach. It faces +x before `facing` turns it: shoulders reach forwards and
+  // out, hips forwards. Their friction, N m, is that of a limp body: it lets the figure sink
+  // together but not swing on.
+  inline figure_parts figure(
+    stage &s, const vec3 &p, const vec3 &velocity, uint32 group, uint32 paint,
+    const quat &facing = quat::identity()
+  ) {
+    const quat   lying = facing * quat::rotation_x( pi / 2 );
+    const vec3   y( 0, 1, 0 ), across = rotate( vec3( 0, 0, 1 ), facing );
+    figure_parts f;
+    f.pelvis = s.add( geometric::make_segment( p, lying, 0.09, 0.12 ), 1000, paint );
+    f.chest  = s.add( geometric::make_segment( p + y * 0.38, facing, 0.14, 0.15 ), 1000, paint );
+    f.head   = s.add( geometric::make_sphere( p + y * 0.85, 0.13 ), 1000, 5 );
+    s.tracked[s.tracked_count++] = f.pelvis.slot;
+    const vec3 forward           = rotate( vec3( 0.2, 1, 0 ), facing );
+    s.ball( f.pelvis, f.chest, p + y * 0.14, y, forward, 0.7, 0.6, 12 );
+    s.ball( f.chest, f.head, p + y * 0.7, y, y, 0.9, 1.2, 3 );
+    for( uint32 i = 0; i < 2; ++i ) {
+      const fp64 z        = i == 0 ? -1 : 1;
+      const vec3 shoulder = p + y * 0.55 + across * ( 0.22 * z );
+      const vec3 hip      = p - y * 0.08 + across * ( 0.11 * z );
+      f.upper[i] =
+        s.add( geometric::make_segment( shoulder - y * 0.14, facing, 0.11, 0.05 ), 1000, paint );
+      f.lower[i] =
+        s.add( geometric::make_segment( shoulder - y * 0.42, facing, 0.1, 0.045 ), 1000, 5 );
+      f.thigh[i] =
+        s.add( geometric::make_segment( hip - y * 0.2, facing, 0.14, 0.075 ), 1000, paint );
+      f.shin[i] = s.add( geometric::make_segment( hip - y * 0.6, facing, 0.16, 0.06 ), 1000, 5 );
+      const vec3 reach = rotate( vec3( 0.6, -0.5, 0.8 * z ), facing );
+      const vec3 swing = rotate( vec3( 0.8, -1, 0.35 * z ), facing );
+      s.ball( f.chest, f.upper[i], shoulder, -y, reach, 1.7, 1.2, 2 );
+      s.hinge( f.upper[i], f.lower[i], shoulder - y * 0.28, across, 0, 2.4, 1.5 );
+      s.ball( f.pelvis, f.thigh[i], hip, -y, swing, 1.1, 0.7, 8 );
+      s.hinge( f.thigh[i], f.shin[i], hip - y * 0.4, across, -2.4, 0, 4 );
     }
-    for( physics::body_id id : all ) {
-      s.at( id ).group    = group;
-      s.at( id ).velocity = velocity;
+    for( uint32 slot = f.pelvis.slot; slot < f.pelvis.slot + 11; ++slot ) { // one after another
+      s.w.bodies[slot].group    = group;
+      s.w.bodies[slot].velocity = velocity;
     }
+    return f;
   }
 
   // 20 figures thrown down a flight of stairs.
@@ -602,6 +674,40 @@ namespace scenes {
     s.done    = progress{ "figures down", figures_down };
     s.view    = camera{ vec3( 6.5, 2, 0 ), 23, 0.7, 0.35 };
     s.seconds = 16;
+  }
+
+  // Two figures dance: springs pull their hips, heads, hands and feet after scripted points
+  // (dance.h), and their joints have to find how the rest gets there. Where they hold each other a
+  // spring joins the two, and the one that is led is not pulled there. The springs hang on a static
+  // body inside the floor.
+  inline void dance( stage &s ) {
+    s.ground();
+    const physics::body_id frame = s.box( vec3( 0, -0.5, 0 ), vec3( 0.1, 0.1, 0.1 ), 0, 5 );
+    for( uint32 dancer = 0; dancer < 2; ++dancer ) {
+      const quat             facing = quat::rotation( vec3( 0, 1, 0 ), pi * dancer );
+      const vec3             p = placed( place_at( 0 ), dancer, vec3( 0, 0.9, 0 ) ), y( 0, 1, 0 );
+      const vec3             side = rotate( vec3( 0, 0, 1 ), facing );
+      const figure_parts     f    = figure( s, p, vec3( 0, 0, 0 ), dancer + 1, dancer * 3, facing );
+      const physics::body_id pulled[dance_points] = { f.pelvis,   f.pelvis,  f.head,   f.lower[0],
+                                                      f.lower[1], f.shin[0], f.shin[1] };
+      const vec3             at[dance_points]     = {
+        side * -0.09,
+        side * 0.09,
+        y * 0.85,
+        y * 0.03 - side * 0.22,
+        y * 0.03 + side * 0.22,
+        y * -0.84 - side * 0.11,
+        y * -0.84 + side * 0.11,
+      };
+      for( uint32 i = 0; i < dance_points; ++i ) {
+        s.strings[s.string_count++] =
+          physics::add_spring( s.w, frame, pulled[i], p + at[i], string_hertz, 1 );
+      }
+    }
+    s.sleep   = false;
+    s.done    = progress{ "mean mm from the moves", mm_off };
+    s.view    = camera{ vec3( 0, 0.9, 0 ), 5.2, 0.5, 0.25 };
+    s.seconds = dance_beats * beat;
   }
 
   // A cross spins flat above an open floor and a column of 240 blocks and rocks falls on it, which
@@ -683,6 +789,7 @@ namespace scenes {
     { "bridge", "Trucks over a hanging bridge", bridge },
     { "landslide", "Landslide of 500 rocks", landslide },
     { "stairs", "Figures down a flight of stairs", stairs },
+    { "dance", "Two figures dance a waltz", dance },
     { "mixer", "Spinning cross under a falling column", mixer },
     { "rubble", "A disc of rocks under its own gravity", rubble },
   };

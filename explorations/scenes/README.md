@@ -1,6 +1,6 @@
 # Scenes
 
-Eight larger scenes on the physics layer, each run by the soft step and by AVBD, and by both again
+Nine larger scenes on the physics layer, each run by the soft step and by AVBD, and by both again
 with fine steps of 1/960 s to compare with. They are there to look at: a page plays the runs side by
 side.
 
@@ -34,18 +34,31 @@ and the scene's count.
 | `bridge` | 78 | two trucks cross a hanging bridge of planks with crates on it |
 | `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
 | `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
+| `dance` | 22 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
 | `mixer` | 242 | a column of blocks and rocks falls on a cross that spins above an open floor |
 | `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
 
 The library has no motors and no gravity between bodies. The scenes do both between the steps, by
 changing velocities. In `rubble` every body pulls every other, summed directly.
 
+In `dance` only seven points of each figure are scripted (`dance.h`): the ends of the hips, the head,
+the hands and the feet. A spring pulls each of them after its point, and the joints find where the
+elbows, knees, chest and shoulders go, within the limits of a body. So the joints do the work of
+inverse kinematics.
+
+Where the two hold each other, a spring joins them, and the script lets go of the hand that is led.
+It then goes where the partner takes it.
+
+The strings' other ends are moved between the steps. A spring's damping doesn't know that they move,
+so the points go 40 ms ahead to make up for it. They must also stay within reach: an arm that is
+pulled further locks straight and then swings through.
+
 ## How far each scene gets
 
-Each scene has a count that says how far it has got, to compare the runs by: bricks moved by more than
-0.5 m, dominoes and pins fallen, how far the trucks have driven, rocks and figures at the bottom, how
-far the blocks lie from the cross, and clumps of five rocks or more. The clumps first grow in number
-and then fall, as they swallow each other.
+Each scene has a count that says how far it has got, to compare the runs by: bricks moved by more
+than 0.5 m, dominoes and pins fallen, how far the trucks have driven, rocks and figures at the
+bottom, how far the blocks lie from the cross, how far the dancers are from their moves, and clumps
+of five rocks or more. The clumps first grow in number and then fall, as they swallow each other.
 
 The page draws the count over the graph of times, with the same solver's fine run dashed beside it.
 Where the two part, the steps are too long. Under a fine run the dashed line is the other solver's.

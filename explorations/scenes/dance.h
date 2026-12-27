@@ -1,0 +1,452 @@
+#pragma once
+// The moves of the dance scene: where a couple's hips, heads, hands and feet should be at a time.
+// Only these points are scripted; the figures' joints find the rest.
+#include "../../src/styx.h"
+#include <cmath>
+
+namespace scenes {
+  using namespace styx;
+
+  constexpr fp64 beat   = 0.4; // s, three to a bar
+  constexpr fp64 circle = 2 * 3.14159265358979323846;
+
+  // A hand reaches 0.53 m from its shoulder, which is 0.55 above the hips and 0.22 to the side, and
+  // a foot 0.76 m from its hip, 0.08 below and 0.11 to the side. Where a point is out of reach the
+  // elbow or knee locks straight and then swings through.
+  //
+  // A pose in the dancer's own frame, m: x the way it faces, y up from the floor and z to its
+  // right, with hand and foot 0 the left ones. The frame's origin is on the floor under its middle.
+  struct pose {
+    vec3 hips, head;
+    vec3 hand[2], foot[2];
+  };
+
+  enum dance_move : uint8 {
+    move_stand,
+    move_waltz, // in a close hold around each other and around the floor
+    move_spin,  // she turns by herself, he leads her on
+    move_jump,  // both, hand in hand, half around each other in the air
+    move_lift,  // he carries her around
+    move_pivot, // the close hold again, twice as fast
+    move_apart, // away from each other
+    move_leap,  // each by itself, once around in the air
+    move_dip,   // she leans back over his arm
+  };
+
+  struct dance_part {
+    dance_move move;
+    fp64       from; // beats
+    fp64       step; // beats from a foot's step to its next; 0 when the feet go with the dancer
+  };
+  constexpr dance_part dance_parts[] = {
+    { move_stand, 0, 0 }, { move_waltz, 2, 2 },     { move_spin, 30, 1 },  { move_waltz, 42, 2 },
+    { move_jump, 54, 0 }, { move_lift, 66, 1.5 },   { move_pivot, 81, 1 }, { move_apart, 96, 1.5 },
+    { move_leap, 99, 0 }, { move_waltz, 105, 1.5 }, { move_dip, 109, 0 },
+  };
+  constexpr uint32 dance_part_count = sizeof( dance_parts ) / sizeof( dance_parts[0] );
+  constexpr fp64   dance_beats      = 120;
+
+  // 0 up to `from`, 1 from `to` on, and smooth between.
+  inline fp64 ease( fp64 t, fp64 from, fp64 to ) {
+    const fp64 x = t <= from ? 0 : t >= to ? 1 : ( t - from ) / ( to - from );
+    return x * x * x * ( 10 + x * ( 6 * x - 15 ) );
+  }
+  // The same at an even pace, but for the first and the last eighth.
+  inline fp64 glide( fp64 t, fp64 from, fp64 to ) {
+    constexpr fp64 e = 0.125;
+    const fp64     x = t <= from ? 0 : t >= to ? 1 : ( t - from ) / ( to - from );
+    if( x < e ) {
+      return x * x / ( 2 * e * ( 1 - e ) );
+    }
+    if( x > 1 - e ) {
+      return 1 - ( 1 - x ) * ( 1 - x ) / ( 2 * e * ( 1 - e ) );
+    }
+    return ( x - e / 2 ) / ( 1 - e );
+  }
+  inline vec3 mixed( const vec3 &a, const vec3 &b, fp64 share ) { return a + ( b - a ) * share; }
+
+  // From a to b over a stretch that x goes through from 0 to 1, leaving at one speed and arriving
+  // at another, both per whole stretch.
+  inline fp64 course( fp64 x, fp64 a, fp64 speed_a, fp64 b, fp64 speed_b ) {
+    const fp64 y = 1 - x;
+    return a * y * y * ( 1 + 2 * x ) + b * x * x * ( 3 - 2 * x ) + speed_a * x * y * y -
+           speed_b * x * x * y;
+  }
+
+  // ---- Jumps ----
+
+  // A jump each bar: a beat to sink and push off, the flight, and the landing. What a body has as
+  // it leaves the floor it keeps in the air: its spin, and its speed but for gravity. So the floor
+  // has to give both, in the push, and take them back after the landing.
+  constexpr fp64 jump_height = 0.38;                                         // m
+  constexpr fp64 sinks       = 0.5;                                          // beats
+  const fp64     airborne    = 2 * std::sqrt( 2 * jump_height / 10 ) / beat; // beats
+  constexpr fp64 settles     = 0.62;                                         // beats
+
+  struct flight {
+    fp64 in;   // beats into its jump; 0 before the first and 3 after the last
+    fp64 jump; // how many came before
+  };
+  inline flight flight_at( fp64 t, fp64 from, uint32 jumps ) {
+    const fp64 bar = std::floor( ( t - from ) / 3 );
+    if( bar < 0 ) {
+      return flight{ 0, 0 };
+    }
+    return bar < jumps ? flight{ t - from - 3 * bar, bar } : flight{ 3, fp64( jumps ) - 1 };
+  }
+
+  // How high the feet are, m, and the hips over where they stand.
+  inline fp64 feet_up( const flight &f ) {
+    const fp64 u = ( f.in - 1 ) / airborne;
+    return u > 0 && u < 1 ? jump_height * 4 * u * ( 1 - u ) : 0;
+  }
+  inline fp64 hips_up( const flight &f ) {
+    constexpr fp64 low = -0.2, stretched = 0.04;
+    const fp64     speed = 4 * jump_height / airborne, landed = f.in - 1 - airborne; // m per beat
+    if( f.in < sinks ) {
+      return course( f.in / sinks, 0, 0, low, 0 );
+    }
+    if( f.in < 1 ) {
+      const fp64 push = 1 - sinks;
+      return course( ( f.in - sinks ) / push, low, 0, stretched, speed * push );
+    }
+    if( landed < 0 ) {
+      return stretched + feet_up( f );
+    }
+    constexpr fp64 give = 0.34;
+    return landed < give     ? course( landed / give, stretched, -speed * give, low, 0 ) :
+           landed < 2 * give ? course( landed / give - 1, low, 0, 0, 0 ) :
+                               0;
+  }
+
+  // How far the jumps have turned the body by now, each by `whole`. It winds up the other way,
+  // leaves the floor `lead` ahead of the feet, and turns the last of it on the floor again. The
+  // feet stay where they are until they leave the floor, and land where the body will end.
+  inline fp64 jumped( const flight &f, fp64 whole, fp64 wind, fp64 lead, bool feet ) {
+    const fp64 rate = ( whole - 2 * lead ) / airborne, landed = f.in - 1 - airborne;
+    fp64       now = whole;
+    if( feet ) {
+      now = whole * glide( f.in, 1, 1 + airborne );
+    } else if( f.in < sinks ) {
+      now = course( f.in / sinks, 0, 0, -wind, 0 );
+    } else if( f.in < 1 ) {
+      const fp64 push = 1 - sinks;
+      now             = course( ( f.in - sinks ) / push, -wind, 0, lead, rate * push );
+    } else if( landed < 0 ) {
+      now = lead + rate * ( f.in - 1 );
+    } else if( landed < settles ) {
+      now = course( landed / settles, whole - lead, rate * settles, whole, 0 );
+    }
+    return whole * f.jump + now;
+  }
+
+  // ---- Where the couple goes ----
+
+  constexpr fp64 aside = 0.05; // m that each stands to its left, so that knees pass each other
+
+  struct couple_place {
+    vec3 middle;
+    fp64 heading; // of the line from him to her, radians
+    fp64 gap;     // m between them
+    fp64 turn[2]; // what each has turned by itself
+  };
+
+  inline fp64 gap_of( dance_move move ) {
+    switch( move ) {
+      case move_stand: {
+        return 1.6;
+      } break;
+      case move_spin: {
+        return 0.95;
+      } break;
+      case move_jump: {
+        return 0.7;
+      } break;
+      case move_lift: {
+        return 0.52;
+      } break;
+      case move_apart:
+      case move_leap: {
+        return 2;
+      } break;
+      default: {
+        return 0.48;
+      } break;
+    }
+  }
+
+  // At t beats, for the bodies or for the feet, which stay behind where a jump turns.
+  inline couple_place place_at( fp64 t, bool feet = false ) {
+    const flight together = flight_at( t, 54, 4 ), alone = flight_at( t, 99, 2 );
+    const fp64   turned = jumped( together, 0.5, 0.05, 0.07, feet );
+    const fp64   spun   = jumped( alone, 1, 0.07, 0.08, feet );
+    const fp64   way    = jumped( alone, 0.125, 0, 0.015, feet ); // the leaps go somewhere too
+    couple_place p;
+    const fp64   lap =
+      circle * ( glide( t, 5, 30 ) + 0.5 * glide( t, 42, 54 ) + 0.5 * glide( t, 81, 96 ) );
+    p.middle  = vec3( std::sin( lap ), 0, -std::cos( lap ) );
+    p.heading = circle * ( 4 * glide( t, 6, 30 ) + 0.5 * glide( t, 30, 42 ) +
+                           2 * glide( t, 42, 54 ) + turned + 2 * glide( t, 68, 80 ) +
+                           5 * glide( t, 81, 97 ) + way + 0.25 * glide( t, 105, 110 ) );
+    p.turn[0] = circle * spun;
+    p.turn[1] = circle * ( 3 * glide( t, 31.5, 41 ) - spun );
+    p.gap     = gap_of( move_stand );
+    for( uint32 i = 1; i < dance_part_count; ++i ) {
+      const dance_part &d     = dance_parts[i];
+      const fp64        there = gap_of( d.move );
+      p.gap += ( there - p.gap ) * ease( t, d.from, d.from + ( i == 1 ? 4 : 2.5 ) );
+    }
+    return p;
+  }
+
+  // From the frame of dancer 0, he, or 1, she, to the world.
+  inline vec3 placed( const couple_place &c, uint32 dancer, const vec3 &p ) {
+    const vec3 up( 0, 1, 0 );
+    const fp64 side = dancer == 0 ? -1 : 1;
+    const quat line = quat::rotation( up, c.heading );
+    const quat own =
+      quat::rotation( up, c.heading + ( dancer == 0 ? 0 : 0.5 * circle ) + c.turn[dancer] );
+    return c.middle + rotate( vec3( side * c.gap / 2, 0, side * aside ), line ) + rotate( p, own );
+  }
+
+  // A point between them, x from him to her and z to his right, in one dancer's own frame.
+  inline vec3 between( dance_move move, uint32 dancer, const vec3 &p ) {
+    const fp64 half = gap_of( move ) / 2;
+    return dancer == 0 ? vec3( p.x + half, p.y, p.z + aside ) :
+                         vec3( half - p.x, p.y, aside - p.z );
+  }
+
+  // ---- The poses ----
+
+  // One dancer's in a move that began at `from`, at t beats.
+  inline pose pose_of( const dance_part &part, uint32 dancer, fp64 t ) {
+    const dance_move move  = part.move;
+    const bool       she   = dancer == 1;
+    const fp64       swing = std::sin( circle * t / 3 ); // once a bar
+    fp64             high  = 0.83 + 0.025 * swing;       // of the hips
+    vec3             lean( 0.02, 0.85, 0 );              // the head over the hips
+    pose             p;
+    p.hips    = vec3( 0, high, 0 );
+    p.foot[0] = vec3( 0, 0.06, -0.12 );
+    p.foot[1] = vec3( 0, 0.06, 0.12 );
+    // the close hold: his left hand and her right out to the side, his right on her ribs and her
+    // left on his shoulder
+    const fp64 half     = gap_of( move ) / 2;
+    p.hand[she ? 1 : 0] = between( move, dancer, vec3( 0, 1.32, -0.56 ) );
+    p.hand[she ? 0 : 1] =
+      between( move, dancer, she ? vec3( 0.09 - half, 1.47, 0.2 ) : vec3( half - 0.03, 1.2, 0.2 ) );
+    switch( move ) {
+      case move_stand: { // as they are built
+        p.hips = vec3( 0, 0.9, 0 );
+        lean   = vec3( 0, 0.85, 0 );
+        for( uint32 i = 0; i < 2; ++i ) {
+          const fp64 z = i == 0 ? -1 : 1;
+          p.hand[i]    = vec3( 0, 0.93, 0.22 * z );
+          p.foot[i]    = vec3( 0, 0.06, 0.11 * z );
+        }
+      } break;
+      case move_waltz: {
+        lean.x = -0.04;
+        lean.z = ( she ? -0.06 : 0.06 ) * swing;
+      } break;
+      case move_spin: {
+        if( she ) { // arms up, then drawn in as she turns
+          const fp64 in = 0.5 - 0.5 * std::cos( circle * ( t - 31.5 ) / 9.5 );
+          for( uint32 i = 0; i < 2; ++i ) {
+            const fp64 z = i == 0 ? -1 : 1;
+            p.hand[i] =
+              mixed( vec3( 0.12, high + 0.58, 0.68 * z ), vec3( 0.2, high + 0.9, 0.2 * z ), in );
+          }
+        } else {
+          p.hand[0] = vec3( 0.4, high + 0.72, -0.2 );
+          p.hand[1] = vec3( 0.1, high + 0.5, 0.68 );
+        }
+      } break;
+      case move_jump: {
+        const flight f = flight_at( t, part.from, 4 );
+        p.hips.y       = 0.85 + hips_up( f );
+        for( uint32 i = 0; i < 2; ++i ) {
+          const fp64 z = i == 0 ? -1 : 1, way = she ? -z : z;
+          p.hand[i]     = between( move, dancer, vec3( 0, p.hips.y + 0.42, 0.3 * way ) );
+          const fp64 up = feet_up( f ) / jump_height; // the knees drawn up
+          p.foot[i]     = vec3( -0.12 * up, 0.06 + feet_up( f ) + 0.2 * up, 0.13 * z );
+        }
+      } break;
+      case move_lift: {
+        const fp64 up = 0.6 * ( ease( t, 67, 70 ) - ease( t, 78, 81 ) );
+        if( she ) { // arms out, legs behind
+          p.hips.y += up;
+          lean = vec3( 0.24 * up / 0.6, 0.85 - 0.04 * up / 0.6, 0 );
+          for( uint32 i = 0; i < 2; ++i ) {
+            const fp64 z = i == 0 ? -1 : 1;
+            p.hand[i]    = vec3( 0.2, p.hips.y + 0.6, 0.68 * z );
+            p.foot[i] =
+              vec3( 0, 0.06 + up, 0.1 * z ) + vec3( -0.42, i == 0 ? 0.2 : 0.1, 0 ) * ( up / 0.6 );
+          }
+        } else { // at her hips
+          p.hips.y -= 0.03;
+          for( uint32 i = 0; i < 2; ++i ) {
+            const fp64 z = i == 0 ? -1 : 1;
+            p.hand[i] = between( move, dancer, vec3( half - 0.02, high + up, 0.25 * z - aside ) );
+          }
+        }
+      } break;
+      case move_pivot: { // leaning away from each other
+        lean.x = -0.1;
+      } break;
+      case move_apart: {
+        for( uint32 i = 0; i < 2; ++i ) {
+          p.hand[i] = vec3( 0.2, high + 0.55, i == 0 ? -0.66 : 0.66 );
+        }
+      } break;
+      case move_leap: {
+        const flight f  = flight_at( t, part.from, 2 );
+        const fp64   up = feet_up( f ) / jump_height;
+        p.hips.y        = 0.85 + hips_up( f );
+        for( uint32 i = 0; i < 2; ++i ) { // one leg forwards, one back, and the arms up
+          const fp64 z = i == 0 ? -1 : 1;
+          p.hand[i]    = vec3( 0.18, p.hips.y + 0.55 + 0.3 * up, ( 0.66 - 0.18 * up ) * z );
+          p.foot[i] =
+            vec3( ( i == 0 ? 0.32 : -0.22 ) * up, 0.06 + feet_up( f ) + 0.18 * up, 0.13 * z );
+        }
+      } break;
+      case move_dip: {
+        const fp64 down = ease( t, part.from, part.from + 4 );
+        if( she ) {
+          p.hips    = vec3( 0.1 * down, high - 0.2 * down, 0 );
+          lean      = mixed( lean, vec3( -0.6, 0.55, 0 ), down );
+          p.foot[0] = mixed( p.foot[0], vec3( 0.36, 0.42, -0.42 ), down );
+          p.hand[0] = mixed( p.hand[0], vec3( 0.12, 1.12, -0.24 ), down );
+        } else {
+          p.hips    = vec3( 0.05 * down, high - 0.12 * down, 0 );
+          lean      = mixed( lean, vec3( 0.45, 0.68, 0 ), down );
+          p.foot[0] = mixed( p.foot[0], vec3( 0.16, 0.06, -0.24 ), down );
+          p.foot[1] = mixed( p.foot[1], vec3( -0.28, 0.06, 0.16 ), down );
+          p.hand[1] = mixed( p.hand[1], vec3( 0.72, 0.98, 0.12 ), down );
+        }
+        p.hand[she ? 1 : 0] =
+          mixed( p.hand[she ? 1 : 0], between( move, dancer, vec3( 0.14, 1.12, -0.5 ) ), down );
+      } break;
+    }
+    p.head = p.hips + lean;
+    return p;
+  }
+
+  // ---- The scripted points in the world ----
+
+  enum dance_point : uint8 {
+    point_hip, // the left end of the hips, then the right
+    point_head = 2,
+    point_hand = 3, // left, right
+    point_foot = 5, // left, right
+  };
+  constexpr uint32 dance_points = 7;
+  struct dance_targets {
+    vec3 p[dance_points];
+  };
+
+  // Where a foot stands while the dancer goes places: it stays for half of its cycle, and is then
+  // lifted over to where it will be needed. The right one goes half a cycle after the left.
+  struct footing {
+    fp64 at;   // the time, beats, whose place the foot is at
+    fp64 lift; // m
+  };
+  inline footing footing_at( fp64 t, uint32 side, fp64 cycle ) {
+    const fp64 u = t / cycle + 0.5 * side, whole = std::floor( u ), part = u - whole;
+    const fp64 over = ease( part, 0.5, 1 );
+    footing    f;
+    f.at   = ( whole + 0.25 - 0.5 * side + over ) * cycle;
+    f.lift = 0.08 * std::sin( 0.5 * circle * over );
+    return f;
+  }
+
+  // One part's targets, whether or not it is on at t.
+  inline dance_targets targets_of( const dance_part &part, uint32 dancer, fp64 t ) {
+    const pose         p  = pose_of( part, dancer, t );
+    const couple_place at = place_at( t );
+    const vec3         across( 0, 0, 0.09 );
+    const vec3         own[5] = { p.hips - across, p.hips + across, p.head, p.hand[0], p.hand[1] };
+    dance_targets      out;
+    for( uint32 i = 0; i < 5; ++i ) {
+      out.p[i] = placed( at, dancer, own[i] );
+    }
+    const bool carried = part.move == move_lift && dancer == 1;
+    for( uint32 i = 0; i < 2; ++i ) {
+      vec3 &foot = out.p[point_foot + i];
+      if( part.step == 0 || carried ) {
+        foot = placed( place_at( t, true ), dancer, p.foot[i] );
+      } else {
+        const footing f = footing_at( t, i, part.step );
+        foot            = placed( place_at( f.at, true ), dancer, p.foot[i] );
+        foot.y += f.lift;
+      }
+    }
+    return out;
+  }
+
+  // The part that is on at t beats.
+  inline uint32 part_at( fp64 t ) {
+    uint32 part = 0;
+    while( part + 1 < dance_part_count && dance_parts[part + 1].from <= t ) {
+      ++part;
+    }
+    return part;
+  }
+
+  // Each part grows out of the last over its first beats.
+  inline dance_targets targets_at( fp64 time, uint32 dancer ) {
+    const fp64    t     = std::fmax( time / beat, 0.0 );
+    const uint32  part  = part_at( t );
+    dance_targets to    = targets_of( dance_parts[part], dancer, t );
+    const fp64    from  = dance_parts[part].from,
+                  grown = ease( t, from, from + ( part == 1 ? 3 : 1.5 ) );
+    if( part > 0 && grown < 1 ) {
+      const dance_targets last = targets_of( dance_parts[part - 1], dancer, t );
+      for( uint32 i = 0; i < dance_points; ++i ) {
+        to.p[i] = mixed( last.p[i], to.p[i], grown );
+      }
+    }
+    return to;
+  }
+
+  // ---- Holding each other ----
+
+  // What may hold what: a joint is there while they do, and the script then lets go of the led one.
+  struct dance_grip {
+    uint8 his, hers; // dance_points
+    bool  leads_him; // whether his point is the one led
+  };
+  constexpr dance_grip dance_grips[] = {
+    { point_hand, point_hand + 1, false }, // his left hand and her right
+    { point_hand + 1, point_hand, false }, // the others
+    { point_hand, point_hip + 1, true },   // his hands at her hips
+    { point_hand + 1, point_hip, true },
+  };
+  constexpr uint32 dance_grip_count = sizeof( dance_grips ) / sizeof( dance_grips[0] );
+
+  inline bool is_held( uint32 grip, fp64 time ) {
+    const fp64       t    = time / beat;
+    const dance_part part = dance_parts[part_at( t )];
+    // taken once the hands have met, and let go in time for the next move
+    const fp64 from = part.from + ( part.from == 2 ? 4 : 1.5 );
+    if( t < from ) {
+      return false;
+    }
+    switch( part.move ) {
+      case move_waltz:
+      case move_pivot:
+      case move_dip: {
+        return grip == 0;
+      } break;
+      case move_jump: {
+        return grip < 2;
+      } break;
+      case move_lift: {
+        return grip >= 2 && t < 80;
+      } break;
+      default: {
+        return false;
+      } break;
+    }
+  }
+} // namespace scenes
