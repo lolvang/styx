@@ -10,6 +10,7 @@
     python zig.py validate hull-grid,mem-copy          two validations
     python zig.py simulate local-to-world --runs 5     a simulation, five runs
     python zig.py simulate all run --runs 1            every simulation, one run each
+    python zig.py clean                                delete zig's cache, build nothing
 
 explore, validate and simulate run things by name. The words after one of them are its own: -l
 to list, or the names (separated by commas) and then the programs' arguments. all builds every
@@ -22,9 +23,16 @@ Every other word, -D options and zig's own flags included, goes to zig build unc
 
 Before zig build runs, the single headers in single_headers/ are regenerated from src/
 (tools/single_header.py), as msvc.py does; -Dsingle-header=false leaves them as they are.
+
+zig never deletes anything from .zig-cache, where each compile leaves its objects, programs and
+debug info. So when it holds more than CACHE_LIMIT_GB it is deleted before the build, which then
+compiles anew what it needs. All of it goes at once: zig keeps a list of what it has made, and stops
+with FileNotFound when only some of that is gone. Programs in build/ stay.
 Standard library only.
 """
 
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -34,6 +42,8 @@ from tools import single_header
 ROOT = Path(__file__).resolve().parent
 NAMED_STEPS = ("explore", "validate", "simulate")
 TEST_STEPS = ("test", "test-all", "test-min-cpu")
+CACHE = ROOT / ".zig-cache"
+CACHE_LIMIT_GB = 50
 
 
 def quoted(word: str) -> str:
@@ -103,7 +113,48 @@ def update_single_headers(argv: list[str]) -> None:
         sys.exit(f"zig.py: {e} (or build with -Dsingle-header=false)")
 
 
+def size_gb(folder: Path) -> float:
+    total = 0
+    left = [str(folder)]
+    while left:
+        try:
+            with os.scandir(left.pop()) as entries:
+                for e in entries:
+                    if e.is_dir(follow_symlinks=False):
+                        left.append(e.path)
+                    else:
+                        total += e.stat(follow_symlinks=False).st_size
+        except OSError:  # another build moved it meanwhile
+            pass
+    return total / 1e9
+
+
+def drop_cache(limit_gb: float) -> None:
+    """Deletes zig's cache when it is larger than the limit and no build is using it."""
+    build = ROOT / "build"
+    for old in build.glob("old-zig-cache-*"):  # a deletion that was interrupted
+        shutil.rmtree(old, ignore_errors=True)
+    size = size_gb(CACHE) if CACHE.is_dir() else 0
+    if size <= limit_gb:
+        return
+    build.mkdir(exist_ok=True)
+    old = build / f"old-zig-cache-{os.getpid()}"
+    try:
+        # moved first, so that no build finds half a cache. Windows refuses while a file in it is open
+        # (Linux doesn't: don't start a second build there while this one deletes)
+        CACHE.rename(old)
+    except OSError:
+        print(f"zig.py: .zig-cache holds {size:.1f} GB, but something is using it: not deleted", flush=True)
+        return
+    print(f"zig.py: deleting .zig-cache, {size:.1f} GB", flush=True)
+    shutil.rmtree(old, ignore_errors=True)
+
+
 def main(argv: list[str]) -> int:
+    if argv == ["clean"]:
+        drop_cache(0)
+        return 0
+    drop_cache(CACHE_LIMIT_GB)
     update_single_headers(argv)
     return subprocess.run(["zig", "build", *zig_args(argv)], cwd=ROOT).returncode
 

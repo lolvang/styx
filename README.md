@@ -2038,6 +2038,11 @@ and compile a step's programs in parallel; the programs then run one after anoth
 timings don't compete. msvc.py keeps what each program was built from
 in `build/msvc/<step>/<program>.build.json` (the commands, and the source and headers cl read).
 
+zig keeps every compile's objects, programs and debug info in `.zig-cache` and never deletes any of
+it. When that folder holds more than 50 GB, `zig.py` deletes it before it builds, unless another
+build is using it, and the next builds compile anew. `python zig.py clean` deletes it at once. A plain
+`zig build` doesn't look.
+
 Every step puts its programs in `build/clang/<step>/` or `build/msvc/<step>/`, on Windows each
 with its PDB and absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them
 from a fixed path. `-Drun=false` builds a step without running it.
