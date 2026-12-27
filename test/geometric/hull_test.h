@@ -1406,9 +1406,10 @@ namespace styx {
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 71 );
       // room for the kinds of a fixed size, up to 1,000 points
-      vec3      *points         = a.push_array<vec3>( most > 1000 ? most : 1000 );
-      vec3      *snapped        = a.push_array<vec3>( most );
-      const fp64 resolutions[3] = { 10216, 50, 65536 };
+      const usize room           = most > 1000 ? most : 1000;
+      vec3       *points         = a.push_array<vec3>( room );
+      vec3       *snapped        = a.push_array<vec3>( room );
+      const fp64  resolutions[3] = { 10216, 50, 65536 };
       for( int kind = 0; kind < 9; ++kind ) {
         // a sphere, a ball, a noisy box, a lattice, a cube's surface grid, a cylinder, a cone
         // from few points, a flat disc and a tetrahedron's corners
