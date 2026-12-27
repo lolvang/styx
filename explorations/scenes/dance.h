@@ -30,7 +30,7 @@ namespace scenes {
     move_waltz, // in a close hold around each other and around the floor
     move_spin,  // she turns by herself, he leads her on
     move_jump,  // both, hand in hand, a quarter around each other in the air
-    move_lift,  // he carries her around
+    move_lift,  // he carries her around, over his head
     move_pivot, // the close hold again, twice as fast
     move_apart, // away from each other
     move_leap,  // each by itself, half around in the air
@@ -96,6 +96,7 @@ namespace scenes {
     return ( x - e / 2 ) / ( 1 - e );
   }
   inline vec3 mixed( const vec3 &a, const vec3 &b, fp64 share ) { return a + ( b - a ) * share; }
+  inline fp64 mixed( fp64 a, fp64 b, fp64 share ) { return a + ( b - a ) * share; }
 
   // From a to b over a stretch that x goes through from 0 to 1, leaving at one speed and arriving
   // at another, both per whole stretch.
@@ -252,6 +253,28 @@ namespace scenes {
     }
   }
 
+  // The lift, m: from a crouch he swings her up on all but straight arms until they stand over his
+  // shoulders, where her weight goes down through him and not out onto his arms.
+  struct lift_state {
+    fp64 held;   // 0 to 1, how far they have moved into it from standing
+    fp64 over;   // 0 to 1, from in front of him to over him
+    fp64 crouch; // of his hips
+    fp64 ahead;  // her hips from his
+    fp64 high;   // her hips from the floor
+  };
+  inline lift_state lift_at( fp64 t ) {
+    lift_state l;
+    l.held   = ease( t, 66, 67.5 ) - ease( t, 80, 81 );
+    l.over   = ease( t, 67.5, 71 ) - ease( t, 76.5, 80 );
+    l.crouch = 0.18 * ( ease( t, 66, 67.5 ) - ease( t, 67.7, 69.5 ) + ease( t, 78, 79.8 ) -
+                        ease( t, 80, 81 ) );
+    // an arm swings around its shoulder, which leans ahead of the hips in the crouch
+    const fp64 angle = -0.95 + 2.26 * l.over; // radians from level
+    l.ahead = mixed( gap_of( move_lift ), 0.9 * l.crouch + 0.54 * std::cos( angle ), l.held );
+    l.high  = mixed( 0.9, 1.45 - 1.1 * l.crouch + 0.54 * std::sin( angle ), l.held );
+    return l;
+  }
+
   // At t beats, for the bodies or for the feet, which stay behind where a jump turns.
   inline couple_place place_at( fp64 t, bool feet = false ) {
     const flight together = flight_at( t, pair_jumps ), alone = flight_at( t, lone_jumps );
@@ -273,6 +296,7 @@ namespace scenes {
       const fp64        there = gap_of( d.move );
       p.gap += ( there - p.gap ) * ease( t, d.from, d.from + ( i == 1 ? 4 : 2.5 ) );
     }
+    p.gap += lift_at( t ).ahead - gap_of( move_lift );
     return p;
   }
 
@@ -355,20 +379,29 @@ namespace scenes {
         }
       } break;
       case move_lift: {
-        const fp64 up = 0.6 * ( ease( t, 67, 70 ) - ease( t, 78, 81 ) );
-        if( she ) { // arms out, legs behind
-          p.hips.y += up;
-          lean = vec3( 0.24 * up / 0.6, 0.85 - 0.04 * up / 0.6, 0 );
+        const lift_state l = lift_at( t );
+        if( she ) { // upright on the way up, and then lying forwards over him, arms out, legs
+                    // behind
+          const fp64 lies = ease( l.over, 0.4, 1 );
+          const fp64 off  = 2 * aside * l.held; // straight in front of him, not beside
+          p.hips          = vec3( 0, l.high, off );
+          lean            = mixed( lean, vec3( 0.55, 0.65, 0 ), lies );
           for( uint32 i = 0; i < 2; ++i ) {
-            const fp64 z = i == 0 ? -1 : 1;
-            p.hand[i]    = vec3( 0.2, p.hips.y + 0.6, 0.68 * z );
-            p.foot[i] =
-              vec3( 0, 0.06 + up, 0.1 * z ) + vec3( -0.42, i == 0 ? 0.2 : 0.1, 0 ) * ( up / 0.6 );
+            const fp64 z    = i == 0 ? -1 : 1;
+            const vec3 side = vec3( 0.16, 0.5, 0.66 * z ), out( 0.4, 0.58, 0.68 * z );
+            p.hand[i]       = p.hips + mixed( side, out, lies );
+            const vec3 down( 0, 0.06 - 0.9, 0.11 * z ),
+              behind( -0.54, i == 0 ? -0.56 : -0.66, 0.1 * z );
+            p.foot[i]   = p.hips + mixed( down, behind, lies );
+            p.foot[i].y = std::fmax( p.foot[i].y, 0.06 );
           }
         } else { // at her hips
+          p.hips.y -= l.crouch;
+          lean.x += 0.9 * l.crouch;
           for( uint32 i = 0; i < 2; ++i ) {
-            const fp64 z = i == 0 ? -1 : 1;
-            p.hand[i] = between( move, dancer, vec3( half - 0.02, high + up, 0.25 * z - aside ) );
+            p.hand[i] = vec3(
+              l.ahead - 0.02, l.high, ( i == 0 ? -0.23 : 0.23 ) + 2 * aside * ( 1 - l.held )
+            );
           }
         }
       } break;
@@ -545,7 +578,7 @@ namespace scenes {
         return grip < 2;
       } break;
       case move_lift: {
-        return grip >= 2 && t < 80;
+        return grip >= 2 && t < 79.9;
       } break;
       default: {
         return false;

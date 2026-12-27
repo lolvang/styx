@@ -1055,6 +1055,9 @@ namespace scenes {
       const vec3         side   = rotate( vec3( 0, 0, 1 ), facing );
       const figure_parts f      = figure( s, p, vec3( 0, 0, 0 ), dancer + 1, dancer * 3, facing );
       s.dancers[dancer]         = f;
+      for( uint32 i = 0; i < 2; ++i ) { // their arms go straight up
+        physics::find_joint( s.w, f.shoulder[i] )->most_tilt = 2.1;
+      }
       const physics::body_id pulled[dance_points] = { f.pelvis,   f.pelvis,  f.head,   f.lower[0],
                                                       f.lower[1], f.shin[0], f.shin[1] };
       const vec3             at[dance_points]     = {
