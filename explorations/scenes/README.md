@@ -13,7 +13,7 @@ python explorations/scenes/playback.py
 ```
 
 This records every scene and writes `build/scenes.html`, one file that opens in any browser. It takes
-two to four minutes. `--only hills,bridge` records just those and keeps the rest, `--clock` takes the
+four to six minutes. `--only hills,bridge` records just those and keeps the rest, `--clock` takes the
 times again, and `--page` writes the page from the last recording.
 
 ```

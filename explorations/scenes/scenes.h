@@ -35,7 +35,7 @@ namespace scenes {
     mem::arena_ref              arena, scratch;
     physics::world              w;
     split_mix::Rng64            rng;
-    fp64                        seconds; // how long it runs
+    fp64                        seconds; // how long it runs, with time to fall asleep
     camera                      view;
     motor                       motors[16];
     uint32                      motor_count;
@@ -311,7 +311,7 @@ namespace scenes {
     physics::add_ball( s.w, last, ball, hook + down * 8.0 );
     s.done    = progress{ "bricks moved", bricks_moved };
     s.view    = camera{ vec3( 0, 4, 0 ), 24, -0.6, 0.3 };
-    s.seconds = 15;
+    s.seconds = 22;
   }
 
   // Two rows of dominoes wind out from the middle, each to ten pins.
@@ -348,7 +348,7 @@ namespace scenes {
       }
     }
     s.view    = camera{ vec3( 0, 0, 0 ), 22, 0.4, 0.85 };
-    s.seconds = 24;
+    s.seconds = 28;
     s.done    = progress{ "fallen", fallen };
   }
 
@@ -520,7 +520,7 @@ namespace scenes {
     }
     s.done    = progress{ "rocks down", rocks_down };
     s.view    = camera{ vec3( 8, 5, 0 ), 42, 0.7, 0.4 };
-    s.seconds = 14;
+    s.seconds = 26;
   }
 
   // A figure of 11 capsules, its pelvis at p: hinges at elbows and knees, ball joints elsewhere.
@@ -582,7 +582,7 @@ namespace scenes {
     }
     s.done    = progress{ "figures down", figures_down };
     s.view    = camera{ vec3( 4, 3, 0 ), 18, 0.7, 0.35 };
-    s.seconds = 10;
+    s.seconds = 16;
   }
 
   // A cross spins flat above an open floor and a column of 240 blocks and rocks falls on it, which
