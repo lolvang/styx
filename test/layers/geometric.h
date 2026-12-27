@@ -3,8 +3,9 @@
 #include "../geometric/gjk_test.h"
 #include "../geometric/hull_test.h"
 
-// After gjk_test.h, whose helpers it uses (a blank line keeps clang-format from sorting it
+// After gjk_test.h, whose helpers they use (a blank line keeps clang-format from sorting them
 // first).
+#include "../geometric/axis_box_test.h"
 #include "../geometric/contact_test.h"
 
 #include "../geometric/manifold_test.h"

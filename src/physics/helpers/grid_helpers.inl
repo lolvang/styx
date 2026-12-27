@@ -103,13 +103,6 @@ namespace styx {
         }
       };
 
-      inline void join_boxes( geometric::axis_box &a, const geometric::axis_box &b ) {
-        for( uint32 k = 0; k < 3; ++k ) {
-          a.lower[k] = b.lower[k] < a.lower[k] ? b.lower[k] : a.lower[k];
-          a.upper[k] = b.upper[k] > a.upper[k] ? b.upper[k] : a.upper[k];
-        }
-      }
-
       // Lists the bodies whose place isn't among the cells any more, sorted by place, with what is
       // joined side by side.
       inline void list_leaving( const world &w, cell_grid &g, mem::arena_ref scratch ) {
@@ -134,7 +127,7 @@ namespace styx {
           if( root == i ) {
             box[i] = b;
           } else {
-            join_boxes( box[root], b );
+            box[root] = geometric::joined( b, box[root] );
           }
         }
         leaver *list = scratch.push_array<leaver>( w.body_count );

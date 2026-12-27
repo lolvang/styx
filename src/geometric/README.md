@@ -163,11 +163,34 @@ and accuracy.
 | the same, overlapping shapes with large radii | `gjk_intersect` |
 | cheaply, that they are far apart along a direction | `distance_along` |
 | how far apart they are, and the closest points | `distance` |
+| the point of a shape nearest to a point | `nearest_surface` |
 | depth, normal and points of an overlap | `contact`, the default |
 | the same, and the distance when apart | `gjk_epa_contact` |
 | a rough depth, with no memory | `mpr_penetration` |
 | up to four points or a few more, to rest one on the other | `manifold` |
 | the same, for round or noisy hull sides | `cap_manifold` |
+
+## Boxes along the axes
+
+`axis_box.h` has the smallest box along the world's axes that holds a shape. Whether two boxes meet
+is far cheaper to find out than whether two shapes do, so it is a good first question. The physics
+layer's broad phase is built on it.
+
+```cpp
+struct axis_box  { fp64 lower[3], upper[3]; };
+struct axis_boxf { fp32 lower[3], upper[3]; }; // rounded outwards, for comparing many at once
+
+axis_box box_of( const shape &s );
+axis_box grown( axis_box b, fp64 by );                         // more to every side
+axis_box swept( axis_box b, const vec3 &d );                   // with all it passes as it goes d
+axis_box joined( const axis_box &a, const axis_box &b );       // holds both
+bool     boxes_meet( const axis_box &a, const axis_box &b );   // a shared side counts
+bool     in_box( const vec3 &p, const axis_box &b, fp64 gap ); // within gap of it
+```
+
+`rounded_out` turns a box into floats so that boxes that met still do. `bound_of( core )`, in
+`shape.h`, gives a radius about the core's origin that holds the whole shape instead, which stays
+right however the shape turns.
 
 ## Small helpers
 

@@ -21,6 +21,8 @@ namespace styx {
       return r;
     }
 
+    inline axis_box box_of( const shape &s ) { return box_of( s.position, s.rotation, s.core ); }
+
     inline axis_box grown( axis_box b, fp64 by ) {
       for( uint32 k = 0; k < 3; ++k ) {
         b.lower[k] -= by;
@@ -96,6 +98,15 @@ namespace styx {
         { helpers::beyond_all, helpers::beyond_all, helpers::beyond_all },
         { -helpers::beyond_all, -helpers::beyond_all, -helpers::beyond_all }
       };
+    }
+
+    inline axis_box joined( const axis_box &a, const axis_box &b ) {
+      axis_box r;
+      for( uint32 k = 0; k < 3; ++k ) {
+        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
+        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
+      }
+      return r;
     }
 
     inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {

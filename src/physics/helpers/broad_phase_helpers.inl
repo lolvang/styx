@@ -20,15 +20,7 @@ namespace styx {
       }
 
       inline geometric::axis_box box_of( const geometric::shape &s, fp64 reach ) {
-        return grown( box_of( s.position, s.rotation, s.core ), reach / 2 );
-      }
-
-      inline geometric::axis_box around( geometric::axis_box a, const geometric::axis_box &b ) {
-        for( uint32 k = 0; k < 3; ++k ) {
-          a.lower[k] = std::fmin( a.lower[k], b.lower[k] );
-          a.upper[k] = std::fmax( a.upper[k], b.upper[k] );
-        }
-        return a;
+        return grown( box_of( s ), reach / 2 );
       }
 
       // How far a body goes in the time `ahead` as it moves now, and at most how far its turning
@@ -120,7 +112,7 @@ namespace styx {
           // a number of the slot and the update that looks random, below 1
           const uint32 mixed = ( slot * 2654435761u ^ p.updates * 2246822519u ) * 2246822519u;
           const fp64   time  = p.options.ahead * ( 0.5 + ( mixed >> 16 ) / 65536.0 );
-          r                  = around( swept( r, b.velocity * time ), needed );
+          r                  = joined( swept( r, b.velocity * time ), needed );
         }
         return rounded_out( r );
       }

@@ -31190,13 +31190,17 @@ namespace styx {
 
     // The smallest box that holds the shape.
     axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core );
+    axis_box box_of( const shape &s );
 
     // The box with `by` more to every side.
     axis_box grown( axis_box b, fp64 by );
     // A box with all it passes over as it goes d.
     axis_box swept( axis_box b, const vec3 &d );
-    void     shift_box( axis_box &b, const vec3 &by );
-    void     shift_box( axis_boxf &b, const vec3 &by ); // rounded outwards
+    // The smallest box that holds both. Where a side of b isn't a number, neither is the result's.
+    axis_box  joined( const axis_box &a, const axis_box &b );
+    axis_boxf joined( const axis_boxf &a, const axis_boxf &b );
+    void      shift_box( axis_box &b, const vec3 &by );
+    void      shift_box( axis_boxf &b, const vec3 &by ); // rounded outwards
 
     // Whether they touch or overlap.
     bool boxes_meet( const axis_box &a, const axis_box &b );
@@ -31213,7 +31217,6 @@ namespace styx {
     axis_boxf rounded_out( const axis_box &b );
     // Lower above upper: it meets nothing, and joined to a box it adds nothing.
     axis_boxf empty_box();
-    axis_boxf joined( const axis_boxf &a, const axis_boxf &b );
     // Half the surface; 0 for an empty box.
     fp32 area_of( const axis_boxf &b );
   } // namespace geometric
@@ -31272,6 +31275,8 @@ namespace styx {
       }
       return r;
     }
+
+    inline axis_box box_of( const shape &s ) { return box_of( s.position, s.rotation, s.core ); }
 
     inline axis_box grown( axis_box b, fp64 by ) {
       for( uint32 k = 0; k < 3; ++k ) {
@@ -31348,6 +31353,15 @@ namespace styx {
         { helpers::beyond_all, helpers::beyond_all, helpers::beyond_all },
         { -helpers::beyond_all, -helpers::beyond_all, -helpers::beyond_all }
       };
+    }
+
+    inline axis_box joined( const axis_box &a, const axis_box &b ) {
+      axis_box r;
+      for( uint32 k = 0; k < 3; ++k ) {
+        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
+        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
+      }
+      return r;
     }
 
     inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {
@@ -48611,15 +48625,7 @@ namespace styx {
       }
 
       inline geometric::axis_box box_of( const geometric::shape &s, fp64 reach ) {
-        return grown( box_of( s.position, s.rotation, s.core ), reach / 2 );
-      }
-
-      inline geometric::axis_box around( geometric::axis_box a, const geometric::axis_box &b ) {
-        for( uint32 k = 0; k < 3; ++k ) {
-          a.lower[k] = std::fmin( a.lower[k], b.lower[k] );
-          a.upper[k] = std::fmax( a.upper[k], b.upper[k] );
-        }
-        return a;
+        return grown( box_of( s ), reach / 2 );
       }
 
       // How far a body goes in the time `ahead` as it moves now, and at most how far its turning
@@ -48711,7 +48717,7 @@ namespace styx {
           // a number of the slot and the update that looks random, below 1
           const uint32 mixed = ( slot * 2654435761u ^ p.updates * 2246822519u ) * 2246822519u;
           const fp64   time  = p.options.ahead * ( 0.5 + ( mixed >> 16 ) / 65536.0 );
-          r                  = around( swept( r, b.velocity * time ), needed );
+          r                  = joined( swept( r, b.velocity * time ), needed );
         }
         return rounded_out( r );
       }
@@ -58100,13 +58106,6 @@ namespace styx {
         }
       };
 
-      inline void join_boxes( geometric::axis_box &a, const geometric::axis_box &b ) {
-        for( uint32 k = 0; k < 3; ++k ) {
-          a.lower[k] = b.lower[k] < a.lower[k] ? b.lower[k] : a.lower[k];
-          a.upper[k] = b.upper[k] > a.upper[k] ? b.upper[k] : a.upper[k];
-        }
-      }
-
       // Lists the bodies whose place isn't among the cells any more, sorted by place, with what is
       // joined side by side.
       inline void list_leaving( const world &w, cell_grid &g, mem::arena_ref scratch ) {
@@ -58131,7 +58130,7 @@ namespace styx {
           if( root == i ) {
             box[i] = b;
           } else {
-            join_boxes( box[root], b );
+            box[root] = geometric::joined( b, box[root] );
           }
         }
         leaver *list = scratch.push_array<leaver>( w.body_count );
