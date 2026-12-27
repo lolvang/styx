@@ -368,6 +368,7 @@ namespace styx {
 #endif
 
 #include "conversions.inl"
+#include "rotations.inl"
 
 #if defined( VECMATH_CONTRACT_OFF )
 #pragma float_control( pop )

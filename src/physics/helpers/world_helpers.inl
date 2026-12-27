@@ -145,14 +145,6 @@ namespace styx {
         return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
       }
 
-      // v, across the direction `from`, turned along with it to the direction `to` the shortest
-      // way.
-      inline vec3 carried( const vec3 &v, const vec3 &from, const vec3 &to ) {
-        const vec3 both = from + to;
-        const fp64 d    = 1 + dot( from, to );
-        return d > 1e-9 ? v - both * ( dot( v, to ) / d ) : v;
-      }
-
       // How a ball joint's axis on B stands to the middle of its cone on A, and the axes that B
       // turns about against A as the two angles grow, whose rates are B's spin less A's along them.
       struct ball_turn {
@@ -165,7 +157,7 @@ namespace styx {
         const vec3 a = rotate( j.axis_a, qa ), b = rotate( j.axis_b, qb );
         const vec3 side = cross( a, b );
         const fp64 l = len( side ), along = dot( a, b );
-        const vec3 ra = carried( rotate( j.ref_a, qa ), a, b ), rb = rotate( j.ref_b, qb );
+        const vec3 ra = rotate_between( rotate( j.ref_a, qa ), a, b ), rb = rotate( j.ref_b, qb );
         ball_turn  t;
         t.tilt       = std::atan2( l, along );
         t.twist      = std::atan2( dot( cross( ra, rb ), b ), dot( ra, rb ) );

@@ -81,6 +81,10 @@ namespace styx {
   // To floats, never above a: one or two floats below the closest where that is above, or about
   // 1e-37 below it for a number so close to 0 that this is more.
   vec3f float_below( const vec3 &a );
+  // Whether no a(n) is an infinity or NaN.
+  bool is_finite( const vec3 &a );
+  // a, shortened to the length `most` if it is longer.
+  vec3 clamp_len( const vec3 &a, fp64 most );
 
 
 } // namespace styx

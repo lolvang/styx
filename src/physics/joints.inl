@@ -44,7 +44,7 @@ namespace styx {
         j->axis_a    = rotate( from, qa );
         j->axis_b    = rotate( to, qb );
         j->ref_a     = rotate( p, qa );
-        j->ref_b     = rotate( helpers::carried( p, from, to ), qb );
+        j->ref_b     = rotate( rotate_between( p, from, to ), qb );
       }
       return id;
     }

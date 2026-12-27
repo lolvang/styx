@@ -169,10 +169,6 @@ namespace styx {
         }
       }
 
-      inline bool is_finite( const vec3 &v ) {
-        return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
-      }
-
       // Whether the one at `place` can be put in a world: a body with a position that is no number
       // can't, for one.
       inline bool is_sound( const stored_body &r, uint32 place ) {

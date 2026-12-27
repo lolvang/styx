@@ -56,12 +56,6 @@ namespace styx {
         sym3           turn_mass, turn_give; // the latter a motor's part of that inverse
       };
 
-      // v, shortened to a length of most.
-      inline vec3 held_within( const vec3 &v, fp64 most ) {
-        const fp64 l2 = dot( v, v );
-        return l2 > most * most ? v * ( most / std::sqrt( l2 ) ) : v;
-      }
-
       inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
         a.velocity         = a.velocity - p * a.inverse_mass;
         a.angular_velocity = a.angular_velocity - a.inverse_inertia * cross( ra, p );
@@ -100,7 +94,7 @@ namespace styx {
         r.drive         = vec3( 0, 0, 0 );
         r.h             = h;
         r.give          = motor_give( j, h );
-        r.friction      = held_within( j.impulse.friction * -share, r.most_friction );
+        r.friction      = clamp_len( j.impulse.friction * -share, r.most_friction );
 
         r.tilt_impulse = j.tilt_limit ? std::fmax( j.impulse.tilt * share, 0.0 ) : 0;
         r.turns        = nullptr;
@@ -318,7 +312,7 @@ namespace styx {
           const vec3 more = r.give.share > 0 ? off + mul( r.turn_give, r.friction ) : off;
           wanted          = r.friction - mul( r.turn_mass, more );
         }
-        const vec3 held = held_within( wanted, r.most_friction );
+        const vec3 held = clamp_len( wanted, r.most_friction );
         turn_pair( ba, bb, held - r.friction );
         r.friction = held;
       }

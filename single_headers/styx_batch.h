@@ -2086,6 +2086,15 @@ namespace styx {
   // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
   // a scaled rotation.
   vec3 rotate_fast( const vec3 &v, const quat &r );
+  // v turned the shortest way from the direction `from` to `to`, both of length 1, for a v at right
+  // angles to `from`. v as it is when the two are opposite, where no way is the shortest.
+  vec3 rotate_between( const vec3 &v, const vec3 &from, const vec3 &to );
+  // The rotation from r0 to r as a vector, the shorter way: its axis times its angle. Both must
+  // have length 1. rotation_step( r0, rotation_delta( r, r0 ), 1 ) is r, or -r, the same turn.
+  vec3 rotation_delta( const quat &r, const quat &r0 );
+  // q turned by the angular velocity w over the time h: by the angle |w| h about w. q must have
+  // length 1, and so has the result.
+  quat rotation_step( const quat &q, const vec3 &w, fp64 h );
   quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 
@@ -2412,6 +2421,10 @@ namespace styx {
   // To floats, never above a: one or two floats below the closest where that is above, or about
   // 1e-37 below it for a number so close to 0 that this is more.
   vec3f float_below( const vec3 &a );
+  // Whether no a(n) is an infinity or NaN.
+  bool is_finite( const vec3 &a );
+  // a, shortened to the length `most` if it is longer.
+  vec3 clamp_len( const vec3 &a, fp64 most );
 
 
 } // namespace styx
@@ -19078,6 +19091,56 @@ namespace styx {
   inline mat4f::mat4f( const quatf &q, const vec3f &t )
   : mat4f( helpers::quat_matrix<mat4f, fp32>( q.i, q.j, q.k, q.r, t.x, t.y, t.z ) ) {}
 
+} // namespace styx
+
+// Operations on vec3 and quat that are the same at every level, written with the level's own.
+
+namespace styx {
+  inline bool is_finite( const vec3 &v ) {
+    return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+  }
+
+  inline vec3 clamp_len( const vec3 &v, fp64 most ) {
+    const fp64 l2 = dot( v, v );
+    return l2 > most * most ? v * ( most / std::sqrt( l2 ) ) : v;
+  }
+
+  inline vec3 rotate_between( const vec3 &v, const vec3 &from, const vec3 &to ) {
+    const vec3 both = from + to;
+    const fp64 d    = 1 + dot( from, to );
+    return d > 1e-9 ? v - both * ( dot( v, to ) / d ) : v;
+  }
+
+  inline vec3 rotation_delta( const quat &r, const quat &r0 ) {
+    const quat d    = r * conj( r0 );
+    const fp64 sign = d.w < 0 ? -1 : 1;
+    const vec3 v    = vec3( d.x, d.y, d.z ) * sign;
+    const fp64 q    = dot( v, v );
+    if( q < 0.02 * 0.02 ) {
+      // 2 asin( |v| ) / |v| by its series, to 1e-15: a step turns a body by little
+      return v * ( 2 + q * ( 1.0 / 3 + q * ( 3.0 / 20 + q * ( 5.0 / 56 + q * ( 35.0 / 576 ) ) ) ) );
+    }
+    const fp64 sn = std::sqrt( q );
+    return v * ( 2 * std::atan2( sn, d.w * sign ) / sn );
+  }
+
+  inline quat rotation_step( const quat &q, const vec3 &w, fp64 h ) {
+    const fp64 a2 = dot( w, w ) * h * h;
+    if( a2 < 0.04 * 0.04 ) {
+      // sine and cosine of the half angle by their series, to 1e-15
+      const fp64 x    = 0.25 * a2;
+      const fp64 sine = 0.5 * h * ( 1 - x * ( 1.0 / 6 - x * ( 1.0 / 120 - x * ( 1.0 / 5040 ) ) ) );
+      const fp64 cosine = 1 - x * ( 0.5 - x * ( 1.0 / 24 - x * ( 1.0 / 720 ) ) );
+      const quat turn   = quat( w * sine, cosine ) * q;
+      // both of unit length, so one Newton step from 1 normalises to 1e-15 without a root
+      const fp64 off =
+        1 - ( turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w );
+      return std::fabs( off ) < 1e-8 ? turn * ( 1 + 0.5 * off ) : norm( turn );
+    }
+    const fp64 a    = std::sqrt( a2 );
+    const vec3 axis = w * ( std::sin( 0.5 * a ) / ( a / h ) );
+    return norm( quat( axis, std::cos( 0.5 * a ) ) * q );
+  }
 } // namespace styx
 
 #if defined( VECMATH_CONTRACT_OFF )

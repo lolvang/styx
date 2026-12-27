@@ -88,6 +88,15 @@ namespace styx {
   // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
   // a scaled rotation.
   vec3 rotate_fast( const vec3 &v, const quat &r );
+  // v turned the shortest way from the direction `from` to `to`, both of length 1, for a v at right
+  // angles to `from`. v as it is when the two are opposite, where no way is the shortest.
+  vec3 rotate_between( const vec3 &v, const vec3 &from, const vec3 &to );
+  // The rotation from r0 to r as a vector, the shorter way: its axis times its angle. Both must
+  // have length 1. rotation_step( r0, rotation_delta( r, r0 ), 1 ) is r, or -r, the same turn.
+  vec3 rotation_delta( const quat &r, const quat &r0 );
+  // q turned by the angular velocity w over the time h: by the angle |w| h about w. q must have
+  // length 1, and so has the result.
+  quat rotation_step( const quat &q, const vec3 &w, fp64 h );
   quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 

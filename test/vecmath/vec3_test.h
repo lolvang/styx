@@ -481,5 +481,19 @@ namespace styx {
       CHECK( wrong == 0 );
       CHECK( float_below( vec3( 0, 1, -2 ) ) == vec3f( 0, 1, -2 ) );
     }
+
+    TEST_CASE( "vec3_is_finite_clamp_len" ) {
+      CHECK( is_finite( vec3( 1, -2, 1e300 ) ) );
+      for( uint32 k = 0; k < 3; ++k ) {
+        vec3 a( 1, 2, 3 ), b = a;
+        a.a[k] = std::numeric_limits<fp64>::quiet_NaN();
+        b.a[k] = -std::numeric_limits<fp64>::infinity();
+        CHECK( !is_finite( a ) );
+        CHECK( !is_finite( b ) );
+      }
+      CHECK( clamp_len( vec3( 3, 0, 4 ), 5 ) == vec3( 3, 0, 4 ) );
+      CHECK( len( clamp_len( vec3( 3, 0, 4 ), 2.5 ) - vec3( 1.5, 0, 2 ) ) < 1e-15 );
+      CHECK( clamp_len( vec3( 0, 0, 0 ), 0 ) == vec3( 0, 0, 0 ) );
+    }
   } // namespace vec3_test
 } // namespace styx

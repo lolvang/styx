@@ -210,5 +210,44 @@ namespace styx {
         CHECK( a != a );
       }
     }
+
+    TEST_CASE( "quat_rotation_step_and_delta" ) {
+      xor_shift::Rng32 rng( 5 );
+      fp64             worst = 0;
+      for( uint32 i = 0; i < 2000; ++i ) {
+        const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -1, 1 ), z = rng.drand( -1, 1 );
+        const vec3 axis = norm( vec3( x, y, z ) );
+        // small turns too, which have a series of their own
+        const fp64 angle = i % 2 == 0 ? rng.drand( 0, 3.1 ) : rng.drand( 0, 0.06 );
+        const fp64 h     = rng.drand( 0.01, 2 );
+        const quat q     = quat::rotation( norm( vec3( y, z, x ) ), rng.drand( -3, 3 ) );
+        const quat to    = quat::rotation( axis, angle ) * q;
+        const quat got   = rotation_step( q, axis * ( angle / h ), h );
+        worst            = std::fmax( worst, len( got - to ) );
+        worst            = std::fmax( worst, std::fabs( len( got ) - 1 ) );
+        worst            = std::fmax( worst, len( rotation_delta( to, q ) - axis * angle ) );
+        worst            = std::fmax( worst, len( rotation_delta( -to, q ) - axis * angle ) );
+      }
+      CHECK( worst < 1e-14 );
+      const quat q = quat::rotation_x( 1 );
+      CHECK( len( rotation_delta( q, q ) ) < 1e-15 );
+      CHECK( len( rotation_step( q, vec3( 0, 0, 0 ), 1 ) - q ) < 1e-15 );
+    }
+
+    TEST_CASE( "quat_rotate_between" ) {
+      xor_shift::Rng32 rng( 6 );
+      fp64             worst = 0;
+      for( uint32 i = 0; i < 1000; ++i ) {
+        const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -1, 1 ), z = rng.drand( -1, 1 );
+        const vec3 from = norm( vec3( x, y, z ) ), side = norm( cross( from, vec3( y, z, x ) ) );
+        const quat turn = quat::rotation( side, rng.drand( -2.5, 2.5 ) );
+        const vec3 to   = rotate( from, turn );
+        const vec3 v    = side * rng.drand( -2, 2 ) + cross( from, side ) * rng.drand( -2, 2 );
+        worst = std::fmax( worst, len( rotate_between( v, from, to ) - rotate( v, turn ) ) );
+      }
+      CHECK( worst < 1e-13 );
+      const vec3 v( 0, 2, 0 ), from( 1, 0, 0 );
+      CHECK( rotate_between( v, from, -from ) == v );
+    }
   } // namespace quat_test
 } // namespace styx
