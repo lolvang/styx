@@ -1820,13 +1820,13 @@ the focus came to an edge:
 
 | N | Side (m) | Bodies in memory | Steps per swap, most | Slowest move_grid (ms) | Closest edge (m) |
 |---:|---:|---:|---:|---:|---:|
-| 3 | 50 | 12,518 | 27 | 1.4 | 36.0 |
-| 5 | 25 | 8,771 | 11 | 1.3 | 43.8 |
-| 9 | 12.5 | 7,179 | 5 | 1.3 | 47.2 |
-| 17 | 6.25 | 6,445 | 2 | 0.9 | 48.7 |
+| 3 | 50 | 12,545 | 25 | 1.5 | 36.7 |
+| 5 | 25 | 8,806 | 11 | 1.1 | 44.2 |
+| 9 | 12.5 | 7,217 | 5 | 0.9 | 47.3 |
+| 17 | 6.25 | 6,339 | 2 | 0.7 | 48.7 |
 
 The price is more places to read: 70 of them over 290 m with N = 3, and 3,220 with N = 17, most of
-them empty.
+them empty. These times are from [explorations/swaps](explorations/swaps/README.md).
 
 **Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
@@ -2265,6 +2265,7 @@ on MSVC, so warnings fail them.
 | `broadphase` | Structures for the physics layer's pair search against brute force: one axis, a grid, a kd-tree, binary and eight-wide trees of boxes, rebuilt each step or kept with a margin, from 400 to 100,000 bodies, at rest, moving, asleep and waking, in `explorations/broadphase` | the target CPU |
 | `scenes` | Larger scenes on the physics layer, a house under a wrecking ball, trucks, a bridge, a landslide and more, with both solvers and a fine run: what each step takes, and a recording to watch on a page, in `explorations/scenes` | the target CPU |
 | `streaming` | Piles that sleep taken out of the world and put back without their contacts, then woken, hit or undermined, and bodies put back at full speed, with both solvers, in `explorations/streaming` | the target CPU |
+| `swaps` | What it costs to take a part of a sleeping world out of memory and put another in: by hand, by the grid round a moving focus with 3 x 3 to 17 x 17 cells, and moving the origin, in `explorations/swaps` | the target CPU |
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are
