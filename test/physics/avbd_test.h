@@ -560,7 +560,15 @@ namespace styx {
       j.limit  = true;
       j.lower  = -0.5;
       j.upper  = 1;
-      s.run( 180 );
+      // it stops there without a bounce
+      fp64 least = 0, back = 0;
+      for( uint32 k = 0; k < 180; ++k ) {
+        s.run( 1 );
+        const fp64 angle = hinge_angle( s.w, j );
+        least            = std::fmin( least, angle );
+        back             = least < -0.49 ? std::fmax( back, angle - least ) : 0;
+      }
+      CHECK( back < 0.01 );
       // it hangs from the lower limit, which gives the weight's torque
       const fp64 weight = 10 / s.w.bodies[1].inverse_mass;
       CHECK( std::fabs( hinge_angle( s.w, j ) + 0.5 ) < 0.005 );

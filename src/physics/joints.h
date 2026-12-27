@@ -17,6 +17,20 @@ namespace styx {
     // Holds the bodies together at the point, free to turn any way about it.
     joint_id add_ball( world &w, body_id a, body_id b, const vec3 &point );
 
+    // The same with an axis to limit its turning by, as in a neck, a shoulder or a hip: B's axis,
+    // such as the one along a limb, and the middle of the cone that A holds it in, both world
+    // directions as the bodies stand now, of any length but not opposite each other. Nothing is
+    // held until the joint's limits are set:
+    //
+    //   limit, lower, upper      how far B may twist about its axis; 0 as it stands now
+    //   tilt_limit, most_tilt    how far the axis may tilt from the cone's middle, any way
+    //
+    // The twist has no meaning where the axis points straight away from the cone's middle, so limit
+    // the tilt too, to well below pi, if B could get there.
+    joint_id add_ball(
+      world &w, body_id a, body_id b, const vec3 &point, const vec3 &axis, const vec3 &middle
+    );
+
     // Pulls the bodies' points there together by a spring of rest length 0, by its frequency, Hz,
     // and damping ratio (1 is critical) with the two bodies' masses.
     joint_id add_spring(
@@ -38,6 +52,12 @@ namespace styx {
     // The angle that B has turned against A about a hinge's axis since it was made, radians from
     // -pi to pi.
     fp64 hinge_angle( const world &w, const joint &j );
+
+    // How a ball joint with an axis stands, radians: how far B's axis is from the middle of the
+    // cone, 0 to pi, and how far B has twisted about its axis since the joint was made, -pi to pi,
+    // the tilt taken out by the shortest way.
+    fp64 tilt_angle( const world &w, const joint &j );
+    fp64 twist_angle( const world &w, const joint &j );
   } // namespace physics
 } // namespace styx
 

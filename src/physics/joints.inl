@@ -26,14 +26,33 @@ namespace styx {
       j.axis_a = j.axis_b = j.perp_a[0] = j.perp_a[1] = j.ref_a = j.ref_b = none;
       j.limit                                                             = false;
       j.lower = j.upper = 0;
+      j.tilt_limit      = false;
+      j.most_tilt       = 0;
       j.hertz = j.damping_ratio = j.friction = 0;
-      j.impulse                              = joint_impulse{ none, { 0, 0 }, 0, none };
+      j.impulse                              = joint_impulse{ none, { 0, 0 }, 0, 0, none };
       j.generation                           = generation;
       j.used                                 = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
       return joint_id{ slot, generation };
+    }
+
+    inline joint_id add_ball(
+      world &w, body_id a, body_id b, const vec3 &point, const vec3 &axis, const vec3 &middle
+    ) {
+      const joint_id id = add_ball( w, a, b, point );
+      joint         *j  = find_joint( w, id );
+      if( j != nullptr ) {
+        const quat qa = conj( w.bodies[j->a].rotation ), qb = conj( w.bodies[j->b].rotation );
+        const vec3 to = norm( axis ), from = norm( middle );
+        const vec3 p = helpers::any_perpendicular( from );
+        j->axis_a    = rotate( from, qa );
+        j->axis_b    = rotate( to, qb );
+        j->ref_a     = rotate( p, qa );
+        j->ref_b     = rotate( helpers::carried( p, from, to ), qb );
+      }
+      return id;
     }
 
     inline joint_id add_spring(
@@ -95,6 +114,14 @@ namespace styx {
       const vec3 n  = rotate( j.axis_a, qa );
       const vec3 ra = rotate( j.ref_a, qa ), rb = rotate( j.ref_b, qb );
       return std::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
+    }
+
+    inline fp64 tilt_angle( const world &w, const joint &j ) {
+      return helpers::ball_turn_of( w, j ).tilt;
+    }
+
+    inline fp64 twist_angle( const world &w, const joint &j ) {
+      return helpers::ball_turn_of( w, j ).twist;
     }
   } // namespace physics
 } // namespace styx

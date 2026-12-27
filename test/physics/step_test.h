@@ -245,6 +245,104 @@ namespace styx {
       }
     }
 
+    // A ball joint's axis stays within its cone and its twist within the limits, whatever turns it:
+    // the bar falls or is spun until it comes to rest against one.
+    TEST_CASE( "physics_step_ball_limits" ) {
+      const vec3 up( 0, 1, 0 ), none( 0, 0, 0 );
+      for( uint32 i = 0; i < 12; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled    = false;
+        // 0: falls over against the cone, 1: spun against the upper twist limit, 2: the lower
+        const uint32  kind = i / 2 % 3;
+        const bool    both = i >= 6; // friction as well
+        const body_id post = s.add_ball_at( none, 0 );
+        const quat    q    = quat::rotation( norm( vec3( 1, 0, 0.5 ) ), 0.1 );
+        const body_id bar  = s.add(
+          geo::make_box( rotate( vec3( 0, 0.6, 0 ), q ), q, vec3( 0.15, 0.4, 0.05 ) ), 1000
+        );
+        const vec3 along = rotate( up, q );
+        joint     &j     = *find_joint( s.w, add_ball( s.w, post, bar, none, along, up ) );
+        j.limit = j.tilt_limit = true;
+        j.lower                = -0.4;
+        j.upper                = 0.7;
+        j.most_tilt            = 0.8;
+        j.friction             = both ? 5 : 0;
+        fp64 tilted = 0, least = 0, most = 0, apart = 0, back = 0;
+        for( uint32 k = 0; k < 240; ++k ) {
+          if( kind > 0 && k < 60 ) {
+            s.at( bar ).angular_velocity =
+              s.at( bar ).angular_velocity + along * ( kind == 1 ? 0.3 : -0.3 );
+          }
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          tilted = std::fmax( tilted, tilt_angle( s.w, j ) );
+          least  = std::fmin( least, twist_angle( s.w, j ) );
+          most   = std::fmax( most, twist_angle( s.w, j ) );
+          apart  = std::fmax( apart, len( anchor_b( s.w, j ) ) );
+          back   = tilted > 0.79 ? std::fmax( back, tilted - tilt_angle( s.w, j ) ) : 0;
+        }
+        CAPTURE( i );
+        CAPTURE( least );
+        CAPTURE( most );
+        CHECK( tilted < 0.83 );
+        CHECK( most < 0.73 );
+        CHECK( least > -0.43 );
+        CHECK( apart < 5e-3 );
+        CHECK( back < 0.05 ); // it stops there and hardly bounces
+        CHECK( ( kind == 1 ? most > 0.68 : kind == 2 ? least < -0.38 : true ) );
+        // it rests against the cone, which carries what friction doesn't
+        CHECK( tilt_angle( s.w, j ) == Approx( 0.8 ).epsilon( 0.01 ) );
+        const fp64 holds = 0.6 * std::sin( 0.8 ) * 10 / s.at( bar ).inverse_mass * s.dt;
+        CHECK( j.impulse.tilt < holds * 1.05 );
+        CHECK( j.impulse.tilt > ( both ? 0 : 0.95 ) * holds );
+      }
+    }
+
+    // An arm of three bars falls until each hangs at the most that its joint lets it tilt, where
+    // the first joint carries all three, and comes to rest.
+    TEST_CASE( "physics_step_ball_limits_chain" ) {
+      for( uint32 i = 0; i < 2; ++i ) {
+        step_scene     s( 4 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled    = false;
+        const vec3 along( 1, 0, 0 );
+        body_id    last = s.add_ball_at( vec3( 0, 0, 0 ), 0 );
+        body_id    bars[3];
+        for( uint32 k = 0; k < 3; ++k ) {
+          bars[k] = s.add(
+            geo::make_box( vec3( k + 0.5, 0, 0 ), quat::identity(), vec3( 0.4, 0.1, 0.1 ) ), 1000
+          );
+          joint &j =
+            *find_joint( s.w, add_ball( s.w, last, bars[k], vec3( k, 0, 0 ), along, along ) );
+          j.limit = j.tilt_limit = true;
+          j.lower                = -0.1;
+          j.upper                = 0.1;
+          j.most_tilt            = 0.2;
+          last                   = bars[k];
+        }
+        for( uint32 k = 0; k < 240; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CAPTURE( i );
+        fp64 load = 0; // what the bars from k on weigh on joint k, N m
+        for( uint32 k = 3; k-- > 0; ) {
+          const joint &j = s.w.joints[k];
+          const vec3   d = rotate( along, s.at( bars[k] ).rotation );
+          load += ( 2 - k ) * d.x + 0.5 * d.x;
+          CHECK( std::fabs( tilt_angle( s.w, j ) - 0.2 ) < 0.004 );
+          CHECK(
+            j.impulse.tilt ==
+            Approx( load * 10 / s.at( bars[k] ).inverse_mass * s.dt ).epsilon( 0.04 )
+          );
+          CHECK( len( s.at( bars[k] ).velocity ) < 0.01 );
+        }
+      }
+    }
+
     TEST_CASE( "physics_step_joints_keep_momentum" ) {
       step_scene       s( 6 );
       split_mix::Rng64 rng( 9 );

@@ -60,6 +60,51 @@ namespace styx {
       }
     }
 
+    // The angles of a ball joint with an axis: from its making, and after B is turned by a twist
+    // and a tilt; and the axes give the angles' rates.
+    TEST_CASE( "physics_joint_ball_angles" ) {
+      contact_arenas     contacts;
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      split_mix::Rng64   rng( 5 );
+      for( uint32 round = 0; round < 50; ++round ) {
+        world         w = make_world( 2, 1, memory, contacts.a, contacts.b, contacts.resting );
+        const vec3    half( 0.1, 0.4, 0.2 );
+        const quat    qa = random_turn( rng ), qb = random_turn( rng );
+        const body_id a = add_body( w, geo::make_box( random_vec3( rng ), qa, half ), 1, scratch );
+        const body_id b = add_body( w, geo::make_box( random_vec3( rng ), qb, half ), 1, scratch );
+        const vec3    middle = norm( random_vec3( rng ) );
+        const vec3    side   = norm( cross( middle, random_vec3( rng ) ) );
+        const fp64    start  = rng.drand( 0.1, 2.5 );
+        const vec3    axis   = rotate( middle, quat::rotation( side, start ) );
+        const joint  &j =
+          *find_joint( w, add_ball( w, a, b, random_vec3( rng ), axis * 3, middle * 0.5 ) );
+        CHECK_FALSE( j.tilt_limit );
+        CHECK( tilt_angle( w, j ) == Approx( start ).epsilon( 1e-12 ) );
+        CHECK( std::fabs( twist_angle( w, j ) ) < 1e-12 );
+        // back to the middle, twisted there, then tilted another way, and all turned together
+        const fp64 twist = rng.drand( -3, 3 ), tilt = rng.drand( 0.1, 2.5 );
+        const vec3 other          = norm( cross( middle, random_vec3( rng ) ) );
+        const quat both           = random_turn( rng );
+        w.bodies[b.slot].rotation = both * quat::rotation( other, tilt ) *
+                                    quat::rotation( middle, twist ) *
+                                    quat::rotation( side, -start ) * qb;
+        w.bodies[a.slot].rotation = both * qa;
+        CHECK( tilt_angle( w, j ) == Approx( tilt ).epsilon( 1e-12 ) );
+        CHECK( twist_angle( w, j ) == Approx( twist ).epsilon( 1e-10 ) );
+
+        const ph::ball_turn t    = ph::ball_turn_of( w, j );
+        const vec3          spin = random_vec3( rng );
+        const fp64          e    = 1e-6;
+        body               &bb   = w.bodies[b.slot];
+        const quat          q    = bb.rotation;
+        bb.rotation              = quat::rotation( norm( spin ), len( spin ) * e ) * q;
+        CHECK( std::fabs( ( tilt_angle( w, j ) - t.tilt ) / e - dot( spin, t.tilt_axis ) ) < 1e-4 );
+        CHECK(
+          std::fabs( ( twist_angle( w, j ) - t.twist ) / e - dot( spin, t.twist_axis ) ) < 1e-3
+        );
+      }
+    }
+
     // Joints go with either of their bodies, others stay, and a freed slot's old id is stale.
     TEST_CASE( "physics_joints_removed_with_their_bodies" ) {
       contact_arenas     contacts;

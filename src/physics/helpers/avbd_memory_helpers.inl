@@ -86,6 +86,7 @@ namespace styx {
         m.lambda[3] = p.align[0] * per;
         m.lambda[4] = p.align[1] * per;
         m.lambda[5] = -std::fabs( p.limit ) * per;
+        m.lambda[6] = -p.tilt * per;
         m.side      = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
         m.friction  = p.friction * -per;
         m.held      = quat::identity();
@@ -93,7 +94,7 @@ namespace styx {
         for( int i = 0; i < 3; ++i ) {
           m.friction_penalty[0][i] = m.friction_penalty[1][i] = 0; // the usual start
         }
-        for( int i = 0; i < 6; ++i ) {
+        for( int i = 0; i < 7; ++i ) {
           m.penalty[0][i] = m.penalty[1][i] = k;
         }
         return m;
@@ -112,7 +113,7 @@ namespace styx {
       // Whether a joint gave nothing last step, as a new one.
       inline bool gave_nothing( const joint_impulse &p ) {
         return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0 &&
-               dot( p.friction, p.friction ) == 0;
+               p.tilt == 0 && dot( p.friction, p.friction ) == 0;
       }
 
       inline void carry_joints( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {

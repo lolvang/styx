@@ -5,21 +5,25 @@
 
 // The soft step's joints, solved one at a time in the order of their slots: Box3D's spherical and
 // revolute joints, the anchors held by three rows solved together, a hinge's axes by two more, and
-// its limits by one each. Friction goes first, so that what holds the joint gets the last word.
+// the limits by one each. Friction goes first, so that what holds the joint gets the last word.
 
 namespace styx {
   namespace physics {
     namespace helpers {
-      // A hinge's current angular rows: the two alignment rows' axes (b x p, for B's spin less A's)
-      // and values (p . b), and the limit's axis; per axis the spins a unit impulse gives, and
-      // mass.
-      struct hinge_rows {
-        vec3 axis[2];
-        fp64 value[2];
-        vec3 normal;
-        fp64 angle; // 0 without a limit
-        vec3 spin_a[3], spin_b[3];
-        fp64 mass[3];
+      // A row on B's spin less A's about an axis: the spins that a unit impulse gives, and mass.
+      struct turn_row {
+        vec3 axis, spin_a, spin_b;
+        fp64 mass;
+      };
+
+      // The rows that hold a joint's turning, as the bodies stand: a hinge's two alignments
+      // (b x p) with their values (p . b), the turn about its axis or a ball's twist, and a ball's
+      // tilt, with their angles. Those the joint doesn't have are not set.
+      struct joint_turns {
+        turn_row align[2];
+        fp64     value[2];
+        turn_row turn, tilt;
+        fp64     angle, tilted;
       };
 
       // A symmetric 3 x 3 matrix.
@@ -33,14 +37,14 @@ namespace styx {
         vec3   delta_centre;     // B's centre less A's at prepare
         vec3   impulse;
         // at the bodies' poses now (update_joint): the anchors, the gap and the inverse of the
-        // effective mass, and a hinge's rows
-        vec3        arm_a, arm_b, gap;
-        sym3        mass;
-        hinge_rows *rows;
-        // a hinge's rows: its joint, the alignment impulses (x, y) and the limits'
+        // effective mass, and the rows that hold its turning, null without any
+        vec3         arm_a, arm_b, gap;
+        sym3         mass;
+        joint_turns *turns;
+        // its joint, a hinge's alignment impulses (x, y) and the limits'
         const joint *source;
-        vec3         hinge_impulse;
-        fp64         lower_impulse, upper_impulse;
+        vec3         align_impulse;
+        fp64         lower_impulse, upper_impulse, tilt_impulse;
         softness     spring; // a soft joint's, at its own frequency
         // the friction's impulse, the most it may be, and the inverse of its effective mass now
         vec3 friction;
@@ -83,7 +87,7 @@ namespace styx {
         r.delta_centre = bb.position - ba.position;
         r.impulse      = j.impulse.force * -share;
         r.source       = &j;
-        r.hinge_impulse =
+        r.align_impulse =
           j.hinge ? vec3( j.impulse.align[0], j.impulse.align[1], 0 ) * -share : vec3( 0, 0, 0 );
         r.lower_impulse = j.limit ? std::fmax( -j.impulse.limit * share, 0.0 ) : 0;
         r.upper_impulse = j.limit ? std::fmax( j.impulse.limit * share, 0.0 ) : 0;
@@ -91,80 +95,100 @@ namespace styx {
         r.most_friction = j.friction * h;
         r.friction      = held_within( j.impulse.friction * -share, r.most_friction );
 
-        r.rows = nullptr;
+        r.tilt_impulse = j.tilt_limit ? std::fmax( j.impulse.tilt * share, 0.0 ) : 0;
+        r.turns        = nullptr;
         return r;
       }
 
-      inline hinge_rows hinge_rows_of( const world &w, const joint &j ) {
-        hinge_rows  r;
+      inline turn_row turn_row_of( const body &a, const body &b, const vec3 &axis ) {
+        turn_row r;
+        r.axis       = axis;
+        r.spin_a     = a.inverse_inertia * axis;
+        r.spin_b     = b.inverse_inertia * axis;
+        const fp64 k = dot( axis, r.spin_a ) + dot( axis, r.spin_b );
+        r.mass       = k > 0 ? 1 / k : 0;
+        return r;
+      }
+
+      inline void turn_by( body &a, body &b, const turn_row &r, fp64 impulse ) {
+        a.angular_velocity = a.angular_velocity - r.spin_a * impulse;
+        b.angular_velocity = b.angular_velocity + r.spin_b * impulse;
+      }
+
+      inline joint_turns joint_turns_of( const world &w, const joint &j ) {
+        joint_turns r;
         const body &ba = w.bodies[j.a];
         const body &bb = w.bodies[j.b];
-        const vec3  b  = rotate( j.axis_b, bb.rotation );
-        for( int i = 0; i < 2; ++i ) {
-          const vec3 p = rotate( j.perp_a[i], ba.rotation );
-          r.axis[i]    = cross( b, p );
-          r.value[i]   = dot( p, b );
+        if( j.hinge ) {
+          const vec3 b = rotate( j.axis_b, bb.rotation );
+          for( int i = 0; i < 2; ++i ) {
+            const vec3 p = rotate( j.perp_a[i], ba.rotation );
+            r.align[i]   = turn_row_of( ba, bb, cross( b, p ) );
+            r.value[i]   = dot( p, b );
+          }
+          r.turn  = turn_row_of( ba, bb, rotate( j.axis_a, ba.rotation ) );
+          r.angle = j.limit ? hinge_angle( w, j ) : 0;
+          return r;
         }
-        r.normal = rotate( j.axis_a, ba.rotation );
-        r.angle  = j.limit ? hinge_angle( w, j ) : 0;
-        for( int i = 0; i < 3; ++i ) {
-          const vec3 &ax = i < 2 ? r.axis[i] : r.normal;
-          r.spin_a[i]    = ba.inverse_inertia * ax;
-          r.spin_b[i]    = bb.inverse_inertia * ax;
-          const fp64 k   = dot( ax, r.spin_a[i] ) + dot( ax, r.spin_b[i] );
-          r.mass[i]      = k > 0 ? 1 / k : 0;
-        }
+        const ball_turn t = ball_turn_of( w, j );
+        r.turn            = turn_row_of( ba, bb, t.twist_axis );
+        r.angle           = t.twist;
+        r.tilt            = turn_row_of( ba, bb, t.tilt_axis );
+        r.tilted          = t.tilt;
         return r;
       }
 
-      // A hinge's alignment rows and limits, soft as the joint (use_bias) or not, the limits
-      // speculative while short of their bound.
-      inline void solve_hinge(
+      // How hard a joint's rows close their errors in a pass.
+      struct row_softness {
+        fp64 mass_scale, impulse_scale, rate, inv_h;
+      };
+
+      // Keeps an angle, which grows along the row, on one side of a bound: above it with sign 1,
+      // below it with -1. `left` is how far it still is from there, and held the impulse so far.
+      // Speculative while short of the bound.
+      inline void solve_limit(
+        body &a, body &b, const turn_row &r, fp64 sign, fp64 left, const row_softness &s, fp64 &held
+      ) {
+        fp64 bias = left * s.inv_h, scale = 1, carried = 0;
+        if( left <= 0 ) {
+          bias    = left * s.rate;
+          scale   = s.mass_scale;
+          carried = s.impulse_scale;
+        }
+        const fp64 speed = sign * dot( b.angular_velocity - a.angular_velocity, r.axis );
+        const fp64 dl    = r.mass > 0 ? -( speed + bias ) * r.mass * scale - carried * held : 0;
+        const fp64 total = std::fmax( held + dl, 0.0 );
+        turn_by( a, b, r, sign * ( total - held ) );
+        held = total;
+      }
+
+      // A hinge's alignment rows and the limits, soft as the joint (use_bias) or not.
+      inline void solve_turns(
         world &w, joint_row &r, const softness &soft, fp64 inv_h, bool use_bias
       ) {
-        const joint      &j          = *r.source;
-        body             &ba         = w.bodies[r.a];
-        body             &bb         = w.bodies[r.b];
-        const hinge_rows &h          = *r.rows;
-        fp64              mass_scale = 1, impulse_scale = 0, rate = 0;
-        if( use_bias ) {
-          mass_scale    = soft.mass_scale;
-          impulse_scale = soft.impulse_scale;
-          rate          = soft.bias_rate;
-        }
-        fp64 *carried[2] = { &r.hinge_impulse.x, &r.hinge_impulse.y };
-        for( int i = 0; i < 2; ++i ) {
-          const vec3 &ax   = h.axis[i];
-          const fp64  cdot = dot( bb.angular_velocity - ba.angular_velocity, ax );
-          const fp64  dl = h.mass[i] > 0 ? -( cdot + rate * h.value[i] ) * h.mass[i] * mass_scale -
-                                             impulse_scale * *carried[i] :
-                                           0;
+        const joint       &j  = *r.source;
+        body              &ba = w.bodies[r.a];
+        body              &bb = w.bodies[r.b];
+        const joint_turns &t  = *r.turns;
+        const row_softness s =
+          use_bias ? row_softness{ soft.mass_scale, soft.impulse_scale, soft.bias_rate, inv_h } :
+                     row_softness{ 1, 0, 0, inv_h };
+        fp64 *carried[2] = { &r.align_impulse.x, &r.align_impulse.y };
+        for( int i = 0; i < 2 && j.hinge; ++i ) {
+          const turn_row &row  = t.align[i];
+          const fp64      cdot = dot( bb.angular_velocity - ba.angular_velocity, row.axis );
+          const fp64 dl = row.mass > 0 ? -( cdot + s.rate * t.value[i] ) * row.mass * s.mass_scale -
+                                           s.impulse_scale * *carried[i] :
+                                         0;
           *carried[i] += dl;
-          ba.angular_velocity = ba.angular_velocity - h.spin_a[i] * dl;
-          bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * dl;
+          turn_by( ba, bb, row, dl );
         }
-        if( !j.limit ) {
-          return;
+        if( j.limit ) {
+          solve_limit( ba, bb, t.turn, 1, t.angle - j.lower, s, r.lower_impulse );
+          solve_limit( ba, bb, t.turn, -1, j.upper - t.angle, s, r.upper_impulse );
         }
-        for( int side = 0; side < 2; ++side ) {
-          const fp64 sign = side == 0 ? 1 : -1;
-          const fp64 c    = side == 0 ? h.angle - j.lower : j.upper - h.angle;
-          fp64      &held = side == 0 ? r.lower_impulse : r.upper_impulse;
-          fp64       bias = 0, ms = 1, is = 0;
-          if( c > 0 ) {
-            bias = c * inv_h;
-          } else if( use_bias ) {
-            bias = rate * c;
-            ms   = mass_scale;
-            is   = impulse_scale;
-          }
-          const fp64 cdot     = sign * dot( bb.angular_velocity - ba.angular_velocity, h.normal );
-          const fp64 dl       = h.mass[2] > 0 ? -( cdot + bias ) * h.mass[2] * ms - is * held : 0;
-          const fp64 total    = std::fmax( held + dl, 0.0 );
-          const fp64 turn     = sign * ( total - held );
-          ba.angular_velocity = ba.angular_velocity - h.spin_a[2] * turn;
-          bb.angular_velocity = bb.angular_velocity + h.spin_b[2] * turn;
-          held                = total;
+        if( j.tilt_limit && !j.hinge ) {
+          solve_limit( ba, bb, t.tilt, -1, j.most_tilt - t.tilted, s, r.tilt_impulse );
         }
       }
 
@@ -216,9 +240,10 @@ namespace styx {
         add_arm( k, ba.inverse_inertia, r.arm_a );
         add_arm( k, bb.inverse_inertia, r.arm_b );
         r.mass = inverse( k );
-        if( r.rows != nullptr ) {
-          *r.rows = hinge_rows_of( w, *r.source );
-        } else if( r.most_friction > 0 ) {
+        if( r.turns != nullptr ) {
+          *r.turns = joint_turns_of( w, *r.source );
+        }
+        if( r.most_friction > 0 && !r.source->hinge ) {
           const mat3 &x = ba.inverse_inertia, &y = bb.inverse_inertia;
           r.turn_mass = inverse(
             sym3{
@@ -236,14 +261,19 @@ namespace styx {
         if( r.most_friction > 0 ) {
           turn_pair( ba, bb, r.friction );
         }
-        if( r.rows != nullptr ) {
-          const hinge_rows &h = *r.rows;
-          const fp64        l[3] =
-            { r.hinge_impulse.x, r.hinge_impulse.y, r.lower_impulse - r.upper_impulse };
-          for( int i = 0; i < 3; ++i ) {
-            ba.angular_velocity = ba.angular_velocity - h.spin_a[i] * l[i];
-            bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * l[i];
-          }
+        if( r.turns == nullptr ) {
+          return;
+        }
+        const joint_turns &t = *r.turns;
+        if( r.source->hinge ) {
+          turn_by( ba, bb, t.align[0], r.align_impulse.x );
+          turn_by( ba, bb, t.align[1], r.align_impulse.y );
+        }
+        if( r.source->limit ) {
+          turn_by( ba, bb, t.turn, r.lower_impulse - r.upper_impulse );
+        }
+        if( r.source->tilt_limit && !r.source->hinge ) {
+          turn_by( ba, bb, t.tilt, -r.tilt_impulse );
         }
       }
 
@@ -257,9 +287,9 @@ namespace styx {
         body      &bb   = w.bodies[r.b];
         const vec3 spin = bb.angular_velocity - ba.angular_velocity;
         vec3       wanted;
-        if( r.rows != nullptr ) {
-          const vec3 &n = r.rows->normal;
-          wanted        = n * ( dot( r.friction, n ) - r.rows->mass[2] * dot( spin, n ) );
+        if( r.source->hinge ) {
+          const vec3 &n = r.turns->turn.axis;
+          wanted        = n * ( dot( r.friction, n ) - r.turns->turn.mass * dot( spin, n ) );
         } else {
           wanted = r.friction - mul( r.turn_mass, spin );
         }
@@ -316,8 +346,8 @@ namespace styx {
           }
           joint_row &r = out.rows[out.count++];
           r            = prepare_joint( w, j, h, share );
-          if( j.hinge ) {
-            r.rows = scratch.push_array<hinge_rows>( 1 );
+          if( holds_turns( j ) ) {
+            r.turns = scratch.push_array<joint_turns>( 1 );
           }
           update_joint( w, st, r );
         }
@@ -336,8 +366,8 @@ namespace styx {
           joint_row &r = joints.rows[i];
           solve_joint_friction( w, r );
           solve_joint( w, r, soft, true );
-          if( r.rows != nullptr ) {
-            solve_hinge( w, r, soft, inv_h, true );
+          if( r.turns != nullptr ) {
+            solve_turns( w, r, soft, inv_h, true );
           }
         }
       }
@@ -351,8 +381,8 @@ namespace styx {
           update_joint( w, st, r );
           solve_joint_friction( w, r );
           solve_joint( w, r, soft, false );
-          if( r.rows != nullptr ) {
-            solve_hinge( w, r, soft, inv_h, false );
+          if( r.turns != nullptr ) {
+            solve_turns( w, r, soft, inv_h, false );
           }
         }
       }
@@ -363,9 +393,10 @@ namespace styx {
           const joint_row &r  = joints.rows[i];
           joint_impulse   &to = w.joints[r.source - w.joints].impulse;
           to.force            = r.impulse * -n;
-          to.align[0]         = r.hinge_impulse.x * -n;
-          to.align[1]         = r.hinge_impulse.y * -n;
+          to.align[0]         = r.align_impulse.x * -n;
+          to.align[1]         = r.align_impulse.y * -n;
           to.limit            = ( r.upper_impulse - r.lower_impulse ) * n;
+          to.tilt             = r.tilt_impulse * n;
           to.friction         = r.friction * -n;
         }
       }

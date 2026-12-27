@@ -129,9 +129,9 @@ namespace styx {
 
     struct avbd_joint_memory {
       // the multipliers and each side's stiffnesses: the anchors' along x, y and z, a hinge's two
-      // axes' and its limit's
-      fp64   lambda[6];
-      fp64   penalty[2][6];
+      // axes', the angle's limit and the tilt's
+      fp64   lambda[7];
+      fp64   penalty[2][7];
       fp64   side;   // the limit that was held: 1 the lower, -1 the upper, 0 none
       uint64 search; // as the contact's
       // The friction's torque, a world vector, and its stiffnesses, a hinge's first about its axis;
@@ -172,7 +172,7 @@ namespace styx {
     };
 
     // The memory for w, which must be the world it is used with. Takes sizeof( avbd_body_memory )
-    // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 288, from
+    // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 320, from
     // the first arena. The contacts lie in the next two by turns, sizeof( avbd_contact_memory )
     // each, about 0.5 KB, and those of sleeping bodies in the last: give them arenas of their own,
     // as make_world's.

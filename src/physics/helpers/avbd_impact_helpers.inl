@@ -60,6 +60,30 @@ namespace styx {
         return r;
       }
 
+      // A limit's row with the forces that it takes at the joint's anchors to leave the gap between
+      // them as it was. Without these its row and the anchors' undo each other's work where a
+      // body's weight is far out from its anchor: four passes took 15% of the speed off a bar.
+      inline impact_row with_anchors( const world &w, const avbd_joint &j, const impact_row &r ) {
+        const body &ba = w.bodies[r.a];
+        const body &bb = w.bodies[r.b];
+        const vec3 &a = j.arm[0], &b = j.arm[1];
+        vec3        k[3]; // what a unit force along each axis does to the gap
+        for( uint32 i = 0; i < 3; ++i ) {
+          const vec3 e = world_axis( i );
+          k[i]         = e * ( ba.inverse_mass + bb.inverse_mass ) +
+                         cross( ba.inverse_inertia * cross( a, e ), a ) +
+                         cross( bb.inverse_inertia * cross( b, e ), b );
+        }
+        const vec3 opens =
+          cross( ba.inverse_inertia * r.ja, a ) - cross( bb.inverse_inertia * r.jb, b );
+        const vec3 force = inverse( mat3( k[0], k[1], k[2] ) ) * -opens;
+        impact_row out   = impact_row_of(
+          w, r.a, r.b, r.kind, force, r.ja + cross( a, force ), r.jb - cross( b, force )
+        );
+        out.target = r.target;
+        return out;
+      }
+
       // How fast a row's value grows before the passes, as they start with no impulse.
       inline fp64 speed_of( const world &w, const impact_row &r ) {
         return row_speed( w.bodies[r.a], w.bodies[r.b], r.jl, r.ja, r.jb );
@@ -131,12 +155,25 @@ namespace styx {
         return r;
       }
 
-      // The row of the limit that a hinge is nearer to.
-      inline impact_row limit_row( const world &w, const avbd_joint &j, fp64 h ) {
+      // The rows of a joint's limits: the one that its angle is nearer to, and a ball's tilt.
+      struct limit_rows {
+        impact_row row[2];
+        uint32     count;
+      };
+
+      inline limit_rows limit_rows_of( const world &w, const avbd_joint &j, fp64 h ) {
         const vec3 none( 0, 0, 0 );
-        impact_row r = impact_row_of( w, j.a, j.b, impact_push, none, j.turn[0][2], j.turn[1][2] );
-        r.target     = -std::fmax( j.stop.c0, 0.0 ) / h;
-        return r;
+        limit_rows out;
+        out.count = 0;
+        for( uint32 k = 2; k < 4; ++k ) {
+          if( k == 2 ? j.side == 0 : !j.leans ) {
+            continue;
+          }
+          impact_row &r = out.row[out.count++];
+          r        = impact_row_of( w, j.a, j.b, impact_push, none, j.turn[0][k], j.turn[1][k] );
+          r.target = -std::fmax( k == 2 ? j.stop.c0 : j.lean.c0, 0.0 ) / h;
+        }
+        return out;
       }
 
       // What the impacts pushed, for the contacts' reported impulses: point k of contact i is at
@@ -178,10 +215,11 @@ namespace styx {
         }
         for( uint32 i = 0; i < js.count; ++i ) {
           const avbd_joint &j = js.items[i];
-          room += 6;
-          if( j.side != 0 ) {
-            const impact_row r     = limit_row( w, j, h );
-            const fp64       reach = std::fmax( len( j.arm[0] ), len( j.arm[1] ) );
+          room += 7;
+          const limit_rows limits = limit_rows_of( w, j, h );
+          for( uint32 k = 0; k < limits.count; ++k ) {
+            const impact_row &r     = limits.row[k];
+            const fp64        reach = std::fmax( len( j.arm[0] ), len( j.arm[1] ) );
             if( ( speed_of( w, r ) - r.target ) * reach < -t.impact_speed ) {
               hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] = 1;
               any                                                   = true;
@@ -224,8 +262,9 @@ namespace styx {
             rows[count++] =
               impact_row_of( w, j.a, j.b, impact_joint, none, j.turn[0][k], j.turn[1][k] );
           }
-          if( j.side != 0 ) {
-            rows[count++] = limit_row( w, j, h );
+          const limit_rows limits = limit_rows_of( w, j, h );
+          for( uint32 k = 0; k < limits.count; ++k ) {
+            rows[count++] = with_anchors( w, j, limits.row[k] );
           }
         }
         vec3 *velocity = scratch.push_array<vec3>( w.body_count );

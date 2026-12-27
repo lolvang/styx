@@ -46,7 +46,7 @@ namespace styx {
           if( !holds_moving( w, j ) ) {
             continue;
           }
-          if( j.limit || j.hertz > 0 || j.friction > 0 ) {
+          if( j.limit || j.tilt_limit || j.hertz > 0 || j.friction > 0 ) {
             held[j.a] = held[j.b] = 1;
           }
           if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {

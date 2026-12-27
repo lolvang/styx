@@ -24,6 +24,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, joint_impulse, force );
       STYX_LAYOUT_FIELD( h, joint_impulse, align );
       STYX_LAYOUT_FIELD( h, joint_impulse, limit );
+      STYX_LAYOUT_FIELD( h, joint_impulse, tilt );
       STYX_LAYOUT_FIELD( h, joint_impulse, friction );
       STYX_LAYOUT_TYPE( h, body );
       STYX_LAYOUT_FIELD( h, body, position );
@@ -63,6 +64,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, joint, limit );
       STYX_LAYOUT_FIELD( h, joint, lower );
       STYX_LAYOUT_FIELD( h, joint, upper );
+      STYX_LAYOUT_FIELD( h, joint, tilt_limit );
+      STYX_LAYOUT_FIELD( h, joint, most_tilt );
       STYX_LAYOUT_FIELD( h, joint, hertz );
       STYX_LAYOUT_FIELD( h, joint, damping_ratio );
       STYX_LAYOUT_FIELD( h, joint, friction );

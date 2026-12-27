@@ -1625,6 +1625,22 @@ physics::find_joint( w, j )->friction = 2; // N m
 It holds up a load that is lighter and brakes a heavier one. Without it a limp figure's joints keep
 swinging, and it never comes to rest.
 
+A ball joint can also be held to the reach of a neck, a shoulder or a hip. Give it the axis along the
+limb and the middle of the cone that the axis is to stay in, then set how far it may tilt from there
+and how far it may twist about itself:
+
+```cpp
+const physics::joint_id neck = physics::add_ball( w, chest, head, point, up, up );
+physics::joint         &n    = *physics::find_joint( w, neck );
+n.tilt_limit                 = true;
+n.most_tilt                  = 0.9; // radians, any way
+n.limit                      = true;
+n.lower                      = -1.2; // the twist, from how it stood when made
+n.upper                      = 1.2;
+```
+
+`tilt_angle` and `twist_angle` tell how it stands.
+
 `step` moves the world, and everything that touched in it can be read afterwards:
 
 ```cpp
@@ -1796,7 +1812,7 @@ before you search; `step` needs no such call.
 Bodies and joints take their memory once, in `make_world`: 1,425 bytes for each body there is room
 for, 580 of them the broad phase's, and at most 570 for each joint. Contacts take 2,336 bytes each,
 in two arenas by turns, and those of sleeping bodies 2,368 in the third, with no limit but the
-arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 288
+arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 320
 for each joint and 1,024 for each contact, the contacts' again in three arenas of their own. The
 scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 5 KB
 with AVBD. Each function's comment says what it takes.

@@ -69,7 +69,8 @@ namespace styx {
       // (perp_a), and its limit's about the axis, below 0 from the lower bound, above from the
       // upper
       fp64 align[2];
-      fp64 limit;
+      fp64 limit;    // a ball's twist limit too, about its axis
+      fp64 tilt;     // a ball's tilt limit's, 0 or more, back towards the middle of the cone
       vec3 friction; // a turn, a world vector
     };
 
@@ -80,11 +81,15 @@ namespace styx {
       uint32 a, b;             // the bodies' slots; a joint is removed with either of them
       vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
       bool   hinge;            // turns about an axis only
-      vec3   axis_a, axis_b;   // the hinge axis in each body's frame
-      vec3   perp_a[2];        // two perpendiculars of the axis in A's frame
-      vec3   ref_a, ref_b;     // a perpendicular in each frame, the same in the world at angle 0
-      bool   limit;            // whether a hinge's angle is held within lower and upper
-      fp64   lower, upper;     // radians, lower no more than upper, both within -pi .. pi
+      // the axis in each body's frame: a hinge's, or for a ball with limits B's own and the middle
+      // of the cone that A holds it in; 0 for a ball without
+      vec3 axis_a, axis_b;
+      vec3 perp_a[2];    // two perpendiculars of the axis in A's frame
+      vec3 ref_a, ref_b; // a perpendicular in each frame, the same in the world at angle 0
+      bool limit;        // whether a hinge's angle, or a ball's twist, stays within these:
+      fp64 lower, upper; // radians, lower no more than upper, both within -pi .. pi
+      bool tilt_limit;   // whether a ball's axis stays within a cone:
+      fp64 most_tilt;    // radians from its middle, above 0 and well below pi
       // above 0 the anchors are joined by a spring of this frequency, Hz, and damping ratio, which
       // the bodies' weight can stretch, instead of held together
       fp64 hertz, damping_ratio;
