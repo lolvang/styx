@@ -1825,7 +1825,7 @@ an AMD Ryzen 9 9950X3D at v4 with clang. At rest: stacks of 4 boxes on ground in
 Asleep they take nothing that shows. Flying: every body moves, none touch for long.
 
 The options also say how much larger the boxes are, and in how many steps a tree is rebuilt once its
-boxes have grown too large.
+boxes have grown too large or many bodies came one by one.
 
 **Searches from one body or shape** ask the world between steps, or in the middle of one. The shape
 need not be a body:

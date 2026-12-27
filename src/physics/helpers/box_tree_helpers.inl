@@ -535,13 +535,25 @@ namespace styx {
         }
       }
 
-      // Adds one body, and makes the tree anew when half of it came like this.
+      constexpr uint32 group_bodies = 64, part_bodies = 4096;
+
+      // Whether half of the tree came one by one, which leaves it worse than one made at once.
+      inline bool is_patched( const box_tree &t ) { return t.added > t.count / 2 + 32; }
+
+      // Whether the tree is made anew over several steps, so that none of them takes long.
+      inline bool in_parts( const broad_phase &p, const box_tree &t ) {
+        return p.options.rebuild_steps > 1 && t.count > part_bodies / 4;
+      }
+
+      // Adds one body, and makes a small tree anew when half of it came like this; tend_trees does
+      // for a large one.
       inline void add_box( broad_phase &p, uint32 tree, uint32 slot, mem::arena_ref scratch ) {
         box_tree  &t      = p.trees[tree];
         const fp64 before = t.area;
         insert_shallow( p, tree, slot, scratch );
         t.made_area += t.area - before;
-        if( ++t.added > t.count / 2 + 32 ) {
+        ++t.added;
+        if( is_patched( t ) && !in_parts( p, t ) ) {
           remake_tree( p, tree, nullptr, 0, scratch );
         }
       }
@@ -557,12 +569,10 @@ namespace styx {
 
       // ---- Rebuilding a tree in parts ----
       //
-      // The top is made anew first, with groups of a few bodies as its leaves, which puts groups
-      // that lie close together below the same nodes. Then the parts below it are made anew, some
-      // at a time. A part holds many groups, so a body can change group. The tree is whole after
-      // each of them.
-
-      constexpr uint32 group_bodies = 64, part_bodies = 4096;
+      // The top is made anew first, with groups of a few bodies (group_bodies) as its leaves, which
+      // puts groups that lie close together below the same nodes. Then the parts below it are made
+      // anew, some at a time. A part holds many groups, so a body can change group. The tree is
+      // whole after each of them.
 
       // Each node's number of bodies, into `held`.
       inline uint32 count_bodies( const broad_phase &p, uint32 node, uint32 *held ) {
@@ -694,16 +704,16 @@ namespace styx {
       // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call.
       inline void tend_trees( broad_phase &p, mem::arena_ref scratch ) {
         for( uint32 tree = 0; tree < 2 && p.rebuilding == 2; ++tree ) {
-          const box_tree &t = p.trees[tree];
-          if( t.count <= 8 || !( t.area > p.options.rebuild_grown * t.made_area ) ) {
+          const box_tree &t     = p.trees[tree];
+          const bool      grown = t.area > p.options.rebuild_grown * t.made_area;
+          if( t.count <= 8 || !( grown || is_patched( t ) ) ) {
             continue;
           }
-          if( p.options.rebuild_steps <= 1 || t.count <= part_bodies / 4 ) {
-            remake_tree( p, tree, nullptr, 0, scratch );
-          } else {
+          if( in_parts( p, t ) ) {
             begin_rebuild( p, tree, scratch );
             return;
           }
+          remake_tree( p, tree, nullptr, 0, scratch );
         }
         if( p.rebuilding != 2 ) {
           const fp64 count = p.trees[p.rebuilding].count + 1.0; // it may be empty by now
