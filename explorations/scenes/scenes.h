@@ -468,7 +468,10 @@ namespace scenes {
       s.at( lever ).group = s.at( wheel ).group = group;
       s.at( wheel ).friction                    = 1.2;
       s.hinge( chassis, lever, pivot, vec3( 0, 0, 1 ), -0.4, 0.4 );
-      physics::add_spring( s.w, chassis, lever, end, 8, 0.7 );
+      // Soft and well damped, as a stiff one tips the truck over on a bank. It pulls from below the
+      // arm's end, so that the truck sinks only about 0.12 m and has way left before the stops.
+      const physics::joint_id spring = physics::add_spring( s.w, chassis, lever, end, 4.5, 2 );
+      physics::find_joint( s.w, spring )->local_a.y -= 0.275;
       physics::add_hinge( s.w, lever, wheel, hub, vec3( 0, 0, 1 ) );
       s.turn( wheel, chassis, -speed / 0.5, strength );
     }
