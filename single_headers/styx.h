@@ -6991,6 +6991,15 @@ inline unsigned long long styx_xgetbv( unsigned int xcr ) {
   return ( (unsigned long long)hi << 32 ) | lo;
 }
 #endif
+
+// What the OS saves of the registers when it switches threads, as bits of XCR0: AVX needs those of
+// xmm and ymm, AVX-512 also its masks and both parts of zmm. All must be set.
+constexpr unsigned long long styx_avx_state    = 0x6;
+constexpr unsigned long long styx_avx512_state = 0xe6;
+
+inline bool styx_saves_state( unsigned long long xcr0, unsigned long long state ) {
+  return ( xcr0 & state ) == state;
+}
 #elif defined( STYX_CPUINFO_ARM64 ) && defined( __APPLE__ )
 inline int styx_sysctl_int( const char *name ) {
   int    v    = 0;
@@ -7133,11 +7142,14 @@ struct cpuinfo {
     if( osUsesXSAVE_XRSTORE ) {
       // Check if the OS will save the YMM registers
       unsigned long long xcrFeatureMask = styx_xgetbv( _XCR_XFEATURE_ENABLED_MASK );
-      avx_256_sup                       = ( xcrFeatureMask & 0x6 ) || false;
-      avx_512_sup                       = ( xcrFeatureMask & 0xe6 ) || false;
+      avx_256_sup                       = styx_saves_state( xcrFeatureMask, styx_avx_state );
+      avx_512_sup                       = styx_saves_state( xcrFeatureMask, styx_avx512_state );
     }
     AVX  = AVX && avx_256_sup;
     AVX2 = AVX2 && avx_256_sup;
+    FMA3 = FMA3 && avx_256_sup; // these work on ymm registers too
+    FMA4 = FMA4 && avx_256_sup;
+    XOP  = XOP && avx_256_sup;
 
     AVX512F    = AVX512F && avx_512_sup;
     AVX512CD   = AVX512CD && avx_512_sup;

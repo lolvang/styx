@@ -122,10 +122,11 @@ ARM64 NEON ARM_FMA ARM_FP16 ARM_DOTPROD ARM_I8MM ARM_BF16 ARM_SME ARM_SME2 ARM_S
 
 The one number is `int ARM_SME_SVL`, the streaming vector length in bytes, 0 without SME.
 
-The AVX, AVX2 and AVX-512 flags are also cleared when the operating system saves no wide
-registers on a task switch. On ARM64, NEON and FMA are always true; the other ARM flags are read
-on macOS only and stay false elsewhere. `print_support()` prints every flag of the machine's
-architecture.
+A CPU's wide registers are of use only when the operating system saves them on a task switch. The
+flags of AVX, AVX2, FMA and XOP are cleared when it doesn't save the AVX registers, and those of
+AVX-512 when it doesn't save all that AVX-512 adds. On ARM64, NEON and FMA are always true; the
+other ARM flags are read on macOS only and stay false elsewhere. `print_support()` prints every
+flag of the machine's architecture.
 
 ```cpp
 const cpuinfo cpu;

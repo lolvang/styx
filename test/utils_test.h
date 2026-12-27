@@ -37,6 +37,18 @@ namespace styx {
       CHECK( t2.z == 9.0 );
     }
 
+#if defined( __x86_64__ ) || defined( _M_X64 )
+    TEST_CASE( "cpuinfo_saved_state" ) {
+      // x87, xmm, ymm, then AVX-512's masks and the two parts of zmm: all of them are needed
+      CHECK( styx_saves_state( 0x07, styx_avx_state ) );
+      CHECK( styx_saves_state( 0xe7, styx_avx_state ) );
+      CHECK( styx_saves_state( 0xe7, styx_avx512_state ) );
+      CHECK( !styx_saves_state( 0x03, styx_avx_state ) );    // xmm alone
+      CHECK( !styx_saves_state( 0x07, styx_avx512_state ) ); // no AVX-512
+      CHECK( !styx_saves_state( 0x67, styx_avx512_state ) ); // half of zmm missing
+    }
+#endif
+
     TEST_CASE( "Timer class gives reasonable values", "[timer]" ) {
       timer::Timer t = timer::Timer();
       CHECK( t.tick() >= 0.0 );
