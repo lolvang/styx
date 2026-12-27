@@ -69,7 +69,7 @@ static void by_hand() {
     fp64               spent[5][times], slowest = 0;
     usize              gone = 0, bytes = 0;
     for( uint32 n = 0; n < times; ++n ) {
-      const axis_box box =
+      const geometric::axis_box box =
         { { side * 1.0, -unbounded, -unbounded }, { unbounded, unbounded, unbounded } };
       r.out.reset();
       timer::Timer clock;
@@ -98,8 +98,9 @@ static void by_hand() {
         slowest = std::fmax( slowest, call );
         step( w, nullptr, step_time, o, r.scratch );
       }
-      w.loaded =
-        axis_box{ { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded } };
+      w.loaded = geometric::axis_box{
+        { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded }
+      };
       step( w, nullptr, step_time, o, r.scratch );
       if( s.status != storing_ok || l.loaded != gone || w.active.count > 0 ) {
         std::printf(

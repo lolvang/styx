@@ -44,15 +44,6 @@ namespace styx {
       uint32 rebuild_steps = 16;
     };
 
-    // A box along the world's axes that holds a shape.
-    struct axis_box {
-      fp64 lower[3], upper[3];
-    };
-    // The same in the trees, rounded outwards.
-    struct axis_boxf {
-      fp32 lower[3], upper[3];
-    };
-
     // Up to eight boxes, compared at once: each of a node below, or of a body.
     struct box_node {
       alignas( 32 ) fp32 lower[3][8];
@@ -75,7 +66,7 @@ namespace styx {
       vec3                  position;
       quat                  rotation;
       geometric::shape_core core;
-      axis_boxf             larger;  // its box in the tree
+      geometric::axis_boxf  larger;  // its box in the tree
       uint32                place;   // there: node << 3 | which of its boxes
       uint8                 tree;    // 0 the static bodies', 1 the others', 2 in none
       bool                  changed; // to be searched for again; then in broad_phase::changed
@@ -87,10 +78,10 @@ namespace styx {
       fp64                reach;   // the largest that pairs were searched for with, m
       uint32              updates; // times the boxes were brought up to date
       // per slot
-      broad_body *bodies;
-      axis_box   *exact; // its shape's box, where it was when last looked at
-      uint32     *changed;
-      uint32      changed_count;
+      broad_body          *bodies;
+      geometric::axis_box *exact; // its shape's box, where it was when last looked at
+      uint32              *changed;
+      uint32               changed_count;
       // the trees, whose nodes lie together; there are never more of them than bodies
       box_tree  trees[2];
       box_node *nodes;

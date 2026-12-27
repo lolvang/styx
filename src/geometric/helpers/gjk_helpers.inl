@@ -462,6 +462,23 @@ namespace styx {
         first.w = first.a - first.b;
         return gjk_seeded( a, b, &first, 1, radius, 1 );
       }
+
+      inline surface_point nearest_on_box( const vec3 &p, const shape &s ) {
+        const fp64 *half = s.core.params.values;
+        const vec3  l    = rotate( p - s.position, conj( s.rotation ) );
+        const vec3  c(
+          std::fmin( std::fmax( l.x, -half[0] ), half[0] ),
+          std::fmin( std::fmax( l.y, -half[1] ), half[1] ),
+          std::fmin( std::fmax( l.z, -half[2] ), half[2] )
+        );
+        const vec3 d    = l - c;
+        const fp64 away = len( d );
+        if( away <= s.core.radius ) {
+          return surface_point{ 0, p };
+        }
+        const vec3 at = c + d * ( s.core.radius / away );
+        return surface_point{ away - s.core.radius, s.position + rotate( at, s.rotation ) };
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx

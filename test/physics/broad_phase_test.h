@@ -11,24 +11,24 @@ namespace styx {
     inline void tally_node( const broad_phase &p, uint32 node, uint32 depth, tree_tally &t ) {
       uint32 children = 0;
       ++t.nodes;
-      t.deepest           = depth > t.deepest ? depth : t.deepest;
-      const axis_boxf all = ph::node_box( p, node );
-      t.area += ph::area_of( all );
-      t.wrong += p.area[node] != ph::area_of( all ) ? 1 : 0;
+      t.deepest                      = depth > t.deepest ? depth : t.deepest;
+      const geometric::axis_boxf all = ph::node_box( p, node );
+      t.area += geometric::area_of( all );
+      t.wrong += p.area[node] != geometric::area_of( all ) ? 1 : 0;
       for( uint32 j = 0; j < 8; ++j ) {
         const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
         if( c == no_box ) {
-          t.wrong += ph::box_in( p, place ).lower[0] != ph::beyond ? 1 : 0;
+          t.wrong += ph::box_in( p, place ).lower[0] != geometric::helpers::beyond_all ? 1 : 0;
           continue;
         }
         ++children;
-        const axis_boxf b = ph::box_in( p, place );
+        const geometric::axis_boxf b = ph::box_in( p, place );
         if( ( c & box_leaf ) != 0 ) {
           const broad_body &k = p.bodies[c & ~box_leaf];
           ++t.bodies;
           t.wrong += k.place != place || std::memcmp( &b, &k.larger, sizeof( b ) ) != 0 ? 1 : 0;
         } else {
-          const axis_boxf below = ph::node_box( p, c );
+          const geometric::axis_boxf below = ph::node_box( p, c );
           t.wrong += p.above[c] != place || std::memcmp( &b, &below, sizeof( b ) ) != 0 ? 1 : 0;
           tally_node( p, c, depth + 1, t );
         }
@@ -179,7 +179,7 @@ namespace styx {
             } else if( what == 6 && b != nullptr ) {
               ph::note_active( w, slot );
               b->core  = geo::make_sphere( b->position, rng.drand( 0.1, 2 ) ).core;
-              b->bound = ph::bound_of( b->core );
+              b->bound = geometric::bound_of( b->core );
             }
           }
           for( uint32 i = 0; i < w.body_count; ++i ) {

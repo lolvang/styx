@@ -52,6 +52,15 @@ namespace styx {
     // for two support points. Along distance()'s normal it is the distance.
     fp64 distance_along( const shape &a, const shape &b, const vec3 &direction );
 
+    // The distance from a point to a shape, 0 inside, and the shape's nearest point, there the
+    // point itself.
+    struct surface_point {
+      fp64 distance;
+      vec3 at;
+    };
+
+    surface_point nearest_surface( const vec3 &p, const shape &s );
+
     // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
     // direction is found, so it is cheaper than distance() for shapes that are apart.
     bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );

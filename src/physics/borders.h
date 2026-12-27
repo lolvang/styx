@@ -31,7 +31,7 @@ namespace styx {
     // any. The ids lie in the arena, by slot, 8 bytes each, for the caller to give back; scratch,
     // another arena, holds 5 bytes per body in the world.
     col::slice<body_id> find_outside(
-      const world &w, const axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
+      const world &w, const geometric::axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
     );
   } // namespace physics
 } // namespace styx

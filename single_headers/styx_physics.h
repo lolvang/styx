@@ -29266,6 +29266,12 @@ namespace styx {
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 
+    // A radius about the core's origin that holds the whole shape, with a little to spare for
+    // rounding, here and in the supports it is compared with.
+    fp64 bound_of( const shape_core &core );
+    // Whether a turn about its y axis leaves the shape as it is.
+    bool is_round( shape_type type );
+
     // The volume the queries see, rounding included: by Steiner's formula, the core's volume V,
     // surface area A and mean width w (its average width over all directions) give the volume
     // rounded by r as V + A r + 2 pi w r^2 + 4/3 pi r^3, exact for every convex core. The
@@ -30694,6 +30700,72 @@ namespace styx {
         }
       }
 
+      // The furthest of a hull's vertices from its origin.
+      template <class T>
+      inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
+        fp64 most = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 px = x[i], py = y[i], pz = z[i];
+          most = std::fmax( most, px * px + py * py + pz * pz );
+        }
+        return std::sqrt( most );
+      }
+
+      // The distance from the core's origin to its furthest point, without its rounding.
+      inline fp64 core_reach( const shape_core &core ) {
+        const shape_params &p = core.params;
+        switch( core.type ) {
+          case shape_point: {
+            return 0;
+          } break;
+          case shape_segment: {
+            return p.segment.half_length;
+          } break;
+          case shape_rectangle: {
+            return len( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ) );
+          } break;
+          case shape_disc: {
+            return p.disc.radius;
+          } break;
+          case shape_ellipse: {
+            return std::fmax( p.ellipse.radius_x, p.ellipse.radius_z );
+          } break;
+          case shape_box: {
+            return len( vec3( p.box.half_x, p.box.half_y, p.box.half_z ) );
+          } break;
+          case shape_ellipsoid: {
+            return std::fmax(
+              p.ellipsoid.radius_x, std::fmax( p.ellipsoid.radius_y, p.ellipsoid.radius_z )
+            );
+          } break;
+          case shape_cylinder: {
+            return len( vec3( p.cylinder.radius, p.cylinder.half_height, 0 ) );
+          } break;
+          case shape_frustum: {
+            return std::fmax(
+              len( vec3( p.frustum.bottom_radius, p.frustum.bottom_y, 0 ) ),
+              len( vec3( p.frustum.top_radius, p.frustum.top_y, 0 ) )
+            );
+          } break;
+          case shape_hull: {
+            const hull_data &h = *p.hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case shape_polygon_hull: {
+            const polygon_hull &h = *p.polygon_hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case shape_hullf: {
+            const hull_dataf &h = *p.hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case shape_polygon_hullf: {
+            const polygon_hullf &h = *p.polygon_hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+        }
+        return 0;
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -31093,6 +31165,205 @@ namespace styx {
       return shape_mass_properties_unrounded( s.core, scratch );
     }
 
+    inline fp64 bound_of( const shape_core &core ) {
+      return ( helpers::core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
+    }
+
+    inline bool is_round( shape_type type ) {
+      return type == shape_segment || type == shape_disc || type == shape_cylinder ||
+             type == shape_frustum;
+    }
+
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    // A box along the world's axes that holds a shape.
+    struct axis_box {
+      fp64 lower[3], upper[3];
+    };
+    // The same in floats, rounded outwards, for comparing many at once.
+    struct axis_boxf {
+      fp32 lower[3], upper[3];
+    };
+
+    // The smallest box that holds the shape.
+    axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core );
+
+    // The box with `by` more to every side.
+    axis_box grown( axis_box b, fp64 by );
+    // A box with all it passes over as it goes d.
+    axis_box swept( axis_box b, const vec3 &d );
+    void     shift_box( axis_box &b, const vec3 &by );
+    void     shift_box( axis_boxf &b, const vec3 &by ); // rounded outwards
+
+    // Whether they touch or overlap.
+    bool boxes_meet( const axis_box &a, const axis_box &b );
+    // Whether the point is within `gap` of the box.
+    bool in_box( const vec3 &p, const axis_box &b, fp64 gap );
+    // Whether a holds b, and so also b rounded outwards. Never when b has a coordinate that isn't
+    // a number.
+    bool holds( const axis_boxf &a, const axis_box &b );
+
+    // To floats, outwards. Anything further out than 1e18 is moved in to it, which keeps the
+    // order of any two numbers, so boxes that met still do; and no area is more than a float
+    // holds. A box with a coordinate that isn't a number meets nothing, so where it lies is no
+    // matter.
+    axis_boxf rounded_out( const axis_box &b );
+    // Lower above upper: it meets nothing, and joined to a box it adds nothing.
+    axis_boxf empty_box();
+    axis_boxf joined( const axis_boxf &a, const axis_boxf &b );
+    // Half the surface; 0 for an empty box.
+    fp32 area_of( const axis_boxf &b );
+  } // namespace geometric
+} // namespace styx
+
+#include <cmath>
+
+#include <cmath>
+
+// Internals of axis_box.inl (namespace styx::geometric::helpers, not part of the API).
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // Whether the core is the same seen from the opposite side of its origin.
+      inline bool is_symmetric( shape_type type ) {
+        return type != shape_frustum && type != shape_hull && type != shape_polygon_hull &&
+               type != shape_hullf && type != shape_polygon_hullf;
+      }
+
+      // Larger than any box: what an empty place has, so that it meets nothing and adds nothing.
+      constexpr fp32 beyond_all = 1e30f;
+
+      // To floats, outwards. Anything further out than this is moved in to it, which keeps the
+      // order of any two numbers, so boxes that met still do; and no area is more than a float
+      // holds.
+      constexpr fp64 furthest_box = 1e18;
+
+      // One or two floats below x. Not std::nextafter, which is a call and ten times as slow.
+      inline fp32 stepped_down( fp32 x ) { return x - ( std::fabs( x ) * 1.2e-7f + 1e-37f ); }
+
+      inline fp32 rounded_down( fp64 x ) {
+        const fp64 in = x < -furthest_box ? -furthest_box : x > furthest_box ? furthest_box : x;
+        const fp32 r  = fp32( in );
+        return fp64( r ) > in ? stepped_down( r ) : r;
+      }
+      inline fp32 rounded_up( fp64 x ) { return -rounded_down( -x ); }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    inline axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core ) {
+      const quat back      = conj( rotation );
+      const fp64 at[3]     = { position.x, position.y, position.z };
+      const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
+      const bool symmetric = helpers::is_symmetric( core.type );
+      axis_box   r;
+      for( uint32 k = 0; k < 3; ++k ) {
+        const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
+        const fp64 up   = dot( support( core, u ), u );
+        const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
+        r.upper[k]      = at[k] + up;
+        r.lower[k]      = at[k] - down;
+      }
+      return r;
+    }
+
+    inline axis_box grown( axis_box b, fp64 by ) {
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] -= by;
+        b.upper[k] += by;
+      }
+      return b;
+    }
+
+    inline axis_box swept( axis_box b, const vec3 &d ) {
+      const fp64 by[3] = { d.x, d.y, d.z };
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] += by[k] < 0 ? by[k] : 0;
+        b.upper[k] += by[k] > 0 ? by[k] : 0;
+      }
+      return b;
+    }
+
+    inline void shift_box( axis_box &b, const vec3 &by ) {
+      const fp64 d[3] = { by.x, by.y, by.z };
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] += d[k];
+        b.upper[k] += d[k];
+      }
+    }
+
+    inline void shift_box( axis_boxf &b, const vec3 &by ) {
+      const fp64 d[3] = { by.x, by.y, by.z };
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] = helpers::rounded_down( b.lower[k] + d[k] );
+        b.upper[k] = helpers::rounded_up( b.upper[k] + d[k] );
+      }
+    }
+
+    inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
+      bool meet = true;
+      for( uint32 k = 0; k < 3; ++k ) {
+        meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
+      }
+      return meet;
+    }
+
+    inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
+      const fp64 at[3] = { p.x, p.y, p.z };
+      bool       in    = true;
+      for( uint32 k = 0; k < 3; ++k ) {
+        in = in & ( at[k] >= b.lower[k] - gap ) & ( at[k] <= b.upper[k] + gap );
+      }
+      return in;
+    }
+
+    inline bool holds( const axis_boxf &a, const axis_box &b ) {
+      bool in = true;
+      for( uint32 k = 0; k < 3; ++k ) {
+        in = in & ( fp64( a.lower[k] ) <= b.lower[k] ) & ( b.upper[k] <= fp64( a.upper[k] ) );
+      }
+      return in;
+    }
+
+    inline axis_boxf rounded_out( const axis_box &b ) {
+      axis_boxf r = { { 0, 0, 0 }, { 0, 0, 0 } };
+      for( uint32 k = 0; k < 3; ++k ) {
+        if( !( b.lower[k] <= b.upper[k] ) ) {
+          return axis_boxf{ { 0, 0, 0 }, { 0, 0, 0 } };
+        }
+        r.lower[k] = helpers::rounded_down( b.lower[k] );
+        r.upper[k] = helpers::rounded_up( b.upper[k] );
+      }
+      return r;
+    }
+
+    inline axis_boxf empty_box() {
+      return axis_boxf{
+        { helpers::beyond_all, helpers::beyond_all, helpers::beyond_all },
+        { -helpers::beyond_all, -helpers::beyond_all, -helpers::beyond_all }
+      };
+    }
+
+    inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {
+      axis_boxf r;
+      for( uint32 k = 0; k < 3; ++k ) {
+        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
+        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
+      }
+      return r;
+    }
+
+    inline fp32 area_of( const axis_boxf &b ) {
+      const fp32 x = b.upper[0] - b.lower[0], y = b.upper[1] - b.lower[1];
+      const fp32 z = b.upper[2] - b.lower[2];
+      return x < 0 ? 0 : x * y + y * z + z * x;
+    }
   } // namespace geometric
 } // namespace styx
 
@@ -31146,6 +31417,15 @@ namespace styx {
     // no deeper than minus this, whatever the direction, so it rules pairs out without GJK,
     // for two support points. Along distance()'s normal it is the distance.
     fp64 distance_along( const shape &a, const shape &b, const vec3 &direction );
+
+    // The distance from a point to a shape, 0 inside, and the shape's nearest point, there the
+    // point itself.
+    struct surface_point {
+      fp64 distance;
+      vec3 at;
+    };
+
+    surface_point nearest_surface( const vec3 &p, const shape &s );
 
     // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
     // direction is found, so it is cheaper than distance() for shapes that are apart.
@@ -31614,6 +31894,23 @@ namespace styx {
         first.w = first.a - first.b;
         return gjk_seeded( a, b, &first, 1, radius, 1 );
       }
+
+      inline surface_point nearest_on_box( const vec3 &p, const shape &s ) {
+        const fp64 *half = s.core.params.values;
+        const vec3  l    = rotate( p - s.position, conj( s.rotation ) );
+        const vec3  c(
+          std::fmin( std::fmax( l.x, -half[0] ), half[0] ),
+          std::fmin( std::fmax( l.y, -half[1] ), half[1] ),
+          std::fmin( std::fmax( l.z, -half[2] ), half[2] )
+        );
+        const vec3 d    = l - c;
+        const fp64 away = len( d );
+        if( away <= s.core.radius ) {
+          return surface_point{ 0, p };
+        }
+        const vec3 at = c + d * ( s.core.radius / away );
+        return surface_point{ away - s.core.radius, s.position + rotate( at, s.rotation ) };
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -31656,6 +31953,17 @@ namespace styx {
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
       const fp64               r  = a.core.radius + b.core.radius;
       return helpers::gjk( sa, sb, direction, r ).intersect;
+    }
+
+    inline surface_point nearest_surface( const vec3 &p, const shape &s ) {
+      if( s.core.type == shape_box ) {
+        return helpers::nearest_on_box( p, s );
+      }
+      const distance_res d = distance( make_point( p ), s );
+      if( d.status == gjk_deep || d.distance <= 0 ) {
+        return surface_point{ 0, p };
+      }
+      return surface_point{ d.distance, d.point_b };
     }
 
   } // namespace geometric
@@ -41320,6 +41628,12 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, shape, position );
       STYX_LAYOUT_FIELD( h, shape, rotation );
       STYX_LAYOUT_FIELD( h, shape, core );
+      STYX_LAYOUT_TYPE( h, axis_box );
+      STYX_LAYOUT_FIELD( h, axis_box, lower );
+      STYX_LAYOUT_FIELD( h, axis_box, upper );
+      STYX_LAYOUT_TYPE( h, axis_boxf );
+      STYX_LAYOUT_FIELD( h, axis_boxf, lower );
+      STYX_LAYOUT_FIELD( h, axis_boxf, upper );
       return h;
     }
   } // namespace geometric
@@ -46680,15 +46994,6 @@ namespace styx {
       uint32 rebuild_steps = 16;
     };
 
-    // A box along the world's axes that holds a shape.
-    struct axis_box {
-      fp64 lower[3], upper[3];
-    };
-    // The same in the trees, rounded outwards.
-    struct axis_boxf {
-      fp32 lower[3], upper[3];
-    };
-
     // Up to eight boxes, compared at once: each of a node below, or of a body.
     struct box_node {
       alignas( 32 ) fp32 lower[3][8];
@@ -46711,7 +47016,7 @@ namespace styx {
       vec3                  position;
       quat                  rotation;
       geometric::shape_core core;
-      axis_boxf             larger;  // its box in the tree
+      geometric::axis_boxf  larger;  // its box in the tree
       uint32                place;   // there: node << 3 | which of its boxes
       uint8                 tree;    // 0 the static bodies', 1 the others', 2 in none
       bool                  changed; // to be searched for again; then in broad_phase::changed
@@ -46723,10 +47028,10 @@ namespace styx {
       fp64                reach;   // the largest that pairs were searched for with, m
       uint32              updates; // times the boxes were brought up to date
       // per slot
-      broad_body *bodies;
-      axis_box   *exact; // its shape's box, where it was when last looked at
-      uint32     *changed;
-      uint32      changed_count;
+      broad_body          *bodies;
+      geometric::axis_box *exact; // its shape's box, where it was when last looked at
+      uint32              *changed;
+      uint32               changed_count;
       // the trees, whose nodes lie together; there are never more of them than bodies
       box_tree  trees[2];
       box_node *nodes;
@@ -46999,8 +47304,8 @@ namespace styx {
       broad_phase broad;        // kept by the functions here (broad_phase.h)
       // The part of the world that is loaded, to be changed between steps: what reaches outside is
       // frozen (borders.h). From -unbounded to unbounded at first, which freezes nothing.
-      axis_box     loaded;
-      frozen_slots frozen; // kept by freeze_outside
+      geometric::axis_box loaded;
+      frozen_slots        frozen; // kept by freeze_outside
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
@@ -47100,12 +47405,6 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      // Whether a turn about its y axis leaves the shape as it is.
-      inline bool is_round( geometric::shape_type type ) {
-        return type == geometric::shape_segment || type == geometric::shape_disc ||
-               type == geometric::shape_cylinder || type == geometric::shape_frustum;
-      }
-
       // One body or joint too many: reported through STYX_MEM_FAIL, then abort.
       [[noreturn]] inline void world_full( const char *what, uint32 capacity ) {
         char msg[160];
@@ -47120,79 +47419,6 @@ namespace styx {
 
       // m: how far from the contact's middle rolling resistance counts a point at most (body).
       constexpr fp64 rolling_reach = 0.05;
-
-      // The furthest of a hull's vertices from its origin.
-      template <class T>
-      inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
-        fp64 most = 0;
-        for( uint32 i = 0; i < count; ++i ) {
-          const fp64 px = x[i], py = y[i], pz = z[i];
-          most = std::fmax( most, px * px + py * py + pz * pz );
-        }
-        return std::sqrt( most );
-      }
-
-      // The distance from the core's origin to its furthest point, without its rounding.
-      inline fp64 core_reach( const geometric::shape_core &core ) {
-        const geometric::shape_params &p = core.params;
-        switch( core.type ) {
-          case geometric::shape_point: {
-            return 0;
-          } break;
-          case geometric::shape_segment: {
-            return p.segment.half_length;
-          } break;
-          case geometric::shape_rectangle: {
-            return len( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ) );
-          } break;
-          case geometric::shape_disc: {
-            return p.disc.radius;
-          } break;
-          case geometric::shape_ellipse: {
-            return std::fmax( p.ellipse.radius_x, p.ellipse.radius_z );
-          } break;
-          case geometric::shape_box: {
-            return len( vec3( p.box.half_x, p.box.half_y, p.box.half_z ) );
-          } break;
-          case geometric::shape_ellipsoid: {
-            return std::fmax(
-              p.ellipsoid.radius_x, std::fmax( p.ellipsoid.radius_y, p.ellipsoid.radius_z )
-            );
-          } break;
-          case geometric::shape_cylinder: {
-            return len( vec3( p.cylinder.radius, p.cylinder.half_height, 0 ) );
-          } break;
-          case geometric::shape_frustum: {
-            return std::fmax(
-              len( vec3( p.frustum.bottom_radius, p.frustum.bottom_y, 0 ) ),
-              len( vec3( p.frustum.top_radius, p.frustum.top_y, 0 ) )
-            );
-          } break;
-          case geometric::shape_hull: {
-            const geometric::hull_data &h = *p.hull.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-          case geometric::shape_polygon_hull: {
-            const geometric::polygon_hull &h = *p.polygon_hull.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-          case geometric::shape_hullf: {
-            const geometric::hull_dataf &h = *p.hullf.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-          case geometric::shape_polygon_hullf: {
-            const geometric::polygon_hullf &h = *p.polygon_hullf.data;
-            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
-          } break;
-        }
-        return 0;
-      }
-
-      // A radius about the core's origin that holds the whole shape, with a little to spare for
-      // rounding, here and in the supports it is compared with.
-      inline fp64 bound_of( const geometric::shape_core &core ) {
-        return ( core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
-      }
 
       // Box3D's test for the gyroscopic step: whether the inertia's diagonal strays more than 0.2
       // of its mean from it.
@@ -47535,7 +47761,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       // Which of the node's boxes meet b, as bits. Never those of empty places.
-      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const geometric::axis_boxf &b ) {
         __m256 r = _mm256_castsi256_ps( _mm256_set1_epi32( -1 ) );
         for( uint32 k = 0; k < 3; ++k ) {
           const __m256 lower = _mm256_load_ps( n.lower[k] ), upper = _mm256_load_ps( n.upper[k] );
@@ -47556,7 +47782,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       // Which of the node's boxes meet b, as bits. Never those of empty places.
-      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const geometric::axis_boxf &b ) {
         uint32 bits = 0;
         for( uint32 half = 0; half < 8; half += 4 ) {
           __m128 r = _mm_castsi128_ps( _mm_set1_epi32( -1 ) );
@@ -47582,7 +47808,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       // Which of the node's boxes meet b, as bits. Never those of empty places.
-      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const geometric::axis_boxf &b ) {
         const uint32     lane_bits[4] = { 1, 2, 4, 8 };
         const uint32x4_t each         = vld1q_u32( lane_bits );
         uint32           bits         = 0;
@@ -47611,7 +47837,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       // Which of the node's boxes meet b, as bits. Never those of empty places.
-      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const geometric::axis_boxf &b ) {
         uint32 bits = 0;
         for( uint32 i = 0; i < 8; ++i ) {
           bool meet = true;
@@ -47632,72 +47858,9 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      // ---- Boxes in floats ----
-
-      // Larger than any box: what an empty place has, so that it meets nothing and adds nothing.
-      constexpr fp32 beyond = 1e30f;
-
-      inline axis_boxf empty_box() {
-        return axis_boxf{ { beyond, beyond, beyond }, { -beyond, -beyond, -beyond } };
-      }
-
-      // To floats, outwards. Anything further out than this is moved in to it, which keeps the
-      // order of any two numbers, so boxes that met still do; and no area is more than a float
-      // holds.
-      constexpr fp64 furthest_box = 1e18;
-
-      // One or two floats below x. Not std::nextafter, which is a call and ten times as slow.
-      inline fp32 stepped_down( fp32 x ) { return x - ( std::fabs( x ) * 1.2e-7f + 1e-37f ); }
-
-      inline fp32 rounded_down( fp64 x ) {
-        const fp64 in = x < -furthest_box ? -furthest_box : x > furthest_box ? furthest_box : x;
-        const fp32 r  = fp32( in );
-        return fp64( r ) > in ? stepped_down( r ) : r;
-      }
-      inline fp32 rounded_up( fp64 x ) { return -rounded_down( -x ); }
-
-      // A box with a coordinate that isn't a number meets nothing, so where it lies is no matter.
-      inline axis_boxf rounded_out( const axis_box &b ) {
-        axis_boxf r = { { 0, 0, 0 }, { 0, 0, 0 } };
-        for( uint32 k = 0; k < 3; ++k ) {
-          if( !( b.lower[k] <= b.upper[k] ) ) {
-            return axis_boxf{ { 0, 0, 0 }, { 0, 0, 0 } };
-          }
-          r.lower[k] = rounded_down( b.lower[k] );
-          r.upper[k] = rounded_up( b.upper[k] );
-        }
-        return r;
-      }
-
-      inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {
-        axis_boxf r;
-        for( uint32 k = 0; k < 3; ++k ) {
-          r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
-          r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
-        }
-        return r;
-      }
-
-      // Whether a holds b, and so also b rounded outwards. Never when b has a coordinate that isn't
-      // a number.
-      inline bool holds( const axis_boxf &a, const axis_box &b ) {
-        bool in = true;
-        for( uint32 k = 0; k < 3; ++k ) {
-          in = in & ( fp64( a.lower[k] ) <= b.lower[k] ) & ( b.upper[k] <= fp64( a.upper[k] ) );
-        }
-        return in;
-      }
-
-      // Half the surface.
-      inline fp32 area_of( const axis_boxf &b ) {
-        const fp32 x = b.upper[0] - b.lower[0], y = b.upper[1] - b.lower[1];
-        const fp32 z = b.upper[2] - b.lower[2];
-        return x < 0 ? 0 : x * y + y * z + z * x;
-      }
-
       // ---- Nodes ----
 
-      inline void set_box( broad_phase &p, uint32 place, const axis_boxf &b ) {
+      inline void set_box( broad_phase &p, uint32 place, const geometric::axis_boxf &b ) {
         box_node &n = p.nodes[place >> 3];
         for( uint32 k = 0; k < 3; ++k ) {
           n.lower[k][place & 7] = b.lower[k];
@@ -47705,9 +47868,9 @@ namespace styx {
         }
       }
 
-      inline axis_boxf box_in( const broad_phase &p, uint32 place ) {
-        const box_node &n = p.nodes[place >> 3];
-        axis_boxf       b;
+      inline geometric::axis_boxf box_in( const broad_phase &p, uint32 place ) {
+        const box_node      &n = p.nodes[place >> 3];
+        geometric::axis_boxf b;
         for( uint32 k = 0; k < 3; ++k ) {
           b.lower[k] = n.lower[k][place & 7];
           b.upper[k] = n.upper[k][place & 7];
@@ -47716,9 +47879,9 @@ namespace styx {
       }
 
       // The box of all that a node holds.
-      inline axis_boxf node_box( const broad_phase &p, uint32 node ) {
-        const box_node &n = p.nodes[node];
-        axis_boxf       b;
+      inline geometric::axis_boxf node_box( const broad_phase &p, uint32 node ) {
+        const box_node      &n = p.nodes[node];
+        geometric::axis_boxf b;
         for( uint32 k = 0; k < 3; ++k ) {
           fp32 lower = n.lower[k][0], upper = n.upper[k][0];
           for( uint32 j = 1; j < 8; ++j ) {
@@ -47761,7 +47924,7 @@ namespace styx {
         const uint32 n = take_node( p );
         for( uint32 j = 0; j < 8; ++j ) {
           p.nodes[n].child[j] = no_box;
-          set_box( p, n << 3 | j, empty_box() );
+          set_box( p, n << 3 | j, geometric::empty_box() );
         }
         return n;
       }
@@ -47774,7 +47937,9 @@ namespace styx {
       }
 
       // Brings a node's area up to date, given its box.
-      inline void set_area( broad_phase &p, box_tree &t, uint32 node, const axis_boxf &b ) {
+      inline void set_area(
+        broad_phase &p, box_tree &t, uint32 node, const geometric::axis_boxf &b
+      ) {
         const fp32 now = area_of( b );
         t.area += fp64( now ) - p.area[node];
         p.area[node] = now;
@@ -47783,14 +47948,14 @@ namespace styx {
       // The boxes above a node, after some in it changed.
       inline void climb( broad_phase &p, box_tree &t, uint32 node ) {
         for( ;; ) {
-          const axis_boxf now = node_box( p, node );
+          const geometric::axis_boxf now = node_box( p, node );
           set_area( p, t, node, now );
           const uint32 place = p.above[node];
           if( place == no_box ) {
             return;
           }
-          const axis_boxf old = box_in( p, place );
-          if( std::memcmp( &now, &old, sizeof( axis_boxf ) ) == 0 ) {
+          const geometric::axis_boxf old = box_in( p, place );
+          if( std::memcmp( &now, &old, sizeof( geometric::axis_boxf ) ) == 0 ) {
             return;
           }
           set_box( p, place, now );
@@ -47803,9 +47968,9 @@ namespace styx {
       // Puts a body in a tree by its larger box, below the nodes that grow the least. Returns how
       // many nodes lie above it.
       inline uint32 insert_box( broad_phase &p, uint32 tree, uint32 slot ) {
-        box_tree        &t  = p.trees[tree];
-        const axis_boxf &b  = p.bodies[slot].larger;
-        p.bodies[slot].tree = uint8( tree );
+        box_tree                   &t = p.trees[tree];
+        const geometric::axis_boxf &b = p.bodies[slot].larger;
+        p.bodies[slot].tree           = uint8( tree );
         ++t.count;
         if( t.root == no_box ) {
           t.root          = empty_node( p );
@@ -47820,8 +47985,8 @@ namespace styx {
               open = j;
               continue;
             }
-            const axis_boxf c      = box_in( p, node << 3 | j );
-            const fp32      growth = area_of( joined( c, b ) ) - area_of( c );
+            const geometric::axis_boxf c      = box_in( p, node << 3 | j );
+            const fp32                 growth = area_of( joined( c, b ) ) - area_of( c );
             if( best == 8 || growth < least ) {
               least = growth;
               best  = j;
@@ -47859,7 +48024,7 @@ namespace styx {
         uint32       node   = place >> 3;
         p.bodies[slot].tree = 2;
         --t.count;
-        set_box( p, place, empty_box() );
+        set_box( p, place, geometric::empty_box() );
         p.nodes[node].child[place & 7] = no_box;
         uint32 left = 0, last = 0;
         for( uint32 j = 0; j < 8; ++j ) {
@@ -47889,11 +48054,11 @@ namespace styx {
       // Splits items[0 .. n) in two where the parts' areas times their numbers are least, of 15
       // planes across each axis, or in the middle where all lie in one point. Returns how many
       // are in the first part.
-      inline uint32 split_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
-        constexpr uint32 bins    = 16;
-        axis_boxf        centres = empty_box(); // of twice the centres
+      inline uint32 split_boxes( uint32 *items, uint32 n, const geometric::axis_boxf *box ) {
+        constexpr uint32     bins    = 16;
+        geometric::axis_boxf centres = geometric::empty_box(); // of twice the centres
         for( uint32 i = 0; i < n; ++i ) {
-          const axis_boxf &b = box[items[i]];
+          const geometric::axis_boxf &b = box[items[i]];
           for( uint32 k = 0; k < 3; ++k ) {
             const fp32 c     = b.lower[k] + b.upper[k];
             centres.lower[k] = c < centres.lower[k] ? c : centres.lower[k];
@@ -47908,27 +48073,27 @@ namespace styx {
           if( !( wide > 1e-20f ) ) {
             continue;
           }
-          const fp32 scale = 15.999f / wide;
-          axis_boxf  bin[bins];
-          uint32     in[bins] = {};
+          const fp32           scale = 15.999f / wide;
+          geometric::axis_boxf bin[bins];
+          uint32               in[bins] = {};
           for( uint32 j = 0; j < bins; ++j ) {
-            bin[j] = empty_box();
+            bin[j] = geometric::empty_box();
           }
           for( uint32 i = 0; i < n; ++i ) {
-            const axis_boxf &b = box[items[i]];
-            const uint32     j = uint32( ( b.lower[k] + b.upper[k] - centres.lower[k] ) * scale );
-            bin[j]             = joined( bin[j], b );
+            const geometric::axis_boxf &b = box[items[i]];
+            const uint32 j = uint32( ( b.lower[k] + b.upper[k] - centres.lower[k] ) * scale );
+            bin[j]         = joined( bin[j], b );
             ++in[j];
           }
-          fp64      after[bins];
-          axis_boxf all   = empty_box();
-          uint32    count = 0;
+          fp64                 after[bins];
+          geometric::axis_boxf all   = geometric::empty_box();
+          uint32               count = 0;
           for( uint32 j = bins - 1; j > 0; --j ) {
             all = joined( all, bin[j] );
             count += in[j];
             after[j] = fp64( area_of( all ) ) * count;
           }
-          all   = empty_box();
+          all   = geometric::empty_box();
           count = 0;
           for( uint32 j = 0; j + 1 < bins; ++j ) {
             all = joined( all, bin[j] );
@@ -47948,7 +48113,7 @@ namespace styx {
         const fp32 from  = centres.lower[axis];
         uint32     first = 0;
         for( uint32 i = 0; i < n; ++i ) {
-          const axis_boxf &b = box[items[i]];
+          const geometric::axis_boxf &b = box[items[i]];
           if( uint32( ( b.lower[axis] + b.upper[axis] - from ) * best_scale ) <= cut ) {
             const uint32 t = items[i];
             items[i]       = items[first];
@@ -47961,7 +48126,7 @@ namespace styx {
       // Makes the node hold items[0 .. n), two or more, with new nodes below it. An item i becomes
       // the child box_leaf | i. Sets children only: no boxes, and no places.
       inline void make_node(
-        broad_phase &p, uint32 node, uint32 *items, uint32 n, const axis_boxf *box
+        broad_phase &p, uint32 node, uint32 *items, uint32 n, const geometric::axis_boxf *box
       ) {
         uint32 start[9] = { 0, n }, count = 1;
         while( count < 8 && count < n ) {
@@ -47994,19 +48159,21 @@ namespace styx {
 
       // The boxes in a node and all below it, from the bodies' up. When the nodes are `fresh` from
       // make_node, the bodies' own too, the places, and the areas to grow from.
-      inline axis_boxf refit( broad_phase &p, box_tree &t, uint32 node, bool fresh ) {
+      inline geometric::axis_boxf refit( broad_phase &p, box_tree &t, uint32 node, bool fresh ) {
         for( uint32 j = 0; j < 8; ++j ) {
           const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
           if( c != no_box && ( c & box_leaf ) == 0 ) {
             set_box( p, place, refit( p, t, c, fresh ) );
           } else if( fresh ) {
-            set_box( p, place, c == no_box ? empty_box() : p.bodies[c & ~box_leaf].larger );
+            set_box(
+              p, place, c == no_box ? geometric::empty_box() : p.bodies[c & ~box_leaf].larger
+            );
           }
           if( fresh ) {
             hang( p, place, c );
           }
         }
-        const axis_boxf all = node_box( p, node );
+        const geometric::axis_boxf all = node_box( p, node );
         set_area( p, t, node, all );
         if( fresh ) {
           p.made_area[node] = p.area[node];
@@ -48062,8 +48229,8 @@ namespace styx {
         for( uint32 i = 0; i < more_count; ++i ) {
           slots[count++] = more[i];
         }
-        axis_boxf *box   = scratch.push_array<axis_boxf>( count );
-        uint32    *items = scratch.push_array<uint32>( count );
+        geometric::axis_boxf *box   = scratch.push_array<geometric::axis_boxf>( count );
+        uint32               *items = scratch.push_array<uint32>( count );
         for( uint32 i = 0; i < count; ++i ) {
           box[i]   = p.bodies[slots[i]].larger;
           items[i] = i;
@@ -48200,9 +48367,9 @@ namespace styx {
 
       // The groups under a new top: nodes and bodies, with their boxes.
       struct box_groups {
-        uint32    *child;
-        axis_boxf *box;
-        uint32     count;
+        uint32               *child;
+        geometric::axis_boxf *box;
+        uint32                count;
       };
 
       inline void take_groups(
@@ -48223,13 +48390,13 @@ namespace styx {
         }
       }
 
-      inline axis_boxf hang_groups(
+      inline geometric::axis_boxf hang_groups(
         broad_phase &p, box_tree &t, uint32 node, const box_groups &g
       ) {
         for( uint32 j = 0; j < 8; ++j ) {
           const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
           if( c == no_box ) {
-            set_box( p, place, empty_box() );
+            set_box( p, place, geometric::empty_box() );
           } else if( ( c & box_leaf ) != 0 ) {
             set_box( p, place, g.box[c & ~box_leaf] );
             hang( p, place, g.child[c & ~box_leaf] );
@@ -48238,7 +48405,7 @@ namespace styx {
             hang( p, place, c );
           }
         }
-        const axis_boxf all = node_box( p, node );
+        const geometric::axis_boxf all = node_box( p, node );
         set_area( p, t, node, all );
         p.made_area[node] = p.area[node];
         return all;
@@ -48270,7 +48437,7 @@ namespace styx {
         if( count_bodies( p, t.root, held ) > group_bodies ) {
           box_groups g;
           g.child = scratch.push_array<uint32>( t.count );
-          g.box   = scratch.push_array<axis_boxf>( t.count );
+          g.box   = scratch.push_array<geometric::axis_boxf>( t.count );
           g.count = 0;
           take_groups( p, t, t.root, held, g );
           uint32 *items = scratch.push_array<uint32>( g.count );
@@ -48335,23 +48502,6 @@ namespace styx {
 
       // ---- Moving the origin ----
 
-      inline void shift_box( axis_box &b, const vec3 &by ) {
-        const fp64 d[3] = { by.x, by.y, by.z };
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] += d[k];
-          b.upper[k] += d[k];
-        }
-      }
-
-      // Outwards.
-      inline void shift_box( axis_boxf &b, const vec3 &by ) {
-        const fp64 d[3] = { by.x, by.y, by.z };
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] = rounded_down( b.lower[k] + d[k] );
-          b.upper[k] = rounded_up( b.upper[k] + d[k] );
-        }
-      }
-
       // The boxes below a node, once those of the bodies are moved.
       inline void shift_node( broad_phase &p, box_tree &t, uint32 node, const vec3 &by ) {
         for( uint32 j = 0; j < 8; ++j ) {
@@ -48412,7 +48562,7 @@ namespace styx {
 
       // Adds the bodies below a node whose larger boxes meet b, in no order.
       inline void find_in_node(
-        const broad_phase &p, uint32 node, const axis_boxf &b, slot_list &out
+        const broad_phase &p, uint32 node, const geometric::axis_boxf &b, slot_list &out
       ) {
         uint32 stack[256], top = 0;
         stack[top++] = node;
@@ -48437,7 +48587,7 @@ namespace styx {
 
       // Adds the bodies of one tree.
       inline void find_in_tree(
-        const broad_phase &p, uint32 tree, const axis_boxf &b, slot_list &out
+        const broad_phase &p, uint32 tree, const geometric::axis_boxf &b, slot_list &out
       ) {
         if( p.trees[tree].root != no_box ) {
           find_in_node( p, p.trees[tree].root, b, out );
@@ -48453,61 +48603,18 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      // ---- Boxes of shapes ----
-
-      // Whether the core is the same seen from the opposite side of its origin.
-      inline bool is_symmetric( geometric::shape_type type ) {
-        return type != geometric::shape_frustum && type != geometric::shape_hull &&
-               type != geometric::shape_polygon_hull && type != geometric::shape_hullf &&
-               type != geometric::shape_polygon_hullf;
-      }
-
-      inline axis_box box_of(
-        const vec3 &position, const quat &rotation, const geometric::shape_core &core
-      ) {
-        const quat back      = conj( rotation );
-        const fp64 at[3]     = { position.x, position.y, position.z };
-        const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
-        const bool symmetric = is_symmetric( core.type );
-        axis_box   r;
-        for( uint32 k = 0; k < 3; ++k ) {
-          const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-          const fp64 up   = dot( support( core, u ), u );
-          const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
-          r.upper[k]      = at[k] + up;
-          r.lower[k]      = at[k] - down;
-        }
-        return r;
-      }
-
-      inline axis_box grown( axis_box b, fp64 by ) {
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] -= by;
-          b.upper[k] += by;
-        }
-        return b;
-      }
+      // ---- Boxes of bodies ----
 
       // Boxes whose shapes are compared within a reach are grown by half of it each.
-      inline axis_box box_of( const body &b, fp64 reach ) {
+      inline geometric::axis_box box_of( const body &b, fp64 reach ) {
         return grown( box_of( b.position, b.rotation, b.core ), reach / 2 );
       }
 
-      inline axis_box box_of( const geometric::shape &s, fp64 reach ) {
+      inline geometric::axis_box box_of( const geometric::shape &s, fp64 reach ) {
         return grown( box_of( s.position, s.rotation, s.core ), reach / 2 );
       }
 
-      // A box with all it passes over as it goes d.
-      inline axis_box swept( axis_box b, const vec3 &d ) {
-        const fp64 by[3] = { d.x, d.y, d.z };
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] += by[k] < 0 ? by[k] : 0;
-          b.upper[k] += by[k] > 0 ? by[k] : 0;
-        }
-        return b;
-      }
-
-      inline axis_box around( axis_box a, const axis_box &b ) {
+      inline geometric::axis_box around( geometric::axis_box a, const geometric::axis_box &b ) {
         for( uint32 k = 0; k < 3; ++k ) {
           a.lower[k] = std::fmin( a.lower[k], b.lower[k] );
           a.upper[k] = std::fmax( a.upper[k], b.upper[k] );
@@ -48535,14 +48642,6 @@ namespace styx {
         return travel{ b.velocity * ahead, len( turn ) * arm * ahead };
       }
 
-      inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-        bool meet = true;
-        for( uint32 k = 0; k < 3; ++k ) {
-          meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
-        }
-        return meet;
-      }
-
       // ---- The state ----
 
       inline broad_phase make_broad_phase(
@@ -48563,7 +48662,7 @@ namespace styx {
         p.pair_room = usize( bodies ) * o.pairs_per_body;
         p.nodes     = memory.push_array<box_node>( bodies );
         p.bodies    = memory.push_array<broad_body>( bodies );
-        p.exact     = memory.push_array<axis_box>( bodies );
+        p.exact     = memory.push_array<geometric::axis_box>( bodies );
         p.pairs     = memory.push_array<body_pair>( p.pair_room );
         p.changed   = memory.push_array<uint32>( bodies );
         p.above     = memory.push_array<uint32>( bodies );
@@ -48602,10 +48701,11 @@ namespace styx {
       }
 
       // The larger box, around the one `needed` now: a static body's leaves no more room.
-      inline axis_boxf larger_box(
-        const broad_phase &p, uint32 slot, const body &b, uint32 tree, const axis_box &needed
+      inline geometric::axis_boxf larger_box(
+        const broad_phase &p, uint32 slot, const body &b, uint32 tree,
+        const geometric::axis_box &needed
       ) {
-        axis_box r = needed;
+        geometric::axis_box r = needed;
         if( tree == 1 ) {
           r = grown( p.exact[slot], p.reach / 2 + p.options.margin );
           // a number of the slot and the update that looks random, below 1
@@ -48672,7 +48772,8 @@ namespace styx {
           if( !still ) {
             look_at( p, i, b );
           }
-          const axis_box needed = swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
+          const geometric::axis_box needed =
+            swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
           if( k.tree == tree && holds( k.larger, needed ) ) {
             continue;
           }
@@ -49218,7 +49319,9 @@ namespace styx {
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         0,
         helpers::make_broad_phase( bodies, o, memory ),
-        axis_box{ { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded } },
+        geometric::axis_box{
+          { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded }
+        },
         frozen_slots{ frozen, 0 }
       };
     }
@@ -49233,7 +49336,7 @@ namespace styx {
       b.rotation       = s.rotation;
       b.core           = s.core;
       b.friction       = 0.6;
-      b.bound          = helpers::bound_of( s.core );
+      b.bound          = geometric::bound_of( s.core );
       if( density > 0 ) {
         const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
         if( m.volume > 0 ) {
@@ -49326,7 +49429,7 @@ namespace styx {
       for( uint32 i = 0; i < w.body_count; ++i ) {
         w.bodies[i].position += by;
       }
-      helpers::shift_box( w.loaded, by );
+      geometric::shift_box( w.loaded, by );
       if( w.broad.options.enabled ) {
         helpers::shift_boxes( w.broad, w.body_count, by );
       }
@@ -55652,7 +55755,7 @@ namespace styx {
     // any. The ids lie in the arena, by slot, 8 bytes each, for the caller to give back; scratch,
     // another arena, holds 5 bytes per body in the world.
     col::slice<body_id> find_outside(
-      const world &w, const axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
+      const world &w, const geometric::axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
     );
   } // namespace physics
 } // namespace styx
@@ -55663,7 +55766,7 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      inline bool has_borders( const axis_box &b ) {
+      inline bool has_borders( const geometric::axis_box &b ) {
         bool any = false;
         for( uint32 k = 0; k < 3; ++k ) {
           any = any || b.lower[k] != -unbounded || b.upper[k] != unbounded;
@@ -55673,16 +55776,16 @@ namespace styx {
 
       // Whether any of the body's shape is outside what is loaded.
       inline bool reaches_out( const world &w, const body &b ) {
-        const axis_box &in    = w.loaded;
-        const fp64      at[3] = { b.position.x, b.position.y, b.position.z };
-        bool            well  = true; // the ball round it is inside, which most are
+        const geometric::axis_box &in    = w.loaded;
+        const fp64                 at[3] = { b.position.x, b.position.y, b.position.z };
+        bool                       well  = true; // the ball round it is inside, which most are
         for( uint32 k = 0; k < 3; ++k ) {
           well = well && at[k] - b.bound >= in.lower[k] && at[k] + b.bound <= in.upper[k];
         }
         if( well ) {
           return false;
         }
-        const axis_box box = box_of( b.position, b.rotation, b.core );
+        const geometric::axis_box box = box_of( b.position, b.rotation, b.core );
         for( uint32 k = 0; k < 3; ++k ) {
           if( box.lower[k] < in.lower[k] || box.upper[k] > in.upper[k] ) {
             return true;
@@ -55794,7 +55897,7 @@ namespace styx {
     }
 
     inline col::slice<body_id> find_outside(
-      const world &w, const axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
+      const world &w, const geometric::axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
     ) {
       const usize         mark   = scratch.pos();
       uint8              *stays  = scratch.push_array_zeroed<uint8>( w.body_count );
@@ -55808,9 +55911,9 @@ namespace styx {
       for( uint32 i = 0; i < w.body_count; ++i ) {
         const body &b = w.bodies[i];
         if( w.broad.options.enabled && w.broad.bodies[i].tree != 2 ) {
-          stays[joined.root[i]] |= helpers::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
+          stays[joined.root[i]] |= geometric::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
         } else if( b.used ) {
-          stays[joined.root[i]] |= helpers::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
+          stays[joined.root[i]] |= geometric::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
         }
       }
       col::slice<body_id> found{ nullptr, 0 };
@@ -55984,18 +56087,20 @@ namespace styx {
       // The boxes of the bodies searched, each made when it is first asked for: a body without
       // neighbours needs none.
       struct search_boxes {
-        axis_box *box;
-        uint8    *made;
+        geometric::axis_box *box;
+        uint8               *made;
       };
 
       inline search_boxes no_boxes( uint32 count, mem::arena_ref scratch ) {
         search_boxes s;
-        s.box  = scratch.push_array<axis_box>( count );
+        s.box  = scratch.push_array<geometric::axis_box>( count );
         s.made = scratch.push_array_zeroed<uint8>( count );
         return s;
       }
 
-      inline const axis_box &box_at( search_boxes &s, uint32 i, const body &b, fp64 reach ) {
+      inline const geometric::axis_box &box_at(
+        search_boxes &s, uint32 i, const body &b, fp64 reach
+      ) {
         if( !s.made[i] ) {
           s.box[i]  = box_of( b, reach );
           s.made[i] = 1;
@@ -56026,8 +56131,8 @@ namespace styx {
       // Whether two bodies, with their boxes, may come within the reach in the time `ahead`: each
       // way of finding pairs asks this last, so that they give the same ones.
       inline bool may_meet(
-        const body &a, const axis_box &box_a, const body &b, const axis_box &box_b, fp64 reach,
-        fp64 ahead
+        const body &a, const geometric::axis_box &box_a, const body &b,
+        const geometric::axis_box &box_b, fp64 reach, fp64 ahead
       ) {
         const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
         const vec3   closing = ta.along - tb.along;
@@ -56136,10 +56241,10 @@ namespace styx {
         slot_list  found = no_slots( scratch );
         const bool trees = w.broad.options.enabled;
         for( usize i = 0; i < raised.count; ++i ) {
-          const uint32   slot = raised.data[i];
-          const body    &b    = w.bodies[slot];
-          const usize    from = found.count;
-          const axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
+          const uint32              slot = raised.data[i];
+          const body               &b    = w.bodies[slot];
+          const usize               from = found.count;
+          const geometric::axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
           if( trees ) {
             find_in_tree( w.broad, 0, w.broad.bodies[slot].larger, found );
             find_in_tree( w.broad, 1, w.broad.bodies[slot].larger, found );
@@ -56767,7 +56872,7 @@ namespace styx {
       struct search_shape {
         const geometric::shape *s;
         fp64                    bound, reach;
-        axis_box                box;
+        geometric::axis_box     box;
       };
 
       inline search_shape searched( const geometric::shape &s, fp64 reach ) {
@@ -56837,8 +56942,8 @@ namespace styx {
 
       // Goes through a node, the closest boxes first. `at` is the shape's own box.
       inline void find_closest_in_node(
-        const world &w, uint32 node, fp64 reach, const body_filter &f, const axis_boxf &at,
-        search_shape &q, closest_body &best
+        const world &w, uint32 node, fp64 reach, const body_filter &f,
+        const geometric::axis_boxf &at, search_shape &q, closest_body &best
       ) {
         const box_node &n = w.broad.nodes[node];
         uint32          child[8];
@@ -56882,12 +56987,12 @@ namespace styx {
 
       // The bodies whose larger boxes meet a box, by slot, as the arena's last block.
       inline slot_list slots_near(
-        const broad_phase &p, const axis_box &box, body_kinds kinds, mem::arena_ref arena
+        const broad_phase &p, const geometric::axis_box &box, body_kinds kinds, mem::arena_ref arena
       ) {
-        axis_boxf b = rounded_out( box );
+        geometric::axis_boxf b = rounded_out( box );
         for( uint32 k = 0; k < 3; ++k ) { // more than the bounds are rounded by
-          b.lower[k] = stepped_down( b.lower[k] );
-          b.upper[k] = -stepped_down( -b.upper[k] );
+          b.lower[k] = geometric::helpers::stepped_down( b.lower[k] );
+          b.upper[k] = -geometric::helpers::stepped_down( -b.upper[k] );
         }
         slot_list found = no_slots( arena );
         if( ( kinds & body_kinds_static ) != 0 ) {
@@ -56965,7 +57070,7 @@ namespace styx {
       best.slot = no_body;
       best.d    = geometric::distance_res{};
       if( w.broad.options.enabled ) {
-        const axis_boxf at = helpers::rounded_out( helpers::box_of( s, 0 ) );
+        const geometric::axis_boxf at = geometric::rounded_out( helpers::box_of( s, 0 ) );
         for( uint32 tree = 0; tree < 2; ++tree ) {
           const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
           const uint32 root = w.broad.trees[tree].root;
@@ -57965,7 +58070,7 @@ namespace styx {
       }
 
       // The place of what fills a box, by the first and last cell that it reaches.
-      inline place_id place_of( const cell_grid &g, const axis_box &b ) {
+      inline place_id place_of( const cell_grid &g, const geometric::axis_box &b ) {
         int64 at[3] = { 0, 0, 0 };
         for( uint32 k = 0; k < 3; ++k ) {
           if( !has_axis( g, k ) ) {
@@ -57995,7 +58100,7 @@ namespace styx {
         }
       };
 
-      inline void join_boxes( axis_box &a, const axis_box &b ) {
+      inline void join_boxes( geometric::axis_box &a, const geometric::axis_box &b ) {
         for( uint32 k = 0; k < 3; ++k ) {
           a.lower[k] = b.lower[k] < a.lower[k] ? b.lower[k] : a.lower[k];
           a.upper[k] = b.upper[k] > a.upper[k] ? b.upper[k] : a.upper[k];
@@ -58013,15 +58118,16 @@ namespace styx {
           }
         }
         algo::flatten( joined );
-        axis_box *box = scratch.push_array<axis_box>( w.body_count ); // of all that is joined
-        uint32    n   = 0;
+        geometric::axis_box *box =
+          scratch.push_array<geometric::axis_box>( w.body_count ); // of all that is joined
+        uint32 n = 0;
         for( uint32 i = 0; i < w.body_count; ++i ) {
           const uint32 root  = joined.root[i]; // never above i
           const bool   known = w.broad.options.enabled && w.broad.bodies[i].tree != 2;
           if( !w.bodies[i].used ) {
             continue;
           }
-          const axis_box b = known ? w.broad.exact[i] : box_of( w.bodies[i], 0 );
+          const geometric::axis_box b = known ? w.broad.exact[i] : box_of( w.bodies[i], 0 );
           if( root == i ) {
             box[i] = b;
           } else {
@@ -58562,51 +58668,6 @@ namespace styx {
       // m: how far along a direction the pieces are looked at. Well below a piece's size.
       constexpr fp64 seam_probe = 2 * linear_slop;
 
-      // The distance from a point to a shape, 0 inside, and the shape's nearest point, there the
-      // point itself.
-      struct surface_point {
-        fp64 distance;
-        vec3 at;
-      };
-
-      inline surface_point nearest_on_box( const vec3 &p, const geometric::shape &s ) {
-        const fp64 *half = s.core.params.values;
-        const vec3  l    = rotate( p - s.position, conj( s.rotation ) );
-        const vec3  c(
-          std::fmin( std::fmax( l.x, -half[0] ), half[0] ),
-          std::fmin( std::fmax( l.y, -half[1] ), half[1] ),
-          std::fmin( std::fmax( l.z, -half[2] ), half[2] )
-        );
-        const vec3 d    = l - c;
-        const fp64 away = len( d );
-        if( away <= s.core.radius ) {
-          return surface_point{ 0, p };
-        }
-        const vec3 at = c + d * ( s.core.radius / away );
-        return surface_point{ away - s.core.radius, s.position + rotate( at, s.rotation ) };
-      }
-
-      inline surface_point nearest_surface( const vec3 &p, const geometric::shape &s ) {
-        if( s.core.type == geometric::shape_box ) {
-          return nearest_on_box( p, s );
-        }
-        const geometric::distance_res d = geometric::distance( geometric::make_point( p ), s );
-        if( d.status == geometric::gjk_deep || d.distance <= 0 ) {
-          return surface_point{ 0, p };
-        }
-        return surface_point{ d.distance, d.point_b };
-      }
-
-      // Whether the point is within `gap` of the box.
-      inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
-        const fp64 at[3] = { p.x, p.y, p.z };
-        bool       in    = true;
-        for( uint32 k = 0; k < 3; ++k ) {
-          in = in & ( at[k] >= b.lower[k] - gap ) & ( at[k] <= b.upper[k] + gap );
-        }
-        return in;
-      }
-
       // A contact as body m has it: the other body, and the normal towards m.
       struct contact_side {
         uint32 other;
@@ -58635,14 +58696,14 @@ namespace styx {
         if( along > 0.9999 || sine < 1e-9 ) {
           return 0;
         }
-        const fp64             step    = o.step + linear_slop * 1e-3; // above the rounding
-        const vec3             up      = across / sine;
-        const vec3             into    = ( q.normal * along - p.normal ) / sine; // along Q, to P
-        const vec3             touch   = point_on_other( cq, m, 0 );
-        const axis_box        &box     = box_at( boxes, q.other, w.bodies[q.other], 0 );
-        const geometric::shape sp      = shape_of( w.bodies[p.other] );
-        const geometric::shape sq      = shape_of( w.bodies[q.other] );
-        uint32                 covered = 0;
+        const fp64                 step  = o.step + linear_slop * 1e-3; // above the rounding
+        const vec3                 up    = across / sine;
+        const vec3                 into  = ( q.normal * along - p.normal ) / sine; // along Q, to P
+        const vec3                 touch = point_on_other( cq, m, 0 );
+        const geometric::axis_box &box   = box_at( boxes, q.other, w.bodies[q.other], 0 );
+        const geometric::shape     sp    = shape_of( w.bodies[p.other] );
+        const geometric::shape     sq    = shape_of( w.bodies[q.other] );
+        uint32                     covered = 0;
         for( uint32 k = 0; k < c.m.count; ++k ) {
           // On Q's surface, taken as the plane where m touches it, or close to it?
           const vec3 at     = point_on_other( c, m, k );
@@ -58650,7 +58711,7 @@ namespace styx {
           if( height > step || height < -o.reach || !in_box( at, box, o.reach ) ) {
             continue;
           }
-          const surface_point on = nearest_surface( at, sq );
+          const geometric::surface_point on = nearest_surface( at, sq );
           if( on.distance > o.reach ) {
             continue;
           }
@@ -60729,12 +60790,6 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_phase_options, pairs_per_body );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_grown );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_steps );
-      STYX_LAYOUT_TYPE( h, axis_box );
-      STYX_LAYOUT_FIELD( h, axis_box, lower );
-      STYX_LAYOUT_FIELD( h, axis_box, upper );
-      STYX_LAYOUT_TYPE( h, axis_boxf );
-      STYX_LAYOUT_FIELD( h, axis_boxf, lower );
-      STYX_LAYOUT_FIELD( h, axis_boxf, upper );
       STYX_LAYOUT_TYPE( h, box_node );
       STYX_LAYOUT_FIELD( h, box_node, lower );
       STYX_LAYOUT_FIELD( h, box_node, upper );

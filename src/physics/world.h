@@ -252,8 +252,8 @@ namespace styx {
       broad_phase broad;        // kept by the functions here (broad_phase.h)
       // The part of the world that is loaded, to be changed between steps: what reaches outside is
       // frozen (borders.h). From -unbounded to unbounded at first, which freezes nothing.
-      axis_box     loaded;
-      frozen_slots frozen; // kept by freeze_outside
+      geometric::axis_box loaded;
+      frozen_slots        frozen; // kept by freeze_outside
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena

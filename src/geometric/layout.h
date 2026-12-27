@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "../collections/layout.h"
+#include "axis_box.h"
 #include "hull.h"
 #include "shape.h"
 
@@ -134,6 +135,12 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, shape, position );
       STYX_LAYOUT_FIELD( h, shape, rotation );
       STYX_LAYOUT_FIELD( h, shape, core );
+      STYX_LAYOUT_TYPE( h, axis_box );
+      STYX_LAYOUT_FIELD( h, axis_box, lower );
+      STYX_LAYOUT_FIELD( h, axis_box, upper );
+      STYX_LAYOUT_TYPE( h, axis_boxf );
+      STYX_LAYOUT_FIELD( h, axis_boxf, lower );
+      STYX_LAYOUT_FIELD( h, axis_boxf, upper );
       return h;
     }
   } // namespace geometric

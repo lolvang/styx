@@ -69,18 +69,20 @@ namespace styx {
       // The boxes of the bodies searched, each made when it is first asked for: a body without
       // neighbours needs none.
       struct search_boxes {
-        axis_box *box;
-        uint8    *made;
+        geometric::axis_box *box;
+        uint8               *made;
       };
 
       inline search_boxes no_boxes( uint32 count, mem::arena_ref scratch ) {
         search_boxes s;
-        s.box  = scratch.push_array<axis_box>( count );
+        s.box  = scratch.push_array<geometric::axis_box>( count );
         s.made = scratch.push_array_zeroed<uint8>( count );
         return s;
       }
 
-      inline const axis_box &box_at( search_boxes &s, uint32 i, const body &b, fp64 reach ) {
+      inline const geometric::axis_box &box_at(
+        search_boxes &s, uint32 i, const body &b, fp64 reach
+      ) {
         if( !s.made[i] ) {
           s.box[i]  = box_of( b, reach );
           s.made[i] = 1;
@@ -111,8 +113,8 @@ namespace styx {
       // Whether two bodies, with their boxes, may come within the reach in the time `ahead`: each
       // way of finding pairs asks this last, so that they give the same ones.
       inline bool may_meet(
-        const body &a, const axis_box &box_a, const body &b, const axis_box &box_b, fp64 reach,
-        fp64 ahead
+        const body &a, const geometric::axis_box &box_a, const body &b,
+        const geometric::axis_box &box_b, fp64 reach, fp64 ahead
       ) {
         const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
         const vec3   closing = ta.along - tb.along;
@@ -221,10 +223,10 @@ namespace styx {
         slot_list  found = no_slots( scratch );
         const bool trees = w.broad.options.enabled;
         for( usize i = 0; i < raised.count; ++i ) {
-          const uint32   slot = raised.data[i];
-          const body    &b    = w.bodies[slot];
-          const usize    from = found.count;
-          const axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
+          const uint32              slot = raised.data[i];
+          const body               &b    = w.bodies[slot];
+          const usize               from = found.count;
+          const geometric::axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
           if( trees ) {
             find_in_tree( w.broad, 0, w.broad.bodies[slot].larger, found );
             find_in_tree( w.broad, 1, w.broad.bodies[slot].larger, found );

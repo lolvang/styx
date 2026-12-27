@@ -4,8 +4,8 @@
 
 namespace styx {
   namespace physics_test {
-    inline axis_box loaded_to( fp64 half ) {
-      return axis_box{ { -half, -unbounded, -half }, { half, unbounded, half } };
+    inline geometric::axis_box loaded_to( fp64 half ) {
+      return geometric::axis_box{ { -half, -unbounded, -half }, { half, unbounded, half } };
     }
 
     // A ball thrown over the border stays where it got to until the border moves, whatever is done

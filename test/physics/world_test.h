@@ -185,7 +185,8 @@ namespace styx {
         world w = make_world( 100, joints[k], memory, contacts.a, contacts.b, contacts.resting );
         const usize n = joints[k];
         CHECK( w.body_capacity == 100 );
-        const usize broad  = sizeof( box_node ) + sizeof( broad_body ) + sizeof( axis_box ) + 148;
+        const usize broad =
+          sizeof( box_node ) + sizeof( broad_body ) + sizeof( geometric::axis_box ) + 148;
         const usize bodies = 100 * ( sizeof( body ) + 17 + broad );
         const usize each   = sizeof( joint ) + 4;
         CHECK( memory.pos() >= bodies + n * each + n * 20 * 4 / 3 );
@@ -234,7 +235,7 @@ namespace styx {
       world &w = *static_cast<world *>( back.r.root( 0 ) );
       REQUIRE( find_body( w, hull ) != nullptr );
       CHECK( find_body( w, gone ) == nullptr );
-      CHECK( ph::bound_of( find_body( w, hull )->core ) == bound );
+      CHECK( geometric::bound_of( find_body( w, hull )->core ) == bound );
       REQUIRE( find_joint( w, hinge ) != nullptr );
       CHECK( find_joint( w, hinge )->b == ball.slot );
       const body_id next = add_body( w, geo::make_sphere( vec3( 0, 0, 0 ), 1 ), 1, scratch );

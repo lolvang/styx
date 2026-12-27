@@ -234,5 +234,14 @@ namespace styx {
       return shape_mass_properties_unrounded( s.core, scratch );
     }
 
+    inline fp64 bound_of( const shape_core &core ) {
+      return ( helpers::core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
+    }
+
+    inline bool is_round( shape_type type ) {
+      return type == shape_segment || type == shape_disc || type == shape_cylinder ||
+             type == shape_frustum;
+    }
+
   } // namespace geometric
 } // namespace styx

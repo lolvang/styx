@@ -226,9 +226,9 @@ namespace styx {
         }
         const saved_bodies saved = s.save( col::slice<const body_id>{ ids, heap } );
         REQUIRE( saved.status == storing_ok );
-        const axis_box all  = s.w.loaded;
-        const axis_box high = { { -9, 4, -9 }, { 9, 90, 9 } };
-        s.w.loaded          = high;
+        const geometric::axis_box all  = s.w.loaded;
+        const geometric::axis_box high = { { -9, 4, -9 }, { 9, 90, 9 } };
+        s.w.loaded                     = high;
         for( uint32 i = 0; i < heap; i += 10 ) {
           remove_bodies( s.w, ids + i, i + 10 < heap ? 10 : heap - i, s.scratch );
           s.run( 1 );
@@ -329,7 +329,8 @@ namespace styx {
       s.build( 2 );
       s.add( geo::make_sphere( vec3( 20, 1, 0 ), 1 ), 1000 );
       s.add( geo::make_sphere( vec3( 10.5, 1, 0 ), 1 ), 1000 );
-      const axis_box box = { { 3, -unbounded, -unbounded }, { 10, unbounded, unbounded } };
+      const geometric::axis_box box =
+        { { 3, -unbounded, -unbounded }, { 10, unbounded, unbounded } };
       const col::slice<body_id> out        = find_outside( s.w, box, s.bytes, s.scratch );
       bool                      is_out[80] = {};
       for( usize i = 0; i < out.count; ++i ) {

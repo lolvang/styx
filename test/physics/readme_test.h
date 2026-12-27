@@ -62,7 +62,7 @@ namespace styx {
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
 
       const fp64 endless = physics::unbounded;
-      w.loaded           = physics::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
+      w.loaded           = geometric::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
 
       const geometric::shape rock =
         geometric::make_box( vec3( 900, 0, 0 ), quat::identity(), vec3( 1, 1, 1 ) );
@@ -110,7 +110,7 @@ namespace styx {
         swapped.reset(); // an arena of its own for what is returned
         CHECK( now.wanted.count == 11 * 11 + 1 );
       }
-      w.loaded = physics::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
+      w.loaded = geometric::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
 
       physics::avbd_state state =
         physics::make_avbd_state( w, arena, avbd_a, avbd_b, avbd_resting );

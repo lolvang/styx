@@ -12,61 +12,18 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      // ---- Boxes of shapes ----
-
-      // Whether the core is the same seen from the opposite side of its origin.
-      inline bool is_symmetric( geometric::shape_type type ) {
-        return type != geometric::shape_frustum && type != geometric::shape_hull &&
-               type != geometric::shape_polygon_hull && type != geometric::shape_hullf &&
-               type != geometric::shape_polygon_hullf;
-      }
-
-      inline axis_box box_of(
-        const vec3 &position, const quat &rotation, const geometric::shape_core &core
-      ) {
-        const quat back      = conj( rotation );
-        const fp64 at[3]     = { position.x, position.y, position.z };
-        const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
-        const bool symmetric = is_symmetric( core.type );
-        axis_box   r;
-        for( uint32 k = 0; k < 3; ++k ) {
-          const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-          const fp64 up   = dot( support( core, u ), u );
-          const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
-          r.upper[k]      = at[k] + up;
-          r.lower[k]      = at[k] - down;
-        }
-        return r;
-      }
-
-      inline axis_box grown( axis_box b, fp64 by ) {
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] -= by;
-          b.upper[k] += by;
-        }
-        return b;
-      }
+      // ---- Boxes of bodies ----
 
       // Boxes whose shapes are compared within a reach are grown by half of it each.
-      inline axis_box box_of( const body &b, fp64 reach ) {
+      inline geometric::axis_box box_of( const body &b, fp64 reach ) {
         return grown( box_of( b.position, b.rotation, b.core ), reach / 2 );
       }
 
-      inline axis_box box_of( const geometric::shape &s, fp64 reach ) {
+      inline geometric::axis_box box_of( const geometric::shape &s, fp64 reach ) {
         return grown( box_of( s.position, s.rotation, s.core ), reach / 2 );
       }
 
-      // A box with all it passes over as it goes d.
-      inline axis_box swept( axis_box b, const vec3 &d ) {
-        const fp64 by[3] = { d.x, d.y, d.z };
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] += by[k] < 0 ? by[k] : 0;
-          b.upper[k] += by[k] > 0 ? by[k] : 0;
-        }
-        return b;
-      }
-
-      inline axis_box around( axis_box a, const axis_box &b ) {
+      inline geometric::axis_box around( geometric::axis_box a, const geometric::axis_box &b ) {
         for( uint32 k = 0; k < 3; ++k ) {
           a.lower[k] = std::fmin( a.lower[k], b.lower[k] );
           a.upper[k] = std::fmax( a.upper[k], b.upper[k] );
@@ -94,14 +51,6 @@ namespace styx {
         return travel{ b.velocity * ahead, len( turn ) * arm * ahead };
       }
 
-      inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-        bool meet = true;
-        for( uint32 k = 0; k < 3; ++k ) {
-          meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
-        }
-        return meet;
-      }
-
       // ---- The state ----
 
       inline broad_phase make_broad_phase(
@@ -122,7 +71,7 @@ namespace styx {
         p.pair_room = usize( bodies ) * o.pairs_per_body;
         p.nodes     = memory.push_array<box_node>( bodies );
         p.bodies    = memory.push_array<broad_body>( bodies );
-        p.exact     = memory.push_array<axis_box>( bodies );
+        p.exact     = memory.push_array<geometric::axis_box>( bodies );
         p.pairs     = memory.push_array<body_pair>( p.pair_room );
         p.changed   = memory.push_array<uint32>( bodies );
         p.above     = memory.push_array<uint32>( bodies );
@@ -161,10 +110,11 @@ namespace styx {
       }
 
       // The larger box, around the one `needed` now: a static body's leaves no more room.
-      inline axis_boxf larger_box(
-        const broad_phase &p, uint32 slot, const body &b, uint32 tree, const axis_box &needed
+      inline geometric::axis_boxf larger_box(
+        const broad_phase &p, uint32 slot, const body &b, uint32 tree,
+        const geometric::axis_box &needed
       ) {
-        axis_box r = needed;
+        geometric::axis_box r = needed;
         if( tree == 1 ) {
           r = grown( p.exact[slot], p.reach / 2 + p.options.margin );
           // a number of the slot and the update that looks random, below 1
@@ -231,7 +181,8 @@ namespace styx {
           if( !still ) {
             look_at( p, i, b );
           }
-          const axis_box needed = swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
+          const geometric::axis_box needed =
+            swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
           if( k.tree == tree && holds( k.larger, needed ) ) {
             continue;
           }

@@ -158,12 +158,6 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_phase_options, pairs_per_body );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_grown );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_steps );
-      STYX_LAYOUT_TYPE( h, axis_box );
-      STYX_LAYOUT_FIELD( h, axis_box, lower );
-      STYX_LAYOUT_FIELD( h, axis_box, upper );
-      STYX_LAYOUT_TYPE( h, axis_boxf );
-      STYX_LAYOUT_FIELD( h, axis_boxf, lower );
-      STYX_LAYOUT_FIELD( h, axis_boxf, upper );
       STYX_LAYOUT_TYPE( h, box_node );
       STYX_LAYOUT_FIELD( h, box_node, lower );
       STYX_LAYOUT_FIELD( h, box_node, upper );

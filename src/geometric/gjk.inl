@@ -41,5 +41,16 @@ namespace styx {
       return helpers::gjk( sa, sb, direction, r ).intersect;
     }
 
+    inline surface_point nearest_surface( const vec3 &p, const shape &s ) {
+      if( s.core.type == shape_box ) {
+        return helpers::nearest_on_box( p, s );
+      }
+      const distance_res d = distance( make_point( p ), s );
+      if( d.status == gjk_deep || d.distance <= 0 ) {
+        return surface_point{ 0, p };
+      }
+      return surface_point{ d.distance, d.point_b };
+    }
+
   } // namespace geometric
 } // namespace styx

@@ -226,8 +226,8 @@ static void record_frame(
   put( r, now.contacts );
   put( r, 10 * now.done );
   if( s.trip != nullptr ) {
-    const vec3               origin = moved_origin( *s.trip );
-    const physics::axis_box &in     = s.w.loaded;
+    const vec3                 origin = moved_origin( *s.trip );
+    const geometric::axis_box &in     = s.w.loaded;
     put_place( r, physics::find_body( s.w, s.trip->focus )->position + origin );
     put( r, 1000 * ( in.lower[0] + origin.x ) );
     put( r, 1000 * ( in.lower[2] + origin.z ) );

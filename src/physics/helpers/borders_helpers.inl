@@ -6,7 +6,7 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      inline bool has_borders( const axis_box &b ) {
+      inline bool has_borders( const geometric::axis_box &b ) {
         bool any = false;
         for( uint32 k = 0; k < 3; ++k ) {
           any = any || b.lower[k] != -unbounded || b.upper[k] != unbounded;
@@ -16,16 +16,16 @@ namespace styx {
 
       // Whether any of the body's shape is outside what is loaded.
       inline bool reaches_out( const world &w, const body &b ) {
-        const axis_box &in    = w.loaded;
-        const fp64      at[3] = { b.position.x, b.position.y, b.position.z };
-        bool            well  = true; // the ball round it is inside, which most are
+        const geometric::axis_box &in    = w.loaded;
+        const fp64                 at[3] = { b.position.x, b.position.y, b.position.z };
+        bool                       well  = true; // the ball round it is inside, which most are
         for( uint32 k = 0; k < 3; ++k ) {
           well = well && at[k] - b.bound >= in.lower[k] && at[k] + b.bound <= in.upper[k];
         }
         if( well ) {
           return false;
         }
-        const axis_box box = box_of( b.position, b.rotation, b.core );
+        const geometric::axis_box box = box_of( b.position, b.rotation, b.core );
         for( uint32 k = 0; k < 3; ++k ) {
           if( box.lower[k] < in.lower[k] || box.upper[k] > in.upper[k] ) {
             return true;

@@ -73,7 +73,7 @@ namespace styx {
       }
 
       // The place of what fills a box, by the first and last cell that it reaches.
-      inline place_id place_of( const cell_grid &g, const axis_box &b ) {
+      inline place_id place_of( const cell_grid &g, const geometric::axis_box &b ) {
         int64 at[3] = { 0, 0, 0 };
         for( uint32 k = 0; k < 3; ++k ) {
           if( !has_axis( g, k ) ) {
@@ -103,7 +103,7 @@ namespace styx {
         }
       };
 
-      inline void join_boxes( axis_box &a, const axis_box &b ) {
+      inline void join_boxes( geometric::axis_box &a, const geometric::axis_box &b ) {
         for( uint32 k = 0; k < 3; ++k ) {
           a.lower[k] = b.lower[k] < a.lower[k] ? b.lower[k] : a.lower[k];
           a.upper[k] = b.upper[k] > a.upper[k] ? b.upper[k] : a.upper[k];
@@ -121,15 +121,16 @@ namespace styx {
           }
         }
         algo::flatten( joined );
-        axis_box *box = scratch.push_array<axis_box>( w.body_count ); // of all that is joined
-        uint32    n   = 0;
+        geometric::axis_box *box =
+          scratch.push_array<geometric::axis_box>( w.body_count ); // of all that is joined
+        uint32 n = 0;
         for( uint32 i = 0; i < w.body_count; ++i ) {
           const uint32 root  = joined.root[i]; // never above i
           const bool   known = w.broad.options.enabled && w.broad.bodies[i].tree != 2;
           if( !w.bodies[i].used ) {
             continue;
           }
-          const axis_box b = known ? w.broad.exact[i] : box_of( w.bodies[i], 0 );
+          const geometric::axis_box b = known ? w.broad.exact[i] : box_of( w.bodies[i], 0 );
           if( root == i ) {
             box[i] = b;
           } else {

@@ -13,51 +13,6 @@ namespace styx {
       // m: how far along a direction the pieces are looked at. Well below a piece's size.
       constexpr fp64 seam_probe = 2 * linear_slop;
 
-      // The distance from a point to a shape, 0 inside, and the shape's nearest point, there the
-      // point itself.
-      struct surface_point {
-        fp64 distance;
-        vec3 at;
-      };
-
-      inline surface_point nearest_on_box( const vec3 &p, const geometric::shape &s ) {
-        const fp64 *half = s.core.params.values;
-        const vec3  l    = rotate( p - s.position, conj( s.rotation ) );
-        const vec3  c(
-          std::fmin( std::fmax( l.x, -half[0] ), half[0] ),
-          std::fmin( std::fmax( l.y, -half[1] ), half[1] ),
-          std::fmin( std::fmax( l.z, -half[2] ), half[2] )
-        );
-        const vec3 d    = l - c;
-        const fp64 away = len( d );
-        if( away <= s.core.radius ) {
-          return surface_point{ 0, p };
-        }
-        const vec3 at = c + d * ( s.core.radius / away );
-        return surface_point{ away - s.core.radius, s.position + rotate( at, s.rotation ) };
-      }
-
-      inline surface_point nearest_surface( const vec3 &p, const geometric::shape &s ) {
-        if( s.core.type == geometric::shape_box ) {
-          return nearest_on_box( p, s );
-        }
-        const geometric::distance_res d = geometric::distance( geometric::make_point( p ), s );
-        if( d.status == geometric::gjk_deep || d.distance <= 0 ) {
-          return surface_point{ 0, p };
-        }
-        return surface_point{ d.distance, d.point_b };
-      }
-
-      // Whether the point is within `gap` of the box.
-      inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
-        const fp64 at[3] = { p.x, p.y, p.z };
-        bool       in    = true;
-        for( uint32 k = 0; k < 3; ++k ) {
-          in = in & ( at[k] >= b.lower[k] - gap ) & ( at[k] <= b.upper[k] + gap );
-        }
-        return in;
-      }
-
       // A contact as body m has it: the other body, and the normal towards m.
       struct contact_side {
         uint32 other;
@@ -86,14 +41,14 @@ namespace styx {
         if( along > 0.9999 || sine < 1e-9 ) {
           return 0;
         }
-        const fp64             step    = o.step + linear_slop * 1e-3; // above the rounding
-        const vec3             up      = across / sine;
-        const vec3             into    = ( q.normal * along - p.normal ) / sine; // along Q, to P
-        const vec3             touch   = point_on_other( cq, m, 0 );
-        const axis_box        &box     = box_at( boxes, q.other, w.bodies[q.other], 0 );
-        const geometric::shape sp      = shape_of( w.bodies[p.other] );
-        const geometric::shape sq      = shape_of( w.bodies[q.other] );
-        uint32                 covered = 0;
+        const fp64                 step  = o.step + linear_slop * 1e-3; // above the rounding
+        const vec3                 up    = across / sine;
+        const vec3                 into  = ( q.normal * along - p.normal ) / sine; // along Q, to P
+        const vec3                 touch = point_on_other( cq, m, 0 );
+        const geometric::axis_box &box   = box_at( boxes, q.other, w.bodies[q.other], 0 );
+        const geometric::shape     sp    = shape_of( w.bodies[p.other] );
+        const geometric::shape     sq    = shape_of( w.bodies[q.other] );
+        uint32                     covered = 0;
         for( uint32 k = 0; k < c.m.count; ++k ) {
           // On Q's surface, taken as the plane where m touches it, or close to it?
           const vec3 at     = point_on_other( c, m, k );
@@ -101,7 +56,7 @@ namespace styx {
           if( height > step || height < -o.reach || !in_box( at, box, o.reach ) ) {
             continue;
           }
-          const surface_point on = nearest_surface( at, sq );
+          const geometric::surface_point on = nearest_surface( at, sq );
           if( on.distance > o.reach ) {
             continue;
           }

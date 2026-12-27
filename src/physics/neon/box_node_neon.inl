@@ -6,7 +6,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       // Which of the node's boxes meet b, as bits. Never those of empty places.
-      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const geometric::axis_boxf &b ) {
         const uint32     lane_bits[4] = { 1, 2, 4, 8 };
         const uint32x4_t each         = vld1q_u32( lane_bits );
         uint32           bits         = 0;

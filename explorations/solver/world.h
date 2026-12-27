@@ -203,7 +203,7 @@ namespace solver {
     b.core             = s.core;
     b.friction         = 0.6;
     b.restitution      = 0;
-    b.bound            = bound_of( s.core );
+    b.bound            = solver::bound_of( s.core );
     b.gyroscopic       = false;
     b.group            = 0;
     b.asleep           = false;

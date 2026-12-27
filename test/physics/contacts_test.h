@@ -189,7 +189,7 @@ namespace styx {
           b[k].position         = s.position;
           b[k].rotation         = s.rotation;
           b[k].core             = s.core;
-          b[k].bound            = ph::bound_of( s.core );
+          b[k].bound            = geometric::bound_of( s.core );
           b[k].velocity         = 20 * random_vec3( rng );
           b[k].angular_velocity = 25 * random_vec3( rng );
         }

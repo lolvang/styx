@@ -181,7 +181,7 @@ that reaches outside:
 
 ```cpp
 const fp64 endless = physics::unbounded;
-w.loaded = physics::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
+w.loaded = geometric::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
 ```
 
 A body that reaches over the border is frozen where it is, `frozen` in the body, and so is

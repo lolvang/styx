@@ -53,7 +53,7 @@ namespace styx {
     }
 
     inline col::slice<body_id> find_outside(
-      const world &w, const axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
+      const world &w, const geometric::axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
     ) {
       const usize         mark   = scratch.pos();
       uint8              *stays  = scratch.push_array_zeroed<uint8>( w.body_count );
@@ -67,9 +67,9 @@ namespace styx {
       for( uint32 i = 0; i < w.body_count; ++i ) {
         const body &b = w.bodies[i];
         if( w.broad.options.enabled && w.broad.bodies[i].tree != 2 ) {
-          stays[joined.root[i]] |= helpers::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
+          stays[joined.root[i]] |= geometric::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
         } else if( b.used ) {
-          stays[joined.root[i]] |= helpers::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
+          stays[joined.root[i]] |= geometric::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
         }
       }
       col::slice<body_id> found{ nullptr, 0 };

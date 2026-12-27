@@ -9,7 +9,7 @@ namespace styx {
       struct search_shape {
         const geometric::shape *s;
         fp64                    bound, reach;
-        axis_box                box;
+        geometric::axis_box     box;
       };
 
       inline search_shape searched( const geometric::shape &s, fp64 reach ) {
@@ -79,8 +79,8 @@ namespace styx {
 
       // Goes through a node, the closest boxes first. `at` is the shape's own box.
       inline void find_closest_in_node(
-        const world &w, uint32 node, fp64 reach, const body_filter &f, const axis_boxf &at,
-        search_shape &q, closest_body &best
+        const world &w, uint32 node, fp64 reach, const body_filter &f,
+        const geometric::axis_boxf &at, search_shape &q, closest_body &best
       ) {
         const box_node &n = w.broad.nodes[node];
         uint32          child[8];
@@ -124,12 +124,12 @@ namespace styx {
 
       // The bodies whose larger boxes meet a box, by slot, as the arena's last block.
       inline slot_list slots_near(
-        const broad_phase &p, const axis_box &box, body_kinds kinds, mem::arena_ref arena
+        const broad_phase &p, const geometric::axis_box &box, body_kinds kinds, mem::arena_ref arena
       ) {
-        axis_boxf b = rounded_out( box );
+        geometric::axis_boxf b = rounded_out( box );
         for( uint32 k = 0; k < 3; ++k ) { // more than the bounds are rounded by
-          b.lower[k] = stepped_down( b.lower[k] );
-          b.upper[k] = -stepped_down( -b.upper[k] );
+          b.lower[k] = geometric::helpers::stepped_down( b.lower[k] );
+          b.upper[k] = -geometric::helpers::stepped_down( -b.upper[k] );
         }
         slot_list found = no_slots( arena );
         if( ( kinds & body_kinds_static ) != 0 ) {

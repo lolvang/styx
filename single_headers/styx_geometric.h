@@ -29266,6 +29266,12 @@ namespace styx {
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 
+    // A radius about the core's origin that holds the whole shape, with a little to spare for
+    // rounding, here and in the supports it is compared with.
+    fp64 bound_of( const shape_core &core );
+    // Whether a turn about its y axis leaves the shape as it is.
+    bool is_round( shape_type type );
+
     // The volume the queries see, rounding included: by Steiner's formula, the core's volume V,
     // surface area A and mean width w (its average width over all directions) give the volume
     // rounded by r as V + A r + 2 pi w r^2 + 4/3 pi r^3, exact for every convex core. The
@@ -30694,6 +30700,72 @@ namespace styx {
         }
       }
 
+      // The furthest of a hull's vertices from its origin.
+      template <class T>
+      inline fp64 furthest_vertex( const T *x, const T *y, const T *z, uint32 count ) {
+        fp64 most = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const fp64 px = x[i], py = y[i], pz = z[i];
+          most = std::fmax( most, px * px + py * py + pz * pz );
+        }
+        return std::sqrt( most );
+      }
+
+      // The distance from the core's origin to its furthest point, without its rounding.
+      inline fp64 core_reach( const shape_core &core ) {
+        const shape_params &p = core.params;
+        switch( core.type ) {
+          case shape_point: {
+            return 0;
+          } break;
+          case shape_segment: {
+            return p.segment.half_length;
+          } break;
+          case shape_rectangle: {
+            return len( vec3( p.rectangle.half_x, 0, p.rectangle.half_z ) );
+          } break;
+          case shape_disc: {
+            return p.disc.radius;
+          } break;
+          case shape_ellipse: {
+            return std::fmax( p.ellipse.radius_x, p.ellipse.radius_z );
+          } break;
+          case shape_box: {
+            return len( vec3( p.box.half_x, p.box.half_y, p.box.half_z ) );
+          } break;
+          case shape_ellipsoid: {
+            return std::fmax(
+              p.ellipsoid.radius_x, std::fmax( p.ellipsoid.radius_y, p.ellipsoid.radius_z )
+            );
+          } break;
+          case shape_cylinder: {
+            return len( vec3( p.cylinder.radius, p.cylinder.half_height, 0 ) );
+          } break;
+          case shape_frustum: {
+            return std::fmax(
+              len( vec3( p.frustum.bottom_radius, p.frustum.bottom_y, 0 ) ),
+              len( vec3( p.frustum.top_radius, p.frustum.top_y, 0 ) )
+            );
+          } break;
+          case shape_hull: {
+            const hull_data &h = *p.hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case shape_polygon_hull: {
+            const polygon_hull &h = *p.polygon_hull.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case shape_hullf: {
+            const hull_dataf &h = *p.hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case shape_polygon_hullf: {
+            const polygon_hullf &h = *p.polygon_hullf.data;
+            return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+        }
+        return 0;
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -31093,6 +31165,205 @@ namespace styx {
       return shape_mass_properties_unrounded( s.core, scratch );
     }
 
+    inline fp64 bound_of( const shape_core &core ) {
+      return ( helpers::core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
+    }
+
+    inline bool is_round( shape_type type ) {
+      return type == shape_segment || type == shape_disc || type == shape_cylinder ||
+             type == shape_frustum;
+    }
+
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    // A box along the world's axes that holds a shape.
+    struct axis_box {
+      fp64 lower[3], upper[3];
+    };
+    // The same in floats, rounded outwards, for comparing many at once.
+    struct axis_boxf {
+      fp32 lower[3], upper[3];
+    };
+
+    // The smallest box that holds the shape.
+    axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core );
+
+    // The box with `by` more to every side.
+    axis_box grown( axis_box b, fp64 by );
+    // A box with all it passes over as it goes d.
+    axis_box swept( axis_box b, const vec3 &d );
+    void     shift_box( axis_box &b, const vec3 &by );
+    void     shift_box( axis_boxf &b, const vec3 &by ); // rounded outwards
+
+    // Whether they touch or overlap.
+    bool boxes_meet( const axis_box &a, const axis_box &b );
+    // Whether the point is within `gap` of the box.
+    bool in_box( const vec3 &p, const axis_box &b, fp64 gap );
+    // Whether a holds b, and so also b rounded outwards. Never when b has a coordinate that isn't
+    // a number.
+    bool holds( const axis_boxf &a, const axis_box &b );
+
+    // To floats, outwards. Anything further out than 1e18 is moved in to it, which keeps the
+    // order of any two numbers, so boxes that met still do; and no area is more than a float
+    // holds. A box with a coordinate that isn't a number meets nothing, so where it lies is no
+    // matter.
+    axis_boxf rounded_out( const axis_box &b );
+    // Lower above upper: it meets nothing, and joined to a box it adds nothing.
+    axis_boxf empty_box();
+    axis_boxf joined( const axis_boxf &a, const axis_boxf &b );
+    // Half the surface; 0 for an empty box.
+    fp32 area_of( const axis_boxf &b );
+  } // namespace geometric
+} // namespace styx
+
+#include <cmath>
+
+#include <cmath>
+
+// Internals of axis_box.inl (namespace styx::geometric::helpers, not part of the API).
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // Whether the core is the same seen from the opposite side of its origin.
+      inline bool is_symmetric( shape_type type ) {
+        return type != shape_frustum && type != shape_hull && type != shape_polygon_hull &&
+               type != shape_hullf && type != shape_polygon_hullf;
+      }
+
+      // Larger than any box: what an empty place has, so that it meets nothing and adds nothing.
+      constexpr fp32 beyond_all = 1e30f;
+
+      // To floats, outwards. Anything further out than this is moved in to it, which keeps the
+      // order of any two numbers, so boxes that met still do; and no area is more than a float
+      // holds.
+      constexpr fp64 furthest_box = 1e18;
+
+      // One or two floats below x. Not std::nextafter, which is a call and ten times as slow.
+      inline fp32 stepped_down( fp32 x ) { return x - ( std::fabs( x ) * 1.2e-7f + 1e-37f ); }
+
+      inline fp32 rounded_down( fp64 x ) {
+        const fp64 in = x < -furthest_box ? -furthest_box : x > furthest_box ? furthest_box : x;
+        const fp32 r  = fp32( in );
+        return fp64( r ) > in ? stepped_down( r ) : r;
+      }
+      inline fp32 rounded_up( fp64 x ) { return -rounded_down( -x ); }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    inline axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core ) {
+      const quat back      = conj( rotation );
+      const fp64 at[3]     = { position.x, position.y, position.z };
+      const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
+      const bool symmetric = helpers::is_symmetric( core.type );
+      axis_box   r;
+      for( uint32 k = 0; k < 3; ++k ) {
+        const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
+        const fp64 up   = dot( support( core, u ), u );
+        const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
+        r.upper[k]      = at[k] + up;
+        r.lower[k]      = at[k] - down;
+      }
+      return r;
+    }
+
+    inline axis_box grown( axis_box b, fp64 by ) {
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] -= by;
+        b.upper[k] += by;
+      }
+      return b;
+    }
+
+    inline axis_box swept( axis_box b, const vec3 &d ) {
+      const fp64 by[3] = { d.x, d.y, d.z };
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] += by[k] < 0 ? by[k] : 0;
+        b.upper[k] += by[k] > 0 ? by[k] : 0;
+      }
+      return b;
+    }
+
+    inline void shift_box( axis_box &b, const vec3 &by ) {
+      const fp64 d[3] = { by.x, by.y, by.z };
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] += d[k];
+        b.upper[k] += d[k];
+      }
+    }
+
+    inline void shift_box( axis_boxf &b, const vec3 &by ) {
+      const fp64 d[3] = { by.x, by.y, by.z };
+      for( uint32 k = 0; k < 3; ++k ) {
+        b.lower[k] = helpers::rounded_down( b.lower[k] + d[k] );
+        b.upper[k] = helpers::rounded_up( b.upper[k] + d[k] );
+      }
+    }
+
+    inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
+      bool meet = true;
+      for( uint32 k = 0; k < 3; ++k ) {
+        meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
+      }
+      return meet;
+    }
+
+    inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
+      const fp64 at[3] = { p.x, p.y, p.z };
+      bool       in    = true;
+      for( uint32 k = 0; k < 3; ++k ) {
+        in = in & ( at[k] >= b.lower[k] - gap ) & ( at[k] <= b.upper[k] + gap );
+      }
+      return in;
+    }
+
+    inline bool holds( const axis_boxf &a, const axis_box &b ) {
+      bool in = true;
+      for( uint32 k = 0; k < 3; ++k ) {
+        in = in & ( fp64( a.lower[k] ) <= b.lower[k] ) & ( b.upper[k] <= fp64( a.upper[k] ) );
+      }
+      return in;
+    }
+
+    inline axis_boxf rounded_out( const axis_box &b ) {
+      axis_boxf r = { { 0, 0, 0 }, { 0, 0, 0 } };
+      for( uint32 k = 0; k < 3; ++k ) {
+        if( !( b.lower[k] <= b.upper[k] ) ) {
+          return axis_boxf{ { 0, 0, 0 }, { 0, 0, 0 } };
+        }
+        r.lower[k] = helpers::rounded_down( b.lower[k] );
+        r.upper[k] = helpers::rounded_up( b.upper[k] );
+      }
+      return r;
+    }
+
+    inline axis_boxf empty_box() {
+      return axis_boxf{
+        { helpers::beyond_all, helpers::beyond_all, helpers::beyond_all },
+        { -helpers::beyond_all, -helpers::beyond_all, -helpers::beyond_all }
+      };
+    }
+
+    inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {
+      axis_boxf r;
+      for( uint32 k = 0; k < 3; ++k ) {
+        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
+        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
+      }
+      return r;
+    }
+
+    inline fp32 area_of( const axis_boxf &b ) {
+      const fp32 x = b.upper[0] - b.lower[0], y = b.upper[1] - b.lower[1];
+      const fp32 z = b.upper[2] - b.lower[2];
+      return x < 0 ? 0 : x * y + y * z + z * x;
+    }
   } // namespace geometric
 } // namespace styx
 
@@ -31146,6 +31417,15 @@ namespace styx {
     // no deeper than minus this, whatever the direction, so it rules pairs out without GJK,
     // for two support points. Along distance()'s normal it is the distance.
     fp64 distance_along( const shape &a, const shape &b, const vec3 &direction );
+
+    // The distance from a point to a shape, 0 inside, and the shape's nearest point, there the
+    // point itself.
+    struct surface_point {
+      fp64 distance;
+      vec3 at;
+    };
+
+    surface_point nearest_surface( const vec3 &p, const shape &s );
 
     // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
     // direction is found, so it is cheaper than distance() for shapes that are apart.
@@ -31614,6 +31894,23 @@ namespace styx {
         first.w = first.a - first.b;
         return gjk_seeded( a, b, &first, 1, radius, 1 );
       }
+
+      inline surface_point nearest_on_box( const vec3 &p, const shape &s ) {
+        const fp64 *half = s.core.params.values;
+        const vec3  l    = rotate( p - s.position, conj( s.rotation ) );
+        const vec3  c(
+          std::fmin( std::fmax( l.x, -half[0] ), half[0] ),
+          std::fmin( std::fmax( l.y, -half[1] ), half[1] ),
+          std::fmin( std::fmax( l.z, -half[2] ), half[2] )
+        );
+        const vec3 d    = l - c;
+        const fp64 away = len( d );
+        if( away <= s.core.radius ) {
+          return surface_point{ 0, p };
+        }
+        const vec3 at = c + d * ( s.core.radius / away );
+        return surface_point{ away - s.core.radius, s.position + rotate( at, s.rotation ) };
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -31656,6 +31953,17 @@ namespace styx {
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
       const fp64               r  = a.core.radius + b.core.radius;
       return helpers::gjk( sa, sb, direction, r ).intersect;
+    }
+
+    inline surface_point nearest_surface( const vec3 &p, const shape &s ) {
+      if( s.core.type == shape_box ) {
+        return helpers::nearest_on_box( p, s );
+      }
+      const distance_res d = distance( make_point( p ), s );
+      if( d.status == gjk_deep || d.distance <= 0 ) {
+        return surface_point{ 0, p };
+      }
+      return surface_point{ d.distance, d.point_b };
     }
 
   } // namespace geometric
@@ -41320,6 +41628,12 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, shape, position );
       STYX_LAYOUT_FIELD( h, shape, rotation );
       STYX_LAYOUT_FIELD( h, shape, core );
+      STYX_LAYOUT_TYPE( h, axis_box );
+      STYX_LAYOUT_FIELD( h, axis_box, lower );
+      STYX_LAYOUT_FIELD( h, axis_box, upper );
+      STYX_LAYOUT_TYPE( h, axis_boxf );
+      STYX_LAYOUT_FIELD( h, axis_boxf, lower );
+      STYX_LAYOUT_FIELD( h, axis_boxf, upper );
       return h;
     }
   } // namespace geometric

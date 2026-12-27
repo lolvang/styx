@@ -12,6 +12,7 @@
 #define STYX_GEOMETRIC_CONTRACT_OFF
 #endif
 
+#include "axis_box.h"
 #include "contact.h"
 #include "debug_mesh.h"
 #include "gjk.h"

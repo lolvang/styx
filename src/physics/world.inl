@@ -45,7 +45,9 @@ namespace styx {
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         0,
         helpers::make_broad_phase( bodies, o, memory ),
-        axis_box{ { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded } },
+        geometric::axis_box{
+          { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded }
+        },
         frozen_slots{ frozen, 0 }
       };
     }
@@ -60,7 +62,7 @@ namespace styx {
       b.rotation       = s.rotation;
       b.core           = s.core;
       b.friction       = 0.6;
-      b.bound          = helpers::bound_of( s.core );
+      b.bound          = geometric::bound_of( s.core );
       if( density > 0 ) {
         const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
         if( m.volume > 0 ) {
@@ -153,7 +155,7 @@ namespace styx {
       for( uint32 i = 0; i < w.body_count; ++i ) {
         w.bodies[i].position += by;
       }
-      helpers::shift_box( w.loaded, by );
+      geometric::shift_box( w.loaded, by );
       if( w.broad.options.enabled ) {
         helpers::shift_boxes( w.broad, w.body_count, by );
       }

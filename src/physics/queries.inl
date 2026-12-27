@@ -37,7 +37,7 @@ namespace styx {
       best.slot = no_body;
       best.d    = geometric::distance_res{};
       if( w.broad.options.enabled ) {
-        const axis_boxf at = helpers::rounded_out( helpers::box_of( s, 0 ) );
+        const geometric::axis_boxf at = geometric::rounded_out( helpers::box_of( s, 0 ) );
         for( uint32 tree = 0; tree < 2; ++tree ) {
           const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
           const uint32 root = w.broad.trees[tree].root;

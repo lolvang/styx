@@ -356,6 +356,12 @@ namespace styx {
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 
+    // A radius about the core's origin that holds the whole shape, with a little to spare for
+    // rounding, here and in the supports it is compared with.
+    fp64 bound_of( const shape_core &core );
+    // Whether a turn about its y axis leaves the shape as it is.
+    bool is_round( shape_type type );
+
     // The volume the queries see, rounding included: by Steiner's formula, the core's volume V,
     // surface area A and mean width w (its average width over all directions) give the volume
     // rounded by r as V + A r + 2 pi w r^2 + 4/3 pi r^3, exact for every convex core. The

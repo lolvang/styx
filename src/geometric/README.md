@@ -228,6 +228,7 @@ layer's `layout_fingerprint()`.
 |---|---|
 | `geometric.h` | includes the layer; `barycentric`, `maxsupport`, `line_triangle_test` |
 | `shape.h` | the shapes, the hulls' structs, support functions, volume, mass properties |
+| `axis_box.h` | boxes along the world's axes: a shape's box, and what is done with boxes |
 | `hull.h` | the hull builders ([hulls.md](hulls.md)) |
 | `gjk.h` | distance and intersection with GJK |
 | `contact.h` | `contact` and `gjk_epa_contact` |
