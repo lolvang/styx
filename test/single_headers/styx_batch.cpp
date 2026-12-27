@@ -1,5 +1,5 @@
 // Includes styx_batch.h alone, and uses one function of each layer it holds, so a layer
-// left out fails to compile (python build.py test-headers / python build.py test-headers). -Dcompiler=msvc
+// left out fails to compile (python build.py test-headers).
 #include "../../single_headers/styx_batch.h"
 
 #include <cstdio>
