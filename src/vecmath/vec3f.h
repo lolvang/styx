@@ -69,6 +69,8 @@ namespace styx {
   vec3f emin( const vec3f &a, const vec3f &b );
   vec3f emax( const vec3f &a, const vec3f &b );
   vec3f sgn( const vec3f &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+  // Whether a(n) <= b(n) for all n. Not when one of them isn't a number.
+  bool all_at_most( const vec3f &a, const vec3f &b );
 
 
 } // namespace styx

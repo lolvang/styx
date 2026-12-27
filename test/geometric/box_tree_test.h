@@ -29,7 +29,7 @@ namespace styx {
           const tree_item &k    = s.items[slot];
           bool             meet = k.tree == tree;
           for( uint32 a = 0; meet && a < 3; ++a ) {
-            meet = k.box.lower[a] <= b.upper[a] && b.lower[a] <= k.box.upper[a];
+            meet = k.box.lower.a[a] <= b.upper.a[a] && b.lower.a[a] <= k.box.upper.a[a];
           }
           wrong += hits[slot] != ( meet ? 1u : 0u ) ? 1 : 0;
         }

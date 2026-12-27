@@ -26,35 +26,34 @@ namespace styx {
       inline void set_box( box_trees &s, uint32 place, const axis_boxf &b ) {
         box_node &n = s.nodes[place >> 3];
         for( uint32 k = 0; k < 3; ++k ) {
-          n.lower[k][place & 7] = b.lower[k];
-          n.upper[k][place & 7] = b.upper[k];
+          n.lower[k][place & 7] = b.lower.a[k];
+          n.upper[k][place & 7] = b.upper.a[k];
         }
       }
 
       inline axis_boxf box_in( const box_trees &s, uint32 place ) {
         const box_node &n = s.nodes[place >> 3];
-        axis_boxf       b;
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] = n.lower[k][place & 7];
-          b.upper[k] = n.upper[k][place & 7];
-        }
-        return b;
+        const uint32    j = place & 7;
+        return axis_boxf{
+          vec3f( n.lower[0][j], n.lower[1][j], n.lower[2][j] ),
+          vec3f( n.upper[0][j], n.upper[1][j], n.upper[2][j] )
+        };
       }
 
       // The box of all that a node holds.
       inline axis_boxf node_box( const box_trees &s, uint32 node ) {
         const box_node &n = s.nodes[node];
-        axis_boxf       b;
+        fp32            low[3], high[3];
         for( uint32 k = 0; k < 3; ++k ) {
           fp32 lower = n.lower[k][0], upper = n.upper[k][0];
           for( uint32 j = 1; j < 8; ++j ) {
             lower = n.lower[k][j] < lower ? n.lower[k][j] : lower;
             upper = n.upper[k][j] > upper ? n.upper[k][j] : upper;
           }
-          b.lower[k] = lower;
-          b.upper[k] = upper;
+          low[k]  = lower;
+          high[k] = upper;
         }
-        return b;
+        return axis_boxf{ vec3f( low[0], low[1], low[2] ), vec3f( high[0], high[1], high[2] ) };
       }
 
       // Puts a node or an item in a place, which it then knows.
@@ -220,17 +219,15 @@ namespace styx {
         axis_boxf        centres = empty_box(); // of twice the centres
         for( uint32 i = 0; i < n; ++i ) {
           const axis_boxf &b = box[items[i]];
-          for( uint32 k = 0; k < 3; ++k ) {
-            const fp32 c     = b.lower[k] + b.upper[k];
-            centres.lower[k] = c < centres.lower[k] ? c : centres.lower[k];
-            centres.upper[k] = c > centres.upper[k] ? c : centres.upper[k];
-          }
+          const vec3f      c = b.lower + b.upper;
+          centres.lower      = emin( c, centres.lower );
+          centres.upper      = emax( c, centres.upper );
         }
         fp64   best       = 0;
         fp32   best_scale = 0;
         uint32 axis = 3, cut = 0;
         for( uint32 k = 0; k < 3; ++k ) {
-          const fp32 wide = centres.upper[k] - centres.lower[k];
+          const fp32 wide = centres.upper.a[k] - centres.lower.a[k];
           if( !( wide > 1e-20f ) ) {
             continue;
           }
@@ -242,8 +239,8 @@ namespace styx {
           }
           for( uint32 i = 0; i < n; ++i ) {
             const axis_boxf &b = box[items[i]];
-            const uint32     j = uint32( ( b.lower[k] + b.upper[k] - centres.lower[k] ) * scale );
-            bin[j]             = joined( bin[j], b );
+            const uint32 j = uint32( ( b.lower.a[k] + b.upper.a[k] - centres.lower.a[k] ) * scale );
+            bin[j]         = joined( bin[j], b );
             ++in[j];
           }
           fp64      after[bins];
@@ -271,11 +268,11 @@ namespace styx {
         if( axis == 3 ) {
           return n / 2;
         }
-        const fp32 from  = centres.lower[axis];
+        const fp32 from  = centres.lower.a[axis];
         uint32     first = 0;
         for( uint32 i = 0; i < n; ++i ) {
           const axis_boxf &b = box[items[i]];
-          if( uint32( ( b.lower[axis] + b.upper[axis] - from ) * best_scale ) <= cut ) {
+          if( uint32( ( b.lower.a[axis] + b.upper.a[axis] - from ) * best_scale ) <= cut ) {
             const uint32 t = items[i];
             items[i]       = items[first];
             items[first++] = t;

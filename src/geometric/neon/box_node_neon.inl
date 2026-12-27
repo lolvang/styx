@@ -14,10 +14,10 @@ namespace styx {
           uint32x4_t r = each;
           for( uint32 k = 0; k < 3; ++k ) {
             r = vandq_u32(
-              r, vcleq_f32( vld1q_f32( n.lower[k] + half ), vdupq_n_f32( b.upper[k] ) )
+              r, vcleq_f32( vld1q_f32( n.lower[k] + half ), vdupq_n_f32( b.upper.a[k] ) )
             );
             r = vandq_u32(
-              r, vcgeq_f32( vld1q_f32( n.upper[k] + half ), vdupq_n_f32( b.lower[k] ) )
+              r, vcgeq_f32( vld1q_f32( n.upper[k] + half ), vdupq_n_f32( b.lower.a[k] ) )
             );
           }
           bits |= uint32( vaddvq_u32( r ) ) << half;

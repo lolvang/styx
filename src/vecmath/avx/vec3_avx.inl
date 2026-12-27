@@ -205,5 +205,22 @@ namespace styx {
       _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xyz_pd() ), avx::ones_xyz_pd() )
     );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    return ( _mm256_movemask_pd( _mm256_cmp_pd( a.s, b.s, _CMP_LE_OQ ) ) & 7 ) == 7;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const __m128  r     = _mm256_cvtpd_ps( x.s );
+    const __m256d above = _mm256_cmp_pd( _mm256_cvtps_pd( r ), x.s, _CMP_GT_OQ );
+    const __m128  which = _mm_shuffle_ps(
+      _mm_castpd_ps( _mm256_castpd256_pd128( above ) ),
+      _mm_castpd_ps( _mm256_extractf128_pd( above, 1 ) ), _MM_SHUFFLE( 2, 0, 2, 0 )
+    );
+    const __m128 size = _mm_andnot_ps( _mm_set1_ps( -0.0f ), r );
+    const __m128 step = _mm_add_ps(
+      _mm_mul_ps( size, _mm_set1_ps( helpers::float_step_ratio ) ),
+      _mm_set1_ps( helpers::float_step_least )
+    );
+    return vec3f( _mm_sub_ps( r, _mm_and_ps( which, step ) ) );
+  }
 
 } // namespace styx

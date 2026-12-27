@@ -958,6 +958,10 @@ namespace styx {
 
 namespace styx {
   namespace helpers {
+    // float_below takes this much of a float's size, and this, off it: one or two floats,
+    // or more of them below about 1e-30.
+    constexpr fp32 float_step_ratio = 1.2e-7f, float_step_least = 1e-37f;
+
 
     inline vec_union make_vec_union( fp64 a, fp64 b, fp64 c, fp64 d ) {
       vec_union r;
@@ -2328,6 +2332,7 @@ namespace styx {
 } // namespace styx
 
 namespace styx {
+  struct vec3f;
 
   struct vec3 : public vec_union {
     vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
@@ -2402,6 +2407,11 @@ namespace styx {
   vec3 emin( const vec3 &a, const vec3 &b );
   vec3 emax( const vec3 &a, const vec3 &b );
   vec3 sgn( const vec3 &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+  // Whether a(n) <= b(n) for all n. Not when one of them isn't a number.
+  bool all_at_most( const vec3 &a, const vec3 &b );
+  // To floats, never above a: one or two floats below the closest where that is above, or about
+  // 1e-37 below it for a number so close to 0 that this is more.
+  vec3f float_below( const vec3 &a );
 
 
 } // namespace styx
@@ -2475,6 +2485,8 @@ namespace styx {
   vec3f emin( const vec3f &a, const vec3f &b );
   vec3f emax( const vec3f &a, const vec3f &b );
   vec3f sgn( const vec3f &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+  // Whether a(n) <= b(n) for all n. Not when one of them isn't a number.
+  bool all_at_most( const vec3f &a, const vec3f &b );
 
 
 } // namespace styx
@@ -5101,6 +5113,9 @@ namespace styx {
     return avx::vec3f_no_mask( _mm_max_ps( a.s, b.s ) );
   }
   inline vec3f sgn( const vec3f &a ) { return avx::vec3f_no_mask( avx::sgn_keep<3>( a.s ) ); }
+  inline bool  all_at_most( const vec3f &a, const vec3f &b ) {
+    return ( _mm_movemask_ps( _mm_cmple_ps( a.s, b.s ) ) & 7 ) == 7;
+  }
 
 } // namespace styx
 
@@ -7008,6 +7023,9 @@ namespace styx {
       _mm_or_ps( _mm_and_ps( a.s, helpers::signs_xyz_ps() ), helpers::ones_xyz_ps() )
     );
   }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    return ( _mm_movemask_ps( _mm_cmple_ps( a.s, b.s ) ) & 7 ) == 7;
+  }
 
 } // namespace styx
 
@@ -7732,6 +7750,10 @@ namespace styx {
     return neon::vec3f_raw(
       vreinterpretq_f32_u32( vorrq_u32( sign_bits, vreinterpretq_u32_f32( neon::ones_xyz_f32() ) ) )
     );
+  }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    uint32x4_t in = vcleq_f32( a.s, b.s );
+    return ( vgetq_lane_u32( in, 0 ) & vgetq_lane_u32( in, 1 ) & vgetq_lane_u32( in, 2 ) ) != 0;
   }
 
 } // namespace styx
@@ -10322,6 +10344,9 @@ namespace styx {
   inline vec3f sgn( const vec3f &a ) {
     using std::copysign;
     return vec3f( copysign( 1.f, a.x ), copysign( 1.f, a.y ), copysign( 1.f, a.z ) );
+  }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    return a.x <= b.x && a.y <= b.y && a.z <= b.z;
   }
 
 } // namespace styx
@@ -13145,6 +13170,23 @@ namespace styx {
       _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xyz_pd() ), avx::ones_xyz_pd() )
     );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    return ( _mm256_movemask_pd( _mm256_cmp_pd( a.s, b.s, _CMP_LE_OQ ) ) & 7 ) == 7;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const __m128  r     = _mm256_cvtpd_ps( x.s );
+    const __m256d above = _mm256_cmp_pd( _mm256_cvtps_pd( r ), x.s, _CMP_GT_OQ );
+    const __m128  which = _mm_shuffle_ps(
+      _mm_castpd_ps( _mm256_castpd256_pd128( above ) ),
+      _mm_castpd_ps( _mm256_extractf128_pd( above, 1 ) ), _MM_SHUFFLE( 2, 0, 2, 0 )
+    );
+    const __m128 size = _mm_andnot_ps( _mm_set1_ps( -0.0f ), r );
+    const __m128 step = _mm_add_ps(
+      _mm_mul_ps( size, _mm_set1_ps( helpers::float_step_ratio ) ),
+      _mm_set1_ps( helpers::float_step_least )
+    );
+    return vec3f( _mm_sub_ps( r, _mm_and_ps( which, step ) ) );
+  }
 
 } // namespace styx
 
@@ -15099,6 +15141,25 @@ namespace styx {
       )
     );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    const __m128d over =
+      _mm_or_pd( _mm_cmpnle_pd( a.h[0], b.h[0] ), _mm_cmpnle_sd( a.h[1], b.h[1] ) );
+    return ( _mm_movemask_pd( over ) & 3 ) == 0;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const __m128  r0 = _mm_cvtpd_ps( x.h[0] ), r1 = _mm_cvtpd_ps( x.h[1] );
+    const __m128  r      = _mm_movelh_ps( r0, r1 );
+    const __m128d above0 = _mm_cmpgt_pd( _mm_cvtps_pd( r0 ), x.h[0] );
+    const __m128d above1 = _mm_cmpgt_pd( _mm_cvtps_pd( r1 ), x.h[1] );
+    const __m128  which =
+      _mm_shuffle_ps( _mm_castpd_ps( above0 ), _mm_castpd_ps( above1 ), _MM_SHUFFLE( 2, 0, 2, 0 ) );
+    const __m128 size = _mm_andnot_ps( _mm_set1_ps( -0.0f ), r );
+    const __m128 step = _mm_add_ps(
+      _mm_mul_ps( size, _mm_set1_ps( helpers::float_step_ratio ) ),
+      _mm_set1_ps( helpers::float_step_least )
+    );
+    return vec3f( _mm_sub_ps( r, _mm_and_ps( which, step ) ) );
+  }
 
 } // namespace styx
 
@@ -15715,6 +15776,25 @@ namespace styx {
     return neon::vec3_raw(
       vreinterpretq_f64_u64( vorrq_u64( s0, vreinterpretq_u64_f64( neon::ones_f64() ) ) ),
       vreinterpretq_f64_u64( vorrq_u64( s1, vreinterpretq_u64_f64( neon::ones_lo_f64() ) ) )
+    );
+  }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    const uint64x2_t in0 = vcleq_f64( a.h[0], b.h[0] ), in1 = vcleq_f64( a.h[1], b.h[1] );
+    return ( vgetq_lane_u64( in0, 0 ) & vgetq_lane_u64( in0, 1 ) & vgetq_lane_u64( in1, 0 ) ) != 0;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const float32x2_t r0 = vcvt_f32_f64( x.h[0] ), r1 = vcvt_f32_f64( x.h[1] );
+    const float32x4_t r     = vcombine_f32( r0, r1 );
+    const uint32x4_t  which = vcombine_u32(
+      vmovn_u64( vcgtq_f64( vcvt_f64_f32( r0 ), x.h[0] ) ),
+      vmovn_u64( vcgtq_f64( vcvt_f64_f32( r1 ), x.h[1] ) )
+    );
+    const float32x4_t step = vaddq_f32(
+      vmulq_f32( vabsq_f32( r ), vdupq_n_f32( helpers::float_step_ratio ) ),
+      vdupq_n_f32( helpers::float_step_least )
+    );
+    return vec3f(
+      vsubq_f32( r, vreinterpretq_f32_u32( vandq_u32( which, vreinterpretq_u32_f32( step ) ) ) )
     );
   }
 
@@ -18536,6 +18616,18 @@ namespace styx {
   inline vec3 sgn( const vec3 &a ) {
     using std::copysign;
     return vec3( copysign( 1.0, a.x ), copysign( 1.0, a.y ), copysign( 1.0, a.z ) );
+  }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    return a.x <= b.x && a.y <= b.y && a.z <= b.z;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    vec3f r( x );
+    for( uint32 k = 0; k < 3; ++k ) {
+      if( fp64( r.a[k] ) > x.a[k] ) {
+        r.a[k] -= std::fabs( r.a[k] ) * helpers::float_step_ratio + helpers::float_step_least;
+      }
+    }
+    return r;
   }
 
 } // namespace styx

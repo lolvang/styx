@@ -152,5 +152,9 @@ namespace styx {
       vreinterpretq_f32_u32( vorrq_u32( sign_bits, vreinterpretq_u32_f32( neon::ones_xyz_f32() ) ) )
     );
   }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    uint32x4_t in = vcleq_f32( a.s, b.s );
+    return ( vgetq_lane_u32( in, 0 ) & vgetq_lane_u32( in, 1 ) & vgetq_lane_u32( in, 2 ) ) != 0;
+  }
 
 } // namespace styx

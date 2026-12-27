@@ -1,6 +1,7 @@
 #pragma once
 
 namespace styx {
+  struct vec3f;
 
   struct vec3 : public vec_union {
     vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
@@ -75,6 +76,11 @@ namespace styx {
   vec3 emin( const vec3 &a, const vec3 &b );
   vec3 emax( const vec3 &a, const vec3 &b );
   vec3 sgn( const vec3 &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+  // Whether a(n) <= b(n) for all n. Not when one of them isn't a number.
+  bool all_at_most( const vec3 &a, const vec3 &b );
+  // To floats, never above a: one or two floats below the closest where that is above, or about
+  // 1e-37 below it for a number so close to 0 that this is more.
+  vec3f float_below( const vec3 &a );
 
 
 } // namespace styx

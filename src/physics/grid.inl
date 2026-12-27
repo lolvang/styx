@@ -77,8 +77,8 @@ namespace styx {
       const fp64 at[3] = { f.x, f.y, f.z };
       r.to_edge        = g.any_loaded ? unbounded : -unbounded;
       for( uint32 k = 0; k < 3; ++k ) {
-        r.to_edge = std::fmin( r.to_edge, at[k] - w.loaded.lower[k] );
-        r.to_edge = std::fmin( r.to_edge, w.loaded.upper[k] - at[k] );
+        r.to_edge = std::fmin( r.to_edge, at[k] - w.loaded.lower.a[k] );
+        r.to_edge = std::fmin( r.to_edge, w.loaded.upper.a[k] - at[k] );
       }
       scratch.pop( scratch.pos() - mark );
       return r;

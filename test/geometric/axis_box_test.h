@@ -5,7 +5,7 @@ namespace styx {
     using namespace geometric;
 
     inline fp64 corner( const axis_box &b, uint32 which, uint32 k ) {
-      return ( which >> k & 1 ) != 0 ? b.upper[k] : b.lower[k];
+      return ( which >> k & 1 ) != 0 ? b.upper.a[k] : b.lower.a[k];
     }
 
     TEST_CASE( "axis_box_of_shapes" ) {
@@ -26,8 +26,8 @@ namespace styx {
           for( uint32 k = 0; k < 3; ++k ) {
             const fp64 top    = dot( support( s, axis[k] ), axis[k] );
             const fp64 bottom = dot( support( s, -axis[k] ), axis[k] );
-            loose += std::fabs( top - b.upper[k] ) > 1e-12 ? 1 : 0;
-            loose += std::fabs( bottom - b.lower[k] ) > 1e-12 ? 1 : 0;
+            loose += std::fabs( top - b.upper.a[k] ) > 1e-12 ? 1 : 0;
+            loose += std::fabs( bottom - b.lower.a[k] ) > 1e-12 ? 1 : 0;
           }
           // and bound_of holds it from the core's origin
           const fp64 reach = len( support( s, gjk_test::random_point( rng, 1 ) ) - s.position );
@@ -45,8 +45,8 @@ namespace styx {
       const axis_box b = { { 1, -1, 2 }, { 4, 1, 2.5 } };
 
       const axis_box g = grown( a, 0.5 );
-      CHECK( g.lower[1] == -0.5 );
-      CHECK( g.upper[2] == 3.5 );
+      CHECK( g.lower.a[1] == -0.5 );
+      CHECK( g.upper.a[2] == 3.5 );
 
       const axis_box s = swept( a, vec3( 2, -3, 0 ) );
       const axis_box e = { { 0, -3, 0 }, { 3, 2, 3 } };
@@ -75,8 +75,8 @@ namespace styx {
         const axis_boxf r = rounded_out( b );
         wrong += holds( r, b ) ? 0 : 1;
         for( uint32 k = 0; k < 3; ++k ) { // and by little
-          wrong += b.lower[k] - fp64( r.lower[k] ) > 3e-4 ? 1 : 0;
-          wrong += fp64( r.upper[k] ) - b.upper[k] > 3e-4 ? 1 : 0;
+          wrong += b.lower.a[k] - fp64( r.lower.a[k] ) > 3e-4 ? 1 : 0;
+          wrong += fp64( r.upper.a[k] ) - b.upper.a[k] > 3e-4 ? 1 : 0;
         }
         // an empty box adds nothing
         const axis_boxf j = joined( empty_box(), r );

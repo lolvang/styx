@@ -58,7 +58,7 @@ namespace styx {
       uint32  part_count, next_part;
     };
 
-    // Empty trees with room for so many items, or for none. Takes 272 bytes for each.
+    // Empty trees with room for so many items, or for none. Takes 288 bytes for each.
     box_trees make_box_trees(
       uint32 room, fp64 rebuild_grown, uint32 rebuild_steps, mem::arena_ref memory
     );

@@ -223,5 +223,8 @@ namespace styx {
       _mm_or_ps( _mm_and_ps( a.s, helpers::signs_xyz_ps() ), helpers::ones_xyz_ps() )
     );
   }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    return ( _mm_movemask_ps( _mm_cmple_ps( a.s, b.s ) ) & 7 ) == 7;
+  }
 
 } // namespace styx

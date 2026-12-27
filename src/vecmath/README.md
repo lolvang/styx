@@ -55,7 +55,8 @@ int main() {
 
 - **Vectors:** element access `v( n )`, arithmetic operators (element-wise, and with scalars on
   either side), unary `-`, `==` / `!=`, `close`, `dot`, `cross` (vec3), `len`, `len_sqr`, `norm`,
-  `clamp`, `emin`, `emax`, `sgn`, and `rot_90` / `rot_n90` (vec2).
+  `clamp`, `emin`, `emax`, `sgn`, `rot_90` / `rot_n90` (vec2), `all_at_most` (vec3: whether every
+  element is at most the other's) and `float_below( vec3 )`, a vec3f that is never above it.
 - **Quaternions:** `identity`, `rotation( unit_axis, radians )`, `rotation_x/y/z`, the quaternion
   product `a * b`, `+`, `-`, scaling by a scalar, `conj`, `rotate( vec3, quat )` and the faster,
   less accurate `rotate_fast( vec3, quat )` (both need a unit quaternion), plus `dot`, `len`,

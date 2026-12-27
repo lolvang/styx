@@ -177,8 +177,8 @@ is far cheaper to find out than whether two shapes do, so it is a good first que
 layer's broad phase is built on it.
 
 ```cpp
-struct axis_box  { fp64 lower[3], upper[3]; };
-struct axis_boxf { fp32 lower[3], upper[3]; }; // rounded outwards, for comparing many at once
+struct axis_box  { vec3 lower, upper; };
+struct axis_boxf { vec3f lower, upper; }; // rounded outwards, for comparing many at once
 
 axis_box box_of( const shape &s );
 axis_box grown( axis_box b, fp64 by );                         // more to every side

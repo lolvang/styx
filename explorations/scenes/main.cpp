@@ -229,10 +229,10 @@ static void record_frame(
     const vec3                 origin = moved_origin( *s.trip );
     const geometric::axis_box &in     = s.w.loaded;
     put_place( r, physics::find_body( s.w, s.trip->focus )->position + origin );
-    put( r, 1000 * ( in.lower[0] + origin.x ) );
-    put( r, 1000 * ( in.lower[2] + origin.z ) );
-    put( r, 1000 * ( in.upper[0] + origin.x ) );
-    put( r, 1000 * ( in.upper[2] + origin.z ) );
+    put( r, 1000 * ( in.lower.a[0] + origin.x ) );
+    put( r, 1000 * ( in.lower.a[2] + origin.z ) );
+    put( r, 1000 * ( in.upper.a[0] + origin.x ) );
+    put( r, 1000 * ( in.upper.a[2] + origin.z ) );
   }
   for( uint32 i = 0; i < count; ++i ) {
     const physics::body &b  = s.w.bodies[shown[i]];

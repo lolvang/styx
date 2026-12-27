@@ -224,5 +224,24 @@ namespace styx {
       )
     );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    const __m128d over =
+      _mm_or_pd( _mm_cmpnle_pd( a.h[0], b.h[0] ), _mm_cmpnle_sd( a.h[1], b.h[1] ) );
+    return ( _mm_movemask_pd( over ) & 3 ) == 0;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const __m128  r0 = _mm_cvtpd_ps( x.h[0] ), r1 = _mm_cvtpd_ps( x.h[1] );
+    const __m128  r      = _mm_movelh_ps( r0, r1 );
+    const __m128d above0 = _mm_cmpgt_pd( _mm_cvtps_pd( r0 ), x.h[0] );
+    const __m128d above1 = _mm_cmpgt_pd( _mm_cvtps_pd( r1 ), x.h[1] );
+    const __m128  which =
+      _mm_shuffle_ps( _mm_castpd_ps( above0 ), _mm_castpd_ps( above1 ), _MM_SHUFFLE( 2, 0, 2, 0 ) );
+    const __m128 size = _mm_andnot_ps( _mm_set1_ps( -0.0f ), r );
+    const __m128 step = _mm_add_ps(
+      _mm_mul_ps( size, _mm_set1_ps( helpers::float_step_ratio ) ),
+      _mm_set1_ps( helpers::float_step_least )
+    );
+    return vec3f( _mm_sub_ps( r, _mm_and_ps( which, step ) ) );
+  }
 
 } // namespace styx

@@ -7591,6 +7591,10 @@ namespace styx {
 
 namespace styx {
   namespace helpers {
+    // float_below takes this much of a float's size, and this, off it: one or two floats,
+    // or more of them below about 1e-30.
+    constexpr fp32 float_step_ratio = 1.2e-7f, float_step_least = 1e-37f;
+
 
     inline vec_union make_vec_union( fp64 a, fp64 b, fp64 c, fp64 d ) {
       vec_union r;
@@ -8961,6 +8965,7 @@ namespace styx {
 } // namespace styx
 
 namespace styx {
+  struct vec3f;
 
   struct vec3 : public vec_union {
     vec3() { VECMATH_CHECK_ALIGN( vec3 ); }
@@ -9035,6 +9040,11 @@ namespace styx {
   vec3 emin( const vec3 &a, const vec3 &b );
   vec3 emax( const vec3 &a, const vec3 &b );
   vec3 sgn( const vec3 &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+  // Whether a(n) <= b(n) for all n. Not when one of them isn't a number.
+  bool all_at_most( const vec3 &a, const vec3 &b );
+  // To floats, never above a: one or two floats below the closest where that is above, or about
+  // 1e-37 below it for a number so close to 0 that this is more.
+  vec3f float_below( const vec3 &a );
 
 
 } // namespace styx
@@ -9108,6 +9118,8 @@ namespace styx {
   vec3f emin( const vec3f &a, const vec3f &b );
   vec3f emax( const vec3f &a, const vec3f &b );
   vec3f sgn( const vec3f &a ); // for n in range(3) ret(n) == 1 iff a(n)>=0 else -1
+  // Whether a(n) <= b(n) for all n. Not when one of them isn't a number.
+  bool all_at_most( const vec3f &a, const vec3f &b );
 
 
 } // namespace styx
@@ -11734,6 +11746,9 @@ namespace styx {
     return avx::vec3f_no_mask( _mm_max_ps( a.s, b.s ) );
   }
   inline vec3f sgn( const vec3f &a ) { return avx::vec3f_no_mask( avx::sgn_keep<3>( a.s ) ); }
+  inline bool  all_at_most( const vec3f &a, const vec3f &b ) {
+    return ( _mm_movemask_ps( _mm_cmple_ps( a.s, b.s ) ) & 7 ) == 7;
+  }
 
 } // namespace styx
 
@@ -13641,6 +13656,9 @@ namespace styx {
       _mm_or_ps( _mm_and_ps( a.s, helpers::signs_xyz_ps() ), helpers::ones_xyz_ps() )
     );
   }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    return ( _mm_movemask_ps( _mm_cmple_ps( a.s, b.s ) ) & 7 ) == 7;
+  }
 
 } // namespace styx
 
@@ -14365,6 +14383,10 @@ namespace styx {
     return neon::vec3f_raw(
       vreinterpretq_f32_u32( vorrq_u32( sign_bits, vreinterpretq_u32_f32( neon::ones_xyz_f32() ) ) )
     );
+  }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    uint32x4_t in = vcleq_f32( a.s, b.s );
+    return ( vgetq_lane_u32( in, 0 ) & vgetq_lane_u32( in, 1 ) & vgetq_lane_u32( in, 2 ) ) != 0;
   }
 
 } // namespace styx
@@ -16955,6 +16977,9 @@ namespace styx {
   inline vec3f sgn( const vec3f &a ) {
     using std::copysign;
     return vec3f( copysign( 1.f, a.x ), copysign( 1.f, a.y ), copysign( 1.f, a.z ) );
+  }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    return a.x <= b.x && a.y <= b.y && a.z <= b.z;
   }
 
 } // namespace styx
@@ -19778,6 +19803,23 @@ namespace styx {
       _mm256_or_pd( _mm256_and_pd( a.s, avx::signs_xyz_pd() ), avx::ones_xyz_pd() )
     );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    return ( _mm256_movemask_pd( _mm256_cmp_pd( a.s, b.s, _CMP_LE_OQ ) ) & 7 ) == 7;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const __m128  r     = _mm256_cvtpd_ps( x.s );
+    const __m256d above = _mm256_cmp_pd( _mm256_cvtps_pd( r ), x.s, _CMP_GT_OQ );
+    const __m128  which = _mm_shuffle_ps(
+      _mm_castpd_ps( _mm256_castpd256_pd128( above ) ),
+      _mm_castpd_ps( _mm256_extractf128_pd( above, 1 ) ), _MM_SHUFFLE( 2, 0, 2, 0 )
+    );
+    const __m128 size = _mm_andnot_ps( _mm_set1_ps( -0.0f ), r );
+    const __m128 step = _mm_add_ps(
+      _mm_mul_ps( size, _mm_set1_ps( helpers::float_step_ratio ) ),
+      _mm_set1_ps( helpers::float_step_least )
+    );
+    return vec3f( _mm_sub_ps( r, _mm_and_ps( which, step ) ) );
+  }
 
 } // namespace styx
 
@@ -21732,6 +21774,25 @@ namespace styx {
       )
     );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    const __m128d over =
+      _mm_or_pd( _mm_cmpnle_pd( a.h[0], b.h[0] ), _mm_cmpnle_sd( a.h[1], b.h[1] ) );
+    return ( _mm_movemask_pd( over ) & 3 ) == 0;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const __m128  r0 = _mm_cvtpd_ps( x.h[0] ), r1 = _mm_cvtpd_ps( x.h[1] );
+    const __m128  r      = _mm_movelh_ps( r0, r1 );
+    const __m128d above0 = _mm_cmpgt_pd( _mm_cvtps_pd( r0 ), x.h[0] );
+    const __m128d above1 = _mm_cmpgt_pd( _mm_cvtps_pd( r1 ), x.h[1] );
+    const __m128  which =
+      _mm_shuffle_ps( _mm_castpd_ps( above0 ), _mm_castpd_ps( above1 ), _MM_SHUFFLE( 2, 0, 2, 0 ) );
+    const __m128 size = _mm_andnot_ps( _mm_set1_ps( -0.0f ), r );
+    const __m128 step = _mm_add_ps(
+      _mm_mul_ps( size, _mm_set1_ps( helpers::float_step_ratio ) ),
+      _mm_set1_ps( helpers::float_step_least )
+    );
+    return vec3f( _mm_sub_ps( r, _mm_and_ps( which, step ) ) );
+  }
 
 } // namespace styx
 
@@ -22348,6 +22409,25 @@ namespace styx {
     return neon::vec3_raw(
       vreinterpretq_f64_u64( vorrq_u64( s0, vreinterpretq_u64_f64( neon::ones_f64() ) ) ),
       vreinterpretq_f64_u64( vorrq_u64( s1, vreinterpretq_u64_f64( neon::ones_lo_f64() ) ) )
+    );
+  }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    const uint64x2_t in0 = vcleq_f64( a.h[0], b.h[0] ), in1 = vcleq_f64( a.h[1], b.h[1] );
+    return ( vgetq_lane_u64( in0, 0 ) & vgetq_lane_u64( in0, 1 ) & vgetq_lane_u64( in1, 0 ) ) != 0;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const float32x2_t r0 = vcvt_f32_f64( x.h[0] ), r1 = vcvt_f32_f64( x.h[1] );
+    const float32x4_t r     = vcombine_f32( r0, r1 );
+    const uint32x4_t  which = vcombine_u32(
+      vmovn_u64( vcgtq_f64( vcvt_f64_f32( r0 ), x.h[0] ) ),
+      vmovn_u64( vcgtq_f64( vcvt_f64_f32( r1 ), x.h[1] ) )
+    );
+    const float32x4_t step = vaddq_f32(
+      vmulq_f32( vabsq_f32( r ), vdupq_n_f32( helpers::float_step_ratio ) ),
+      vdupq_n_f32( helpers::float_step_least )
+    );
+    return vec3f(
+      vsubq_f32( r, vreinterpretq_f32_u32( vandq_u32( which, vreinterpretq_u32_f32( step ) ) ) )
     );
   }
 
@@ -25169,6 +25249,18 @@ namespace styx {
   inline vec3 sgn( const vec3 &a ) {
     using std::copysign;
     return vec3( copysign( 1.0, a.x ), copysign( 1.0, a.y ), copysign( 1.0, a.z ) );
+  }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    return a.x <= b.x && a.y <= b.y && a.z <= b.z;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    vec3f r( x );
+    for( uint32 k = 0; k < 3; ++k ) {
+      if( fp64( r.a[k] ) > x.a[k] ) {
+        r.a[k] -= std::fabs( r.a[k] ) * helpers::float_step_ratio + helpers::float_step_least;
+      }
+    }
+    return r;
   }
 
 } // namespace styx
@@ -31181,11 +31273,11 @@ namespace styx {
   namespace geometric {
     // A box along the world's axes that holds a shape.
     struct axis_box {
-      fp64 lower[3], upper[3];
+      vec3 lower, upper;
     };
     // The same in floats, rounded outwards, for comparing many at once.
     struct axis_boxf {
-      fp32 lower[3], upper[3];
+      vec3f lower, upper;
     };
 
     // The smallest box that holds the shape.
@@ -31248,12 +31340,10 @@ namespace styx {
       // One or two floats below x. Not std::nextafter, which is a call and ten times as slow.
       inline fp32 stepped_down( fp32 x ) { return x - ( std::fabs( x ) * 1.2e-7f + 1e-37f ); }
 
-      inline fp32 rounded_down( fp64 x ) {
-        const fp64 in = x < -furthest_box ? -furthest_box : x > furthest_box ? furthest_box : x;
-        const fp32 r  = fp32( in );
-        return fp64( r ) > in ? stepped_down( r ) : r;
+      inline vec3f rounded_down( const vec3 &x ) {
+        return float_below( emin( vec3( furthest_box ), emax( vec3( -furthest_box ), x ) ) );
       }
-      inline fp32 rounded_up( fp64 x ) { return -rounded_down( -x ); }
+      inline vec3f rounded_up( const vec3 &x ) { return -rounded_down( -x ); }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -31262,121 +31352,74 @@ namespace styx {
   namespace geometric {
     inline axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core ) {
       const quat back      = conj( rotation );
-      const fp64 at[3]     = { position.x, position.y, position.z };
       const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
       const bool symmetric = helpers::is_symmetric( core.type );
-      axis_box   r;
+      fp64       up[3], down[3];
       for( uint32 k = 0; k < 3; ++k ) {
-        const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-        const fp64 up   = dot( support( core, u ), u );
-        const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
-        r.upper[k]      = at[k] + up;
-        r.lower[k]      = at[k] - down;
+        const vec3 u = rotate( axis[k], back ); // the world's axis in the body's frame
+        up[k]        = dot( support( core, u ), u );
+        down[k]      = symmetric ? up[k] : -dot( support( core, -u ), u );
       }
-      return r;
+      return axis_box{
+        position - vec3( down[0], down[1], down[2] ), position + vec3( up[0], up[1], up[2] )
+      };
     }
 
     inline axis_box box_of( const shape &s ) { return box_of( s.position, s.rotation, s.core ); }
 
     inline axis_box grown( axis_box b, fp64 by ) {
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] -= by;
-        b.upper[k] += by;
-      }
-      return b;
+      return axis_box{ b.lower - vec3( by ), b.upper + vec3( by ) };
     }
 
     inline axis_box swept( axis_box b, const vec3 &d ) {
-      const fp64 by[3] = { d.x, d.y, d.z };
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] += by[k] < 0 ? by[k] : 0;
-        b.upper[k] += by[k] > 0 ? by[k] : 0;
-      }
-      return b;
+      const vec3 none( 0, 0, 0 );
+      return axis_box{ b.lower + emin( d, none ), b.upper + emax( d, none ) };
     }
 
     inline void shift_box( axis_box &b, const vec3 &by ) {
-      const fp64 d[3] = { by.x, by.y, by.z };
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] += d[k];
-        b.upper[k] += d[k];
-      }
+      b.lower += by;
+      b.upper += by;
     }
 
     inline void shift_box( axis_boxf &b, const vec3 &by ) {
-      const fp64 d[3] = { by.x, by.y, by.z };
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] = helpers::rounded_down( b.lower[k] + d[k] );
-        b.upper[k] = helpers::rounded_up( b.upper[k] + d[k] );
-      }
+      b.lower = helpers::rounded_down( vec3( b.lower ) + by );
+      b.upper = helpers::rounded_up( vec3( b.upper ) + by );
     }
 
     inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-      bool meet = true;
-      for( uint32 k = 0; k < 3; ++k ) {
-        meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
-      }
-      return meet;
+      return all_at_most( a.lower, b.upper ) & all_at_most( b.lower, a.upper );
     }
 
     inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
-      const fp64 at[3] = { p.x, p.y, p.z };
-      bool       in    = true;
-      for( uint32 k = 0; k < 3; ++k ) {
-        in = in & ( at[k] >= b.lower[k] - gap ) & ( at[k] <= b.upper[k] + gap );
-      }
-      return in;
+      return all_at_most( b.lower - vec3( gap ), p ) & all_at_most( p, b.upper + vec3( gap ) );
     }
 
     inline bool holds( const axis_boxf &a, const axis_box &b ) {
-      bool in = true;
-      for( uint32 k = 0; k < 3; ++k ) {
-        in = in & ( fp64( a.lower[k] ) <= b.lower[k] ) & ( b.upper[k] <= fp64( a.upper[k] ) );
-      }
-      return in;
+      return all_at_most( vec3( a.lower ), b.lower ) & all_at_most( b.upper, vec3( a.upper ) );
     }
 
     inline axis_boxf rounded_out( const axis_box &b ) {
-      axis_boxf r = { { 0, 0, 0 }, { 0, 0, 0 } };
-      for( uint32 k = 0; k < 3; ++k ) {
-        if( !( b.lower[k] <= b.upper[k] ) ) {
-          return axis_boxf{ { 0, 0, 0 }, { 0, 0, 0 } };
-        }
-        r.lower[k] = helpers::rounded_down( b.lower[k] );
-        r.upper[k] = helpers::rounded_up( b.upper[k] );
+      if( !all_at_most( b.lower, b.upper ) ) {
+        return axis_boxf{ vec3f( 0, 0, 0 ), vec3f( 0, 0, 0 ) };
       }
-      return r;
+      return axis_boxf{ helpers::rounded_down( b.lower ), helpers::rounded_up( b.upper ) };
     }
 
     inline axis_boxf empty_box() {
-      return axis_boxf{
-        { helpers::beyond_all, helpers::beyond_all, helpers::beyond_all },
-        { -helpers::beyond_all, -helpers::beyond_all, -helpers::beyond_all }
-      };
+      return axis_boxf{ vec3f( helpers::beyond_all ), vec3f( -helpers::beyond_all ) };
     }
 
     inline axis_box joined( const axis_box &a, const axis_box &b ) {
-      axis_box r;
-      for( uint32 k = 0; k < 3; ++k ) {
-        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
-        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
-      }
-      return r;
+      return axis_box{ emin( a.lower, b.lower ), emax( a.upper, b.upper ) };
     }
 
     inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {
-      axis_boxf r;
-      for( uint32 k = 0; k < 3; ++k ) {
-        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
-        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
-      }
-      return r;
+      return axis_boxf{ emin( a.lower, b.lower ), emax( a.upper, b.upper ) };
     }
 
     inline fp32 area_of( const axis_boxf &b ) {
-      const fp32 x = b.upper[0] - b.lower[0], y = b.upper[1] - b.lower[1];
-      const fp32 z = b.upper[2] - b.lower[2];
-      return x < 0 ? 0 : x * y + y * z + z * x;
+      const vec3f d = b.upper - b.lower;
+      return d.x < 0 ? 0 : d.x * d.y + d.y * d.z + d.z * d.x;
     }
   } // namespace geometric
 } // namespace styx
@@ -31437,7 +31480,7 @@ namespace styx {
       uint32  part_count, next_part;
     };
 
-    // Empty trees with room for so many items, or for none. Takes 272 bytes for each.
+    // Empty trees with room for so many items, or for none. Takes 288 bytes for each.
     box_trees make_box_trees(
       uint32 room, fp64 rebuild_grown, uint32 rebuild_steps, mem::arena_ref memory
     );
@@ -31503,8 +31546,10 @@ namespace styx {
         __m256 r = _mm256_castsi256_ps( _mm256_set1_epi32( -1 ) );
         for( uint32 k = 0; k < 3; ++k ) {
           const __m256 lower = _mm256_load_ps( n.lower[k] ), upper = _mm256_load_ps( n.upper[k] );
-          r = _mm256_and_ps( r, _mm256_cmp_ps( lower, _mm256_set1_ps( b.upper[k] ), _CMP_LE_OQ ) );
-          r = _mm256_and_ps( r, _mm256_cmp_ps( upper, _mm256_set1_ps( b.lower[k] ), _CMP_GE_OQ ) );
+          r =
+            _mm256_and_ps( r, _mm256_cmp_ps( lower, _mm256_set1_ps( b.upper.a[k] ), _CMP_LE_OQ ) );
+          r =
+            _mm256_and_ps( r, _mm256_cmp_ps( upper, _mm256_set1_ps( b.lower.a[k] ), _CMP_GE_OQ ) );
         }
         return uint32( _mm256_movemask_ps( r ) );
       }
@@ -31527,8 +31572,8 @@ namespace styx {
           for( uint32 k = 0; k < 3; ++k ) {
             const __m128 lower = _mm_load_ps( n.lower[k] + half );
             const __m128 upper = _mm_load_ps( n.upper[k] + half );
-            r                  = _mm_and_ps( r, _mm_cmple_ps( lower, _mm_set1_ps( b.upper[k] ) ) );
-            r                  = _mm_and_ps( r, _mm_cmpge_ps( upper, _mm_set1_ps( b.lower[k] ) ) );
+            r = _mm_and_ps( r, _mm_cmple_ps( lower, _mm_set1_ps( b.upper.a[k] ) ) );
+            r = _mm_and_ps( r, _mm_cmpge_ps( upper, _mm_set1_ps( b.lower.a[k] ) ) );
           }
           bits |= uint32( _mm_movemask_ps( r ) ) << half;
         }
@@ -31554,10 +31599,10 @@ namespace styx {
           uint32x4_t r = each;
           for( uint32 k = 0; k < 3; ++k ) {
             r = vandq_u32(
-              r, vcleq_f32( vld1q_f32( n.lower[k] + half ), vdupq_n_f32( b.upper[k] ) )
+              r, vcleq_f32( vld1q_f32( n.lower[k] + half ), vdupq_n_f32( b.upper.a[k] ) )
             );
             r = vandq_u32(
-              r, vcgeq_f32( vld1q_f32( n.upper[k] + half ), vdupq_n_f32( b.lower[k] ) )
+              r, vcgeq_f32( vld1q_f32( n.upper[k] + half ), vdupq_n_f32( b.lower.a[k] ) )
             );
           }
           bits |= uint32( vaddvq_u32( r ) ) << half;
@@ -31580,7 +31625,7 @@ namespace styx {
         for( uint32 i = 0; i < 8; ++i ) {
           bool meet = true;
           for( uint32 k = 0; k < 3; ++k ) {
-            meet = meet & ( n.lower[k][i] <= b.upper[k] ) & ( n.upper[k][i] >= b.lower[k] );
+            meet = meet & ( n.lower[k][i] <= b.upper.a[k] ) & ( n.upper[k][i] >= b.lower.a[k] );
           }
           bits |= meet ? 1u << i : 0;
         }
@@ -31601,35 +31646,34 @@ namespace styx {
       inline void set_box( box_trees &s, uint32 place, const axis_boxf &b ) {
         box_node &n = s.nodes[place >> 3];
         for( uint32 k = 0; k < 3; ++k ) {
-          n.lower[k][place & 7] = b.lower[k];
-          n.upper[k][place & 7] = b.upper[k];
+          n.lower[k][place & 7] = b.lower.a[k];
+          n.upper[k][place & 7] = b.upper.a[k];
         }
       }
 
       inline axis_boxf box_in( const box_trees &s, uint32 place ) {
         const box_node &n = s.nodes[place >> 3];
-        axis_boxf       b;
-        for( uint32 k = 0; k < 3; ++k ) {
-          b.lower[k] = n.lower[k][place & 7];
-          b.upper[k] = n.upper[k][place & 7];
-        }
-        return b;
+        const uint32    j = place & 7;
+        return axis_boxf{
+          vec3f( n.lower[0][j], n.lower[1][j], n.lower[2][j] ),
+          vec3f( n.upper[0][j], n.upper[1][j], n.upper[2][j] )
+        };
       }
 
       // The box of all that a node holds.
       inline axis_boxf node_box( const box_trees &s, uint32 node ) {
         const box_node &n = s.nodes[node];
-        axis_boxf       b;
+        fp32            low[3], high[3];
         for( uint32 k = 0; k < 3; ++k ) {
           fp32 lower = n.lower[k][0], upper = n.upper[k][0];
           for( uint32 j = 1; j < 8; ++j ) {
             lower = n.lower[k][j] < lower ? n.lower[k][j] : lower;
             upper = n.upper[k][j] > upper ? n.upper[k][j] : upper;
           }
-          b.lower[k] = lower;
-          b.upper[k] = upper;
+          low[k]  = lower;
+          high[k] = upper;
         }
-        return b;
+        return axis_boxf{ vec3f( low[0], low[1], low[2] ), vec3f( high[0], high[1], high[2] ) };
       }
 
       // Puts a node or an item in a place, which it then knows.
@@ -31795,17 +31839,15 @@ namespace styx {
         axis_boxf        centres = empty_box(); // of twice the centres
         for( uint32 i = 0; i < n; ++i ) {
           const axis_boxf &b = box[items[i]];
-          for( uint32 k = 0; k < 3; ++k ) {
-            const fp32 c     = b.lower[k] + b.upper[k];
-            centres.lower[k] = c < centres.lower[k] ? c : centres.lower[k];
-            centres.upper[k] = c > centres.upper[k] ? c : centres.upper[k];
-          }
+          const vec3f      c = b.lower + b.upper;
+          centres.lower      = emin( c, centres.lower );
+          centres.upper      = emax( c, centres.upper );
         }
         fp64   best       = 0;
         fp32   best_scale = 0;
         uint32 axis = 3, cut = 0;
         for( uint32 k = 0; k < 3; ++k ) {
-          const fp32 wide = centres.upper[k] - centres.lower[k];
+          const fp32 wide = centres.upper.a[k] - centres.lower.a[k];
           if( !( wide > 1e-20f ) ) {
             continue;
           }
@@ -31817,8 +31859,8 @@ namespace styx {
           }
           for( uint32 i = 0; i < n; ++i ) {
             const axis_boxf &b = box[items[i]];
-            const uint32     j = uint32( ( b.lower[k] + b.upper[k] - centres.lower[k] ) * scale );
-            bin[j]             = joined( bin[j], b );
+            const uint32 j = uint32( ( b.lower.a[k] + b.upper.a[k] - centres.lower.a[k] ) * scale );
+            bin[j]         = joined( bin[j], b );
             ++in[j];
           }
           fp64      after[bins];
@@ -31846,11 +31888,11 @@ namespace styx {
         if( axis == 3 ) {
           return n / 2;
         }
-        const fp32 from  = centres.lower[axis];
+        const fp32 from  = centres.lower.a[axis];
         uint32     first = 0;
         for( uint32 i = 0; i < n; ++i ) {
           const axis_boxf &b = box[items[i]];
-          if( uint32( ( b.lower[axis] + b.upper[axis] - from ) * best_scale ) <= cut ) {
+          if( uint32( ( b.lower.a[axis] + b.upper.a[axis] - from ) * best_scale ) <= cut ) {
             const uint32 t = items[i];
             items[i]       = items[first];
             items[first++] = t;

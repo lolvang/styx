@@ -7,121 +7,74 @@ namespace styx {
   namespace geometric {
     inline axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core ) {
       const quat back      = conj( rotation );
-      const fp64 at[3]     = { position.x, position.y, position.z };
       const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
       const bool symmetric = helpers::is_symmetric( core.type );
-      axis_box   r;
+      fp64       up[3], down[3];
       for( uint32 k = 0; k < 3; ++k ) {
-        const vec3 u    = rotate( axis[k], back ); // the world's axis in the body's frame
-        const fp64 up   = dot( support( core, u ), u );
-        const fp64 down = symmetric ? up : -dot( support( core, -u ), u );
-        r.upper[k]      = at[k] + up;
-        r.lower[k]      = at[k] - down;
+        const vec3 u = rotate( axis[k], back ); // the world's axis in the body's frame
+        up[k]        = dot( support( core, u ), u );
+        down[k]      = symmetric ? up[k] : -dot( support( core, -u ), u );
       }
-      return r;
+      return axis_box{
+        position - vec3( down[0], down[1], down[2] ), position + vec3( up[0], up[1], up[2] )
+      };
     }
 
     inline axis_box box_of( const shape &s ) { return box_of( s.position, s.rotation, s.core ); }
 
     inline axis_box grown( axis_box b, fp64 by ) {
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] -= by;
-        b.upper[k] += by;
-      }
-      return b;
+      return axis_box{ b.lower - vec3( by ), b.upper + vec3( by ) };
     }
 
     inline axis_box swept( axis_box b, const vec3 &d ) {
-      const fp64 by[3] = { d.x, d.y, d.z };
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] += by[k] < 0 ? by[k] : 0;
-        b.upper[k] += by[k] > 0 ? by[k] : 0;
-      }
-      return b;
+      const vec3 none( 0, 0, 0 );
+      return axis_box{ b.lower + emin( d, none ), b.upper + emax( d, none ) };
     }
 
     inline void shift_box( axis_box &b, const vec3 &by ) {
-      const fp64 d[3] = { by.x, by.y, by.z };
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] += d[k];
-        b.upper[k] += d[k];
-      }
+      b.lower += by;
+      b.upper += by;
     }
 
     inline void shift_box( axis_boxf &b, const vec3 &by ) {
-      const fp64 d[3] = { by.x, by.y, by.z };
-      for( uint32 k = 0; k < 3; ++k ) {
-        b.lower[k] = helpers::rounded_down( b.lower[k] + d[k] );
-        b.upper[k] = helpers::rounded_up( b.upper[k] + d[k] );
-      }
+      b.lower = helpers::rounded_down( vec3( b.lower ) + by );
+      b.upper = helpers::rounded_up( vec3( b.upper ) + by );
     }
 
     inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-      bool meet = true;
-      for( uint32 k = 0; k < 3; ++k ) {
-        meet = meet & ( a.lower[k] <= b.upper[k] ) & ( b.lower[k] <= a.upper[k] );
-      }
-      return meet;
+      return all_at_most( a.lower, b.upper ) & all_at_most( b.lower, a.upper );
     }
 
     inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
-      const fp64 at[3] = { p.x, p.y, p.z };
-      bool       in    = true;
-      for( uint32 k = 0; k < 3; ++k ) {
-        in = in & ( at[k] >= b.lower[k] - gap ) & ( at[k] <= b.upper[k] + gap );
-      }
-      return in;
+      return all_at_most( b.lower - vec3( gap ), p ) & all_at_most( p, b.upper + vec3( gap ) );
     }
 
     inline bool holds( const axis_boxf &a, const axis_box &b ) {
-      bool in = true;
-      for( uint32 k = 0; k < 3; ++k ) {
-        in = in & ( fp64( a.lower[k] ) <= b.lower[k] ) & ( b.upper[k] <= fp64( a.upper[k] ) );
-      }
-      return in;
+      return all_at_most( vec3( a.lower ), b.lower ) & all_at_most( b.upper, vec3( a.upper ) );
     }
 
     inline axis_boxf rounded_out( const axis_box &b ) {
-      axis_boxf r = { { 0, 0, 0 }, { 0, 0, 0 } };
-      for( uint32 k = 0; k < 3; ++k ) {
-        if( !( b.lower[k] <= b.upper[k] ) ) {
-          return axis_boxf{ { 0, 0, 0 }, { 0, 0, 0 } };
-        }
-        r.lower[k] = helpers::rounded_down( b.lower[k] );
-        r.upper[k] = helpers::rounded_up( b.upper[k] );
+      if( !all_at_most( b.lower, b.upper ) ) {
+        return axis_boxf{ vec3f( 0, 0, 0 ), vec3f( 0, 0, 0 ) };
       }
-      return r;
+      return axis_boxf{ helpers::rounded_down( b.lower ), helpers::rounded_up( b.upper ) };
     }
 
     inline axis_boxf empty_box() {
-      return axis_boxf{
-        { helpers::beyond_all, helpers::beyond_all, helpers::beyond_all },
-        { -helpers::beyond_all, -helpers::beyond_all, -helpers::beyond_all }
-      };
+      return axis_boxf{ vec3f( helpers::beyond_all ), vec3f( -helpers::beyond_all ) };
     }
 
     inline axis_box joined( const axis_box &a, const axis_box &b ) {
-      axis_box r;
-      for( uint32 k = 0; k < 3; ++k ) {
-        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
-        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
-      }
-      return r;
+      return axis_box{ emin( a.lower, b.lower ), emax( a.upper, b.upper ) };
     }
 
     inline axis_boxf joined( const axis_boxf &a, const axis_boxf &b ) {
-      axis_boxf r;
-      for( uint32 k = 0; k < 3; ++k ) {
-        r.lower[k] = a.lower[k] < b.lower[k] ? a.lower[k] : b.lower[k];
-        r.upper[k] = a.upper[k] > b.upper[k] ? a.upper[k] : b.upper[k];
-      }
-      return r;
+      return axis_boxf{ emin( a.lower, b.lower ), emax( a.upper, b.upper ) };
     }
 
     inline fp32 area_of( const axis_boxf &b ) {
-      const fp32 x = b.upper[0] - b.lower[0], y = b.upper[1] - b.lower[1];
-      const fp32 z = b.upper[2] - b.lower[2];
-      return x < 0 ? 0 : x * y + y * z + z * x;
+      const vec3f d = b.upper - b.lower;
+      return d.x < 0 ? 0 : d.x * d.y + d.y * d.z + d.z * d.x;
     }
   } // namespace geometric
 } // namespace styx

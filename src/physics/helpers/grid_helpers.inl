@@ -79,7 +79,7 @@ namespace styx {
           if( !has_axis( g, k ) ) {
             continue;
           }
-          const fp64 first = cell_of( g, b.lower[k] ), last = cell_of( g, b.upper[k] );
+          const fp64 first = cell_of( g, b.lower.a[k] ), last = cell_of( g, b.upper.a[k] );
           if( !( first >= -most_off && last <= most_off && last - first <= 1 ) ) {
             return place_everywhere; // or its position is no number
           }
@@ -498,13 +498,13 @@ namespace styx {
           }
         }
         for( uint32 k = 0; k < 3; ++k ) {
-          const bool all    = g.any_loaded && !has_axis( g, k );
-          w.loaded.lower[k] = all          ? -unbounded :
-                              g.any_loaded ? border_of( g, g.lower.at[k], k ) :
-                                             unbounded; // nothing is inside
-          w.loaded.upper[k] = all          ? unbounded :
-                              g.any_loaded ? border_of( g, g.upper.at[k] + 1, k ) :
-                                             -unbounded;
+          const bool all      = g.any_loaded && !has_axis( g, k );
+          w.loaded.lower.a[k] = all          ? -unbounded :
+                                g.any_loaded ? border_of( g, g.lower.at[k], k ) :
+                                               unbounded; // nothing is inside
+          w.loaded.upper.a[k] = all          ? unbounded :
+                                g.any_loaded ? border_of( g, g.upper.at[k] + 1, k ) :
+                                               -unbounded;
         }
       }
     } // namespace helpers

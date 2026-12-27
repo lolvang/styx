@@ -9,7 +9,7 @@ namespace styx {
       inline bool has_borders( const geometric::axis_box &b ) {
         bool any = false;
         for( uint32 k = 0; k < 3; ++k ) {
-          any = any || b.lower[k] != -unbounded || b.upper[k] != unbounded;
+          any = any || b.lower.a[k] != -unbounded || b.upper.a[k] != unbounded;
         }
         return any;
       }
@@ -20,14 +20,14 @@ namespace styx {
         const fp64                 at[3] = { b.position.x, b.position.y, b.position.z };
         bool                       well  = true; // the ball round it is inside, which most are
         for( uint32 k = 0; k < 3; ++k ) {
-          well = well && at[k] - b.bound >= in.lower[k] && at[k] + b.bound <= in.upper[k];
+          well = well && at[k] - b.bound >= in.lower.a[k] && at[k] + b.bound <= in.upper.a[k];
         }
         if( well ) {
           return false;
         }
         const geometric::axis_box box = box_of( b.position, b.rotation, b.core );
         for( uint32 k = 0; k < 3; ++k ) {
-          if( box.lower[k] < in.lower[k] || box.upper[k] > in.upper[k] ) {
+          if( box.lower.a[k] < in.lower.a[k] || box.upper.a[k] > in.upper.a[k] ) {
             return true;
           }
         }

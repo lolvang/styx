@@ -283,5 +283,17 @@ namespace styx {
     using std::copysign;
     return vec3( copysign( 1.0, a.x ), copysign( 1.0, a.y ), copysign( 1.0, a.z ) );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    return a.x <= b.x && a.y <= b.y && a.z <= b.z;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    vec3f r( x );
+    for( uint32 k = 0; k < 3; ++k ) {
+      if( fp64( r.a[k] ) > x.a[k] ) {
+        r.a[k] -= std::fabs( r.a[k] ) * helpers::float_step_ratio + helpers::float_step_least;
+      }
+    }
+    return r;
+  }
 
 } // namespace styx

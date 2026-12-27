@@ -6,6 +6,10 @@
 
 namespace styx {
   namespace helpers {
+    // float_below takes this much of a float's size, and this, off it: one or two floats,
+    // or more of them below about 1e-30.
+    constexpr fp32 float_step_ratio = 1.2e-7f, float_step_least = 1e-37f;
+
 
     inline vec_union make_vec_union( fp64 a, fp64 b, fp64 c, fp64 d ) {
       vec_union r;

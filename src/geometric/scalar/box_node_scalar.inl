@@ -11,7 +11,7 @@ namespace styx {
         for( uint32 i = 0; i < 8; ++i ) {
           bool meet = true;
           for( uint32 k = 0; k < 3; ++k ) {
-            meet = meet & ( n.lower[k][i] <= b.upper[k] ) & ( n.upper[k][i] >= b.lower[k] );
+            meet = meet & ( n.lower[k][i] <= b.upper.a[k] ) & ( n.upper[k][i] >= b.lower.a[k] );
           }
           bits |= meet ? 1u << i : 0;
         }

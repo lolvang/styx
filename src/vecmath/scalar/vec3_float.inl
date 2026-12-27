@@ -282,5 +282,8 @@ namespace styx {
     using std::copysign;
     return vec3f( copysign( 1.f, a.x ), copysign( 1.f, a.y ), copysign( 1.f, a.z ) );
   }
+  inline bool all_at_most( const vec3f &a, const vec3f &b ) {
+    return a.x <= b.x && a.y <= b.y && a.z <= b.z;
+  }
 
 } // namespace styx

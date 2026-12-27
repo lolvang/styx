@@ -211,5 +211,24 @@ namespace styx {
       vreinterpretq_f64_u64( vorrq_u64( s1, vreinterpretq_u64_f64( neon::ones_lo_f64() ) ) )
     );
   }
+  inline bool all_at_most( const vec3 &a, const vec3 &b ) {
+    const uint64x2_t in0 = vcleq_f64( a.h[0], b.h[0] ), in1 = vcleq_f64( a.h[1], b.h[1] );
+    return ( vgetq_lane_u64( in0, 0 ) & vgetq_lane_u64( in0, 1 ) & vgetq_lane_u64( in1, 0 ) ) != 0;
+  }
+  inline vec3f float_below( const vec3 &x ) {
+    const float32x2_t r0 = vcvt_f32_f64( x.h[0] ), r1 = vcvt_f32_f64( x.h[1] );
+    const float32x4_t r     = vcombine_f32( r0, r1 );
+    const uint32x4_t  which = vcombine_u32(
+      vmovn_u64( vcgtq_f64( vcvt_f64_f32( r0 ), x.h[0] ) ),
+      vmovn_u64( vcgtq_f64( vcvt_f64_f32( r1 ), x.h[1] ) )
+    );
+    const float32x4_t step = vaddq_f32(
+      vmulq_f32( vabsq_f32( r ), vdupq_n_f32( helpers::float_step_ratio ) ),
+      vdupq_n_f32( helpers::float_step_least )
+    );
+    return vec3f(
+      vsubq_f32( r, vreinterpretq_f32_u32( vandq_u32( which, vreinterpretq_u32_f32( step ) ) ) )
+    );
+  }
 
 } // namespace styx

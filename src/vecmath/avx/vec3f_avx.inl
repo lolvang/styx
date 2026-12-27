@@ -195,5 +195,8 @@ namespace styx {
     return avx::vec3f_no_mask( _mm_max_ps( a.s, b.s ) );
   }
   inline vec3f sgn( const vec3f &a ) { return avx::vec3f_no_mask( avx::sgn_keep<3>( a.s ) ); }
+  inline bool  all_at_most( const vec3f &a, const vec3f &b ) {
+    return ( _mm_movemask_ps( _mm_cmple_ps( a.s, b.s ) ) & 7 ) == 7;
+  }
 
 } // namespace styx

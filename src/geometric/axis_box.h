@@ -5,11 +5,11 @@ namespace styx {
   namespace geometric {
     // A box along the world's axes that holds a shape.
     struct axis_box {
-      fp64 lower[3], upper[3];
+      vec3 lower, upper;
     };
     // The same in floats, rounded outwards, for comparing many at once.
     struct axis_boxf {
-      fp32 lower[3], upper[3];
+      vec3f lower, upper;
     };
 
     // The smallest box that holds the shape.

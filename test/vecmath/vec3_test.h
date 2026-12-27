@@ -442,5 +442,44 @@ namespace styx {
         CHECK( a != a );
       }
     }
+
+    TEST_CASE( "vec3_all_at_most" ) {
+      const vec3 a( 1, 2, 3 );
+      CHECK( all_at_most( a, a ) );
+      CHECK( all_at_most( a, vec3( 1, 2, 4 ) ) );
+      const fp64 nan = std::numeric_limits<fp64>::quiet_NaN();
+      for( uint32 k = 0; k < 3; ++k ) {
+        vec3 b = a, c = a;
+        b.a[k] -= 1;
+        c.a[k] = nan;
+        CHECK( !all_at_most( a, b ) );
+        CHECK( all_at_most( b, a ) );
+        CHECK( !all_at_most( a, c ) );
+        CHECK( !all_at_most( c, a ) );
+      }
+    }
+
+    TEST_CASE( "vec3_float_below" ) {
+      xor_shift::Rng32 rng( 3 );
+      uint32           wrong = 0;
+      for( uint32 i = 0; i < 10000; ++i ) {
+        const fp64  size = std::exp2( rng.drand( -60, 100 ) );
+        const vec3  v( rng.drand( -size, size ), rng.drand( -size, size ), rng.drand( -1, 1 ) );
+        const vec3f f = float_below( v );
+        for( uint32 k = 0; k < 3; ++k ) {
+          const fp32 closest = fp32( v.a[k] );
+          fp32       lowest  = closest;
+          for( uint32 s = 0; s < 2; ++s ) {
+            lowest = std::nextafter( lowest, -std::numeric_limits<fp32>::infinity() );
+          }
+          const bool fine =
+            fp64( closest ) <= v.a[k] ? f.a[k] == closest : f.a[k] < closest && f.a[k] >= lowest;
+          wrong += fine && fp64( f.a[k] ) <= v.a[k] ? 0 : 1;
+        }
+        wrong += f.w != 0 ? 1 : 0;
+      }
+      CHECK( wrong == 0 );
+      CHECK( float_below( vec3( 0, 1, -2 ) ) == vec3f( 0, 1, -2 ) );
+    }
   } // namespace vec3_test
 } // namespace styx

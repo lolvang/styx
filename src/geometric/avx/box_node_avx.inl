@@ -10,8 +10,10 @@ namespace styx {
         __m256 r = _mm256_castsi256_ps( _mm256_set1_epi32( -1 ) );
         for( uint32 k = 0; k < 3; ++k ) {
           const __m256 lower = _mm256_load_ps( n.lower[k] ), upper = _mm256_load_ps( n.upper[k] );
-          r = _mm256_and_ps( r, _mm256_cmp_ps( lower, _mm256_set1_ps( b.upper[k] ), _CMP_LE_OQ ) );
-          r = _mm256_and_ps( r, _mm256_cmp_ps( upper, _mm256_set1_ps( b.lower[k] ), _CMP_GE_OQ ) );
+          r =
+            _mm256_and_ps( r, _mm256_cmp_ps( lower, _mm256_set1_ps( b.upper.a[k] ), _CMP_LE_OQ ) );
+          r =
+            _mm256_and_ps( r, _mm256_cmp_ps( upper, _mm256_set1_ps( b.lower.a[k] ), _CMP_GE_OQ ) );
         }
         return uint32( _mm256_movemask_ps( r ) );
       }

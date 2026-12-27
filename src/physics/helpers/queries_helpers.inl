@@ -92,8 +92,8 @@ namespace styx {
           }
           fp64 sum = 0;
           for( uint32 k = 0; k < 3; ++k ) {
-            const fp64 over  = fp64( n.lower[k][j] ) - at.upper[k];
-            const fp64 under = fp64( at.lower[k] ) - n.upper[k][j];
+            const fp64 over  = fp64( n.lower[k][j] ) - at.upper.a[k];
+            const fp64 under = fp64( at.lower.a[k] ) - n.upper[k][j];
             const fp64 d     = std::fmax( std::fmax( over, under ), 0.0 );
             sum += d * d;
           }
@@ -129,8 +129,8 @@ namespace styx {
       ) {
         geometric::axis_boxf b = rounded_out( box );
         for( uint32 k = 0; k < 3; ++k ) { // more than the bounds are rounded by
-          b.lower[k] = geometric::helpers::stepped_down( b.lower[k] );
-          b.upper[k] = -geometric::helpers::stepped_down( -b.upper[k] );
+          b.lower.a[k] = geometric::helpers::stepped_down( b.lower.a[k] );
+          b.upper.a[k] = -geometric::helpers::stepped_down( -b.upper.a[k] );
         }
         geometric::slot_list found = geometric::no_slots( arena );
         if( ( kinds & body_kinds_static ) != 0 ) {

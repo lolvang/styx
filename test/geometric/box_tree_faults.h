@@ -23,8 +23,8 @@ namespace styx {
         const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
         if( c == no_box ) {
           t.wrong +=
-            geometric::helpers::box_in( p, place ).lower[0] != geometric::helpers::beyond_all ? 1 :
-                                                                                                0;
+            geometric::helpers::box_in( p, place ).lower.x != geometric::helpers::beyond_all ? 1 :
+                                                                                               0;
           continue;
         }
         ++children;

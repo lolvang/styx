@@ -159,5 +159,21 @@ namespace styx {
         CHECK( ( r.w == 0 && !std::signbit( r.w ) ) );
       }
     }
+
+    TEST_CASE( "vec3f_all_at_most" ) {
+      const vec3f a( 1, 2, 3 );
+      CHECK( all_at_most( a, a ) );
+      CHECK( all_at_most( a, vec3f( 1, 2, 4 ) ) );
+      const fp32 nan = std::numeric_limits<fp32>::quiet_NaN();
+      for( uint32 k = 0; k < 3; ++k ) {
+        vec3f b = a, c = a;
+        b.a[k] -= 1;
+        c.a[k] = nan;
+        CHECK( !all_at_most( a, b ) );
+        CHECK( all_at_most( b, a ) );
+        CHECK( !all_at_most( a, c ) );
+        CHECK( !all_at_most( c, a ) );
+      }
+    }
   } // namespace vec3f_test
 } // namespace styx

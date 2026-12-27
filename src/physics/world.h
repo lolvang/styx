@@ -258,8 +258,8 @@ namespace styx {
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 17 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
-    // to 8/3 slots per joint of `joined`, and the broad phase's 454 per body and 8 for each of its
-    // pairs_per_body: 1,495 bytes per body, or 913 without a broad phase, and at most 633 per
+    // to 8/3 slots per joint of `joined`, and the broad phase's 486 per body and 8 for each of its
+    // pairs_per_body: 1,527 bytes per body, or 913 without a broad phase, and at most 633 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give

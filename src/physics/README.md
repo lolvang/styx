@@ -437,8 +437,8 @@ before you search; `step` needs no such call.
 
 ## Memory and copies
 
-Bodies and joints take their memory once, in `make_world`: 1,495 bytes for each body there is room
-for, 582 of them the broad phase's, and at most 633 for each joint. Contacts take 2,368 bytes each,
+Bodies and joints take their memory once, in `make_world`: 1,527 bytes for each body there is room
+for, 614 of them the broad phase's, and at most 633 for each joint. Contacts take 2,368 bytes each,
 in two arenas by turns, and those of sleeping bodies 2,400 in the third, with no limit but the
 arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 320
 for each joint and 512 for each contact, the contacts' again in three arenas of their own. The

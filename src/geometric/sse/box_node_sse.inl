@@ -13,8 +13,8 @@ namespace styx {
           for( uint32 k = 0; k < 3; ++k ) {
             const __m128 lower = _mm_load_ps( n.lower[k] + half );
             const __m128 upper = _mm_load_ps( n.upper[k] + half );
-            r                  = _mm_and_ps( r, _mm_cmple_ps( lower, _mm_set1_ps( b.upper[k] ) ) );
-            r                  = _mm_and_ps( r, _mm_cmpge_ps( upper, _mm_set1_ps( b.lower[k] ) ) );
+            r = _mm_and_ps( r, _mm_cmple_ps( lower, _mm_set1_ps( b.upper.a[k] ) ) );
+            r = _mm_and_ps( r, _mm_cmpge_ps( upper, _mm_set1_ps( b.lower.a[k] ) ) );
           }
           bits |= uint32( _mm_movemask_ps( r ) ) << half;
         }

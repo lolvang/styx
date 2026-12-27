@@ -44,8 +44,8 @@ static Nearest nearest( const vec3 &p, const geometric::shape &s, SeamCounts &n 
 
 // Whether the point is within `gap` of the shape's box along the world's axes.
 static bool within_box( const vec3 &p, const geometric::axis_box &b, fp64 gap ) {
-  return p.x >= b.lower[0] - gap && p.x <= b.upper[0] + gap && p.y >= b.lower[1] - gap &&
-         p.y <= b.upper[1] + gap && p.z >= b.lower[2] - gap && p.z <= b.upper[2] + gap;
+  return p.x >= b.lower.a[0] - gap && p.x <= b.upper.a[0] + gap && p.y >= b.lower.a[1] - gap &&
+         p.y <= b.upper.a[1] + gap && p.z >= b.lower.a[2] - gap && p.z <= b.upper.a[2] + gap;
 }
 
 // Contact c seen from body m: the other body, the normal towards m, a point on the other's surface.

@@ -23,12 +23,10 @@ namespace styx {
       // One or two floats below x. Not std::nextafter, which is a call and ten times as slow.
       inline fp32 stepped_down( fp32 x ) { return x - ( std::fabs( x ) * 1.2e-7f + 1e-37f ); }
 
-      inline fp32 rounded_down( fp64 x ) {
-        const fp64 in = x < -furthest_box ? -furthest_box : x > furthest_box ? furthest_box : x;
-        const fp32 r  = fp32( in );
-        return fp64( r ) > in ? stepped_down( r ) : r;
+      inline vec3f rounded_down( const vec3 &x ) {
+        return float_below( emin( vec3( furthest_box ), emax( vec3( -furthest_box ), x ) ) );
       }
-      inline fp32 rounded_up( fp64 x ) { return -rounded_down( -x ); }
+      inline vec3f rounded_up( const vec3 &x ) { return -rounded_down( -x ); }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
