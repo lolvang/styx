@@ -139,7 +139,7 @@ namespace styx {
 
     // Bodies that fly, are moved, added, removed, put to sleep, woken and made static, with room
     // for all pairs that are kept, or not always, or never.
-    TEST_CASE( "physics_broad_phase_random" ) {
+    inline void random_changes_leave_trees_right( uint32 steps ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
       contact_arenas     contacts;
       const uint32       room[3] = { 16, 2, 0 };
@@ -150,7 +150,7 @@ namespace styx {
         o.rebuild_steps  = k == 2 ? 1 : 16;
         world  w = make_world( 300, 10, memory, contacts.a, contacts.b, contacts.resting, o );
         uint32 wrong_pairs = 0, faults = 0, wrong_searches = 0, kept = 0;
-        for( uint32 step = 0; step < 100; ++step ) {
+        for( uint32 step = 0; step < steps; ++step ) {
           const uint32 changes = step == 0 ? 200 : uint32( rng.next() % 6 );
           for( uint32 i = 0; i < changes; ++i ) {
             const uint32 slot = w.body_count == 0 ? 0 : uint32( rng.next() % w.body_count );
@@ -194,7 +194,7 @@ namespace styx {
             wrong_searches += searches_that_differ( w, rng, scratch );
           }
           faults += step % 3 != 0 ? faults_of_trees( w ) : 0;
-          const fp64 reach = step < 50 ? 0.02 : fp64( rng.next() % 3 );
+          const fp64 reach = step < steps / 2 ? 0.02 : fp64( rng.next() % 3 );
           wrong_pairs += pairs_that_differ( w, reach, step % 4 * 0.1, scratch ) > 0 ? 1 : 0;
           faults += faults_of_trees( w );
           kept += w.broad.pairs_known ? 1 : 0;
@@ -202,10 +202,11 @@ namespace styx {
         CHECK( wrong_pairs == 0 );
         CHECK( wrong_searches == 0 );
         CHECK( faults == 0 );
-        CHECK( ( k == 0 ? kept == 100 : k == 1 ? kept > 0 && kept < 100 : kept == 0 ) );
+        CHECK( ( k == 0 ? kept == steps : k == 1 ? kept > 0 && kept < steps : kept == 0 ) );
         CHECK( scratch.pos() == 0 );
       }
     }
+    TEST_CASE( "physics_broad_phase_random" ) { random_changes_leave_trees_right( 40 ); }
 
     // Enough bodies that a tree is rebuilt in parts, thrown together and apart again, and put in
     // one by one in the order that makes the deepest tree.
@@ -326,7 +327,7 @@ namespace styx {
 
     // A pile falls and comes to rest the same to the bit with a broad phase and without, under both
     // solvers, and a searched body is found where the step left it.
-    TEST_CASE( "physics_broad_phase_same_steps" ) {
+    inline void trees_change_no_step( uint32 steps ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 28 );
       for( uint32 solver = 0; solver < 2; ++solver ) {
         contact_arenas contacts[2], avbd[2];
@@ -356,9 +357,9 @@ namespace styx {
           }
           add_ball( w[k], id_of_body( w[k], 10 ), id_of_body( w[k], 11 ), vec3( 1, 1, 0 ) );
         }
-        for( uint32 i = 0; i < 60; ++i ) {
+        for( uint32 i = 0; i < steps; ++i ) {
           for( uint32 k = 0; k < 2; ++k ) {
-            if( i == 40 ) {
+            if( i == steps * 2 / 3 ) {
               remove_body( w[k], id_of_body( w[k], 5 ) );
               add_body( w[k], geo::make_sphere( vec3( 0, 5, 0 ), 0.5 ), 5000, scratch );
               w[k].bodies[5].velocity = vec3( 0, -20, 0 );
@@ -388,5 +389,6 @@ namespace styx {
         CHECK( w[1].broad.nodes == nullptr );
       }
     }
+    TEST_CASE( "physics_broad_phase_same_steps" ) { trees_change_no_step( 30 ); }
   } // namespace physics_test
 } // namespace styx

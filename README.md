@@ -2272,11 +2272,11 @@ runs `test/layers/<layer>.cpp` instead: the same tests of that layer alone, whic
 faster. The layers above a changed one use it too, so finish with all tests. The test program prints which
 CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig
 accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `test.exe "[trig]"`.
-The tests are quick checks of everything.
 
 `zig.py` compiles each layer's tests as an object of its own, in parallel, and Catch
 (`test/catch.cpp`) as one that it keeps, which halves the build time. The other builds compile
-`test/tests.cpp` whole.
+`test/tests.cpp` whole. The tests are quick checks of everything; the same checks at full size are
+validations.
 
 The validations (`validations/`) are the exhaustive checks: the tests' own checks on much larger
 inputs, such as the grid hull against Quickhull on 3,000 points or every collision pair in many

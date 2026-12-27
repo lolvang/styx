@@ -16,7 +16,7 @@ A name can be one validation, a group (`hull`, `collision`, `shape`, `memory`, `
 `vecmath`) or `all`.
 Arguments after the names go to Catch, such as `-d yes` for each case's time. The program is
 built in release unless an optimize mode is given, at `-Dlevel` for the target CPU, into
-`build/clang/validate/` or `build/msvc/validate/`. All of them take about two seconds.
+`build/clang/validate/` or `build/msvc/validate/`. All of them take a few seconds.
 
 ## How it is built
 

@@ -19,6 +19,7 @@
 #include "./memory/memory_validation.h"
 #include "./physics/seams_validation.h"
 #include "./physics/turns_validation.h"
+#include "./physics/worlds_validation.h"
 #include "./vecmath/vecmath_validation.h"
 
 #include <cstring>
@@ -58,8 +59,18 @@ namespace {
     { "mem-copy-stream", "memory", "mem::copy_stream, every size up to 300 bytes" },
     { "mem-equal", "memory", "mem::equal, every size and difference up to 300 bytes" },
     { "mem-compare", "memory", "mem::compare, every size and difference up to 300 bytes" },
-    { "physics-seams", "physics",
-      "six bodies at five speeds over ground in pieces, both solvers" },
+    { "physics-borders", "physics",
+      "heaps on a border that moves to and fro for 600 steps, both solvers" },
+    { "physics-grid", "physics",
+      "a focus over 121 piles with four kinds of grid, and balls that roll meanwhile" },
+    { "physics-origin", "physics", "moving the origin under heaps that fall and that sleep" },
+    { "physics-remove", "physics", "removing bodies at once or one by one from 12 worlds" },
+    { "physics-resting", "physics", "the contacts of what sleeps, over 400 steps of changes" },
+    { "physics-storing", "physics",
+      "heaps saved and loaded, falling and asleep, whole and in parts" },
+    { "physics-seams", "physics", "six bodies at five speeds over ground in pieces, both solvers" },
+    { "physics-trees", "physics", "the broad phase's trees over 100 steps of random changes" },
+    { "physics-wall", "physics", "the momentum of a wall that a ball hits, at four places" },
     { "physics-turns", "physics",
       "a pyramid, a stack and a chain for a minute, the solver changing every second" },
     { "vecmath-mat", "vecmath", "mat2, mat3 and their float twins on 20,000 inputs" },

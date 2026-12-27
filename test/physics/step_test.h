@@ -723,7 +723,7 @@ namespace styx {
 
     // Heaps that sleep, are hit, woken, taken from and added to, some bodies put to sleep by hand:
     // whatever a search wakes has all its contacts in that search, and none with a sleeping body.
-    TEST_CASE( "physics_step_resting_contacts" ) {
+    inline void resting_contacts_hold( uint32 steps ) {
       split_mix::Rng64   rng( 5 );
       step_scene         s( 60 );
       mem::growing_arena found( 1 << 16, 1 << 16, 1 << 26 );
@@ -731,7 +731,7 @@ namespace styx {
       s.o.sleep.gentle_wait = 0; // many fall asleep on their own
       s.add_ground();
       uint32 missing = 0, split = 0, faults = 0, rested = 0, woken = 0;
-      for( uint32 k = 0; k < 400; ++k ) {
+      for( uint32 k = 0; k < steps; ++k ) {
         if( k < 40 || k % 8 == 0 ) {
           const uint32 slot = uint32( rng.next() % s.w.body_count );
           const uint64 what = k < 40 ? 0 : rng.next() % 5;
@@ -789,10 +789,11 @@ namespace styx {
       CHECK( missing == 0 );
       CHECK( split == 0 );
       CHECK( faults == 0 );
-      CHECK( woken > 20 );
-      CHECK( rested > 1000 );
+      CHECK( woken > steps / 20 );
+      CHECK( rested > steps * 5 / 2 );
       CHECK( s.w.resting.count < 400 ); // the places are used again
     }
+    TEST_CASE( "physics_step_resting_contacts" ) { resting_contacts_hold( 200 ); }
 
     // How many bodies differ in anything that a step reads.
     inline uint32 bodies_apart( const world &a, const world &b ) {
@@ -825,9 +826,9 @@ namespace styx {
     // Many bodies removed at once leave the same world as one after another: from heaps and chains
     // that move, that sleep whole and in part, with the ground under them, and with ids that are
     // stale or given twice.
-    TEST_CASE( "physics_step_remove_bodies" ) {
+    inline void removed_as_one_by_one( uint32 worlds, uint32 steps ) {
       uint32 apart = 0, faults = 0, wrong = 0, sleeping = 0, ringed = 0;
-      for( uint32 k = 0; k < 12; ++k ) {
+      for( uint32 k = 0; k < worlds; ++k ) {
         split_mix::Rng64 rng( k );
         step_scene       s[2] = { step_scene( 70 ), step_scene( 70 ) };
         for( uint32 i = 0; i < 2; ++i ) {
@@ -865,7 +866,7 @@ namespace styx {
           wrong += s[1].scratch.pos() != mark ? 1 : 0;
           wrong += one_by_one == 20 && round == 3 ? 1 : 0; // all of them were there
           apart += bodies_apart( s[0].w, s[1].w );
-          for( uint32 i = 0; i < 30; ++i ) {
+          for( uint32 i = 0; i < steps; ++i ) {
             faults += faults_in_step( s[0] ) + faults_in_step( s[1] );
             apart += bodies_apart( s[0].w, s[1].w );
           }
@@ -874,9 +875,10 @@ namespace styx {
       CHECK( apart == 0 );
       CHECK( faults == 0 );
       CHECK( wrong == 0 );
-      CHECK( sleeping > 20 );
-      CHECK( ringed > 200 );
+      CHECK( sleeping > worlds * 5 / 3 );
+      CHECK( ringed > worlds * 16 );
     }
+    TEST_CASE( "physics_step_remove_bodies" ) { removed_as_one_by_one( 2, 8 ); }
 
     // One that fell asleep upon another falls when that goes away, also if both slept in between.
     TEST_CASE( "physics_step_support_slept" ) {

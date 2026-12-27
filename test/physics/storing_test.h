@@ -27,14 +27,15 @@ namespace styx {
       col::slice<const geo::named_hull> hulls() const {
         return col::slice<const geo::named_hull>{ names, 1 };
       }
-      // Four tiles of ground, a heap of 48 boxes, cylinders and rocks, and hanging chains.
-      void build( uint32 seed ) {
+      // Four tiles of ground, a heap of boxes, cylinders and rocks, 16 in a layer, and hanging
+      // chains.
+      void build( uint32 seed, uint32 heap = 48 ) {
         split_mix::Rng64 rng( seed );
         for( uint32 i = 0; i < 4; ++i ) {
           const vec3 at( i % 2 * 20.0 - 10, -0.5, i / 2 * 20.0 - 10 );
           add( geo::make_box( at, quat::identity(), vec3( 10, 0.5, 10 ) ), 0 ).friction = 0.7;
         }
-        for( uint32 i = 0; i < 48; ++i ) {
+        for( uint32 i = 0; i < heap; ++i ) {
           const vec3 at(
             i % 4 * 1.1 - 1.6 + rng.drand( -0.1, 0.1 ), 0.6 + i / 16 * 1.1,
             i / 4 % 4 * 1.1 - 1.6 + rng.drand( -0.1, 0.1 )
@@ -109,12 +110,15 @@ namespace styx {
 
     // Worlds saved while they fall, while some of it sleeps and once all does, and loaded into the
     // same world at once, where slots are still warm, or into an empty one.
-    TEST_CASE( "physics_storing_round_trip" ) {
+    struct round_trip_seen {
+      uint32 asleep, moving;
+    };
+    inline round_trip_seen round_trip( uint32 k, uint32 heap, uint32 steps_after ) {
       uint32 asleep = 0, moving = 0;
-      for( uint32 k = 0; k < 6; ++k ) {
+      {
         CAPTURE( k );
         storing_scene s( 80, k % 2 ), empty( 80, k % 2 );
-        s.build( k );
+        s.build( k, heap );
         const uint32 steps[3] = { 20, 90, 300 };
         s.run( steps[k / 2] );
         const uint32 bodies = s.w.body_count;
@@ -173,7 +177,7 @@ namespace styx {
         const saved_bodies again = to.save( col::slice<const body_id>{ l.ids, l.loaded } );
         REQUIRE( again.status == storing_ok );
         fp64 fastest[2] = { 0, 0 }; // and in the world that nothing left
-        for( uint32 i = 0; i < 60; ++i ) {
+        for( uint32 i = 0; i < steps_after; ++i ) {
           for( uint32 n = 0; n < ( back ? 1u : 2u ); ++n ) {
             storing_scene &one = n == 0 ? to : s;
             one.run( 1 );
@@ -186,20 +190,24 @@ namespace styx {
         CHECK( to.w.frozen.count == 0 );
         CHECK( to.worst_joint() < 0.02 );
       }
-      CHECK( asleep > 40 );
-      CHECK( moving > 60 );
+      return round_trip_seen{ asleep, moving };
+    }
+    TEST_CASE( "physics_storing_round_trip" ) {
+      CHECK( round_trip( 1, 16, 20 ).moving > 15 );
+      CHECK( round_trip( 4, 16, 20 ).asleep > 15 );
     }
 
     // A pile that sleeps leaves in parts and comes back in parts, while the ground stays and the
     // world steps on. It stays where it is, wakes when it is hit, and falls when what holds it
     // goes.
-    TEST_CASE( "physics_storing_pile" ) {
-      uint32 piles = 0;
+    inline void pile_in_parts( uint32 heap, uint32 steps ) {
+      const uint32 end   = 4 + heap; // the slot after the pile
+      uint32       piles = 0;
       for( uint32 k = 0; k < 8 && piles < 2; ++k ) {
         CAPTURE( k );
         storing_scene s( 80, k % 2 );
-        s.build( k );
-        s.run( 550 );
+        s.build( k, heap );
+        s.run( steps );
         vec3   at[80];
         uint32 awake = 0;
         for( uint32 i = 0; i < s.w.body_count; ++i ) {
@@ -213,20 +221,20 @@ namespace styx {
         const uint32 held = s.w.resting.held;
         // all but the ground and the chains
         body_id ids[48];
-        for( uint32 i = 0; i < 48; ++i ) {
+        for( uint32 i = 0; i < heap; ++i ) {
           ids[i] = id_of_body( s.w, 4 + i );
         }
-        const saved_bodies saved = s.save( col::slice<const body_id>{ ids, 48 } );
+        const saved_bodies saved = s.save( col::slice<const body_id>{ ids, heap } );
         REQUIRE( saved.status == storing_ok );
         const axis_box all  = s.w.loaded;
         const axis_box high = { { -9, 4, -9 }, { 9, 90, 9 } };
         s.w.loaded          = high;
-        for( uint32 i = 0; i < 48; i += 10 ) {
-          remove_bodies( s.w, ids + i, i + 10 < 48 ? 10 : 48 - i, s.scratch );
+        for( uint32 i = 0; i < heap; i += 10 ) {
+          remove_bodies( s.w, ids + i, i + 10 < heap ? 10 : heap - i, s.scratch );
           s.run( 1 );
         }
         body_load l = start_load( saved.bytes, s.hulls(), s.bytes );
-        CHECK( l.bodies == 48 );
+        CHECK( l.bodies == heap );
         while( load_some( s.w, l, 7, s.o.contacts, s.scratch ) ) {
           s.run( 1 );
         }
@@ -234,7 +242,7 @@ namespace styx {
         CHECK( s.w.resting.held >= held * 9 / 10 );
         s.run( 30 );
         fp64 furthest = 0;
-        for( uint32 i = 4; i < 52; ++i ) {
+        for( uint32 i = 4; i < end; ++i ) {
           furthest = std::fmax( furthest, len( s.lasting( 1000 + i )->position - at[i] ) );
         }
         CHECK( furthest == 0 );
@@ -247,20 +255,21 @@ namespace styx {
         s.run( 40 );
         uint32 moved = 0;
         fp64   speed = 0;
-        for( uint32 i = 20; i < 52; ++i ) {
+        for( uint32 i = 20; i < end; ++i ) {
           moved += len( s.lasting( 1000 + i )->position - at[i] ) > 1e-3 ? 1 : 0;
           speed = std::fmax( speed, len( s.lasting( 1000 + i )->velocity ) );
         }
-        CHECK( moved > ( piles == 1 ? 2u : 12u ) );
+        CHECK( moved > ( piles == 1 ? 2u : ( heap - 16 ) * 3 / 8 ) );
         CHECK( speed < 12 );
       }
       CHECK( piles == 2 );
     }
+    TEST_CASE( "physics_storing_pile" ) { pile_in_parts( 32, 300 ); }
 
     TEST_CASE( "physics_storing_refused" ) {
       storing_scene s( 80, 0 ), to( 80, 0 );
-      s.build( 1 );
-      s.run( 200 );
+      s.build( 1, 16 );
+      s.run( 60 );
       const col::slice<const body_id> ids   = s.all();
       const saved_bodies              saved = s.save( ids );
       REQUIRE( saved.status == storing_ok );
@@ -306,10 +315,10 @@ namespace styx {
       CHECK( unnamed.status == storing_unnamed_hull );
       CHECK( unnamed.bytes.count == 0 );
       CHECK( find_body( s.w, unnamed.at )->core.type == geo::shape_hull );
-      const body_id      chain[2] = { id_of_body( s.w, 52 ), id_of_body( s.w, 53 ) };
+      const body_id      chain[2] = { id_of_body( s.w, 20 ), id_of_body( s.w, 21 ) };
       const saved_bodies split    = s.save( { chain, 2 } );
       CHECK( split.status == storing_joint_split );
-      CHECK( split.at.slot == 53 );
+      CHECK( split.at.slot == 21 );
       const saved_bodies nothing = s.save( { chain, 0 } );
       CHECK( to.load( nothing.bytes ).status == storing_ok );
     }

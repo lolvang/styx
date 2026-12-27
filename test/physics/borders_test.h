@@ -80,8 +80,9 @@ namespace styx {
     // Boxes on a border and beyond, hit and undermined while the border moves to and fro: what is
     // frozen stays where it is, what is awake is inside, nothing is flung away, and all of it calms
     // down once everything is loaded.
-    TEST_CASE( "physics_borders_heap" ) {
-      for( uint32 k = 0; k < 4; ++k ) {
+    inline void heap_on_a_border( uint32 worlds, uint32 steps ) {
+      const uint32 until = steps * 5 / 6;
+      for( uint32 k = 0; k < worlds; ++k ) {
         split_mix::Rng64 rng( k );
         avbd_scene       s( 80 );
         s.o.solver        = k % 2 == 0 ? solver_soft : solver_avbd;
@@ -100,15 +101,15 @@ namespace styx {
         uint32 moved = 0, outside = 0, faults = 0, seen = 0, slept = 0;
         fp64   fastest = 0;
         vec3   at[80];
-        for( uint32 i = 0; i < 600; ++i ) {
+        for( uint32 i = 0; i < steps; ++i ) {
           if( i % 40 == 0 ) {
-            s.w.loaded = i < 500 ? loaded_to( rng.drand( 0.8, 4 ) ) : loaded_to( unbounded );
+            s.w.loaded = i < until ? loaded_to( rng.drand( 0.8, 4 ) ) : loaded_to( unbounded );
           }
-          if( i % 60 == 30 && i < 500 ) {
+          if( i % 60 == 30 && i < until ) {
             body &ball    = s.add( geo::make_sphere( vec3( 0, 5, 0 ), 0.3 ), 1000 );
             ball.velocity = vec3( rng.drand( -3, 3 ), -5, rng.drand( -3, 3 ) );
           }
-          if( i % 100 == 99 && i < 500 ) {
+          if( i % 100 == 99 && i < until ) {
             remove_body( s.w, id_of_body( s.w, 1 + uint32( rng.next() % 40 ) ) );
           }
           freeze_outside( s.w, s.scratch );
@@ -141,10 +142,10 @@ namespace styx {
         CHECK( outside == 0 );
         CHECK( faults == 0 );
         CHECK( fastest < 12 );
-        CHECK( seen > 1000 );
-        CHECK( slept > 100 );
+        CHECK( seen > steps / 2 );
+        CHECK( slept > steps / 6 );
         CHECK( s.w.frozen.count == 0 );
-        s.run( 300 );
+        s.run( steps / 2 );
         fastest = 0;
         for( uint32 j = 0; j < s.w.body_count; ++j ) {
           const body &b = s.w.bodies[j];
@@ -155,6 +156,7 @@ namespace styx {
         CHECK( fastest < 0.5 );
       }
     }
+    TEST_CASE( "physics_borders_heap" ) { heap_on_a_border( 2, 240 ); }
 
     // Borders that nothing reaches change nothing, to the bit.
     TEST_CASE( "physics_borders_unreached" ) {
@@ -165,7 +167,7 @@ namespace styx {
         for( uint32 i = 0; i < 30; ++i ) {
           s[k].add_cube( vec3( i % 3 * 0.9, 1 + i / 3 * 1.1, 0.1 * ( i % 2 ) ) );
         }
-        s[k].run( 120 );
+        s[k].run( 50 );
       }
       CHECK( bodies_apart( s[0].w, s[1].w ) == 0 );
     }

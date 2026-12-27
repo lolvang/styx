@@ -219,8 +219,9 @@ namespace styx {
 
     // A focus that wanders far and back over a land that sleeps: at any time all bodies are there
     // once, none moves while the grid does, and what is under them holds.
-    TEST_CASE( "physics_grid_wanders" ) {
-      for( uint32 k = 0; k < 4; ++k ) {
+    inline void focus_wanders( uint32 k, int32 tiles, uint32 steps ) {
+      const fp64 far_out = 6 * tiles;
+      {
         CAPTURE( k );
         grid_options options;
         options.side            = k == 0 ? 9 : k == 1 ? 6 : k == 2 ? 4.5 : 6;
@@ -228,7 +229,7 @@ namespace styx {
         options.cubes           = k == 3;
         options.bodies_per_step = 20;
         grid_scene   s( 900, k % 2, options );
-        const uint32 ids = s.build_land( 5 );
+        const uint32 ids = s.build_land( tiles );
         for( uint32 i = 0; i < 700 && s.w.active.count > 0; ++i ) {
           s.run( 1 );
         }
@@ -243,21 +244,22 @@ namespace styx {
         CHECK( s.last.to_edge > options.around * options.side );
         vec3   focus( 0, 1, 0 ), way( 0.4, 0, 0.1 );
         uint32 wrong = 0, faults = 0, empty = 0;
-        for( uint32 i = 0; i < 700; ++i ) {
+        for( uint32 i = 0; i < steps; ++i ) {
           if( i % 60 == 0 ) {
-            const vec3 to( s.rng.drand( -30, 30 ), 1, s.rng.drand( -30, 30 ) );
+            const vec3 to( s.rng.drand( -far_out, far_out ), 1, s.rng.drand( -far_out, far_out ) );
             way = ( to - focus ) / 60.0;
           }
           focus += way;
-          if( i == 350 ) { // and at once
-            focus = vec3( 28, 1, -28 );
+          if( i == steps / 2 ) {            // and at once
+            const fp64 there = 5.6 * tiles; // on the other side
+            focus = vec3( focus.x > 0 ? -there : there, 1, focus.z > 0 ? -there : there );
             way   = vec3( 0, 0, 0 );
           }
           s.move( focus );
           s.run( 1 );
           empty += s.last.to_edge < 0 ? 1 : 0;
           faults += i % 50 == 0 ? faults_of_resting( s.w ) + faults_of_trees( s.w ) : 0;
-          if( i % 175 == 174 ) {
+          if( i % ( steps / 4 ) == steps / 4 - 1 ) {
             s.settle( focus );
             CHECK( s.last.to_edge >= ( options.around - options.past ) * options.side - 1e-9 );
             wrong += s.wrong_ids( ids, 900 );
@@ -267,7 +269,7 @@ namespace styx {
         CHECK( faults == 0 );
         CHECK( s.bad == 0 );
         CHECK( s.dropped > 0 );
-        CHECK( s.shifts > 20 );
+        CHECK( s.shifts > steps / 35 );
         CHECK( empty > 0 );
         CHECK( s.most_handled <= 22 ); // 20, and a pair that is joined
         s.g.closing = true;
@@ -287,30 +289,35 @@ namespace styx {
         CHECK( moved == 0 );
       }
     }
+    TEST_CASE( "physics_grid_wanders" ) {
+      focus_wanders( 2, 3, 160 );
+      focus_wanders( 3, 3, 160 );
+    }
 
     // Balls that roll about while the focus wanders: none is lost, falls through the ground or
     // goes faster than it did.
-    TEST_CASE( "physics_grid_moving" ) {
-      for( uint32 k = 0; k < 2; ++k ) {
+    inline void balls_roll_about( uint32 k, int32 tiles, uint32 balls, uint32 steps ) {
+      const fp64 wide = 5 * tiles, circle = 2.8 * tiles;
+      {
         CAPTURE( k );
         grid_options options;
         options.side            = 6;
         options.around          = 1 + k;
         options.bodies_per_step = 30;
         grid_scene s( 900, k, options );
-        uint32     ids    = s.build_land( 5 );
+        uint32     ids    = s.build_land( tiles );
         s.o.sleep.enabled = false;
-        for( uint32 i = 0; i < 60; ++i ) {
-          const vec3 at( s.rng.drand( -25, 25 ), 0.31, s.rng.drand( -25, 25 ) );
+        for( uint32 i = 0; i < balls; ++i ) {
+          const vec3 at( s.rng.drand( -wide, wide ), 0.31, s.rng.drand( -wide, wide ) );
           body      &b = s.add( geo::make_sphere( at + vec3( 0, 3.5, 0 ), 0.3 ), 500 );
           b.velocity   = vec3( s.rng.drand( -4, 4 ), 0, s.rng.drand( -4, 4 ) );
           b.lasting_id = ++ids;
         }
         fp64   fastest = 0, lowest = 1;
         uint32 frozen = 0;
-        for( uint32 i = 0; i < 400; ++i ) {
+        for( uint32 i = 0; i < steps; ++i ) {
           const fp64 a = i * 0.02;
-          s.move( vec3( 14 * std::cos( a ), 1, 14 * std::sin( a ) ) );
+          s.move( vec3( circle * std::cos( a ), 1, circle * std::sin( a ) ) );
           s.run( 1 );
           frozen += s.w.frozen.count;
           for( uint32 j = 0; j < s.w.body_count; ++j ) {
@@ -327,6 +334,10 @@ namespace styx {
         CHECK( lowest > 0.1 );
         CHECK( frozen > 0 );
       }
+    }
+    TEST_CASE( "physics_grid_moving" ) {
+      balls_roll_about( 0, 3, 20, 100 );
+      balls_roll_about( 1, 3, 20, 100 );
     }
 
     // What goes wrong is reported, and the grid goes on: damaged bytes, a hull without a name, a
@@ -406,14 +417,14 @@ namespace styx {
 
     // Moving the origin leaves everything as it was, seen from the bodies: the trees and pairs are
     // right, what sleeps sleeps on, and moving there and back gives the same steps.
-    TEST_CASE( "physics_move_origin" ) {
-      for( uint32 k = 0; k < 4; ++k ) {
+    inline void origin_moves( uint32 k, uint32 heap, uint32 steps ) {
+      {
         CAPTURE( k );
         storing_scene s( 80, k % 2 ), t( 80, k % 2 );
-        s.build( k );
-        t.build( k );
-        s.run( k < 2 ? 40 : 300 );
-        t.run( k < 2 ? 40 : 300 );
+        s.build( k, heap );
+        t.build( k, heap );
+        s.run( steps );
+        t.run( steps );
         const uint32 active = s.w.active.count;
         const vec3   by( 96, -32, 1024 );
         move_origin( s.w, by );
@@ -434,6 +445,10 @@ namespace styx {
         CHECK( faults_of_resting( s.w ) == 0 );
       }
     }
+    TEST_CASE( "physics_move_origin" ) {
+      origin_moves( 1, 16, 20 );
+      origin_moves( 2, 16, 200 );
+    }
 
     // A world a million million cells out does the same to the bit as one at 0.
     TEST_CASE( "physics_grid_far_out" ) {
@@ -448,7 +463,7 @@ namespace styx {
       b.build_land( 4 );
       uint32 apart = 0;
       vec3   focus( 0, 1, 0 ), other = focus;
-      for( uint32 i = 0; i < 300; ++i ) {
+      for( uint32 i = 0; i < 180; ++i ) {
         const vec3 way( 0.1 * std::cos( i * 0.02 ), 0, 0.1 );
         focus += way;
         other += way;
@@ -467,7 +482,7 @@ namespace styx {
                    1;
       }
       CHECK( apart == 0 );
-      CHECK( a.shifts >= 3 );
+      CHECK( a.shifts >= 2 );
       CHECK( b.g.middle.at[0] - a.g.middle.at[0] == out );
       CHECK( b.g.middle.at[2] - a.g.middle.at[2] == -out );
       CHECK( a.store.count > 20 );
