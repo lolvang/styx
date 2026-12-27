@@ -50,38 +50,29 @@ namespace styx {
       ) {
         broad_phase p;
         std::memset( &p, 0, sizeof( p ) );
-        p.options    = o;
-        p.reach      = 0.02; // contact_options' own
-        p.spare_node = no_box;
-        p.rebuilding = 2;
-        for( uint32 i = 0; i < 2; ++i ) {
-          p.trees[i].root = no_box;
-        }
+        p.options         = o;
+        p.reach           = 0.02; // contact_options' own
+        const uint32 room = o.enabled ? bodies : 0;
+        p.trees           = make_box_trees( room, o.rebuild_grown, o.rebuild_steps, memory );
         if( !o.enabled ) {
           return p;
         }
-        p.pair_room = usize( bodies ) * o.pairs_per_body;
-        p.nodes     = memory.push_array<box_node>( bodies );
-        p.bodies    = memory.push_array<broad_body>( bodies );
-        p.exact     = memory.push_array<geometric::axis_box>( bodies );
-        p.pairs     = memory.push_array<body_pair>( p.pair_room );
-        p.changed   = memory.push_array<uint32>( bodies );
-        p.above     = memory.push_array<uint32>( bodies );
-        p.area      = memory.push_array<fp32>( bodies );
-        p.made_area = memory.push_array<fp32>( bodies );
-        p.parts     = memory.push_array<uint32>( bodies );
-        for( uint32 i = 0; i < bodies; ++i ) {
-          p.bodies[i].tree    = 2;
-          p.bodies[i].changed = false;
-          p.bodies[i].moves   = false;
-        }
+        p.pair_room     = usize( bodies ) * o.pairs_per_body;
+        p.bodies        = memory.push_array<broad_body>( bodies );
+        p.exact         = memory.push_array<geometric::axis_box>( bodies );
+        p.pairs         = memory.push_array<body_pair>( p.pair_room );
+        p.changed_slots = memory.push_array<uint32>( bodies );
+        p.changed       = memory.push_array<bool>( bodies );
+        p.moves         = memory.push_array<bool>( bodies );
+        std::memset( p.changed, 0, bodies * sizeof( bool ) );
+        std::memset( p.moves, 0, bodies * sizeof( bool ) );
         return p;
       }
 
       inline void mark_changed( broad_phase &p, uint32 slot ) {
-        if( !p.bodies[slot].changed ) {
-          p.bodies[slot].changed       = true;
-          p.changed[p.changed_count++] = slot;
+        if( !p.changed[slot] ) {
+          p.changed[slot]                    = true;
+          p.changed_slots[p.changed_count++] = slot;
         }
       }
 
@@ -99,6 +90,15 @@ namespace styx {
         std::memcpy( static_cast<void *>( &k.rotation ), &b.rotation, sizeof( quat ) );
         std::memcpy( static_cast<void *>( &k.core ), &b.core, sizeof( geometric::shape_core ) );
         p.exact[slot] = box_of( b.position, b.rotation, b.core );
+      }
+
+      // The bodies' boxes in `count` slots, and the trees.
+      inline void shift_boxes( broad_phase &p, uint32 count, const vec3 &by ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          p.bodies[i].position += by;
+          shift_box( p.exact[i], by );
+        }
+        shift_trees( p.trees, count, by );
       }
 
       // The larger box, around the one `needed` now: a static body's leaves no more room.
@@ -142,7 +142,7 @@ namespace styx {
         for( uint32 at = 0; at < looked; ++at ) {
           const uint32 i = wider ? at : w.active.slots[at];
           const body  &b = w.bodies[i];
-          broad_body  &k = p.bodies[i];
+          tree_item   &k = p.trees.items[i];
           if( !wider ) {
             // as drop_idle, while the body is at hand
             if( stays_active( w, i ) ) {
@@ -152,19 +152,19 @@ namespace styx {
             }
           }
           if( !b.used ) {
-            if( k.tree != 2 ) {
-              take_out_box( p, i );
+            if( k.tree != no_tree ) {
+              take_out_box( p.trees, i );
               mark_changed( p, i );
             }
-            k.moves = false;
+            p.moves[i] = false;
             continue;
           }
-          if( k.moves != ( b.inverse_mass != 0 ) ) {
-            k.moves = !k.moves; // its pairs come or go
+          if( p.moves[i] != ( b.inverse_mass != 0 ) ) {
+            p.moves[i] = !p.moves[i]; // its pairs come or go
             mark_changed( p, i );
           }
           const uint32 tree  = is_static( b ) ? 0 : 1;
-          const bool   still = k.tree != 2 && lies_still( k, b );
+          const bool   still = k.tree != no_tree && lies_still( p.bodies[i], b );
           const travel t     = travel_of( b, ahead );
           const bool   stays = dot( t.along, t.along ) == 0 && t.turned == 0;
           if( still && stays && k.tree == tree && !wider ) {
@@ -175,43 +175,43 @@ namespace styx {
           }
           const geometric::axis_box needed =
             swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
-          if( k.tree == tree && holds( k.larger, needed ) ) {
+          if( k.tree == tree && holds( k.box, needed ) ) {
             continue;
           }
           mark_changed( p, i );
           tree_list &to = k.tree == tree ? moved[tree] : added[tree];
-          if( k.tree != tree && k.tree != 2 ) {
-            take_out_box( p, i );
+          if( k.tree != tree && k.tree != no_tree ) {
+            take_out_box( p.trees, i );
           }
-          k.larger             = larger_box( p, i, b, tree, needed );
+          k.box                = larger_box( p, i, b, tree, needed );
           to.slots[to.count++] = i;
         }
         for( uint32 tree = 0; tree < 2; ++tree ) {
-          box_tree &t = p.trees[tree];
+          box_tree &t = p.trees.tree[tree];
           for( uint32 i = 0; i < moved[tree].count; ++i ) {
-            const broad_body &k = p.bodies[moved[tree].slots[i]];
-            set_box( p, k.place, k.larger );
+            const tree_item &k = p.trees.items[moved[tree].slots[i]];
+            set_box( p.trees, k.place, k.box );
           }
           if( 8 * usize( moved[tree].count ) > t.count ) {
-            refit( p, t, t.root, false );
+            refit( p.trees, t, t.root, false );
           } else {
             for( uint32 i = 0; i < moved[tree].count; ++i ) {
-              climb( p, t, p.bodies[moved[tree].slots[i]].place >> 3 );
+              climb( p.trees, t, p.trees.items[moved[tree].slots[i]].place >> 3 );
             }
           }
           // one that stretched its node to twice what it was made with is put in anew
           for( uint32 i = 0; i < moved[tree].count; ++i ) {
-            const uint32 slot = moved[tree].slots[i], node = p.bodies[slot].place >> 3;
-            if( p.area[node] > 2 * p.made_area[node] ) {
-              remove_box( p, slot );
-              insert_shallow( p, tree, slot, scratch );
+            const uint32 slot = moved[tree].slots[i], node = p.trees.items[slot].place >> 3;
+            if( p.trees.area[node] > 2 * p.trees.made_area[node] ) {
+              remove_box( p.trees, slot );
+              insert_shallow( p.trees, tree, slot, scratch );
             }
           }
           if( added[tree].count > t.count / 2 + 32 ) {
-            remake_tree( p, tree, added[tree].slots, added[tree].count, scratch );
+            remake_tree( p.trees, tree, added[tree].slots, added[tree].count, scratch );
           } else {
             for( uint32 i = 0; i < added[tree].count; ++i ) {
-              add_box( p, tree, added[tree].slots[i], scratch );
+              add_box( p.trees, tree, added[tree].slots[i], scratch );
             }
           }
         }
@@ -232,10 +232,11 @@ namespace styx {
         const body  &b    = w.bodies[slot];
         const uint32 tree = is_static( b ) ? 0 : 1;
         look_at( p, slot, b );
-        p.bodies[slot].moves  = b.inverse_mass != 0;
-        p.bodies[slot].larger = larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
+        p.moves[slot] = b.inverse_mass != 0;
+        p.trees.items[slot].box =
+          larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
         mark_changed( p, slot );
-        add_box( p, tree, slot, scratch );
+        add_box( p.trees, tree, slot, scratch );
       }
 
       // For remove_body and remove_bodies, last: the body is gone and its slot free.
@@ -245,8 +246,8 @@ namespace styx {
         note_active( w, slot );
         w.bodies[slot]                     = free_body( next_generation( generation ) );
         w.free_bodies[w.free_body_count++] = slot;
-        if( p.options.enabled && p.bodies[slot].tree != 2 ) {
-          take_out_box( p, slot );
+        if( p.options.enabled && p.trees.items[slot].tree != no_tree ) {
+          take_out_box( p.trees, slot );
           mark_changed( p, slot );
         }
       }
@@ -264,23 +265,23 @@ namespace styx {
         usize    *ends  = scratch.push_array<usize>( p.changed_count );
         slot_list found = no_slots( scratch );
         for( uint32 i = 0; i < p.changed_count; ++i ) {
-          const uint32      slot = p.changed[i];
-          const broad_body &k    = p.bodies[slot];
-          const usize       from = found.count;
-          if( k.tree != 2 ) {
-            find_in_tree( p, 1, k.larger, found );
+          const uint32     slot  = p.changed_slots[i];
+          const tree_item &k     = p.trees.items[slot];
+          const bool       moves = p.moves[slot];
+          const usize      from  = found.count;
+          if( k.tree != no_tree ) {
+            find_in_tree( p.trees, 1, k.box, found );
           }
-          if( k.moves ) {
-            find_in_tree( p, 0, k.larger, found );
+          if( moves ) {
+            find_in_tree( p.trees, 0, k.box, found );
           }
           // without itself, and those that find it too
           usize kept = from;
           for( usize j = from; j < found.count; ++j ) {
-            const uint32 other  = found.data[j];
-            found.data[kept]    = other;
-            const broad_body &o = p.bodies[other];
-            kept +=
-              other != slot && ( !o.changed || other > slot ) && ( k.moves || o.moves ) ? 1 : 0;
+            const uint32 other = found.data[j];
+            found.data[kept]   = other;
+            const bool twice   = p.changed[other] && other < slot;
+            kept += other != slot && !twice && ( moves || p.moves[other] ) ? 1 : 0;
           }
           found.count = kept;
           ends[i]     = kept;
@@ -288,7 +289,7 @@ namespace styx {
         body_pair *pairs = scratch.push_array<body_pair>( found.count );
         usize      j     = 0;
         for( uint32 i = 0; i < p.changed_count; ++i ) {
-          const uint32 slot = p.changed[i];
+          const uint32 slot = p.changed_slots[i];
           for( ; j < ends[i]; ++j ) {
             const uint32 other = found.data[j];
             pairs[j]           = other < slot ? body_pair{ other, slot } : body_pair{ slot, other };
@@ -318,10 +319,10 @@ namespace styx {
         for( usize i = 0; i < p.pair_count; ++i ) {
           const body_pair q = p.pairs[i];
           p.pairs[stay]     = q;
-          stay += ( p.bodies[q.a].changed | p.bodies[q.b].changed ) ? 0 : 1;
+          stay += ( p.changed[q.a] | p.changed[q.b] ) ? 0 : 1;
         }
         for( uint32 i = 0; i < p.changed_count; ++i ) {
-          p.bodies[p.changed[i]].changed = false;
+          p.changed[p.changed_slots[i]] = false;
         }
         p.changed_count = 0;
         // merged from the end, which needs no other place where there is room

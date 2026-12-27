@@ -119,7 +119,7 @@ namespace styx {
         uint32 n = 0;
         for( uint32 i = 0; i < w.body_count; ++i ) {
           const uint32 root  = joined.root[i]; // never above i
-          const bool   known = w.broad.options.enabled && w.broad.bodies[i].tree != 2;
+          const bool   known = w.broad.options.enabled && w.broad.trees.items[i].tree != no_tree;
           if( !w.bodies[i].used ) {
             continue;
           }

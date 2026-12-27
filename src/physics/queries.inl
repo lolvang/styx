@@ -40,7 +40,7 @@ namespace styx {
         const geometric::axis_boxf at = geometric::rounded_out( helpers::box_of( s, 0 ) );
         for( uint32 tree = 0; tree < 2; ++tree ) {
           const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
-          const uint32 root = w.broad.trees[tree].root;
+          const uint32 root = w.broad.trees.tree[tree].root;
           if( ( f.kinds & kind ) != 0 && root != no_box ) {
             helpers::find_closest_in_node( w, root, reach, f, at, q, best );
           }

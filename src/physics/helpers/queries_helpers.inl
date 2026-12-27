@@ -82,7 +82,7 @@ namespace styx {
         const world &w, uint32 node, fp64 reach, const body_filter &f,
         const geometric::axis_boxf &at, search_shape &q, closest_body &best
       ) {
-        const box_node &n = w.broad.nodes[node];
+        const box_node &n = w.broad.trees.nodes[node];
         uint32          child[8];
         fp64            gap[8]; // squared
         uint32          count = 0;
@@ -124,7 +124,7 @@ namespace styx {
 
       // The bodies whose larger boxes meet a box, by slot, as the arena's last block.
       inline slot_list slots_near(
-        const broad_phase &p, const geometric::axis_box &box, body_kinds kinds, mem::arena_ref arena
+        const box_trees &s, const geometric::axis_box &box, body_kinds kinds, mem::arena_ref arena
       ) {
         geometric::axis_boxf b = rounded_out( box );
         for( uint32 k = 0; k < 3; ++k ) { // more than the bounds are rounded by
@@ -133,10 +133,10 @@ namespace styx {
         }
         slot_list found = no_slots( arena );
         if( ( kinds & body_kinds_static ) != 0 ) {
-          find_in_tree( p, 0, b, found );
+          find_in_tree( s, 0, b, found );
         }
         if( ( kinds & body_kinds_moving ) != 0 ) {
-          find_in_tree( p, 1, b, found );
+          find_in_tree( s, 1, b, found );
         }
         algo::quick_sort( found.data, found.count, by_slot() );
         return found;
@@ -148,8 +148,9 @@ namespace styx {
         const world &w, const search_shape &q, const body_filter &f, mem::arena_ref arena
       ) {
         if( w.broad.options.enabled ) {
-          const slot_list l = slots_near( w.broad, grown( q.box, q.reach / 2 ), f.kinds, arena );
-          usize           count = 0;
+          const slot_list l =
+            slots_near( w.broad.trees, grown( q.box, q.reach / 2 ), f.kinds, arena );
+          usize count = 0;
           for( usize i = 0; i < l.count; ++i ) {
             const uint32 slot = l.data[i];
             if( may_reach( q, w.bodies[slot], slot, f ) ) {

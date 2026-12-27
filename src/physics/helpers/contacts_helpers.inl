@@ -195,7 +195,7 @@ namespace styx {
         world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
       ) {
         update_trees( w, reach, ahead, scratch );
-        tend_trees( w.broad, scratch );
+        tend_trees( w.broad.trees, scratch );
         const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
         body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
         usize                       count = 0;
@@ -228,8 +228,8 @@ namespace styx {
           const usize               from = found.count;
           const geometric::axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
           if( trees ) {
-            find_in_tree( w.broad, 0, w.broad.bodies[slot].larger, found );
-            find_in_tree( w.broad, 1, w.broad.bodies[slot].larger, found );
+            find_in_tree( w.broad.trees, 0, w.broad.trees.items[slot].box, found );
+            find_in_tree( w.broad.trees, 1, w.broad.trees.items[slot].box, found );
           }
           usize       kept = from;
           const usize most = trees ? found.count - from : w.body_count;

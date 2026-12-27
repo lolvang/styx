@@ -8,7 +8,7 @@ namespace styx {
       uint32 bodies, nodes, wrong, deepest;
       fp64   area;
     };
-    inline void tally_node( const broad_phase &p, uint32 node, uint32 depth, tree_tally &t ) {
+    inline void tally_node( const box_trees &p, uint32 node, uint32 depth, tree_tally &t ) {
       uint32 children = 0;
       ++t.nodes;
       t.deepest                      = depth > t.deepest ? depth : t.deepest;
@@ -24,9 +24,9 @@ namespace styx {
         ++children;
         const geometric::axis_boxf b = ph::box_in( p, place );
         if( ( c & box_leaf ) != 0 ) {
-          const broad_body &k = p.bodies[c & ~box_leaf];
+          const tree_item &k = p.items[c & ~box_leaf];
           ++t.bodies;
-          t.wrong += k.place != place || std::memcmp( &b, &k.larger, sizeof( b ) ) != 0 ? 1 : 0;
+          t.wrong += k.place != place || std::memcmp( &b, &k.box, sizeof( b ) ) != 0 ? 1 : 0;
         } else {
           const geometric::axis_boxf below = ph::node_box( p, c );
           t.wrong += p.above[c] != place || std::memcmp( &b, &below, sizeof( b ) ) != 0 ? 1 : 0;
@@ -37,16 +37,16 @@ namespace styx {
     }
 
     inline uint32 faults_of_trees( const world &w ) {
-      const broad_phase &p     = w.broad;
-      uint32             wrong = 0, nodes = 0, bodies = 0, used = 0, spare = 0;
+      const box_trees &p     = w.broad.trees;
+      uint32           wrong = 0, nodes = 0, bodies = 0, used = 0, spare = 0;
       for( uint32 tree = 0; tree < 2; ++tree ) {
         tree_tally t = {};
-        if( p.trees[tree].root != no_box ) {
-          wrong += p.above[p.trees[tree].root] != no_box ? 1 : 0;
-          tally_node( p, p.trees[tree].root, 1, t );
+        if( p.tree[tree].root != no_box ) {
+          wrong += p.above[p.tree[tree].root] != no_box ? 1 : 0;
+          tally_node( p, p.tree[tree].root, 1, t );
         }
-        wrong += t.wrong + ( t.bodies != p.trees[tree].count ? 1 : 0 );
-        wrong += std::fabs( t.area - p.trees[tree].area ) > 1e-6 * ( 1 + t.area ) ? 1 : 0;
+        wrong += t.wrong + ( t.bodies != p.tree[tree].count ? 1 : 0 );
+        wrong += std::fabs( t.area - p.tree[tree].area ) > 1e-6 * ( 1 + t.area ) ? 1 : 0;
         nodes += t.nodes;
         bodies += t.bodies;
       }
@@ -222,7 +222,7 @@ namespace styx {
         find_body( w, id )->velocity = 100.0 * random_vec3( rng ) - 0.5 * at;
       }
       tree_tally t = {};
-      tally_node( w.broad, w.broad.trees[1].root, 1, t );
+      tally_node( w.broad.trees, w.broad.trees.tree[1].root, 1, t );
       CHECK( t.deepest <= ph::most_depth( count ) );
       uint32 wrong = 0, faults = 0, in_parts = 0;
       for( uint32 step = 0; step < 60; ++step ) {
@@ -243,7 +243,7 @@ namespace styx {
           scratch.pop( scratch.pos() - mark );
         }
         faults += faults_of_trees( w );
-        in_parts += w.broad.rebuilding != 2 ? 1 : 0;
+        in_parts += w.broad.trees.rebuilding != no_tree ? 1 : 0;
       }
       CHECK( wrong == 0 );
       CHECK( faults == 0 );
@@ -386,7 +386,7 @@ namespace styx {
         CHECK( wrong == 0 );
         CHECK( faults == 0 );
         CHECK( w[0].contacts.count > 20 );
-        CHECK( w[1].broad.nodes == nullptr );
+        CHECK( w[1].broad.trees.nodes == nullptr );
       }
     }
     TEST_CASE( "physics_broad_phase_same_steps" ) { trees_change_no_step( 30 ); }

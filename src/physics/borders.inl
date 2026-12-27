@@ -66,7 +66,7 @@ namespace styx {
       algo::flatten( joined );
       for( uint32 i = 0; i < w.body_count; ++i ) {
         const body &b = w.bodies[i];
-        if( w.broad.options.enabled && w.broad.bodies[i].tree != 2 ) {
+        if( w.broad.options.enabled && w.broad.trees.items[i].tree != no_tree ) {
           stays[joined.root[i]] |= geometric::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
         } else if( b.used ) {
           stays[joined.root[i]] |= geometric::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;

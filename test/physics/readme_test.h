@@ -135,7 +135,7 @@ namespace styx {
       physics::broad_phase_options all;
       all.enabled      = false;
       physics::world s = physics::make_world( 100, 0, arena, all_a, all_b, all_c, all );
-      CHECK( s.broad.nodes == nullptr );
+      CHECK( s.broad.trees.nodes == nullptr );
 
       CHECK( w.contacts.count == 1 );
       CHECK( pairs.count == 1 );
