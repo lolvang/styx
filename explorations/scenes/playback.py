@@ -52,6 +52,8 @@ def read_record(path: pathlib.Path) -> dict:
             scene["counts"] = rest
         elif kind == "view":
             scene["view"] = [float(v) for v in words]
+        elif kind == "roams":
+            scene["roams"] = True
         elif kind == "body":
             scene["bodies"].append({"colour": int(words[0]), **shape(words[1:])})
         elif kind == "fixed":

@@ -2,6 +2,7 @@
 // The scenes: each a function that fills a stage, and what goes on in it besides the physics.
 #include "../../src/styx.h"
 #include "limbs.h"
+#include "roaming.h"
 #include <cmath>
 
 namespace scenes {
@@ -41,7 +42,7 @@ namespace scenes {
   };
 
   struct stage {
-    mem::arena_ref              arena, scratch;
+    mem::arena_ref              arena, scratch, grid_memory, swapped;
     physics::world              w;
     split_mix::Rng64            rng;
     fp64                        seconds; // how long it runs, with time to fall asleep
@@ -60,21 +61,23 @@ namespace scenes {
     bool                        sleep;
     const geometric::hull_data *rock[12]; // shared by all rocks
     progress                    done;
+    roaming                    *trip;        // where only a part of the world is loaded, or null
     vec3                       *start;       // per slot, where it was when all was built
     uint32                      tracked[32]; // the slots that done counts by, where it needs any
     uint32                      tracked_count;
-    uint8                      *colour; // per slot, 0 to 5: which of the page's colours
+    uint8                      *colour; // per slot, 0 to 6: which of the page's colours
 
     stage(
       mem::arena_ref memory, mem::arena_ref temporary, mem::arena_ref contacts_a,
-      mem::arena_ref contacts_b, mem::arena_ref resting
+      mem::arena_ref contacts_b, mem::arena_ref resting, mem::arena_ref cells, mem::arena_ref swaps
     )
-    : arena( memory ), scratch( temporary ),
+    : arena( memory ), scratch( temporary ), grid_memory( cells ), swapped( swaps ),
       w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b, resting ) ), rng( 12345 ),
       seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, gate( physics::no_body ), gate_time( 0 ),
       attraction( 0 ), string_count( 0 ), holds{}, jumpers{}, jumping( false ), clock( 0 ),
-      sleep( true ), done{ nullptr, nullptr }, start( memory.push_array_zeroed<vec3>( 2000 ) ),
-      tracked_count( 0 ), colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
+      sleep( true ), done{ nullptr, nullptr }, trip( nullptr ),
+      start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
+      colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
       for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
         vec3 points[14];
         for( vec3 &p : points ) {
@@ -159,6 +162,14 @@ namespace scenes {
     uint32 count = 0;
     for( uint32 i = 0; i < s.w.body_count; ++i ) {
       count += is_loose( s, i ) && len( s.w.bodies[i].position - s.start[i] ) > 0.5 ? 1 : 0;
+    }
+    return count;
+  }
+  inline fp64 things_moved( stage &s ) { // in memory or not
+    uint32 count = 0;
+    for( uint32 i = 0; i < s.trip->total; ++i ) {
+      const bool loose = s.colour[i] != 3 && s.colour[i] != 6;
+      count += loose && len( s.trip->seen[i].position - s.start[i] ) > 0.5 ? 1 : 0;
     }
     return count;
   }
@@ -651,8 +662,31 @@ namespace scenes {
     s.jumping = jumping;
   }
 
+  // The loop that the journey's ball follows, m, its speed, m/s, and the hardest that its spin is
+  // changed, rad/s^2.
+  constexpr fp64 loop_radius = 20, loop_speed = 7, loop_spin_up = 25;
+
+  // Turns the ball towards a point ahead on the loop. The ground's friction does the rest. For the
+  // last seconds it brakes, so that all has come to rest at the end.
+  inline void roll( stage &s, fp64 time, fp64 dt ) {
+    physics::wake( s.w, s.trip->focus );
+    physics::body &b     = s.at( s.trip->focus );
+    const vec3     at    = b.position + moved_origin( *s.trip );
+    const fp64     ahead = std::atan2( at.z, at.x ) + 0.3;
+    vec3           way   = vec3( std::cos( ahead ), 0, std::sin( ahead ) ) * loop_radius - at;
+    way.y                = 0;
+    const fp64 speed     = time < s.seconds - 5 ? loop_speed / b.core.radius : 0;
+    const vec3 to        = cross( vec3( 0, 1, 0 ), way * ( speed / std::fmax( len( way ), 0.1 ) ) );
+    const vec3 change    = to - b.angular_velocity;
+    const fp64 most = loop_spin_up * dt, asked = len( change );
+    b.angular_velocity += asked > most ? change * ( most / asked ) : change;
+  }
+
   // Returns true when it removed the gate.
   inline bool act( stage &s, fp64 time, fp64 dt ) {
+    if( s.trip != nullptr ) {
+      roll( s, time, dt );
+    }
     if( s.attraction > 0 ) {
       attract( s, dt );
     }
@@ -1147,6 +1181,96 @@ namespace scenes {
     s.seconds = 30;
   }
 
+  // Crates in a heap that gets narrower upwards, `wide` in the lowest row and two deep.
+  inline void crates( stage &s, const vec3 &at, const quat &q, uint32 wide, uint32 paint ) {
+    const fp64 h = 0.4;
+    for( uint32 row = 0; row < wide; ++row ) {
+      for( uint32 i = 0; i < wide - row; ++i ) {
+        for( uint32 k = 0; k < 2; ++k ) {
+          const vec3 p(
+            2.1 * h * k - h, h + 2 * h * row, 2.1 * h * ( i - 0.5 * ( wide - row - 1 ) )
+          );
+          s.box( at + rotate( p, q ), q, vec3( h, h, h ), 300, paint );
+        }
+      }
+    }
+  }
+
+  // A heavy ball rolls round a loop in a world where only what is close to it is in memory. The
+  // second time round it meets what it knocked over the first time.
+  inline void journey( stage &s ) {
+    for( int32 x = -4; x <= 4; ++x ) {
+      for( int32 z = -4; z <= 4; ++z ) {
+        s.box( vec3( 8.0 * x, -0.5, 8.0 * z ), vec3( 4, 0.5, 4 ), 0, 6 );
+      }
+    }
+    const vec3 up( 0, 1, 0 );
+    for( uint32 n = 0; n < 8; ++n ) { // in the way
+      const fp64 angle = pi / 4 * ( n + 0.6 );
+      const quat q     = quat::rotation( up, -angle - pi / 2 ); // x along the way
+      const vec3 at    = vec3( std::cos( angle ), 0, std::sin( angle ) ) * loop_radius;
+      switch( n % 4 ) {
+        case 0: { // a wall
+          for( uint32 i = 0; i < 6 * 5; ++i ) {
+            const vec3 p( 0, 0.25 + 0.5 * ( i / 6 ), i % 6 - 2.75 + 0.5 * ( i / 6 % 2 ) );
+            s.box( at + rotate( p, q ), q, vec3( 0.25, 0.25, 0.49 ), 900, 0 );
+          }
+        } break;
+        case 1: {
+          crates( s, at, q, 5, 1 );
+        } break;
+        case 2: { // people
+          for( uint32 i = 0; i < 4; ++i ) {
+            const vec3 p( 1.2 * ( i % 2 ), 1.0, 1.4 * i - 2.1 );
+            figure( s, at + rotate( p, q ), vec3( 0, 0, 0 ), n * 8 + i + 1, i, q );
+          }
+        } break;
+        default: { // barrels
+          for( uint32 i = 0; i < 4 * 3 * 3; ++i ) {
+            const vec3 p(
+              0.8 * ( i / 4 % 3 ) - 0.8, 0.45 + 0.9 * ( i / 12 ), 0.8 * ( i % 4 ) - 1.2
+            );
+            s.add( geometric::make_cylinder( at + rotate( p, q ), q, 0.45, 0.38 ), 400, 2 );
+          }
+        } break;
+      }
+    }
+    for( uint32 n = 0; n < 12; ++n ) { // beside it, inside and outside
+      const fp64 angle = pi / 6 * n, out = n % 2 == 0 ? 29 : 11;
+      const vec3 at( std::cos( angle ) * out, 0, std::sin( angle ) * out );
+      if( n % 3 == 0 ) {
+        for( uint32 i = 0; i < 12; ++i ) {
+          const vec3 p( 1.1 * ( i % 3 ) - 1.1, 0.7 + 1.1 * ( i / 6 ), 1.1 * ( i / 3 % 2 ) );
+          s.add( geometric::make_hull( at + p, quat::identity(), s.rock[i] ), 2500, 4 );
+        }
+      } else {
+        crates( s, at, quat::rotation( up, angle ), 4, n % 2 );
+      }
+    }
+    // what is put down comes to rest first
+    physics::step_options o;
+    for( uint32 i = 0; i < 180; ++i ) {
+      physics::step( s.w, nullptr, 1.0 / 60, o, s.scratch );
+    }
+    const physics::body_id ball =
+      s.add( geometric::make_sphere( vec3( loop_radius, 0.9, 0 ), 0.9 ), 2500, 3 );
+
+    geometric::named_hull *hulls = s.arena.push_array<geometric::named_hull>( 12 );
+    for( uint32 i = 0; i < 12; ++i ) {
+      const vec3 none( 0, 0, 0 );
+      hulls[i] = geometric::named_hull{
+        i + 1, geometric::make_hull( none, quat::identity(), s.rock[i] ).core
+      };
+    }
+    physics::grid_options go;
+    go.side   = 6;
+    go.around = 2;
+    s.trip    = make_roaming( s.w, go, ball, hulls, 12, s.arena, s.grid_memory, s.swapped );
+    s.done    = progress{ "things moved", things_moved };
+    s.view    = camera{ vec3( 0, 0, 0 ), 38, 0.5, 0.75 };
+    s.seconds = 40;
+  }
+
   struct scene {
     const char *name, *title;
     void ( *build )( stage & );
@@ -1161,5 +1285,6 @@ namespace scenes {
     { "dance", "Two figures dance a waltz", dance },
     { "mixer", "Spinning cross under a falling column", mixer },
     { "rubble", "A disc of rocks under its own gravity", rubble },
+    { "journey", "A world loaded round a rolling ball", journey },
   };
 } // namespace scenes

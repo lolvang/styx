@@ -1873,6 +1873,7 @@ fast they solve.
 between:
 
 ```cpp
+physics::freeze_outside( w, scratch ); // only for a world with borders
 const col::slice<physics::body_pair> pairs =
   physics::find_pairs( w, o.contacts.reach, 1.0 / 60, scratch );
 physics::find_contacts( w, pairs, o.contacts, 1.0 / 60, scratch );

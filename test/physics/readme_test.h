@@ -119,6 +119,7 @@ namespace styx {
 
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
 
+      physics::freeze_outside( w, scratch ); // only for a world with borders
       const col::slice<physics::body_pair> pairs =
         physics::find_pairs( w, o.contacts.reach, 1.0 / 60, scratch );
       physics::find_contacts( w, pairs, o.contacts, 1.0 / 60, scratch );

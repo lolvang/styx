@@ -67,17 +67,20 @@
   <p>Step: the CPU time of this frame's step, all of it, in milliseconds on one core with nothing else
   recording; lower is better. A frame at 60 Hz has 16.7. Mean and worst are over the whole run. The graph
   shows every frame's in blue, each run on a scale of its own; click in it to go there. Hover over the numbers for
-  the parts: pairs (the broad phase), contacts, islands and seams, solver. The fine runs take 16 steps per
+  the parts: pairs (the broad phase), contacts, islands and seams, solver, and the grid where there is one. The fine runs take 16 steps per
   frame, and are the guide to the right motion, not to the cost.</p>
   <p>Gap: the widest gap in any joint now. Overlap: the deepest any two bodies were in each other as this
   frame's last step began. Both in mm, lower is better. Awake: the bodies that aren't asleep; those that are
   look paler.</p>
   <p>Each scene also counts how far it has got: bricks moved by more than 0.5 m, dominoes and pins fallen, the
   trucks' mean way in metres, rocks and figures at the bottom, how far the blocks lie from the spinning cross in
-  metres, how far the dancers are from their moves, clumps of five rocks or more. The line in the graph is
+  metres, how far the dancers are from their moves, clumps of five rocks or more, things moved by more than 0.5 m. The line in the graph is
   this run's count over time, on one scale for all runs. The dashed one is the same solver's fine run: where
   they part, the steps are too long. Under a fine run it is the other solver's: where those part, one of the
   solvers is wrong, or it is chance.</p>
+  <p>In the world loaded round a rolling ball, the view goes along with the ball. The orange line is the edge
+  of what is loaded: what lies wholly outside is not in memory, and is drawn faintly where it was last. In
+  memory counts the ground's 81 pieces too.</p>
   <p>Woken: after the last frame everything is woken and goes on for a second. This is how many of the bodies
   that slept went further than 10 mm, and the furthest way. Lower is better: many, or a long way, means that
   they slept where nothing held them. What something hits in that second counts too.</p>
@@ -95,6 +98,9 @@
 const scenes = /*SCENES*/[];
 const byId = id => document.getElementById(id);
 const LEAD = 5, EACH = 8; // numbers before the bodies in a frame, and per body
+const ROAM = 7; // more before them where only a part of the world is loaded: the focus and the borders
+const leadOf = scene => LEAD + (scene.roams ? ROAM : 0);
+const GROUND = 6, STORED = 3; // a colour, and the state of a body that isn't in memory
 
 // A run's numbers: each was stored less its straight course from the two frames before, the bytes
 // sorted by their place.
@@ -320,8 +326,8 @@ function startGl() {
   gl.enable(gl.DEPTH_TEST);
 }
 
-const COLOURS = [[0.53, 0.60, 0.70], [0.80, 0.56, 0.38], [0.72, 0.66, 0.46], [0.75, 0.33, 0.27], [0.27, 0.30, 0.36], [0.88, 0.72, 0.58]];
-const STILL = [0.62, 0.66, 0.68];
+const COLOURS = [[0.53, 0.60, 0.70], [0.80, 0.56, 0.38], [0.72, 0.66, 0.46], [0.75, 0.33, 0.27], [0.27, 0.30, 0.36], [0.88, 0.72, 0.58], [0.62, 0.66, 0.68]];
+const STILL = COLOURS[GROUND], EDGE = [0.95, 0.45, 0.1];
 const NUMBERS = 12; // per instance: place 4, turn 4, paint 4
 
 // The bodies by their shape, each shape a mesh drawn once for all bodies that have it.
@@ -342,7 +348,18 @@ function makeBatches(scene) {
   };
   // what is static is drawn as it is; colour 5 marks walls that would hide the scene
   scene.fixed.filter(f => f.colour !== 5).forEach(f => add(f, { fixed: f }));
-  scene.bodies.forEach((b, index) => add(b, { index, colour: COLOURS[b.colour], round: b.kind !== "box" && b.kind !== "hull" }));
+  scene.bodies.forEach((b, index) => add(b, { index, colour: COLOURS[b.colour], pattern: b.colour === GROUND ? 2 : b.kind !== "box" && b.kind !== "hull" ? 1 : 0 }));
+  if (scene.roams) { // the loaded part's edge, in rods of 1 m
+    let most = 0;
+    for (const { all, values } of scene.runs) {
+      for (let at = LEAD + 3; at < all.length; at += values) {
+        most = Math.max(most, 2 * (all[at + 2] - all[at] + all[at + 3] - all[at + 1]) / 1000);
+      }
+    }
+    for (let rod = 0; rod < Math.round(most); ++rod) {
+      add({ kind: "box", size: [0.5, 0.08, 0.08] }, { rod });
+    }
+  }
   batches = [...found.values()].map(({ body, list }) => {
     const points = new Float32Array(meshOf(body)), data = new Float32Array(list.length * NUMBERS);
     const array = gl.createVertexArray(), mesh = gl.createBuffer(), each = gl.createBuffer();
@@ -363,8 +380,18 @@ function makeBatches(scene) {
   });
 }
 
-function placeBodies(run, frame) {
-  const from = frame * run.values + LEAD, v = run.all, pale = byId("pale").checked;
+// Where a rod of the edge lies: the middle of its metre along the border, and whether along z.
+function placeOfRod(run, frame, rod) {
+  const at = frame * run.values + LEAD + 3, [x0, z0, x1, z1] = Array.from(run.all.subarray(at, at + 4), v => v / 1000);
+  const wide = Math.round(x1 - x0), deep = Math.round(z1 - z0), along = rod % (wide + deep), last = rod >= wide + deep;
+  if (rod >= 2 * (wide + deep)) {
+    return null;
+  }
+  return along < wide ? [x0 + along + 0.5, last ? z1 : z0, false] : [last ? x1 : x0, z0 + along - wide + 0.5, true];
+}
+
+function placeBodies(run, frame, sky) {
+  const from = frame * run.values + leadOf(item), v = run.all, pale = byId("pale").checked;
   for (const b of batches) {
     if (!b.moves && b.sent) {
       continue;
@@ -375,15 +402,21 @@ function placeBodies(run, frame) {
         b.data.set([...e.fixed.pose.slice(0, 3), 0, ...e.fixed.pose.slice(3), ...STILL, 2], to);
         return;
       }
-      const at = from + e.index * EACH, state = v[at], fade = state === 2 && pale ? 0.45 : 0;
+      if (e.rod !== undefined) {
+        const [x, z, turn] = placeOfRod(run, frame, e.rod) ?? [1e6, 0, false], half = Math.SQRT1_2;
+        b.data.set([x, 0.08, z, 0, 0, turn ? half : 0, 0, turn ? half : 1, ...EDGE, 0], to);
+        return;
+      }
+      const at = from + e.index * EACH, state = v[at], stored = state === STORED;
+      const fade = stored ? 0.75 : state === 2 && pale ? 0.45 : 0;
       for (let k = 0; k < 3; ++k) {
         b.data[to + k] = state === 0 ? 1e6 : v[at + 1 + k] / 1000;
-        b.data[to + 8 + k] = e.colour[k] + (0.8 - e.colour[k]) * fade;
+        b.data[to + 8 + k] = e.colour[k] + ((stored ? sky[k] : 0.8) - e.colour[k]) * fade;
       }
       for (let k = 0; k < 4; ++k) {
         b.data[to + 4 + k] = v[at + 4 + k] / 1e4;
       }
-      b.data[to + 11] = e.round ? 1 : 0;
+      b.data[to + 11] = e.pattern;
     });
     gl.bindBuffer(gl.ARRAY_BUFFER, b.each);
     gl.bufferData(gl.ARRAY_BUFFER, b.data, gl.DYNAMIC_DRAW);
@@ -476,7 +509,7 @@ function build() {
     graph.onclick = e => { play(false); time = Math.floor(e.offsetX / graph.clientWidth * frames) / 60; draw(); };
     if (!blind) {
       const mean = k => { let sum = 0; for (let f = 0; f < frames; ++f) { sum += run.spent[f * run.parts + k]; } return (sum / frames / 1000).toFixed(2); };
-      read.title = `mean per frame, ms: pairs ${mean(0)}, contacts ${mean(1)}, islands and seams ${mean(2)}, solver ${mean(3)}`;
+      read.title = `mean per frame, ms: pairs ${mean(0)}, contacts ${mean(1)}, islands and seams ${mean(2)}, solver ${mean(3)}` + (run.parts > 4 ? `, grid ${mean(4)}` : "");
     }
     section.append(top, read, canvas, graph);
     if (!blind) {
@@ -543,9 +576,12 @@ function drawScene(run, frame, w, h, sky) {
     glass.width = w;
     glass.height = h;
   }
-  placeBodies(run, frame);
+  placeBodies(run, frame, sky);
+  // the view goes along with the focus, where there is one
+  const focus = item.roams ? run.all.subarray(frame * run.values + LEAD, frame * run.values + LEAD + 3) : [0, 0, 0];
+  const middle = eyeAt.at.map((v, k) => v + focus[k] / 1000);
   const sun = unit([0.45, 1, 0.35]), wide = Math.max(12, eyeAt.distance * 0.9), dir = away();
-  const light = times(parallel(wide, 3 * wide), lookAt(eyeAt.at.map((v, k) => v + sun[k]), eyeAt.at, [1, 0, 0]));
+  const light = times(parallel(wide, 3 * wide), lookAt(middle.map((v, k) => v + sun[k]), middle, [1, 0, 0]));
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadeInto);
   gl.viewport(0, 0, SHADE, SHADE);
   gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -556,8 +592,8 @@ function drawScene(run, frame, w, h, sky) {
   gl.viewport(0, 0, w, h);
   gl.clearColor(...sky, 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-  const eye = eyeAt.at.map((v, k) => v + dir[k] * eyeAt.distance);
-  const view = times(perspective(HIGH, w / h, 0.1, 600), lookAt(eye, eyeAt.at, [0, 1, 0]));
+  const eye = middle.map((v, k) => v + dir[k] * eyeAt.distance);
+  const view = times(perspective(HIGH, w / h, 0.1, 600), lookAt(eye, middle, [0, 1, 0]));
   gl.useProgram(paintAll.made);
   gl.uniformMatrix4fv(paintAll.at.view, false, view);
   gl.uniformMatrix4fv(paintAll.at.light, false, light);
@@ -599,11 +635,17 @@ function drawGraph(run, frame, canvas, ink, dim) {
 // A run's numbers at a frame, as [name, value].
 function readingsOf(run, frame) {
   const [gap, deep, awake, contacts, done] = run.all.subarray(frame * run.values, frame * run.values + LEAD);
+  const loose = item.bodies.filter(b => b.colour !== GROUND).length;
+  let inside = 0;
+  for (let at = frame * run.values + leadOf(item); at < (frame + 1) * run.values; at += EACH) {
+    inside += run.all[at] !== STORED ? 1 : 0;
+  }
   return [
-    ["step", `${run.whole[frame].toFixed(2)} ms`], ["awake", `${awake} of ${item.bodies.length}`],
+    ["step", `${run.whole[frame].toFixed(2)} ms`], ["awake", `${awake} of ${loose}`],
     ["mean", `${run.mean.toFixed(2)} ms`], ["contacts", String(contacts)],
     ["worst", `${run.worst.toFixed(2)} ms`], ["overlap", `${(deep / 10).toFixed(1)} mm`],
     [item.counts, String(done / 10)], ["joint gap", `${(gap / 10).toFixed(1)} mm`],
+    ...(item.roams ? [["in memory", `${inside} of ${item.bodies.length}`]] : []),
     ...(run.woken && run.woken[0] > 0 ? [["woken", `${run.woken[1]} of ${run.woken[0]}, ${run.woken[2].toFixed(0)} mm`]] : []),
   ];
 }
