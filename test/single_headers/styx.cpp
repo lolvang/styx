@@ -56,8 +56,8 @@ int main() {
   // physics
   mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 20 );
   mem::growing_arena contacts_a( 1 << 16, 1 << 16, 1 << 20 ),
-    contacts_b( 1 << 16, 1 << 16, 1 << 20 );
-  physics::world         w  = physics::make_world( 1, 0, memory, contacts_a, contacts_b );
+    contacts_b( 1 << 16, 1 << 16, 1 << 20 ), resting( 1 << 16, 1 << 16, 1 << 20 );
+  physics::world         w  = physics::make_world( 1, 0, memory, contacts_a, contacts_b, resting );
   const geometric::shape s  = geometric::make_sphere( vec3( 0, 0, 0 ), 1 );
   const physics::body_id id = physics::add_body( w, s, 1, memory );
   ok                        = ok && physics::find_body( w, id )->bound >= 1;
