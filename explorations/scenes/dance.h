@@ -7,8 +7,11 @@
 namespace scenes {
   using namespace styx;
 
-  constexpr fp64 beat   = 0.4; // s, three to a bar
-  constexpr fp64 circle = 2 * 3.14159265358979323846;
+  // Three beats to a bar. The jumps have a slower beat, as gravity says how long a body is in the
+  // air: at the dance's own they would be low hops.
+  constexpr fp64 beat      = 0.4 / 1.3; // s
+  constexpr fp64 jump_beat = 0.4;       // s
+  constexpr fp64 circle    = 2 * 3.14159265358979323846;
 
   // A hand reaches 0.53 m from its shoulder, which is 0.55 above the hips and 0.22 to the side, and
   // a foot 0.76 m from its hip, 0.08 below and 0.11 to the side. Where a point is out of reach the
@@ -46,6 +49,33 @@ namespace scenes {
   constexpr uint32 dance_part_count = sizeof( dance_parts ) / sizeof( dance_parts[0] );
   constexpr fp64   dance_beats      = 120;
 
+  // How long a beat of a part is, s, and how many beats the part has.
+  inline fp64 beat_of( uint32 part ) {
+    const dance_move move = dance_parts[part].move;
+    return move == move_jump || move == move_leap ? jump_beat : beat;
+  }
+  inline fp64 beats_in( uint32 part ) {
+    const bool last = part + 1 == dance_part_count;
+    return ( last ? dance_beats : dance_parts[part + 1].from ) - dance_parts[part].from;
+  }
+  inline fp64 dance_seconds() {
+    fp64 sum = 0;
+    for( uint32 i = 0; i < dance_part_count; ++i ) {
+      sum += beats_in( i ) * beat_of( i );
+    }
+    return sum;
+  }
+  // The beat that a time, s, falls on. The tempo changes where one part ends and the next begins.
+  inline fp64 beats_at( fp64 time ) {
+    fp64   left = std::fmax( time, 0.0 );
+    uint32 part = 0;
+    while( part + 1 < dance_part_count && left >= beats_in( part ) * beat_of( part ) ) {
+      left -= beats_in( part ) * beat_of( part );
+      ++part;
+    }
+    return dance_parts[part].from + left / beat_of( part );
+  }
+
   // 0 up to `from`, 1 from `to` on, and smooth between.
   inline fp64 ease( fp64 t, fp64 from, fp64 to ) {
     const fp64 x = t <= from ? 0 : t >= to ? 1 : ( t - from ) / ( to - from );
@@ -78,10 +108,10 @@ namespace scenes {
   // A jump each bar: a beat to sink and push off, the flight, and the landing. What a body has as
   // it leaves the floor it keeps in the air: its spin, and its speed but for gravity. So the floor
   // has to give both, in the push, and take them back after the landing.
-  constexpr fp64 jump_height = 0.38;                                         // m
-  constexpr fp64 sinks       = 0.5;                                          // beats
-  const fp64     airborne    = 2 * std::sqrt( 2 * jump_height / 10 ) / beat; // beats
-  constexpr fp64 settles     = 0.62;                                         // beats
+  constexpr fp64 jump_height = 0.38;                                              // m
+  constexpr fp64 sinks       = 0.5;                                               // beats
+  const fp64     airborne    = 2 * std::sqrt( 2 * jump_height / 10 ) / jump_beat; // beats
+  constexpr fp64 settles     = 0.62;                                              // beats
 
   struct flight {
     fp64 in;   // beats into its jump; 0 before the first and 3 after the last
@@ -395,7 +425,7 @@ namespace scenes {
 
   // Each part grows out of the last over its first beats.
   inline dance_targets targets_at( fp64 time, uint32 dancer ) {
-    const fp64    t     = std::fmax( time / beat, 0.0 );
+    const fp64    t     = beats_at( time );
     const uint32  part  = part_at( t );
     dance_targets to    = targets_of( dance_parts[part], dancer, t );
     const fp64    from  = dance_parts[part].from,
@@ -425,7 +455,7 @@ namespace scenes {
   constexpr uint32 dance_grip_count = sizeof( dance_grips ) / sizeof( dance_grips[0] );
 
   inline bool is_held( uint32 grip, fp64 time ) {
-    const fp64       t    = time / beat;
+    const fp64       t    = beats_at( time );
     const dance_part part = dance_parts[part_at( t )];
     // taken once the hands have met, and let go in time for the next move
     const fp64 from = part.from + ( part.from == 2 ? 4 : 1.5 );

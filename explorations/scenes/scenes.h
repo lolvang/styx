@@ -707,7 +707,7 @@ namespace scenes {
     s.sleep   = false;
     s.done    = progress{ "mean mm from the moves", mm_off };
     s.view    = camera{ vec3( 0, 0.9, 0 ), 5.2, 0.5, 0.25 };
-    s.seconds = dance_beats * beat;
+    s.seconds = dance_seconds();
   }
 
   // A cross spins flat above an open floor and a column of 240 blocks and rocks falls on it, which
