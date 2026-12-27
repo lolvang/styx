@@ -31,7 +31,7 @@ and the scene's count.
 | `wrecking` | 332 | an iron ball of 24 tonnes on a chain swings into a brick house of two storeys |
 | `dominoes` | 320 | two spirals of dominoes fall towards ten pins each |
 | `hills` | 67 | three sprung trucks, two with crates, drive over hills of 1408 static hulls |
-| `bridge` | 78 | two trucks cross a hanging bridge of planks with crates on it |
+| `bridge` | 80 | two trucks with plows cross a hanging bridge of planks with crates on it |
 | `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
 | `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
 | `dance` | 22 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
