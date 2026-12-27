@@ -54,14 +54,14 @@ How the work is kept from being optimised away is described at the top of `simd_
 
 ## Running
 
-Zig (clang), from the repo root:
+clang, from the repo root:
 
 ```sh
-python zig.py bench-simd-paths                  # fair pairs: each level and scalar for its oldest CPU
-python zig.py bench-simd-paths -Dbench-cpu=native     # every level and the scalar code for this CPU
-python zig.py bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # every level against scalar AVX-512
-python zig.py bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
-python zig.py bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast trig)
+python build.py bench-simd-paths                  # fair pairs: each level and scalar for its oldest CPU
+python build.py bench-simd-paths -Dbench-cpu=native     # every level and the scalar code for this CPU
+python build.py bench-simd-paths -Dbench-scalar-cpu=x86_64_v4   # every level against scalar AVX-512
+python build.py bench-simd-paths -Dfast-trig      # with VECMATH_FAST_TRIG
+python build.py bench-simd-paths -Dfast-simd      # with VECMATH_FAST_SIMD (and fast trig)
 ```
 
 `-Dbench-cpu` is the CPU for every level's build (default: each level's oldest CPU),
@@ -77,18 +77,18 @@ MSVC takes the same step and options; a CPU maps to the `-arch` switch of its le
 machine's highest):
 
 ```bat
-python msvc.py bench-simd-paths
-python msvc.py bench-simd-paths -Dfast-trig
-python msvc.py bench-simd-paths -Dbench-cpu=x86_64_v3 -Dbench-scalar-cpu=x86_64_v4
-python msvc.py bench-simd-paths -Dfast-simd -Dfast-trig=false
+python build.py bench-simd-paths -Dcompiler=msvc
+python build.py bench-simd-paths -Dfast-trig -Dcompiler=msvc
+python build.py bench-simd-paths -Dbench-cpu=x86_64_v3 -Dbench-scalar-cpu=x86_64_v4 -Dcompiler=msvc
+python build.py bench-simd-paths -Dfast-simd -Dfast-trig=false -Dcompiler=msvc
 ```
 
-msvc.py writes the programs and their raw results (`bench-v3-x86_64_v3.txt`,
-`bench-scalar-x86_64_v3.txt` and so on) to `build\msvc\bench-simd-paths`.
+The programs and their raw results (`bench-v3-x86_64_v3.txt`,
+`bench-scalar-x86_64_v3.txt` and so on) go to `build\<compiler>\bench-simd-paths`.
 
 ## Reading the asm
 
-msvc.py also writes an asm listing per MSVC build, gzipped (`bench-v3-x86_64_v3.asm.gz` and so
+The MSVC build also writes an asm listing per program, gzipped (`bench-v3-x86_64_v3.asm.gz` and so
 on), with the source lines as comments. To find an operation, search it for its `BENCH(` line,
 e.g. `rg -z -n "BENCH\( \"mat4 inverse\"" build\msvc\bench-simd-paths\bench-v3-x86_64_v3.asm.gz`, or
 open it with `zless`.

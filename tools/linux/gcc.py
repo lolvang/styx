@@ -5,7 +5,7 @@ trixie, g++ 14).
     python tools/linux/gcc.py -O2              any arguments replace -O0 -g as g++ flags
                                                (every build adds -ffp-contract=off first, see
                                                gcc-tests.sh)
-    python tools/linux/gcc.py bench-chains     a benchmark, as zig build bench-chains runs it with
+    python tools/linux/gcc.py bench-chains     a benchmark, as build.py bench-chains runs it with
                                                clang; also bench-simd-paths, bench-mixed, and
                                                bench for all three (see gcc-bench.sh)
     python tools/linux/gcc.py --shell          a shell in the container instead
@@ -16,7 +16,7 @@ Docker with Linux containers. The image (styx-gcc) is built from tools/linux/Doc
 Docker's cache makes that a no-op when nothing changed. As in linux.py, the repo is mounted
 read-only and copied into the container, so the build never writes to the checkout; the copy is
 kept in the Docker volume styx-gcc-work. tools/linux/gcc-tests.sh does the test builds: one test
-program per level, as zig build test-all, in the container's build/gcc/test/. gcc-bench.sh builds
+program per level, as build.py test-all, in the container's build/gcc/test/. gcc-bench.sh builds
 and runs the benchmarks in build/gcc/<step>/ and prints the comparison.
 """
 

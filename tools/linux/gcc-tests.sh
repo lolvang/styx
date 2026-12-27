@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs the tests with g++ at every CPU level this machine has, as zig build test-all
+# Builds and runs the tests with g++ at every CPU level this machine has, as build.py test-all
 # does with clang: one program per level, each with VECMATH_<LEVEL> and -march=native. Runs in the
 # styx-gcc container (tools/linux/gcc.py), from the copy of the checkout in /work.
 #

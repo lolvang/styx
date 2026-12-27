@@ -99,9 +99,9 @@ def workers() -> int:
 
 def main(argv: list[str]) -> int:
     # builds it, and lists the scenes
-    build = [sys.executable, "zig.py", "explore", "scenes", "list"]
+    build = [sys.executable, "build.py", "explore", "scenes", "list"]
     if subprocess.run(build, cwd=ROOT, stdout=subprocess.DEVNULL).returncode != 0:
-        print("the program doesn't build: python zig.py explore scenes list")
+        print("the program doesn't build: python build.py explore scenes list")
         return 1
     listed = subprocess.run([str(PROGRAM), "list"], capture_output=True, text=True, check=True)
     names = listed.stdout.split()

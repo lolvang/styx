@@ -18,8 +18,7 @@ part's folder, or a second include of a file first inlined inside an #if (its ot
 get nothing). System includes (<...>) stay where they are.
 
 Standard library only. The output has LF line endings, as the files are stored in the repo.
-build.zig runs this script (zig build regenerates the headers before building the tests) and
-msvc.py imports it.
+build.py and macos.py run it before they build.
 """
 
 from __future__ import annotations

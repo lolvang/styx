@@ -10,10 +10,9 @@ runs are built, and every level for this CPU (clang's native target, gcc's -marc
 build the programs run one after another, pinned to one of the fastest cores, and the asm of
 their marked functions is extracted (tools/kit/asm.py).
 
-The building is done by zig build (clang), python msvc.py (MSVC) and
-tools/linux/gcc_build.py (gcc), with -Drun=false and the
-CPU options; the bench-* steps then run through the same command, pinned, so their output is the
-one styx's own runs save. The explorations' programs run directly, one output file each.
+The building is done by build.py (macos.py on a Mac), with -Drun=false and the CPU options; the
+bench-* steps then run through the same command, pinned, so their output is the one styx's own
+runs save. The explorations' programs run directly, one output file each.
 
 Everything goes to build/kit/<name>/, packed into build/kit/<name>.tar.xz:
 
@@ -29,7 +28,7 @@ runs anyway and machine.json records the changed files. A step that fails to bui
 that fails is logged and the run goes on; run.log ends with the list of what failed.
 
 The archive holds no user name, host name or path. Nothing is sent anywhere: the tester sends the
-archive themselves. Standard library only, like msvc.py.
+archive themselves. Standard library only.
 """
 
 import sys
@@ -55,14 +54,15 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import asm  # noqa: E402  tools/kit/asm.py
-import msvc as styx_build  # noqa: E402  msvc.py: programs.json, levels, Visual Studio
+import build as styx_build  # noqa: E402  build.py: programs.json
+from tools import compilers  # noqa: E402  levels, Visual Studio
 
 WINDOWS = sys.platform == "win32"
 DARWIN = sys.platform == "darwin"
 EXE = ".exe" if WINDOWS else ""
 SIZES = styx_build.KIT_SIZES
 BUILDS = ("oldest", "native")
-LEVELS = styx_build.LEVELS
+LEVELS = compilers.LEVELS
 # The features (zig's names) that decide styx's levels and its memory paths, as machine.json lists them.
 KEY_FEATURES = ["sse4_2", "ssse3", "avx", "avx2", "fma", "bmi2", "avx512f", "avx512bw", "avx512cd",
                 "avx512dq", "avx512vl", "ermsb", "fsrm"]
@@ -102,7 +102,7 @@ class Entry:
         self.asm = None if asm_texts is False else asm.DEFAULT_MATCH + [str(t) for t in asm_texts]
 
     def programs(self, levels: list[str]) -> list[str]:
-        """An exploration's program names, as build.zig and msvc.py name them, for the levels
+        """An exploration's program names, as build.py names them, for the levels
         this computer has; none when it lacks the entry's min_level."""
         min_level = self.spec.get("min_level")
         if isinstance(min_level, str) and min_level not in levels:
@@ -193,7 +193,7 @@ def zig_native() -> tuple[str, list[str]]:
 
 
 def levels_of(features: list[str]) -> list[str]:
-    """styx's levels the CPU has, as build.zig's cpuHasLevel decides them."""
+    """styx's levels the CPU has, as tools/compilers.py decides them."""
     f = set(features)
     tests = {"scalar": [], "v1": ["sse2"], "v2": ["sse4_2", "ssse3"], "avx": ["avx"], "v3": ["avx2", "fma"],
              "v4": ["avx512f", "avx512bw", "avx512cd", "avx512dq", "avx512vl"]}
@@ -419,19 +419,16 @@ class Run:
         self.log.flush()
 
     def command(self, compiler: str, step: str) -> list[str]:
-        """The build command of a step: zig build, msvc.py or gcc_build.py."""
+        """The build command of a step."""
         return self.command_of(compiler, [step], set())
 
     def command_of(self, compiler: str, steps: list[str], explorations: set[str]) -> list[str]:
-        """The build command of steps, the explorations among them as explore -Dnames=..."""
+        """The build command of steps, the explorations among them as explore <names>."""
         names = [s for s in steps if s in explorations]
-        args = [s for s in steps if s not in explorations] + (["explore", "-Dnames=" + ",".join(names)] if names else [])
+        args = [s for s in steps if s not in explorations] + (["explore", ",".join(names)] if names else [])
         if DARWIN and compiler == "clang":
             return [sys.executable, "macos.py", *args]
-        if compiler == "clang":
-            return ["zig", "build", *args]
-        script = "msvc.py" if compiler == "msvc" else "tools/linux/gcc_build.py"
-        return [sys.executable, script, *args]
+        return [sys.executable, "build.py", f"-Dcompiler={compiler}", *args]
 
     def build_dir(self, compiler: str) -> Path:
         return ROOT / "build" / ("apple-clang" if DARWIN and compiler == "clang" else compiler)
@@ -470,7 +467,7 @@ class Run:
         if DARWIN and compiler == "clang":
             cpus = {"apple-m1"} if build == "oldest" else {"native"}
         else:
-            cpus = set(styx_build.LEVEL_CPU.values()) if build == "oldest" else {self.native_name if compiler == "clang" else "native"}
+            cpus = set(compilers.LEVEL_CPU.values()) if build == "oldest" else {"native"}
         d = self.build_dir(compiler) / step
         return sorted(p for p in d.glob(f"*{EXE}") if p.is_file() and p.suffix == EXE and any(p.stem.endswith("-" + c) for c in cpus)) if d.is_dir() else []
 
@@ -505,8 +502,7 @@ class Run:
                     self.note(f"{compiler} {build} {e.step}: not run, its build failed")
                     continue
                 if e.bench:
-                    jobs = ["-j1"] if (compiler == "clang" and not DARWIN) else []
-                    self.execute(f"{compiler} {build} {e.step}", [*self.command(compiler, e.step), *opts, *e.options, *jobs],
+                    self.execute(f"{compiler} {build} {e.step}", [*self.command(compiler, e.step), *opts, *e.options],
                                  dest / f"{e.step}.txt")
                     continue
                 for name in e.programs(self.levels):
@@ -558,7 +554,7 @@ def toolchains(wanted: list[str]) -> dict[str, str]:
         if not WINDOWS:
             fail("MSVC builds only on Windows")
         try:
-            env = styx_build.msvc_env()
+            env = compilers.msvc_env()
             found["msvc"] = f"MSVC {env.get('VCToolsVersion', '?').strip()}"
         except SystemExit:
             fail("Visual Studio's C++ build tools not found (vswhere); install them or run with --compiler=clang")

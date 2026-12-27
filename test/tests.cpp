@@ -1,6 +1,6 @@
 // All tests, in one program. layers/ has a header with each layer's tests, and next to it a
-// program of those alone. zig builds all tests from those programs' sources instead of this file
-// (build.zig).
+// program of those alone. The clang build makes all tests from those programs' sources instead of
+// this file (build.py).
 #include "./setup.h"
 
 #include "./layers/os.h"

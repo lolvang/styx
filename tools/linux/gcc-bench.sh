@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds and runs the benchmarks with g++, as zig build bench-* does with clang: per SIMD level a
+# Builds and runs the benchmarks with g++, as build.py bench-* does with clang: per SIMD level a
 # program built for the level's oldest CPU and the scalar build for the same CPU, run one after
 # another, then compare. Runs in the styx-gcc container (tools/linux/gcc.py), from the copy of the
 # checkout in /work.
@@ -7,15 +7,15 @@
 #   styx-gcc-bench bench-chains        the kernels (benchmarks/chains)
 #   styx-gcc-bench bench-simd-paths    the operations (benchmarks/simd_paths)
 #   styx-gcc-bench bench-mixed         the generated mixed programs (benchmarks/mixed)
-#   styx-gcc-bench bench               all three, in that order (as zig build bench)
+#   styx-gcc-bench bench               all three, in that order (as build.py bench)
 #   styx-gcc-bench bench-chains -O3    arguments after the step replace -O2 (default: -O2, as
 #                                      zig's ReleaseFast compiles C++ with clang)
 #
 # The flags match zig's ReleaseFast C++ builds (-O2, NDEBUG, frame pointers kept, no stack
 # protector) plus -ffp-contract=off, which the library needs with gcc (see gcc-tests.sh). The CPUs
-# are gcc's names for the ones build.zig picks: x86-64, x86-64-v2, sandybridge, x86-64-v3,
+# are gcc's names for the ones build.py picks: x86-64, x86-64-v2, sandybridge, x86-64-v3,
 # x86-64-v4. sandybridge gets -mtune=generic: its own tuning splits unaligned 32-byte accesses in
-# two, the tuning build.zig removes from clang's sandybridge (slow_unaligned_mem_32).
+# two, the tuning build.py removes from clang's sandybridge (slow_unaligned_mem_32).
 #
 # Programs and their output go to build/gcc/<step>/; the comparison is printed.
 set -e

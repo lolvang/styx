@@ -13,23 +13,22 @@ per-operation costs as in chains: the point is the whole job.
 ## Running
 
 ```sh
-python zig.py simulate -l
-python zig.py simulate local-to-world
-python zig.py simulate local-to-world,name-map --runs 5
+python build.py simulate -l
+python build.py simulate local-to-world
+python build.py simulate local-to-world,name-map --runs 5
 ```
 
 ```bat
-python msvc.py simulate local-to-world --runs 5
+python build.py simulate local-to-world --runs 5 -Dcompiler=msvc
 ```
 
 A name is required: a comma-separated list of exact names from the table below (`-l` lists
 them). Spaces around the names don't count, and a name given twice runs once. An unknown name
 makes every program print the names and fail. `--runs` sets the timed runs (default 3). The
 programs take the same arguments: `simulation-v3-x86_64_v3.exe local-to-world --runs 5`, and
-`-l` lists. Plain zig takes them as options: `zig build simulate -Dnames=local-to-world
--Dpargs="--runs 5"`.
+`-l` lists.
 
-The step is not part of `python zig.py bench`, which runs the suite benchmarks. Its builds and output
+The step is not part of `python build.py bench`, which runs the suite benchmarks. Its builds and output
 are those of the other benchmarks: every level this machine has, each for its oldest CPU, next to
 scalar code for the same CPU, put side by side by `simd_paths/compare.cpp`. Ten programs run, one
 after another, so a simulation's total time is about ten times one program's.

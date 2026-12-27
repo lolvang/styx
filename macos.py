@@ -18,7 +18,7 @@
     python3 macos.py simulate -l                       list simulations
     python3 macos.py simulate local-to-world --runs 3  run a simulation
 
-explore, validate and simulate take all as zig.py does: all builds without running, all run (or
+explore, validate and simulate take all as build.py does: all builds without running, all run (or
 run all) builds and runs every one.
 
 Before building, the single headers in single_headers/ are regenerated from src/

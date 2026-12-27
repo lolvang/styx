@@ -1,15 +1,15 @@
-"""Runs the zig build on Linux in a Docker container (Debian and zig 0.17.1).
+"""Runs build.py on Linux, with clang, in a Docker container (Debian and zig 0.17.1).
 
-    python tools/linux/linux.py <zig build arguments>   e.g. test-all --release=fast
+    python tools/linux/linux.py <build.py arguments>   e.g. test-all --release=fast
     python tools/linux/linux.py --shell                 a shell in the container instead
     python tools/linux/linux.py --clean                 remove the build volumes, then exit
 
 Needs Docker with Linux containers. The image (styx-linux) is built from tools/linux/Dockerfile
 first; Docker's cache makes that a no-op when the Dockerfile is unchanged. The repo is mounted
 read-only and copied into the container, so the Linux build never writes to the checkout. The copy
-(with .zig-cache and build/) and zig's global cache are kept in the Docker volumes styx-linux-work
+(with build/) and zig's global cache are kept in the Docker volumes styx-linux-work
 and styx-linux-cache, so a rerun rebuilds only what changed. Programs end up in the container's
-build/clang/<step>/, not in the checkout. Without arguments it runs zig build test-all.
+build/clang/<step>/, not in the checkout. Without arguments it runs build.py test-all.
 """
 
 import subprocess
@@ -30,7 +30,7 @@ def main(argv: list[str]) -> int:
     if argv == ["--clean"]:
         return docker("volume", "rm", "-f", *VOLUMES)
     if "-Dsingle-header=false" not in argv:
-        # here, as zig.py does: the container's checkout is read-only
+        # here: the container's checkout is read-only
         sys.path.insert(0, str(ROOT))
         from tools import single_header
 
@@ -48,7 +48,8 @@ def main(argv: list[str]) -> int:
     if argv == ["--shell"]:
         command = ["-it", IMAGE, "sh"]
     else:
-        command = [IMAGE, "zig", "build", *(argv or ["test-all"])]
+        command = [IMAGE, "python3", "build.py", "-Dsingle-header=false",
+                   *(a for a in argv or ["test-all"] if a != "-Dsingle-header=false")]
     return docker(*run, *command)
 
 

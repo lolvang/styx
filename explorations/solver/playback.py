@@ -159,7 +159,7 @@ def main(argv: list[str]) -> int:
     if "--page" not in argv:
         RECORDS.mkdir(parents=True, exist_ok=True)
         # builds it; the quick basics are the shortest run
-        build = [sys.executable, "zig.py", "explore", "solver", "basics", "quick"]
+        build = [sys.executable, "build.py", "explore", "solver", "basics", "quick"]
         code = subprocess.run(build, cwd=ROOT, stdout=subprocess.DEVNULL).returncode
         if code != 0:
             return code

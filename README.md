@@ -410,7 +410,7 @@ read; their peaks are the largest seen by an update, so a peak between two updat
 |---|---|---|
 | `STYX_MEM_CHECK` | (the tests always define it) | the typed `operator[]` checks the index against `count()` and reports through `STYX_MEM_FAIL`; the collections check theirs too (see [Collections](#collections)) |
 | `STYX_MEM_POISON` | `-Dmem-poison` | memory at and above the position is poisoned under ASan, so a stale or overrunning access is reported; without ASan a reset or pop fills what it frees with 0xDD |
-| (ASan) | `-Dasan` (MSVC only: zig ships no ASan runtime) | builds with `-fsanitize=address` |
+| (ASan) | `-Dasan` (MSVC and gcc: zig ships no ASan runtime) | builds with `-fsanitize=address` |
 
 **Speed.** A push onto a warm typed arena costs 0.55-0.65 ns, as fast as a hand-written bump
 pointer, against about 19 ns for `malloc`/`free` and 19-31 ns for `new`/`delete`. Untyped
@@ -1971,48 +1971,47 @@ its shapes, so one in a `mem::region` can be dumped and restored if the hulls ar
 
 ## Building
 
-Two builds with the same steps and options: `zig.py` compiles with clang (zig's own) through
-`zig build`, and `msvc.py` with MSVC. Both run on x86-64 Windows. The zig build also runs on x86-64 Linux; on a
-Windows machine with Docker, `python tools/linux/linux.py <step> [options]` runs it in a Debian
+`build.py` builds and runs everything, with the same steps and options for every compiler. The
+compiler is clang, the one that zig ships, unless `-Dcompiler=msvc` or `-Dcompiler=gcc` says
+otherwise. `python zig.py` and `python msvc.py` are short for `python build.py` with clang and with
+MSVC. clang and MSVC run on x86-64 Windows, clang and gcc on x86-64 Linux. On a Windows machine with
+Docker, `python tools/linux/linux.py <step> [options]` runs it with clang in a Debian
 container (see the script for its options). `python tools/linux/gcc.py [g++ flags]` builds and
 runs the tests with gcc at every level the same way (debug by default, `-O2` for optimised), and
 `python tools/linux/gcc.py bench-chains` (or `bench-simd-paths`, `bench-mixed`, `bench`) runs a
-benchmark with gcc as the zig build runs it with clang; gcc is built on Linux only. On a Linux
-machine with g++, `python3 tools/linux/gcc_build.py <step> [options]` builds and runs the bench
-steps and the `programs.json` programs with gcc, with the zig build's CPU options, in
-`build/gcc/<step>/` (the benchmark kit uses it). The benchmark
+benchmark with gcc as `build.py` runs it with clang; gcc is built on Linux only. The benchmark
 results in this repo were run on Windows unless they say otherwise. clang on Linux is the same
-compiler as the zig build on Windows, so its timings should carry over roughly; to compare gcc
+compiler as on Windows, so its timings should carry over roughly; to compare gcc
 with clang, run both in the same container (`linux.py` and `gcc.py`), not against the Windows
 numbers.
 
-Both builds compile for the machine they run on unless told otherwise: the target CPU defaults to
+The builds are for the machine they run on unless told otherwise: the target CPU defaults to
 this machine's CPU (`-Dcpu`), and the CPU level of the tests to the highest that target CPU has
 (`-Dlevel`). The benchmarks instead build each level with its oldest target CPU (`-Dbench-cpu`).
 A target CPU or level this machine can't run is an error, since the step would fail when it runs
 the programs.
 
-- **zig:** [Zig](https://ziglang.org/) 0.17.1 on the PATH.
-- **MSVC:** Python 3 and Visual Studio (or its Build Tools) with the C++ workload. `msvc.py` finds
-  Visual Studio with vswhere (or the `VCVARSALL` environment variable naming `vcvarsall.bat`), so
-  any prompt works, and needs only Python's standard library.
+- **All:** Python 3, its standard library alone.
+- **clang:** [Zig](https://ziglang.org/) 0.17.1 on the PATH. Only its compiler is used (`zig c++`),
+  as the easiest clang to install: one folder, with the C++ library and every target's headers.
+- **MSVC:** Visual Studio (or its Build Tools) with the C++ workload. `build.py` finds it with
+  vswhere (or the `VCVARSALL` environment variable naming `vcvarsall.bat`), so any prompt works.
+- **gcc:** g++ on the PATH.
 - **macOS (Apple Silicon / ARM64):** Xcode Command Line Tools (`clang++`) and Python 3.
   `python3 macos.py <step> [options]` drives the same steps (`test`, `test-headers`, `validate`,
   `explore`, `bench`, `bench-simd-paths`, `bench-mixed`, `bench-chains`, `simulate`) with Apple
   `clang++`, writing to `build/apple-clang/<step>/`, and defaults to `VECMATH_NEON` with
   `-mcpu=native` (or `-Dcpu=apple-m1` for portable Apple Silicon builds).
-- **ARM64 Linux and Windows:** `zig.py` builds the `neon` and `scalar` levels when the target is
-  ARM64, also from another machine: `python zig.py test-all -Dtarget=aarch64-linux-musl -Drun=false`.
+- **ARM64 Linux and Windows:** clang builds the `neon` and `scalar` levels when the target is ARM64,
+  also from another machine: `python build.py test-all -Dtarget=aarch64-linux-musl -Drun=false`.
   These builds are compiled, not run, so far. MSVC can't compile the NEON code: its NEON types are
   all one type, which the overloads need to tell apart.
-- **Both:** Python 3 regenerates the single headers with its standard library alone (see
-  [below](#regenerating-the-single-header)).
 
 ### Running a step
 
 ```sh
-python zig.py <step> [options]
-python msvc.py <step> [options]
+python build.py <step> [options]
+python build.py <step> [options] -Dcompiler=msvc
 ```
 
 Three steps run things by name: `explore` the explorations, `validate` the validations and
@@ -2020,34 +2019,28 @@ Three steps run things by name: `explore` the explorations, `validate` the valid
 the names (separated by commas) come first and the programs' arguments after them.
 
 ```sh
-python zig.py explore -l
-python zig.py explore hull-lean small
-python zig.py validate hull-grid,mem-copy
-python zig.py simulate local-to-world --runs 5
+python build.py explore -l
+python build.py explore hull-lean small
+python build.py validate hull-grid,mem-copy
+python build.py simulate local-to-world --runs 5
 ```
 
-`zig.py` is a thin layer over `zig build`: zig 0.17's `build.zig` can't see the words after
-`zig build <step> --` when it decides what to build, so the script hands them over as options.
-`zig build explore -Dnames=hull-lean -Dpargs=small` is the same as the second line above, and
-`-Dlist` lists; every other word goes to `zig build` unchanged. `msvc.py` reads the words itself
-and takes the `-D` form too. `build_msvc.bat <step> [options]` runs `msvc.py`. The options are the same for both, apart
-from the few the table marks as one build's only (`-Dasan` exists only in `msvc.py`), in zig's
-syntax: `-Dname=value`, a bare `-Dname` for a true bool. `-l` lists the steps, `-h` the options.
-With no step, both build the test program without running it. Both rebuild only what changed
-and compile a step's programs in parallel; the programs then run one after another, so benchmark
-timings don't compete. Only the test steps with several programs run them at the same time; there
-`zig.py` names the one that failed and `msvc.py` shows what each wrote. msvc.py keeps what each
-program was built from in `build/msvc/<step>/<program>.build.json` (the commands, and the source and
-headers cl read).
+Options are `-Dname=value`, or a bare `-Dname` for a true bool. `-l` lists the steps, `-h` the
+options. With no step, the test program is built and not run.
 
-zig keeps every compile's objects, programs and debug info in `.zig-cache` and never deletes any of
-it. When that folder holds more than 50 GB, `zig.py` deletes it before it builds, unless another
-build is using it, and the next builds compile anew. `python zig.py clean` deletes it at once. A plain
-`zig build` doesn't look.
+Only what changed is built again: beside each program is what it was built from, the command and
+every file that the compiler read. Compiles go in parallel. Programs run one after another, so that
+benchmark timings don't compete; only the test steps run several at a time, and show what each wrote
+when it is done.
 
-Every step puts its programs in `build/clang/<step>/` or `build/msvc/<step>/`, on Windows each
-with its PDB and absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them
-from a fixed path. `-Drun=false` builds a step without running it.
+What a step means in a compiler's flags is in `tools/compilers.py`, one class per compiler. zig
+keeps a copy of every object it compiles and never deletes one, so `build.py` gives it a folder for
+each run and deletes that afterwards. Its global cache holds the C++ library, built once for each
+CPU and target, which is why the first build for a new one takes longer.
+
+Every step puts its programs in `build/<compiler>/<step>/`, on Windows each with its PDB and
+absolute source paths, so a debugger (RemedyBG, RAD Debugger, WinDbg or cdb) can start them from a
+fixed path. `-Drun=false` builds a step without running it.
 
 ### Editors
 
@@ -2063,57 +2056,57 @@ redefinitions that the first causes. Run it once, and again after upgrading zig.
 Debug build of the tests, run:
 
 ```sh
-python zig.py test
+python build.py test
 ```
 
 The tests of one layer alone, while working in it (`test-all` takes the name too):
 
 ```sh
-python zig.py test physics
+python build.py test physics
 ```
 
 Release build of the tests at every CPU level this machine has:
 
 ```sh
-python msvc.py test-all --release=fast
+python build.py test-all --release=fast -Dcompiler=msvc
 ```
 
 Tests at one level, with the oldest target CPU of that level:
 
 ```sh
-python zig.py test -Dlevel=avx -Dcpu=sandybridge
+python build.py test -Dlevel=avx -Dcpu=sandybridge
 ```
 
 A benchmark, and the same benchmark with debug builds:
 
 ```sh
-python zig.py bench-simd-paths
+python build.py bench-simd-paths
 ```
 
 ```sh
-python msvc.py bench-simd-paths -Doptimize=debug
+python build.py bench-simd-paths -Doptimize=debug -Dcompiler=msvc
 ```
 
 A validation, and every validation of a group (`all` runs them all):
 
 ```sh
-python zig.py validate hull-grid
+python build.py validate hull-grid
 ```
 
 ```sh
-python msvc.py validate collision
+python build.py validate collision -Dcompiler=msvc
 ```
 
 An exploration:
 
 ```sh
-python zig.py explore sincos-accuracy
+python build.py explore sincos-accuracy
 ```
 
 A build to debug, not run:
 
 ```sh
-python msvc.py test -Drun=false
+python build.py test -Drun=false -Dcompiler=msvc
 ```
 
 ### Options
@@ -2121,30 +2114,27 @@ python msvc.py test -Drun=false
 <!-- build:options -->
 | Option | Values | Default | What it does |
 |---|---|---|---|
+| `-Dcompiler=<compiler>` | `clang`, `msvc`, `gcc` | clang | The compiler: clang as zig ships it, MSVC (Windows) or gcc (Linux); programs go to `build/<compiler>/` |
 | `-Dlevel=<level>` | `scalar`, `v1`, `v2`, `avx`, `v3`, `v4`, `neon` | the target CPU's highest | CPU level the tests build styx for (`VECMATH_<LEVEL>`); a level the target CPU lacks is an error |
 | `-Dfast-trig`, `-Dfast-trig=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast trigonometry (`VECMATH_FAST_TRIG`) instead of quality; false defines it as 0, which keeps quality trigonometry with `-Dfast-simd` |
 | `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
 | `-Dmem-poison`, `-Dmem-poison=false` | `true`, `false` | false | Build the tests with `STYX_MEM_POISON`: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position |
-| `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime |
-| `-Dsingle-header=false` | `true`, `false` | true | Regenerate the single headers in `single_headers/` from `src/` before building (`zig.py` and `msvc.py` do it; zig build alone uses them as they are) |
-| `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<clang\|msvc>/<step>/`, to start in a debugger |
-| `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python `zig.py` explore `<name>` `<arguments>` writes them here) |
-| `-Dlayer=<layer>` | a program in `test/layers/`, e.g. physics | all tests | test, test-all and test-min-cpu: the tests of one layer alone, in a smaller program (python `zig.py` test `<layer>` writes it) |
-| `-Dnames=<names>` | names separated by commas, e.g. hull-grid,mem-copy | none | explore, validate and simulate: what to run, by name (python `zig.py` explore `<names>` writes it) |
-| `-Dlist`, `-Dlist=false` | `true`, `false` | false | explore, validate and simulate: list the names instead of running (python `zig.py` explore -l writes it) |
+| `-Dasan`, `-Dasan=false` | `true`, `false` | false | Build the tests with -fsanitize=address (AddressSanitizer); MSVC and gcc only: zig ships no ASan runtime |
+| `-Dsingle-header=false` | `true`, `false` | true | Regenerate the single headers in `single_headers/` from `src/` before building |
+| `-Drun=false` | `true`, `false` | true | Run the step's programs; false only builds them, each with its PDB in `build/<compiler>/<step>/`, to start in a debugger |
+| `-Dpargs=<pargs>` | arguments separated by spaces, e.g. short `--runs=3` | none | Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu), and to validate, simulate and explore after the words given there; split at spaces; a '...' or "..." part keeps its spaces and loses its quotes, with no escapes |
 | `-Doptimize=<mode>` | `debug`, `safe`, `fast`, `small` | debug; benchmarks and explorations: fast | Optimize mode; MSVC has no safe or small mode and builds them with its release flags |
 | `--release[=mode]` | `fast`, `safe`, `small` | off | The same as `-Doptimize=<mode>`; a bare `--release` is an error (the project names no preferred mode) |
-| `-Dcpu=<cpu>` | `native`, `x86_64`, `x86_64_v2`, `sandybridge`, `x86_64_v3`, `x86_64_v4` | native, this machine | Target CPU: the instructions the compiler may use (MSVC: the -arch switch; zig takes any zig CPU name); a CPU this machine can't run is an error |
-| `-Dtarget=<target>` | a zig target, e.g. `x86_64-linux-gnu` | native, this machine | Target OS and ABI (zig build only) |
+| `-Dcpu=<cpu>` | `native`, `x86_64`, `x86_64_v2`, `sandybridge`, `x86_64_v3`, `x86_64_v4` | native, this machine | Target CPU: the instructions the compiler may use (MSVC: the -arch switch; clang takes any zig CPU name); a CPU this machine can't run is an error |
+| `-Dtarget=<target>` | a zig target, e.g. `x86_64-linux-gnu` | native, this machine | Target OS and ABI; another system's programs are built and not run |
 | `-Dbench-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | each level's oldest CPU | the bench-* steps: CPU for every SIMD level's build; a CPU this machine can't run is an error |
 | `-Dbench-scalar-cpu=<cpu>` | native or a CPU name as for `-Dcpu` | the CPU of the level it is compared with | the bench-* steps: CPU for the scalar builds; a CPU this machine can't run is an error |
 | `-Dprogram-cpu=<program-cpu>` | `target`, `oldest` | each entry's cpu | the `programs.json` steps (explorations): build every program for the target CPU, or each level for its oldest CPU (a program without levels: the oldest CPU of the target's highest level) |
-| `-Dfavor=<favor>` | `blend`, `AMD64`, `INTEL64` | blend | the bench-* and `programs.json` steps: MSVC's `/favor`, which tunes the code for one CPU vendor (`msvc.py` only) |
-| `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed, bench-chains and simulate: also write each program's asm listing, gzipped, with source lines, to `build/msvc/<step>/<program>.asm.gz` (`msvc.py` only; zig build accepts it and writes none; about 6 s more per program) |
+| `-Dfavor=<favor>` | `blend`, `AMD64`, `INTEL64` | blend | the bench-* and `programs.json` steps: MSVC's `/favor`, which tunes the code for one CPU vendor |
+| `-Dbench-asm`, `-Dbench-asm=false` | `true`, `false` | false | bench-mixed, bench-chains and simulate: also write each program's asm listing, gzipped, with source lines, to `build/msvc/<step>/<program>.asm.gz` (MSVC only, the others write none; about 6 s more per program) |
 <!-- /build:options -->
 
-`-Dtarget`, `-Dcpu` and `-Doptimize` are zig's standard options; `python zig.py -h` words them its own
-way. With MSVC, `-Dcpu` picks the `-arch` switch: `x86_64_v3` → `-arch:AVX2`, `x86_64_v4` →
+With MSVC, `-Dcpu` picks the `-arch` switch: `x86_64_v3` → `-arch:AVX2`, `x86_64_v4` →
 `-arch:AVX512`, `sandybridge` → `-arch:AVX`, none for older CPUs. Debug test builds use `-W4 -WX`
 on MSVC, so warnings fail them.
 
@@ -2165,7 +2155,7 @@ on MSVC, so warnings fail them.
 
 | Step | What it does | Builds |
 |---|---|---|
-| `validate` | Run the validations named (python `zig.py` validate hull-grid,mem-copy; a group such as hull; all builds the program, all run runs every validation): the tests' checks on large inputs, run only when named; validate -l lists them | `-Dlevel`, for the target CPU, release unless an optimize mode is given |
+| `validate` | Run the validations named (python `build.py` validate hull-grid,mem-copy; a group such as hull; all builds the program, all run runs every validation): the tests' checks on large inputs, run only when named; validate -l lists them | `-Dlevel`, for the target CPU, release unless an optimize mode is given |
 
 **Benchmarks**
 
@@ -2175,15 +2165,15 @@ on MSVC, so warnings fail them.
 | `bench-simd-paths` | Benchmark every SIMD level against scalar code (release builds) and compare them | v1 to v4 (those this machine has; on ARM64 neon), each for its oldest CPU or `-Dbench-cpu`, next to scalar code for the same CPU or `-Dbench-scalar-cpu` |
 | `bench-mixed` | Benchmark generated programs of mixed operations per SIMD level against scalar code, with fitted per-operation costs | as bench-simd-paths |
 | `bench-chains` | Benchmark real kernels (graphics, animation, physics, geometry, filtering) per SIMD level against scalar code, with models from each operation alone and fitted per-operation costs | as bench-simd-paths |
-| `simulate` | Benchmark the long-running simulations named (python `zig.py` simulate local-to-world `--runs` 5; all builds every one, all run runs them) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench | as bench-simd-paths |
+| `simulate` | Benchmark the long-running simulations named (python `build.py` simulate local-to-world `--runs` 5; all builds every one, all run runs them) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench | as bench-simd-paths |
 
 **Explorations**
 
 | Step | What it does | Builds |
 |---|---|---|
-| `explore` | Run the explorations named (python `zig.py` explore hull-lean small: the names, then the programs' arguments; all builds every one, all run builds and runs them); explore -l lists them | each named exploration's programs (`programs.json`), in release |
+| `explore` | Run the explorations named (python `build.py` explore hull-lean small: the names, then the programs' arguments; all builds every one, all run builds and runs them); explore -l lists them | each named exploration's programs (`programs.json`), in release |
 
-**The explorations, by name** (`zig build explore -- <name>`, `python msvc.py explore <name>`)
+**The explorations, by name** (`python build.py explore <name>`)
 
 | Name | What it does | Builds |
 |---|---|---|
@@ -2276,7 +2266,7 @@ faster. The layers above a changed one use it too, so finish with all tests. The
 CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig
 accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `test.exe "[trig]"`.
 
-`zig.py` compiles each layer's tests as an object of its own, in parallel, and Catch
+With clang, each layer's tests are compiled as an object of its own, in parallel, and Catch
 (`test/catch.cpp`) as one that it keeps, which halves the build time. The other builds compile
 `test/tests.cpp` whole. The tests are quick checks of everything; the same checks at full size are
 validations.
@@ -2284,16 +2274,16 @@ validations.
 The validations (`validations/`) are the exhaustive checks: the tests' own checks on much larger
 inputs, such as the grid hull against Quickhull on 3,000 points or every collision pair in many
 poses. They run only by name, in release unless an optimize mode is given, so the tests stay
-quick. `python zig.py validate -l` lists them; a group name (`hull`, `collision`, `memory`,
+quick. `python build.py validate -l` lists them; a group name (`hull`, `collision`, `memory`,
 `physics`, `vecmath`) or `all` runs several. [validations/README.md](validations/README.md) explains how to
 add one.
 `test-min-cpu` builds each level with the oldest target CPU it runs on (see
 [Choosing the CPU level](#choosing-the-cpu-level)), which checks that no level uses instructions
-it shouldn't. Both builds compile as C++17.
+it shouldn't. Every build is C++17.
 
-The tables above are generated from `programs.json`, which `build.zig` and `msvc.py` read too:
-after changing an option, a step or a program there, run `python msvc.py readme`
-(`python msvc.py readme --check` tells whether the README is up to date).
+The tables above are generated from `programs.json`, which `build.py` reads
+too: after changing an option, a step or a program there, run `python build.py readme`
+(`python build.py readme --check` tells whether the README is up to date).
 
 A step or program in `programs.json` can have a `kit` entry for the benchmark kit, which runs the
 benchmarks and timing explorations on other computers. The builds only check its shape:
@@ -2323,14 +2313,15 @@ python tools/kit/asm.py build/clang/mem-masked-speed/mem-masked-speed-v4.exe --m
 ```
 
 `tools/kit/run.py` runs the kit; [tools/kit/README.md](tools/kit/README.md) is the guide for the
-people who run it for us (what to install, what to run, what the archive holds). Each compiler (clang and MSVC on Windows, clang and gcc on Linux
-through `tools/linux/gcc_build.py`) builds the kit's steps twice: every level for its oldest CPU
-(`-Dprogram-cpu=oldest`, the bench steps' default), and every level for this CPU
-(`-Dbench-cpu=native`, `-Dprogram-cpu=target`, and MSVC's `-Dfavor` for the CPU's vendor). After each build the programs run one after another, pinned to the best-ranked core,
-and their marked asm is extracted. Everything is packed into one archive in `build/kit/`, together
-with a `machine.json` that describes the CPU, OS and compilers (no user or host names). It runs only
-on a clean git checkout, so every archive matches a commit (`--dirty` runs anyway). A step that
-fails to build or a program that fails is logged and the run goes on:
+people who run it for us (what to install, what to run, what the archive holds). Each compiler
+(clang and MSVC on Windows, clang and gcc on Linux) builds the kit's steps twice: every level for
+its oldest CPU (`-Dprogram-cpu=oldest`, the bench steps' default), and every level for this CPU
+(`-Dbench-cpu=native`, `-Dprogram-cpu=target`, and MSVC's `-Dfavor` for the CPU's vendor). After
+each build the programs run one after another, pinned to the best-ranked core, and their marked asm
+is extracted. Everything is packed into one archive in `build/kit/`, together with a `machine.json`
+that describes the CPU, OS and compilers (no user or host names). It runs only on a clean git
+checkout, so every archive matches a commit (`--dirty` runs anyway). A step that fails to build or a
+program that fails is logged and the run goes on:
 
 ```sh
 python tools/kit/run.py --list           # the sizes, their steps and our times
@@ -2339,14 +2330,13 @@ python tools/kit/run.py --size=small     # small, medium, large or full (the def
 
 ## Benchmarks
 
-`benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help
-decide, for example, where a hand-written SIMD version pays off. `python zig.py bench` runs them all
-with clang, `python msvc.py bench` with MSVC; each benchmark also has its own step, and the
-long-running simulations run by name (`python zig.py simulate -l` lists them). The benchmark
-steps take the same optimize options as the rest of the build but default to `--release=fast`
-when none is given; `-Doptimize=debug` times debug builds. They build every level this machine
-has, each with that level's oldest target CPU, next to the scalar code built with the same target
-CPU.
+`benchmarks/` holds programs that measure styx's speed, one folder per benchmark. They help decide,
+for example, where a hand-written SIMD version pays off. `python build.py bench` runs them all with
+clang, `-Dcompiler=msvc` with MSVC; each benchmark also has its own step, and the long-running
+simulations run by name (`python build.py simulate -l` lists them). The benchmark steps take the
+same optimize options as the rest of the build but default to `--release=fast` when none is given;
+`-Doptimize=debug` times debug builds. They build every level this machine has, each with that
+level's oldest target CPU, next to the scalar code built with the same target CPU.
 [benchmarks/README.md](benchmarks/README.md) lists them and explains how to add one.
 
 ### Running them on another computer
@@ -2360,16 +2350,16 @@ run.
 
 `explorations/` holds research code, one folder per topic: experiments that compare alternatives
 before styx commits to one, and keep the evidence behind the decision. An example is the sin/cos
-variants measured for `sin_cos`. Each runs by name, `python zig.py explore <name>`, and
-`python zig.py explore -l` lists them. [explorations/README.md](explorations/README.md) lists them
+variants measured for `sin_cos`. Each runs by name, `python build.py explore <name>`, and
+`python build.py explore -l` lists them. [explorations/README.md](explorations/README.md) lists them
 and explains how to add one.
 
 ## Regenerating the single header
 
 The single headers in `single_headers/` are generated from `src/` by `tools/single_header.py`, so
-make changes in `src/`, never in a single header. `zig.py` and `msvc.py` regenerate them before
+make changes in `src/`, never in a single header. `build.py` regenerates them before
 every run, which takes about 50 ms, and so does `tools/linux/linux.py` before it starts its
-container; `zig build` on its own uses them as they are. The script needs only Python's standard
+container. The script needs only Python's standard
 library.
 
 It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch, algo,
@@ -2460,22 +2450,22 @@ single_headers/       generated from src/; don't edit
 test/                 Catch2 tests: tests.cpp includes setup.h (the single header and Catch) and
                       every layer's *_test.h files, which are grouped like src/ (vecmath/, memory/, ...)
   layers/             per layer a header with its tests, and a program of those alone (python
-                      zig.py test physics); zig builds all tests from these sources
-  catch.cpp           Catch by itself, for the zig build
-  single_headers/     one program per single header and a few mixes (python zig.py test-headers)
+                      build.py test physics); clang builds all tests from these sources
+  catch.cpp           Catch by itself, for the clang build
+  single_headers/     one program per single header and a few mixes (python build.py test-headers)
 validations/          exhaustive checks: the tests' checks on large inputs, run by name
 benchmarks/           speed measurements, one folder per benchmark
 explorations/         research code behind design decisions, one folder per topic
 tools/
-  single_header.py    regenerates single_headers/ (zig.py and msvc.py run it)
-  linux/              Docker images and scripts that run the zig build and the gcc tests on Linux
-build.zig             the zig (clang) build
-zig.py                runs zig build, with the named steps' words as options
-msvc.py               the MSVC build, with build.zig's steps and options
+  single_header.py    regenerates single_headers/ (build.py runs it)
+  compilers.py        the compilers' flags: clang (zig c++), MSVC and gcc
+  linux/              Docker images and scripts that run build.py and the gcc tests on Linux
+build.py              builds and runs everything: tests, validations, benchmarks, explorations
+zig.py, msvc.py       build.py with clang, and with MSVC
 macos.py              the Apple clang++ build on macOS (Apple Silicon / ARM64)
 build_msvc.bat        runs msvc.py
-programs.json         the build's options, steps and programs, read by build.zig and msvc.py
-                      (and by `msvc.py readme` for the tables above)
+programs.json         the build's options, steps and programs, read by build.py (and by
+                      `build.py readme` for the tables above)
 .clang-format         code style
 ATTRIBUTIONS.md       the outside sources styx uses or learned from, and their licences
 ```

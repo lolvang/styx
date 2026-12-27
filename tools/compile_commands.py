@@ -26,7 +26,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SKIP = ("build", ".zig-cache", "zig-out", ".git", "single_headers")
+SKIP = ("build", ".git", "single_headers")
 
 
 def zig_flags() -> list[str]:

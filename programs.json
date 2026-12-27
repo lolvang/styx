@@ -1,6 +1,13 @@
 {
   "options": [
     {
+      "name": "compiler",
+      "type": "enum",
+      "values": ["clang", "msvc", "gcc"],
+      "default": "clang",
+      "help": "The compiler: clang as zig ships it, MSVC (Windows) or gcc (Linux); programs go to build/<compiler>/"
+    },
+    {
       "name": "level",
       "type": "enum",
       "values": ["scalar", "v1", "v2", "avx", "v3", "v4", "neon"],
@@ -29,80 +36,56 @@
       "name": "asan",
       "type": "bool",
       "default": "false",
-      "help": "Build the tests with -fsanitize=address (AddressSanitizer); MSVC only: zig ships no ASan runtime",
-      "msvc_only": true
+      "help": "Build the tests with -fsanitize=address (AddressSanitizer); MSVC and gcc only: zig ships no ASan runtime",
+      "compilers": ["msvc", "gcc"]
     },
     {
       "name": "single-header",
       "type": "bool",
       "default": "true",
-      "help": "Regenerate the single headers in single_headers/ from src/ before building (zig.py and msvc.py do it; zig build alone uses them as they are)"
+      "help": "Regenerate the single headers in single_headers/ from src/ before building"
     },
     {
       "name": "run",
       "type": "bool",
       "default": "true",
-      "help": "Run the step's programs; false only builds them, each with its PDB in build/<clang|msvc>/<step>/, to start in a debugger"
+      "help": "Run the step's programs; false only builds them, each with its PDB in build/<compiler>/<step>/, to start in a debugger"
     },
     {
       "name": "pargs",
       "type": "string",
       "values": "arguments separated by spaces, e.g. short --runs=3",
       "default": "none",
-      "help": "Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu); split at spaces; a '...' or \"...\" part keeps its spaces and loses its quotes, with no escapes. explore, validate and simulate: the programs' arguments after the names (python zig.py explore <name> <arguments> writes them here)"
-    },
-    {
-      "name": "layer",
-      "type": "string",
-      "values": "a program in test/layers/, e.g. physics",
-      "default": "all tests",
-      "help": "test, test-all and test-min-cpu: the tests of one layer alone, in a smaller program (python zig.py test <layer> writes it)"
-    },
-    {
-      "name": "names",
-      "type": "string",
-      "values": "names separated by commas, e.g. hull-grid,mem-copy",
-      "default": "none",
-      "help": "explore, validate and simulate: what to run, by name (python zig.py explore <names> writes it)"
-    },
-    {
-      "name": "list",
-      "type": "bool",
-      "default": "false",
-      "help": "explore, validate and simulate: list the names instead of running (python zig.py explore -l writes it)"
+      "help": "Program arguments: passed to each test program the step runs (test, test-all, test-min-cpu), and to validate, simulate and explore after the words given there; split at spaces; a '...' or \"...\" part keeps its spaces and loses its quotes, with no escapes"
     },
     {
       "name": "optimize",
       "type": "enum",
       "values": ["debug", "safe", "fast", "small"],
       "default": "debug; benchmarks and explorations: fast",
-      "help": "Optimize mode; MSVC has no safe or small mode and builds them with its release flags",
-      "standard": true
+      "help": "Optimize mode; MSVC has no safe or small mode and builds them with its release flags"
     },
     {
       "name": "release",
       "type": "release",
       "values": ["fast", "safe", "small"],
       "default": "off",
-      "help": "The same as -Doptimize=<mode>; a bare --release is an error (the project names no preferred mode)",
-      "standard": true
+      "help": "The same as -Doptimize=<mode>; a bare --release is an error (the project names no preferred mode)"
     },
     {
       "name": "cpu",
       "type": "string",
       "values": ["native", "x86_64", "x86_64_v2", "sandybridge", "x86_64_v3", "x86_64_v4"],
       "default": "native, this machine",
-      "help": "Target CPU: the instructions the compiler may use (MSVC: the -arch switch; zig takes any zig CPU name); a CPU this machine can't run is an error",
-      "standard": true
+      "help": "Target CPU: the instructions the compiler may use (MSVC: the -arch switch; clang takes any zig CPU name); a CPU this machine can't run is an error"
     },
     {
       "name": "target",
       "type": "string",
       "values": "a zig target, e.g. x86_64-linux-gnu",
       "default": "native, this machine",
-      "help": "Target OS and ABI (zig build only)",
-      "standard": true,
-      "zig_only": true
+      "help": "Target OS and ABI; another system's programs are built and not run",
+      "compilers": ["clang"]
     },
     {
       "name": "bench-cpu",
@@ -130,14 +113,14 @@
       "type": "enum",
       "values": ["blend", "AMD64", "INTEL64"],
       "default": "blend",
-      "help": "the bench-* and programs.json steps: MSVC's /favor, which tunes the code for one CPU vendor (msvc.py only)",
-      "msvc_only": true
+      "help": "the bench-* and programs.json steps: MSVC's /favor, which tunes the code for one CPU vendor",
+      "compilers": ["msvc"]
     },
     {
       "name": "bench-asm",
       "type": "bool",
       "default": "false",
-      "help": "bench-mixed, bench-chains and simulate: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (msvc.py only; zig build accepts it and writes none; about 6 s more per program)"
+      "help": "bench-mixed, bench-chains and simulate: also write each program's asm listing, gzipped, with source lines, to build/msvc/<step>/<program>.asm.gz (MSVC only, the others write none; about 6 s more per program)"
     }
   ],
   "steps": [
@@ -174,7 +157,7 @@
     {
       "step": "validate",
       "group": "validations",
-      "description": "Run the validations named (python zig.py validate hull-grid,mem-copy; a group such as hull; all builds the program, all run runs every validation): the tests' checks on large inputs, run only when named; validate -l lists them",
+      "description": "Run the validations named (python build.py validate hull-grid,mem-copy; a group such as hull; all builds the program, all run runs every validation): the tests' checks on large inputs, run only when named; validate -l lists them",
       "builds": "-Dlevel, for the target CPU, release unless an optimize mode is given"
     },
     {
@@ -207,14 +190,14 @@
     {
       "step": "simulate",
       "group": "benchmarks",
-      "description": "Benchmark the long-running simulations named (python zig.py simulate local-to-world --runs 5; all builds every one, all run runs them) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench",
+      "description": "Benchmark the long-running simulations named (python build.py simulate local-to-world --runs 5; all builds every one, all run runs them) per SIMD level against scalar code, each reported alone; simulate -l lists them; not part of bench",
       "builds": "as bench-simd-paths",
       "kit": { "size": "large", "seconds": 279, "options": ["-Dnames=local-to-world,entity-map,name-map"] }
     },
     {
       "step": "explore",
       "group": "explorations",
-      "description": "Run the explorations named (python zig.py explore hull-lean small: the names, then the programs' arguments; all builds every one, all run builds and runs them); explore -l lists them",
+      "description": "Run the explorations named (python build.py explore hull-lean small: the names, then the programs' arguments; all builds every one, all run builds and runs them); explore -l lists them",
       "builds": "each named exploration's programs (programs.json), in release"
     }
   ],

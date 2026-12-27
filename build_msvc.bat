@@ -1,4 +1,4 @@
 @echo off
-rem MSVC build: the same steps and options as zig build. See msvc.py.
+rem build.py with MSVC. See msvc.py.
 python "%~dp0msvc.py" %*
 exit /b %errorlevel%
