@@ -1,10 +1,10 @@
 #pragma once
 
-// The solvers' eight lanes at v4 (helpers/wide.inl).
+// The eight lanes at v4 (wide.h).
 
 namespace styx {
-  namespace physics {
-    namespace helpers {
+  namespace batch {
+    namespace wide {
       struct f64x8 {
         static constexpr uint32 width = 8;
         using mask                    = __mmask8;
@@ -75,6 +75,6 @@ namespace styx {
           _mm256_storeu_pd( p[i + 4], _mm512_extractf64x4_pd( out[i], 1 ) );
         }
       }
-    } // namespace helpers
-  } // namespace physics
+    } // namespace wide
+  } // namespace batch
 } // namespace styx

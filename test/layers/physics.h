@@ -21,4 +21,3 @@
 // After storing_test.h, whose scene it uses
 #include "../physics/grid_test.h"
 #include "../physics/turns_test.h"
-#include "../physics/wide_test.h"

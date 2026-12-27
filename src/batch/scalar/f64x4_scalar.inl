@@ -1,10 +1,10 @@
 #pragma once
 
-// The solvers' four lanes at the scalar level: four doubles (helpers/wide.inl).
+// The four lanes at the scalar level: four doubles (wide.h).
 
 namespace styx {
-  namespace physics {
-    namespace helpers {
+  namespace batch {
+    namespace wide {
       struct f64x4 {
         static constexpr uint32 width = 4;
         struct mask {
@@ -157,6 +157,6 @@ namespace styx {
           p[i][3] = w.v[i];
         }
       }
-    } // namespace helpers
-  } // namespace physics
+    } // namespace wide
+  } // namespace batch
 } // namespace styx

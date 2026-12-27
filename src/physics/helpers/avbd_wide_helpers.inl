@@ -3,8 +3,8 @@
 #include <cstring>
 
 #include "../../algo/algo.h"
+#include "../../batch/batch.h"
 #include "avbd_body_helpers.inl"
-#include "wide.inl"
 
 // AVBD's bodies in lanes: bodies of one colour share no pair, so several are solved at once, one
 // per lane, each with its own sum, 6 x 6 system and move. The arithmetic is that of
@@ -17,6 +17,8 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      using namespace batch::wide;
+
       // Bodies are coloured so that no two of one colour touch. With this many colours taken a body
       // gets the last one, which others it touches may have as well.
       constexpr uint32 last_colour = 63;

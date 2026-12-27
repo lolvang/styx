@@ -1,8 +1,8 @@
 #pragma once
 
 #include "../../algo/algo.h"
+#include "../../batch/batch.h"
 #include "avbd_joint_helpers.inl"
-#include "wide.inl"
 
 // AVBD's joint trees: the bodies that joints hold together, solved as one block in each iteration.
 // One body at a time, a correction would travel one joint per iteration and long chains would
@@ -11,6 +11,8 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      using namespace batch::wide;
+
       // Every line of a pair or a joint with both its Jacobians and the stiffness the two sides
       // share in a tree, for the blocks coupling its bodies there.
       struct coupled_line {

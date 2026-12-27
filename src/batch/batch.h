@@ -24,6 +24,7 @@
 #include "extremes.h"
 #include "planes.h"
 #include "triangles.h"
+#include "wide.h"
 
 #if defined( STYX_BATCH_CONTRACT_OFF )
 #pragma float_control( pop )

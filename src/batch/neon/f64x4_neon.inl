@@ -1,10 +1,10 @@
 #pragma once
 
-// The solvers' four lanes on ARM64 NEON: two registers of two (helpers/wide.inl).
+// The four lanes on ARM64 NEON: two registers of two (wide.h).
 
 namespace styx {
-  namespace physics {
-    namespace helpers {
+  namespace batch {
+    namespace wide {
       struct f64x4 {
         static constexpr uint32 width = 4;
         struct mask {
@@ -109,6 +109,6 @@ namespace styx {
         vst1q_f64( p[3], vzip2q_f64( x.high, y.high ) );
         vst1q_f64( p[3] + 2, vzip2q_f64( z.high, w.high ) );
       }
-    } // namespace helpers
-  } // namespace physics
+    } // namespace wide
+  } // namespace batch
 } // namespace styx

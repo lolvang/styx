@@ -3,7 +3,17 @@
 #include <cstring>
 
 namespace styx {
-  namespace physics_test {
+  namespace batch_wide_test {
+    namespace wide = batch::wide;
+
+    inline vec3 random_vec3( split_mix::Rng64 &rng ) {
+      const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -1, 1 );
+      return vec3( x, y, rng.drand( -1, 1 ) );
+    }
+    inline quat random_turn( split_mix::Rng64 &rng ) {
+      return quat::rotation( norm( random_vec3( rng ) ), rng.drand( -3, 3 ) );
+    }
+
     // The same value, zeros of both signs apart; any NaN for a NaN.
     inline bool same_lane( fp64 a, fp64 b ) {
       return ( a != a && b != b ) || std::memcmp( &a, &b, sizeof( a ) ) == 0;
@@ -20,7 +30,7 @@ namespace styx {
       lane_numbers<F> r;
       for( uint32 i = 0; i < F::width; ++i ) {
         r.v[i] = odd && rng.next() % 3 == 0 ? special[rng.next() % 5] : rng.drand( -3, 3 );
-        ph::set_lane( r.f, i, r.v[i] );
+        wide::set_lane( r.f, i, r.v[i] );
       }
       return r;
     }
@@ -34,32 +44,32 @@ namespace styx {
         const lane_numbers<F> a = random_lanes<F>( rng, odd ), b = random_lanes<F>( rng, odd );
         const lane_numbers<F> c   = random_lanes<F>( rng, odd );
         const F               sum = a.f + b.f, less = a.f - b.f, times = a.f * b.f, by = a.f / b.f;
-        const F               lower = ph::lower( a.f, b.f ), higher = ph::higher( a.f, b.f );
-        const F               size = ph::size_of( a.f ), root = ph::root( ph::size_of( a.f ) );
-        const F added = ph::mul_add( a.f, b.f, c.f ), taken = ph::mul_take( a.f, b.f, c.f );
-        const typename F::mask m = ph::above( a.f, b.f ), n = ph::above( b.f, c.f );
-        const F                picked = ph::pick( m, a.f, b.f ), only = ph::only( m, a.f );
-        const uint32           bits = ph::bits_of( m ), both = ph::bits_of( ph::both( m, n ) );
-        const uint32           either   = ph::bits_of( ph::either( m, n ) );
-        const uint32           only_not = ph::bits_of( ph::only_not( m, n ) );
-        const F                inverse  = ph::inverse_or_0( a.f );
-        const F                all( a.v[0] );
+        const F               lower = wide::lower( a.f, b.f ), higher = wide::higher( a.f, b.f );
+        const F size = wide::size_of( a.f ), root = wide::root( wide::size_of( a.f ) );
+        const F added = wide::mul_add( a.f, b.f, c.f ), taken = wide::mul_take( a.f, b.f, c.f );
+        const typename F::mask m = wide::above( a.f, b.f ), n = wide::above( b.f, c.f );
+        const F                picked = wide::pick( m, a.f, b.f ), only = wide::only( m, a.f );
+        const uint32 bits = wide::bits_of( m ), both = wide::bits_of( wide::both( m, n ) );
+        const uint32 either   = wide::bits_of( wide::either( m, n ) );
+        const uint32 only_not = wide::bits_of( wide::only_not( m, n ) );
+        const F      inverse  = wide::inverse_or_0( a.f );
+        const F      all( a.v[0] );
         for( uint32 i = 0; i < F::width; ++i ) {
           const fp64 x = a.v[i], y = b.v[i], z = c.v[i];
           const bool p = x > y, q = y > z;
           const bool ok =
-            same_lane( ph::lane( a.f, i ), x ) && same_lane( ph::lane( all, i ), a.v[0] ) &&
-            same_lane( ph::lane( sum, i ), x + y ) && same_lane( ph::lane( less, i ), x - y ) &&
-            same_lane( ph::lane( times, i ), x * y ) && same_lane( ph::lane( by, i ), x / y ) &&
-            same_lane( ph::lane( lower, i ), x < y ? x : y ) &&
-            same_lane( ph::lane( higher, i ), x > y ? x : y ) &&
-            same_lane( ph::lane( size, i ), std::fabs( x ) ) &&
-            same_lane( ph::lane( root, i ), std::sqrt( std::fabs( x ) ) ) &&
-            same_lane( ph::lane( added, i ), styx::helpers::fmadd( x, y, z ) ) &&
-            same_lane( ph::lane( taken, i ), styx::helpers::fnmadd( x, y, z ) ) &&
-            same_lane( ph::lane( picked, i ), p ? x : y ) &&
-            same_lane( ph::lane( only, i ), p ? x : 0.0 ) &&
-            same_lane( ph::lane( inverse, i ), x > 0 ? 1 / x : 0.0 ) &&
+            same_lane( wide::lane( a.f, i ), x ) && same_lane( wide::lane( all, i ), a.v[0] ) &&
+            same_lane( wide::lane( sum, i ), x + y ) && same_lane( wide::lane( less, i ), x - y ) &&
+            same_lane( wide::lane( times, i ), x * y ) && same_lane( wide::lane( by, i ), x / y ) &&
+            same_lane( wide::lane( lower, i ), x < y ? x : y ) &&
+            same_lane( wide::lane( higher, i ), x > y ? x : y ) &&
+            same_lane( wide::lane( size, i ), std::fabs( x ) ) &&
+            same_lane( wide::lane( root, i ), std::sqrt( std::fabs( x ) ) ) &&
+            same_lane( wide::lane( added, i ), styx::helpers::fmadd( x, y, z ) ) &&
+            same_lane( wide::lane( taken, i ), styx::helpers::fnmadd( x, y, z ) ) &&
+            same_lane( wide::lane( picked, i ), p ? x : y ) &&
+            same_lane( wide::lane( only, i ), p ? x : 0.0 ) &&
+            same_lane( wide::lane( inverse, i ), x > 0 ? 1 / x : 0.0 ) &&
             ( bits >> i & 1 ) == ( p ? 1u : 0u ) && ( both >> i & 1 ) == ( p && q ? 1u : 0u ) &&
             ( either >> i & 1 ) == ( p || q ? 1u : 0u ) &&
             ( only_not >> i & 1 ) == ( p && !q ? 1u : 0u );
@@ -96,14 +106,14 @@ namespace styx {
             rows[k][i] = reinterpret_cast<const vec3 *>( &m[i] ) + k;
           }
           out[i] = &back[i];
-          ph::set_lane( s, i, b[i].x );
+          wide::set_lane( s, i, b[i].x );
         }
-        const ph::vec3x<F> x = ph::take_vec3<F>( pa ), y = ph::take_vec3<F>( pb );
-        const ph::vec3x<F> r0 = ph::take_vec3<F>( rows[0] ), r1 = ph::take_vec3<F>( rows[1] );
-        const ph::sym3x<F> sym{ r0.x, r0.y, r0.z, r1.y, r1.z, ph::take_vec3<F>( rows[2] ).z };
-        const F            along = ph::dot( x, y );
+        const wide::vec3x<F> x = wide::take_vec3<F>( pa ), y = wide::take_vec3<F>( pb );
+        const wide::vec3x<F> r0 = wide::take_vec3<F>( rows[0] ), r1 = wide::take_vec3<F>( rows[1] );
+        const wide::sym3x<F> sym{ r0.x, r0.y, r0.z, r1.y, r1.z, wide::take_vec3<F>( rows[2] ).z };
+        const F              along = wide::dot( x, y );
         for( uint32 which = 0; which < 9; ++which ) {
-          ph::vec3x<F> got = x;
+          wide::vec3x<F> got = x;
           switch( which ) {
             case 1: {
               got = x + y;
@@ -115,22 +125,22 @@ namespace styx {
               got = x * s;
             } break;
             case 4: {
-              got = ph::cross( x, y );
+              got = wide::cross( x, y );
             } break;
             case 5: {
-              got = ph::mul_add( x, s, y );
+              got = wide::mul_add( x, s, y );
             } break;
             case 6: {
-              got = ph::mul_take( x, s, y );
+              got = wide::mul_take( x, s, y );
             } break;
             case 7: {
-              got = ph::rotate_back( x, ph::take_quat<F>( pq ) );
+              got = wide::rotate_back( x, wide::take_quat<F>( pq ) );
             } break;
             case 8: {
-              got = ph::mul( sym, y );
+              got = wide::mul( sym, y );
             } break;
           }
-          ph::give_vec3( out, got );
+          wide::give_vec3( out, got );
           for( uint32 i = 0; i < F::width; ++i ) {
             const fp64 t = b[i].x;
             const vec3 expect[9] =
@@ -146,22 +156,22 @@ namespace styx {
             const fp64 off = len( back[i] - expect[which] );
             // taken and given back as they were
             worst = std::fmax( worst, which == 0 && off != 0 ? 1 : off );
-            worst = std::fmax( worst, std::fabs( ph::lane( along, i ) - dot( a[i], b[i] ) ) );
+            worst = std::fmax( worst, std::fabs( wide::lane( along, i ) - dot( a[i], b[i] ) ) );
           }
         }
       }
       return worst;
     }
 
-    TEST_CASE( "physics_lane_operations" ) {
-      CHECK( wrong_lane_operations<ph::f64x4>() == 0 );
-      CHECK( worst_lane_vectors<ph::f64x4>() < 1e-14 );
+    TEST_CASE( "batch: lanes do as doubles do one by one" ) {
+      CHECK( wrong_lane_operations<wide::f64x4>() == 0 );
+      CHECK( worst_lane_vectors<wide::f64x4>() < 1e-14 );
 #if defined( VECMATH_HAS_AVX512 )
-      CHECK( wrong_lane_operations<ph::f64x8>() == 0 );
-      CHECK( worst_lane_vectors<ph::f64x8>() < 1e-14 );
+      CHECK( wrong_lane_operations<wide::f64x8>() == 0 );
+      CHECK( worst_lane_vectors<wide::f64x8>() < 1e-14 );
 #endif
       const fp64 run[5] = { 9, 1, 2, 4, 8 };
-      CHECK( ph::total_of( ph::take_run( run + 1 ) ) == 15 );
+      CHECK( wide::total_of( wide::take_run( run + 1 ) ) == 15 );
     }
-  } // namespace physics_test
+  } // namespace batch_wide_test
 } // namespace styx

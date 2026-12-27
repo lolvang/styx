@@ -1,17 +1,19 @@
 #pragma once
 
 #include "../../algo/algo.h"
+#include "../../batch/batch.h"
 #include "motion_helpers.inl"
 #include "soft_joints_helpers.inl"
-#include "wide.inl"
 
 // The soft step's contacts in lanes: several pairs solved at once, one per lane. Pairs in one group
 // may not share a moving body, so the pairs are coloured first, and each colour is cut into groups.
-// Everything is a template over the lane type (wide.inl).
+// Everything is a template over the lane type (batch/wide.h).
 
 namespace styx {
   namespace physics {
     namespace helpers {
+      using namespace batch::wide;
+
       // ---- One contact per lane ----
 
       // A contact point of each lane. The turns are each anchor x the normal, and the spins that by

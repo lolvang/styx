@@ -1,10 +1,10 @@
 #pragma once
 
-// The solvers' four lanes at v1 and v2: two registers of two (helpers/wide.inl).
+// The four lanes at v1 and v2: two registers of two (wide.h).
 
 namespace styx {
-  namespace physics {
-    namespace helpers {
+  namespace batch {
+    namespace wide {
       struct f64x4 {
         static constexpr uint32 width = 4;
         struct mask {
@@ -101,6 +101,6 @@ namespace styx {
         _mm_storeu_pd( p[3], _mm_unpackhi_pd( x.high, y.high ) );
         _mm_storeu_pd( p[3] + 2, _mm_unpackhi_pd( z.high, w.high ) );
       }
-    } // namespace helpers
-  } // namespace physics
+    } // namespace wide
+  } // namespace batch
 } // namespace styx

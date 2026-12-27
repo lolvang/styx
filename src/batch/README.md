@@ -21,6 +21,7 @@ function reads arrays you give and returns its result, or writes into arrays you
 - [Furthest from a line, plane or point](#furthest-from-a-line-plane-or-point)
 - [Points against planes](#points-against-planes)
 - [Planes of a fan of triangles](#planes-of-a-fan-of-triangles)
+- [Lanes for a kernel of your own](#lanes-for-a-kernel-of-your-own)
 - [Files](#files)
 
 ## A first example
@@ -294,14 +295,48 @@ batch::fan_planes( p, edges, 2, 3, 2, normals, offsets ); // corner p[3], 2 tria
 // normals[0] points along ( 1, 1, 1 ), normals[1] along ( -1, 1, 1 )
 ```
 
+---
+
+### Lanes for a kernel of your own
+
+`batch::wide` has the lane types that the solvers of [physics](../physics/README.md) are written
+over: `f64x4`, four doubles, at every level, and `f64x8`, eight, at `V4`. Write the kernel once as
+a template over the lane type.
+
+```cpp
+// The lengths of F::width vectors, 0 for those shorter than `least`.
+template <class F> void lengths( const vec3 *const *p, fp64 least, fp64 *to ) {
+  const batch::wide::vec3x<F> v    = batch::wide::take_vec3<F>( p );
+  const F                     size = root( dot( v, v ) );
+  const F                     kept = only( above( size, F( least ) ), size );
+  for( uint32 i = 0; i < F::width; ++i ) {
+    to[i] = lane( kept, i );
+  }
+}
+
+const vec3  a( 3, 4, 0 ), b( 0, 0, 0.5 ), c( 0, 2, 0 ), d( 1, 2, 2 );
+const vec3 *p[4] = { &a, &b, &c, &d };
+fp64        to[4];
+lengths<batch::wide::f64x4>( p, 1, to ); // 5, 0, 2, 3
+```
+
+Comparing gives a mask, and `only` and `pick` choose by it, so a kernel needs no branches. The
+comment at the top of `wide.h` lists the operations. There are also quaternions (`quatx`) and
+symmetric matrices (`sym3x`) in lanes. `lane` and `set_lane` reach one lane, for building the
+lanes and storing them back, not for the loops.
+
+`mul_add` and `mul_take` fuse at the levels with FMA, so results differ in the last bits between
+those levels and the others. The number of lanes doesn't change what each lane gets.
+
 ## Files
 
 | File or folder | What it holds |
 |---|---|
-| `batch.h` | includes the four below |
+| `batch.h` | includes the five below |
 | `extremes.h`, `.inl` | `furthest_along`, `direction_extremes` |
 | `distances.h`, `.inl` | furthest from a line, plane or point, the largest triangle, the box sides |
 | `planes.h`, `.inl` | `furthest_planes` |
 | `triangles.h`, `.inl` | `fan_planes` |
+| `wide.h` | the lane types `f64x4` and `f64x8`, and vectors in lanes |
 | `helpers/` | each algorithm written once over the level's lanes; internal |
 | `scalar/`, `sse/`, `avx/`, `avx512/`, `neon/` | the lanes and level choices of each level; internal |

@@ -1,9 +1,11 @@
 #pragma once
 
-#include "../../vecmath/vecmath.h"
+#include "../helpers/compiler.inl"
+#include "../vecmath/vecmath.h"
 
-// Doubles in lanes, for the solvers, whose kernels are written once over the lane type F: f64x4 at
-// every level, and f64x8 at v4 (namespace styx::physics::helpers, not part of the API).
+// Doubles in lanes (namespace styx::batch::wide), for kernels that work on 4 or 8 things at once
+// and are written once over the lane type F: f64x4 at every level, and f64x8 at v4. The solvers of
+// physics are written this way.
 //
 // What a lane type gives, all of it lane by lane:
 //
@@ -20,26 +22,26 @@
 // f64x4 also has take_run( p ), four doubles in a row, and total_of( a ), the sum of its lanes.
 
 #if defined( VECMATH_HAS_AVX )
-#include "../avx/f64x4_avx.inl"
+#include "avx/f64x4_avx.inl"
 #else
 #if defined( VECMATH_HAS_SSE2 )
-#include "../sse/f64x4_sse.inl"
+#include "sse/f64x4_sse.inl"
 #else
 #if defined( VECMATH_HAS_NEON )
-#include "../neon/f64x4_neon.inl"
+#include "neon/f64x4_neon.inl"
 #else
-#include "../scalar/f64x4_scalar.inl"
+#include "scalar/f64x4_scalar.inl"
 #endif
 #endif
 #endif
 
 #if defined( VECMATH_HAS_AVX512 )
-#include "../avx512/f64x8_avx512.inl"
+#include "avx512/f64x8_avx512.inl"
 #endif
 
 namespace styx {
-  namespace physics {
-    namespace helpers {
+  namespace batch {
+    namespace wide {
       // One lane read or written: for building the lanes and storing them back, not in the loops.
       template <class F> inline fp64 lane( const F &a, uint32 i ) {
         return reinterpret_cast<const fp64 *>( &a )[i];
@@ -146,6 +148,6 @@ namespace styx {
           mul_add( m.xz, v.x, mul_add( m.yz, v.y, m.zz * v.z ) )
         };
       }
-    } // namespace helpers
-  } // namespace physics
+    } // namespace wide
+  } // namespace batch
 } // namespace styx
