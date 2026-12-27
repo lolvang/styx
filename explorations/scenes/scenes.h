@@ -100,12 +100,16 @@ namespace scenes {
     }
     void hinge(
       physics::body_id a, physics::body_id b, const vec3 &p, const vec3 &axis, fp64 lower,
-      fp64 upper
+      fp64 upper, fp64 friction = 0
     ) {
       physics::joint &j = *physics::find_joint( w, physics::add_hinge( w, a, b, p, axis ) );
       j.limit           = true;
       j.lower           = lower;
       j.upper           = upper;
+      j.friction        = friction;
+    }
+    void ball( physics::body_id a, physics::body_id b, const vec3 &p, fp64 friction ) {
+      physics::find_joint( w, physics::add_ball( w, a, b, p ) )->friction = friction;
     }
     void turn(
       physics::body_id wheel, physics::body_id frame, fp64 speed, fp64 most,
@@ -524,6 +528,7 @@ namespace scenes {
   }
 
   // A figure of 11 capsules, its pelvis at p: hinges at elbows and knees, ball joints elsewhere.
+  // Their friction, N m, is that of a limp body: it lets the figure sink together but not swing on.
   inline void figure( stage &s, const vec3 &p, const vec3 &velocity, uint32 group, uint32 paint ) {
     const quat             up = quat::identity(), lying = quat::rotation_x( pi / 2 );
     const physics::body_id pelvis =
@@ -535,8 +540,8 @@ namespace scenes {
     s.tracked[s.tracked_count++] = pelvis.slot;
     physics::body_id all[11]     = { pelvis, chest, head };
     uint32           count       = 3;
-    physics::add_ball( s.w, pelvis, chest, p + vec3( 0, 0.14, 0 ) );
-    physics::add_ball( s.w, chest, head, p + vec3( 0, 0.7, 0 ) );
+    s.ball( pelvis, chest, p + vec3( 0, 0.14, 0 ), 12 );
+    s.ball( chest, head, p + vec3( 0, 0.7, 0 ), 3 );
     for( fp64 z = -1; z < 2; z += 2 ) {
       const vec3 shoulder = p + vec3( 0, 0.55, 0.22 * z ), hip = p + vec3( 0, -0.08, 0.11 * z );
       const vec3 across( 0, 0, 1 );
@@ -549,10 +554,10 @@ namespace scenes {
         s.add( geometric::make_segment( hip - vec3( 0, 0.2, 0 ), up, 0.14, 0.075 ), 1000, paint );
       const physics::body_id shin =
         s.add( geometric::make_segment( hip - vec3( 0, 0.6, 0 ), up, 0.16, 0.06 ), 1000, 5 );
-      physics::add_ball( s.w, chest, upper, shoulder );
-      s.hinge( upper, lower, shoulder - vec3( 0, 0.28, 0 ), across, 0, 2.4 );
-      physics::add_ball( s.w, pelvis, thigh, hip );
-      s.hinge( thigh, shin, hip - vec3( 0, 0.4, 0 ), across, -2.4, 0 );
+      s.ball( chest, upper, shoulder, 2 );
+      s.hinge( upper, lower, shoulder - vec3( 0, 0.28, 0 ), across, 0, 2.4, 1.5 );
+      s.ball( pelvis, thigh, hip, 8 );
+      s.hinge( thigh, shin, hip - vec3( 0, 0.4, 0 ), across, -2.4, 0, 4 );
       const physics::body_id limbs[4] = { upper, lower, thigh, shin };
       for( physics::body_id limb : limbs ) {
         all[count++] = limb;
