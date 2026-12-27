@@ -2141,6 +2141,7 @@ on MSVC, so warnings fail them.
 | `seams` | Bodies sliding over ground made of several static bodies: why they catch on the seams, and a pass over all of a body's contacts that takes out those another piece hides, on seams, gaps, uneven tops, steps, walls, ridges, hills and piles, with its cost, in `explorations/seams` | the target CPU |
 | `broadphase` | Structures for the physics layer's pair search against brute force: one axis, a grid, a kd-tree, binary and eight-wide trees of boxes, rebuilt each step or kept with a margin, from 400 to 100,000 bodies, at rest, moving, asleep and waking, in `explorations/broadphase` | the target CPU |
 | `scenes` | Larger scenes on the physics layer, a house under a wrecking ball, trucks, a bridge, a landslide and more, with both solvers and a fine run: what each step takes, and a recording to watch on a page, in `explorations/scenes` | the target CPU |
+| `streaming` | Piles that sleep taken out of the world and put back without their contacts, then woken, hit or undermined, and bodies put back at full speed, with both solvers, in `explorations/streaming` | the target CPU |
 <!-- /build:steps -->
 
 The tests use [Catch2](https://github.com/catchorg/Catch2) v2 (vendored as `test/catch.hpp`) and are

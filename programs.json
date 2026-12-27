@@ -690,6 +690,11 @@
       "step": "scenes",
       "description": "Larger scenes on the physics layer, a house under a wrecking ball, trucks, a bridge, a landslide and more, with both solvers and a fine run: what each step takes, and a recording to watch on a page, in explorations/scenes",
       "source": "explorations/scenes/main.cpp"
+    },
+    {
+      "step": "streaming",
+      "description": "Piles that sleep taken out of the world and put back without their contacts, then woken, hit or undermined, and bodies put back at full speed, with both solvers, in explorations/streaming",
+      "source": "explorations/streaming/main.cpp"
     }
   ]
 }
