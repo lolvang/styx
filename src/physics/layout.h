@@ -70,6 +70,9 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, joint, damping_ratio );
       STYX_LAYOUT_FIELD( h, joint, friction );
       STYX_LAYOUT_FIELD( h, joint, motor_speed );
+      STYX_LAYOUT_FIELD( h, joint, target_time );
+      STYX_LAYOUT_FIELD( h, joint, target_angle );
+      STYX_LAYOUT_FIELD( h, joint, target_pose );
       STYX_LAYOUT_FIELD( h, joint, impulse );
       STYX_LAYOUT_FIELD( h, joint, generation );
       STYX_LAYOUT_FIELD( h, joint, used );

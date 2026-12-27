@@ -2,6 +2,7 @@
 
 #include "../joints.h"
 #include "avbd_body_helpers.inl"
+#include "motor_helpers.inl"
 
 // AVBD's joints: a joint's lines as the step begins, what they add to a body's system, the dual
 // pass that updates them, and storing them back.
@@ -34,7 +35,7 @@ namespace styx {
         // The friction's lines, on how far A turns against B: about x, y and z, or for a hinge
         // about its axis as the step begins. A bound holds their forces together.
         uint32    rub_count; // 0 without friction
-        fp64      driven;    // how far a motor is to turn B against A in the step
+        fp64      driven[3]; // how far a motor is to turn B against A about them in the step
         vec3      rub_axis[3];
         avbd_line rub[3];
         vec3      rub_force, rub_stiff; // at the latest evaluation, along the axes
@@ -139,7 +140,7 @@ namespace styx {
       ) {
         const joint &j = *r.source;
         r.rub_count    = !( j.friction > 0 ) ? 0 : j.hinge ? 1 : 3;
-        r.driven       = 0; // until prepare_joint, which has the step
+        r.driven[0] = r.driven[1] = r.driven[2] = 0; // until prepare_joint, which has the step
         // counted from the poses, as closing the joints' gaps before the step turns bodies too
         const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
         const vec3 off =
@@ -159,7 +160,7 @@ namespace styx {
         const vec3 turned = st.turned[j.a] - st.turned[j.b];
         fp64       c[3]   = { 0, 0, 0 };
         for( uint32 i = 0; i < j.rub_count; ++i ) {
-          c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned ) + j.driven;
+          c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned ) + j.driven[i];
         }
         return vec3( c[0], c[1], c[2] );
       }
@@ -272,20 +273,23 @@ namespace styx {
         }
       }
 
-      // How far a motor turns B against A in a step to end it at its speed. By BDF2 the speed is
-      // that of the last move too, as in set_spring.
-      inline fp64 driven_by( const avbd_joint &j, fp64 h, const avbd_body_memory *last ) {
+      // How far a motor turns B against A about the friction's axes in a step to end it at its
+      // speed. By BDF2 the speed is that of the last move too, as in set_spring.
+      inline void set_motor( avbd_joint &j, const world &w, fp64 h, const avbd_body_memory *last ) {
         if( !is_motor( *j.source ) ) {
-          return 0;
+          return;
         }
         const bool by_a = last != nullptr && last[j.a].has_last;
         const bool by_b = last != nullptr && last[j.b].has_last;
-        if( !by_a && !by_b ) {
-          return j.source->motor_speed * h * 3 / 2; // the first step is implicit Euler's
+        const vec3 none( 0, 0, 0 );
+        const vec3 before =
+          ( by_b ? last[j.b].last_turned : none ) - ( by_a ? last[j.a].last_turned : none );
+        // h is 2/3 of the step, but for the first one, which is implicit Euler's
+        const vec3 spin = motor_spin( w, *j.source, h * 3 / 2 );
+        const vec3 turn = by_a || by_b ? spin * h + before / 3 : spin * ( h * 3 / 2 );
+        for( uint32 i = 0; i < j.rub_count; ++i ) {
+          j.driven[i] = dot( j.rub_axis[i], turn );
         }
-        const fp64 a = by_a ? dot( j.rub_axis[0], last[j.a].last_turned ) : 0;
-        const fp64 b = by_b ? dot( j.rub_axis[0], last[j.b].last_turned ) : 0;
-        return j.source->motor_speed * h + ( b - a ) / 3;
       }
 
       // The joint's stiffnesses for a step of h, and what of its errors the step leaves: all, where
@@ -317,7 +321,7 @@ namespace styx {
             l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], start ), l.most[side] );
           }
         }
-        j.driven        = driven_by( j, h, last );
+        set_motor( j, w, h, last );
         const fp64 left = closed && !j.spring ? 1 : t.joint_left;
         j.pin_left      = vec3( j.pin[0].c0, j.pin[1].c0, j.pin[2].c0 ) * ( j.spring ? 0 : left );
         j.align_left[0] = left * j.align[0].c0;

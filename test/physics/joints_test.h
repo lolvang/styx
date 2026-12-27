@@ -40,6 +40,7 @@ namespace styx {
           CHECK_FALSE( all[i]->limit );
           CHECK( all[i]->friction == 0 );
           CHECK( all[i]->motor_speed == 0 );
+          CHECK( all[i]->target_time == 0 );
         }
         CHECK( ball.hertz == 0 );
         CHECK( spring.hertz == 2 );

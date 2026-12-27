@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../joints.h"
+#include "motor_helpers.inl"
 #include "soft_spring_helpers.inl"
 
 // The soft step's joints, solved one at a time in the order of their slots: Box3D's spherical and
@@ -47,9 +48,12 @@ namespace styx {
         fp64         lower_impulse, upper_impulse, tilt_impulse;
         softness     spring; // a soft joint's, at its own frequency
         // the friction's impulse, the most it may be, and the inverse of its effective mass now
-        vec3 friction;
-        fp64 most_friction;
-        sym3 turn_mass;
+        vec3           friction;
+        fp64           most_friction;
+        vec3           drive; // B's spin less A's that the friction holds: 0, or a motor's
+        fp64           h;
+        motor_softness give;
+        sym3           turn_mass, turn_give; // the latter a motor's part of that inverse
       };
 
       // v, shortened to a length of most.
@@ -93,6 +97,9 @@ namespace styx {
         r.upper_impulse = j.limit ? std::fmax( j.impulse.limit * share, 0.0 ) : 0;
         r.spring        = make_soft( j.hertz, j.damping_ratio, h );
         r.most_friction = j.friction * h;
+        r.drive         = vec3( 0, 0, 0 );
+        r.h             = h;
+        r.give          = motor_give( j, h );
         r.friction      = held_within( j.impulse.friction * -share, r.most_friction );
 
         r.tilt_impulse = j.tilt_limit ? std::fmax( j.impulse.tilt * share, 0.0 ) : 0;
@@ -220,6 +227,16 @@ namespace styx {
         };
       }
 
+      inline sym3 add( const sym3 &a, const sym3 &b ) {
+        return sym3{ a.xx + b.xx, a.xy + b.xy, a.xz + b.xz, a.yy + b.yy, a.yz + b.yz, a.zz + b.zz };
+      }
+
+      // What a motor adds to the inverse k of its effective mass.
+      inline sym3 give_of( const sym3 &k, const motor_softness &g ) {
+        return sym3{ k.xx * g.share + g.more, k.xy * g.share, k.xz * g.share,
+                     k.yy * g.share + g.more, k.yz * g.share, k.zz * g.share + g.more };
+      }
+
       inline vec3 mul( const sym3 &m, const vec3 &v ) {
         return vec3(
           m.xx * v.x + m.xy * v.y + m.xz * v.z, m.xy * v.x + m.yy * v.y + m.yz * v.z,
@@ -243,14 +260,19 @@ namespace styx {
         if( r.turns != nullptr ) {
           *r.turns = joint_turns_of( w, *r.source );
         }
+        if( is_motor( *r.source ) ) {
+          r.drive = motor_spin( w, *r.source, r.h );
+        }
         if( r.most_friction > 0 && !r.source->hinge ) {
           const mat3 &x = ba.inverse_inertia, &y = bb.inverse_inertia;
-          r.turn_mass = inverse(
-            sym3{
-              x( 0, 0 ) + y( 0, 0 ), x( 0, 1 ) + y( 0, 1 ), x( 0, 2 ) + y( 0, 2 ),
-              x( 1, 1 ) + y( 1, 1 ), x( 1, 2 ) + y( 1, 2 ), x( 2, 2 ) + y( 2, 2 )
-            }
-          );
+          const sym3 free = { x( 0, 0 ) + y( 0, 0 ), x( 0, 1 ) + y( 0, 1 ), x( 0, 2 ) + y( 0, 2 ),
+                              x( 1, 1 ) + y( 1, 1 ), x( 1, 2 ) + y( 1, 2 ), x( 2, 2 ) + y( 2, 2 ) };
+          if( r.give.share > 0 ) {
+            r.turn_give = give_of( free, r.give );
+            r.turn_mass = inverse( add( free, r.turn_give ) );
+          } else {
+            r.turn_mass = inverse( free );
+          }
         }
       }
 
@@ -283,16 +305,18 @@ namespace styx {
         if( !( r.most_friction > 0 ) ) {
           return;
         }
-        body      &ba   = w.bodies[r.a];
-        body      &bb   = w.bodies[r.b];
-        const vec3 spin = bb.angular_velocity - ba.angular_velocity;
+        body      &ba  = w.bodies[r.a];
+        body      &bb  = w.bodies[r.b];
+        const vec3 off = bb.angular_velocity - ba.angular_velocity - r.drive;
         vec3       wanted;
         if( r.source->hinge ) {
-          const vec3 &n   = r.turns->turn.axis;
-          const fp64  off = dot( spin, n ) - r.source->motor_speed;
-          wanted          = n * ( dot( r.friction, n ) - r.turns->turn.mass * off );
+          const vec3 &n = r.turns->turn.axis;
+          const fp64  m = r.turns->turn.mass, had = dot( r.friction, n );
+          const fp64  give = r.give.share + r.give.more * m; // of the inverse mass
+          wanted           = n * ( had - ( dot( off, n ) * m + give * had ) / ( 1 + give ) );
         } else {
-          wanted = r.friction - mul( r.turn_mass, spin );
+          const vec3 more = r.give.share > 0 ? off + mul( r.turn_give, r.friction ) : off;
+          wanted          = r.friction - mul( r.turn_mass, more );
         }
         const vec3 held = held_within( wanted, r.most_friction );
         turn_pair( ba, bb, held - r.friction );

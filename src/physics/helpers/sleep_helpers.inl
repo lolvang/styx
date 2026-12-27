@@ -2,6 +2,7 @@
 
 #include "../../algo/algo.h"
 #include "active_helpers.inl"
+#include "motor_helpers.inl"
 #include "world_helpers.inl"
 
 namespace styx {
@@ -48,14 +49,24 @@ namespace styx {
       }
       constexpr fp64 leaning_share = 0.05;
 
-      // Starts the wait for sleep over for the bodies of motors that have torque left. One that
-      // turns them more slowly than what counts as slow would else stop.
+      // Whether a motor still has somewhere to turn its bodies.
+      constexpr fp64 at_target = 0.01; // radians
+      inline bool    still_turns( const world &w, const joint &j ) {
+        if( !is_motor( j ) ) {
+          return false;
+        }
+        const vec3 left = j.target_time > 0 ? left_to_target( w, j ) : vec3( 1, 0, 0 );
+        return dot( left, left ) > at_target * at_target;
+      }
+
+      // Starts the wait for sleep over for the bodies of motors that have torque left and are not
+      // at their target. One that turns them more slowly than what counts as slow would else stop.
       inline void keep_driven_awake( world &w, const uint32 *island, fp64 dt, fp64 *least ) {
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j    = w.joints[i];
           const fp64   most = j.friction * dt * ( 1 - 1e-6 );
           if(
-            !j.used || !is_motor( j ) ||
+            !j.used || !still_turns( w, j ) ||
             dot( j.impulse.friction, j.impulse.friction ) >= most * most
           ) {
             continue;

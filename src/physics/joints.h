@@ -10,7 +10,7 @@ namespace styx {
     //
     // Adding or removing a joint wakes both bodies. They turn against each other freely; to hold
     // them back, as a worn hinge or a neck does, set the joint's friction, N m. To drive a hinge,
-    // set its motor_speed too.
+    // set its motor_speed too, and to turn a joint to an angle or a pose, its target.
     //
     // A stale body id, or the same body twice, gives a zeroed id and changes nothing. A full world
     // is reported through STYX_MEM_FAIL, then abort.

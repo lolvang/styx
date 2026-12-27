@@ -291,6 +291,109 @@ namespace styx {
       }
     }
 
+    // A motor with a target turns a hinge or a ball there against a weight, no faster than it may,
+    // doesn't swing past it, and then lets it sleep.
+    TEST_CASE( "physics_step_motor_reaches_target" ) {
+      const vec3 none( 0, 0, 0 );
+      const quat pose = quat::rotation( norm( vec3( 0.3, 0.2, 1 ) ), 0.8 );
+      for( uint32 i = 0; i < 4; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        const bool     ball  = i >= 2;
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        const body_id post   = s.add_ball_at( none, 0 );
+        const body_id bar    = s.add(
+          geo::make_box( vec3( 0.5, 0, 0 ), quat::identity(), vec3( 0.5, 0.1, 0.1 ) ), 1000
+        );
+        joint &j = *find_joint(
+          s.w, ball ? add_ball( s.w, post, bar, none ) :
+                      add_hinge( s.w, post, bar, none, vec3( 0, 0, 1 ) )
+        );
+        j.friction     = 3 * 10 * 0.5 / s.at( bar ).inverse_mass;
+        j.target_time  = 0.1;
+        j.target_angle = 0.8;
+        j.target_pose  = pose;
+        j.motor_speed  = 2;
+        fp64 fastest = 0, nearest = 9, past = 0, left = 0;
+        for( uint32 k = 0; k < 120; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          fastest = std::fmax( fastest, len( s.at( bar ).angular_velocity ) );
+          left =
+            ball ?
+              2 * std::acos( std::fmin( std::fabs( dot( s.at( bar ).rotation, pose ) ), 1.0 ) ) :
+              std::fabs( 0.8 - hinge_angle( s.w, j ) );
+          nearest = std::fmin( nearest, left );
+          past    = std::fmax( past, left - nearest );
+        }
+        CAPTURE( i );
+        CHECK( left < 5e-3 );
+        CHECK( past < 5e-3 );
+        CHECK( fastest < 2.05 );
+        CHECK( fastest > 1.8 );
+        CHECK( s.at( bar ).asleep );
+      }
+    }
+
+    // A hinge with limits goes to its target within them, though the other way round is shorter,
+    // and one without takes the shorter way.
+    TEST_CASE( "physics_step_motor_keeps_within_limits" ) {
+      const vec3 none( 0, 0, 0 );
+      for( uint32 i = 0; i < 4; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        s.w.gravity          = none;
+        const body_id post = s.add_ball_at( none, 0 ), ball = s.add_ball_at( none, 1000 );
+        joint        &j = *find_joint( s.w, add_hinge( s.w, post, ball, none, vec3( 0, 0, 1 ) ) );
+        s.at( ball ).rotation = quat::rotation_z( 2.5 );
+        j.limit               = i < 2;
+        j.lower               = -2.7;
+        j.upper               = 2.7;
+        j.friction            = 1000 / s.at( ball ).inverse_mass;
+        j.target_time         = 0.1;
+        j.target_angle        = -2.5;
+        fp64 middle           = 9; // the nearest to 0 that it comes
+        for( uint32 k = 0; k < 120; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          middle = std::fmin( middle, std::fabs( hinge_angle( s.w, j ) ) );
+        }
+        CAPTURE( i );
+        CHECK( hinge_angle( s.w, j ) == Approx( -2.5 ).epsilon( 5e-3 ) );
+        CHECK( ( middle < 0.5 ) == j.limit );
+      }
+    }
+
+    // Motors that are much stronger than they need to be hold a chain of thin limbs still.
+    TEST_CASE( "physics_step_motors_hold_chain_still" ) {
+      for( uint32 i = 0; i < 2; ++i ) {
+        step_scene     s( 4 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i == 0 ? solver_soft : solver_avbd;
+        body_id last         = s.add_ball_at( vec3( 0, 0, 0 ), 0 );
+        for( uint32 n = 0; n < 3; ++n ) {
+          const body_id bar = s.add(
+            geo::make_box(
+              vec3( 0.25 + 0.5 * n, 0, 0 ), quat::identity(), vec3( 0.22, 0.05, 0.05 )
+            ),
+            1000
+          );
+          joint &j      = *find_joint( s.w, add_ball( s.w, last, bar, vec3( 0.5 * n, 0, 0 ) ) );
+          j.friction    = 1e5; // the first needs 100
+          j.target_time = 0.1;
+          j.target_pose = quat::rotation( norm( vec3( 0.3, 0.2, 1 ) ), 0.8 );
+          last          = bar;
+        }
+        for( uint32 k = 0; k < 150; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CAPTURE( i );
+        CHECK( s.at( last ).asleep );
+      }
+    }
+
     // A hinge whose anchors a spring joins, as a driven wheel's on a car, still keeps its axes
     // along each other: what a blow leaves them off is taken away.
     TEST_CASE( "physics_step_sprung_hinge_keeps_axis" ) {

@@ -29,9 +29,11 @@ namespace styx {
       j.tilt_limit      = false;
       j.most_tilt       = 0;
       j.hertz = j.damping_ratio = j.friction = j.motor_speed = 0;
-      j.impulse    = joint_impulse{ none, { 0, 0 }, 0, 0, none };
-      j.generation = generation;
-      j.used       = true;
+      j.target_time = j.target_angle = 0;
+      j.target_pose                  = conj( ba->rotation ) * bb->rotation;
+      j.impulse                      = joint_impulse{ none, { 0, 0 }, 0, 0, none };
+      j.generation                   = generation;
+      j.used                         = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];

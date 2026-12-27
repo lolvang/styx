@@ -231,7 +231,7 @@ namespace styx {
 
       // Whether the joint's friction turns it instead of holding it still.
       inline bool is_motor( const joint &j ) {
-        return j.hinge && j.friction > 0 && j.motor_speed != 0;
+        return j.friction > 0 && ( j.target_time > 0 || ( j.hinge && j.motor_speed != 0 ) );
       }
 
       // Takes the joint out of its slot, which must be in use.

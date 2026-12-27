@@ -21,7 +21,7 @@ namespace styx {
     // would hang in the air.
     //
     // A motor that has torque left keeps its bodies awake, however slowly it turns them. One that
-    // is stuck may sleep.
+    // is stuck, or at its target, may sleep.
     //
     // Nothing else wakes a sleeper. Wake the bodies yourself after changing gravity, or after
     // moving a static body away from under them.

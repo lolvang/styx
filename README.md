@@ -1634,6 +1634,22 @@ m.friction        = 500; // N m
 m.motor_speed     = 12;  // rad/s, B against A about the hinge's axis
 ```
 
+It can also turn to a target and hold it there, a hinge to an angle and a ball joint to a pose. It
+slows down on its way, so that a door shuts softly and an arm stops where it should, as long as its
+torque is enough for what it carries:
+
+```cpp
+physics::joint &e = *physics::find_joint( w, elbow ); // a hinge
+e.friction        = 40;  // N m
+e.target_time     = 0.1; // s, in which it closes about two thirds of what is left
+e.target_angle    = 1.2; // radians, from how it stood when made
+
+physics::joint &h = *physics::find_joint( w, shoulder ); // a ball joint
+h.friction        = 80;
+h.target_time     = 0.1;
+h.target_pose     = quat::rotation_z( 0.8 ); // the arm's rotation in the chest's frame
+```
+
 A ball joint can also be held to the reach of a neck, a shoulder or a hip. Give it the axis along the
 limb and the middle of the cone that the axis is to stay in, then set how far it may tilt from there
 and how far it may twist about itself:

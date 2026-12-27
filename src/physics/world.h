@@ -101,7 +101,18 @@ namespace styx {
       // rad/s: how fast the friction turns a hinge instead of holding it still, B against A about
       // the axis: a motor, and the friction the most torque it has. It keeps its bodies awake for
       // as long as it has torque left; wake them after changing it
-      fp64          motor_speed;
+      fp64 motor_speed;
+      // Above 0 the friction turns the joint, a hinge or a ball, to its target and holds it there,
+      // up to 0.01 radians off under its whole torque. It goes the faster the further it has left,
+      // and closes all but about a third of that in this time, s; motor_speed, unless 0, is then
+      // the fastest it goes.
+      //
+      // As the most torque it has, the friction must be enough for the load and to stop in that
+      // time, or it swings past. Below 0.1 s, long chains of joints may keep swinging at 60 Hz.
+      // Wake the bodies after changing the target
+      fp64          target_time;
+      fp64          target_angle; // a hinge's, radians: the shorter way, or within its limits
+      quat          target_pose;  // a ball's: B's rotation in A's frame, at first as when made
       joint_impulse impulse;
       uint32        generation; // the slot's (joint_id)
       bool          used;       // false in a free slot
