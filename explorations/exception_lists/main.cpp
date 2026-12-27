@@ -22,6 +22,10 @@
 #include <cstdio>
 #include <cstring>
 
+// The library's hooks this program sets (src/geometric/helpers/hooks.inl).
+static bool split_faces = true;
+#define STYX_HOOK_SPLIT_FACES() split_faces
+
 #include "../../src/styx.h"
 #include "../compiler.h"
 
@@ -570,7 +574,7 @@ namespace {
 } // namespace
 
 int main() {
-  gh::temp_split_faces = false; // measured on the hulls as built before the face split
+  split_faces = false; // measured on the hulls as built before the face split
   mem::growing_arena arena( 1 << 20, 1 << 20, 1u << 30 );
   mem::growing_arena scratch( 1 << 20, 1 << 20, 1u << 30 );
   vec3              *pts = arena.push_array<vec3>( 6000 );

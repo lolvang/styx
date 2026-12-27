@@ -38,6 +38,22 @@
 #include <cstring>
 #include <vector>
 
+#if defined( QH_PHASES )
+#include "../../src/types/types.h"
+
+#include "../../src/os/os.h"
+
+// The library's hook for the time of Quickhull's phases (src/geometric/helpers/hooks.inl).
+static double      quickhull_ticks[7] = {};
+static styx::int64 quickhull_at       = 0;
+static void        quickhull_phase( unsigned phase ) {
+  const styx::int64 now = styx::os::ticks();
+  quickhull_ticks[phase] += double( now - quickhull_at );
+  quickhull_at = now;
+}
+#define STYX_HOOK_QUICKHULL_PHASE( phase ) quickhull_phase( phase )
+#endif
+
 #include "../../src/styx.h"
 #include "../compiler.h"
 
@@ -1316,8 +1332,8 @@ namespace {
           continue;
         }
 #if defined( QH_PHASES )
-        for( int i = 0; i < 8; ++i ) {
-          geometric::helpers::qh_phase[i] = 0;
+        for( int i = 0; i < 7; ++i ) {
+          quickhull_ticks[i] = 0;
         }
 #endif
         timer::Timer clock;
@@ -1341,14 +1357,14 @@ namespace {
         ns[b] = 1e9 * spent / fp64( built );
 #if defined( QH_PHASES )
         if( b == 0 ) {
-          // make_hull_data's parts, ns per build (compiled with QH_PHASES): setup and the first
-          // tetrahedron, the 26 extremes, adding them, the first hand-out, the steps, merging,
-          // writing (with the start table).
+          // make_hull_data's parts, ns per build (compiled with QH_PHASES): setup, the
+          // extremes and the first tetrahedron, adding the extremes, the first hand-out, the steps,
+          // merging, writing (with the start table).
           const fp64 per = 1e9 * os::tick_seconds() / fp64( built );
           std::printf( "  phases:" );
-          for( int i = 0; i < 7; ++i ) {
-            std::printf( " %9.0f", geometric::helpers::qh_phase[i] * per );
-            geometric::helpers::qh_phase[i] = 0;
+          for( int i = 1; i < 7; ++i ) {
+            std::printf( " %9.0f", quickhull_ticks[i] * per );
+            quickhull_ticks[i] = 0;
           }
           std::printf( "\n" );
         }

@@ -3,6 +3,7 @@
 
 #include "../hull.h" // the face mesh, shared with Quickhull
 #include "gjk_helpers.inl"
+#include "hooks.inl"
 
 namespace styx {
   namespace geometric {
@@ -11,10 +12,6 @@ namespace styx {
       // face, relative to the face's distance (or the size, for a distance near 0).
       constexpr fp64   epa_relative_tolerance = 1e-9;
       constexpr uint32 epa_max_iterations     = 128;
-
-      // EXPERIMENT (explorations): why the last EPA run stopped: 1 no face, 2 lower bound fell,
-      // 3 passed the upper bound, 4 iteration cap, 5 converged, 6 horizon below 3 edges.
-      inline uint32 temp_epa_exit = 0;
 
       // The scale of a shape's stored values, which EPA allows in its bound checks: half of
       // fp32's spacing at a float hull's largest coordinate, 0 for every other shape. A float
@@ -346,27 +343,26 @@ namespace styx {
           uint32     iterations = 0;
           bool       converged  = false;
           const fp64 serr       = epa_storage_scale( a.core ) + epa_storage_scale( b.core );
-          temp_epa_exit         = 0;
-          fm_face kept;          // the last face that was right
-          uint32  kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
+          fm_face    kept;          // the last face that was right
+          uint32     kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
           for( ;; ) {
             const uint32 best = epa_closest( poly.mesh );
             if( best == qh_none ) {
-              temp_epa_exit = 1;
+              STYX_HOOK_EPA_EXIT( 1 );
               break;
             }
             const fm_face &face = poly.mesh.faces[best];
             if(
               have && ( face.offset < kept.offset - eps - serr || face.offset > upper + eps + serr )
             ) {
-              temp_epa_exit = face.offset < kept.offset - eps - serr ? 2 : 3;
+              STYX_HOOK_EPA_EXIT( face.offset < kept.offset - eps - serr ? 2 : 3 );
               break;
             }
             kept      = face;
             kept_slot = best;
             have      = true;
             if( iterations == epa_max_iterations ) {
-              temp_epa_exit = 4;
+              STYX_HOOK_EPA_EXIT( 4 );
               break;
             }
             const gjk_vertex v = epa_support( a, b, face.normal );
@@ -377,14 +373,14 @@ namespace styx {
                                epa_relative_tolerance * face.offset :
                                eps;
             if( h - face.offset <= tol ) {
-              converged     = true;
-              temp_epa_exit = 5;
+              converged = true;
+              STYX_HOOK_EPA_EXIT( 5 );
               break;
             }
             const uint32 eye = poly.add_point( v );
             poly.mesh.find_horizon( best, v.w );
             if( poly.mesh.horizon.count < 3 ) {
-              temp_epa_exit = 6;
+              STYX_HOOK_EPA_EXIT( 6 );
               break;
             }
             kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused

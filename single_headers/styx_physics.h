@@ -30689,6 +30689,51 @@ namespace styx {
 // (hull_climb_verticesf) and may then pick another of tied vertices.
 
 
+// Hooks for programs that study the algorithms, such as the explorations: macros the code calls
+// with a value or asks for a choice, as the arenas call STYX_MEM_FAIL. A program defines the ones
+// it wants, before it includes styx, as a call to a function of its own, and keeps the state
+// there. By default a hook is empty, or its usual answer. All files of a program must define them
+// alike. They follow the code they sit in and may change without notice.
+
+// The core's support function is called by GJK or EPA.
+#if !defined( STYX_HOOK_SUPPORT_CALL )
+#define STYX_HOOK_SUPPORT_CALL()
+#endif
+
+// Why EPA stopped: 1 no face, 2 lower bound fell, 3 passed the upper bound, 4 iteration cap,
+// 5 converged, 6 horizon below 3 edges.
+#if !defined( STYX_HOOK_EPA_EXIT )
+#define STYX_HOOK_EPA_EXIT( why )
+#endif
+
+// Whether a float hull's scan computes in fp32 only.
+#if !defined( STYX_HOOK_FP32_SCAN )
+#define STYX_HOOK_FP32_SCAN() false
+#endif
+
+// The feature the manifold found on a hull's face: its normal, and its count of vertices in ids,
+// which has room for all the hull's. The hook may change them.
+#if !defined( STYX_HOOK_HULL_FEATURE )
+#define STYX_HOOK_HULL_FEATURE( hull, feature )
+#endif
+
+// Whether the lean hull splits its faces of hull_split_from or more corners.
+#if !defined( STYX_HOOK_SPLIT_FACES )
+#define STYX_HOOK_SPLIT_FACES() true
+#endif
+
+// A phase of the lean hull's build ends: 1 split form, 2 copy, 3 lowering, 4 neighbours and edges,
+// 5 start table; or 6, the float converter's lowering. 0 comes where the first of them begins.
+#if !defined( STYX_HOOK_LEAN_PHASE )
+#define STYX_HOOK_LEAN_PHASE( phase )
+#endif
+
+// A phase of Quickhull ends: 1 setup and the extremes, 2 the extremes added, 3 the first hand-out,
+// 4 the steps, 5 merging, 6 writing. 0 comes where it begins.
+#if !defined( STYX_HOOK_QUICKHULL_PHASE )
+#define STYX_HOOK_QUICKHULL_PHASE( phase )
+#endif
+
 namespace styx {
   namespace geometric {
     namespace helpers {
@@ -30696,11 +30741,8 @@ namespace styx {
         return vec3( h.nx[f], h.ny[f], h.nz[f] );
       }
 
-      // EXPERIMENT (explorations/fp32_support): the float hull's scan in fp32 only.
-      inline bool temp_fp32_scan = false;
-
       inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
-        if( temp_fp32_scan ) {
+        if( STYX_HOOK_FP32_SCAN() ) {
           return batch::furthest_along_in_fp32( h.x, h.y, h.z, h.padded_count, d, h.bound );
         }
         return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d, h.bound );
@@ -31137,11 +31179,8 @@ namespace styx {
 
       // The core's furthest point in world direction d: d * rotation is the direction in the
       // core's local space (the transpose turns it back).
-      // EXPERIMENT (explorations/fp32_support): support calls, counted.
-      inline uint64 temp_support_calls = 0;
-
       inline vec3 gjk_support( const gjk_shape &s, const vec3 &d ) {
-        ++temp_support_calls;
+        STYX_HOOK_SUPPORT_CALL();
         return s.position + s.rotation * support( s.core, d * s.rotation );
       }
 
@@ -33269,13 +33308,6 @@ namespace styx {
 
       // ---- Split faces ------------------------------------------------------------------------
 
-      // EXPERIMENT (explorations/hull_split): whether the lean hull splits its faces of
-      // hull_split_from or more corners. On while it is measured.
-      inline bool temp_split_faces = true;
-      // TEMP timing of the lean hull's build (explorations/hull_split phases): split form, copy,
-      // lowering, neighbours and edges, start table; then the converter's lowering.
-      inline int64 temp_split_ticks[6] = {};
-
       // A face of many corners bends by the storage's rounding, and the climb can stop on it
       // short of the true support, by up to about the bend times the face's radius over its edge.
       // The lean hull splits each face of hull_split_from or more corners into pieces of up to
@@ -33578,20 +33610,17 @@ namespace styx {
         const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
         const hull_measured mz = hull_form_measure( form );
-        int64               t0 = os::ticks();
-        const hull_split    s  = temp_split_faces ? hull_split_form( form, scratch ) :
+        STYX_HOOK_LEAN_PHASE( 0 );
+        const hull_split    s  = STYX_HOOK_SPLIT_FACES() ? hull_split_form( form, scratch ) :
                                                     hull_split{ form, nullptr, nullptr, 0 };
-        int64               t1 = os::ticks();
-        temp_split_ticks[0] += t1 - t0;
+        STYX_HOOK_LEAN_PHASE( 1 );
         const hull_form &h = s.form;
         hull_copied      c = hull_form_copy( h, out );
-        t0                 = os::ticks();
-        temp_split_ticks[1] += t0 - t1;
+        STYX_HOOK_LEAN_PHASE( 2 );
         if( s.piece_first != 0 ) {
           hull_lower_pieces( s, c );
         }
-        t1 = os::ticks();
-        temp_split_ticks[2] += t1 - t0;
+        STYX_HOOK_LEAN_PHASE( 3 );
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
         uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
@@ -33619,10 +33648,9 @@ namespace styx {
         r->area          = mz.area;
         r->mean_width    = mz.mean_width;
         r->piece_first   = s.piece_first;
-        t0               = os::ticks();
-        temp_split_ticks[3] += t0 - t1;
+        STYX_HOOK_LEAN_PHASE( 4 );
         hull_fill_starts( *r );
-        temp_split_ticks[4] += os::ticks() - t0;
+        STYX_HOOK_LEAN_PHASE( 5 );
         return r;
       }
 
@@ -33655,7 +33683,7 @@ namespace styx {
           ny[f] = fp32( h.normals[f].y );
           nz[f] = fp32( h.normals[f].z );
         }
-        const int64 tl = os::ticks();
+        STYX_HOOK_LEAN_PHASE( 0 );
         if( h.piece_first != 0 ) {
           // The pieces' own corners lowered again in fp32's rounding, parents first, as the
           // double build did (hull_split_form); the pieces keep their face's normal.
@@ -33709,7 +33737,7 @@ namespace styx {
             }
           }
         }
-        temp_split_ticks[5] += os::ticks() - tl;
+        STYX_HOOK_LEAN_PHASE( 6 );
         r->x  = x;
         r->y  = y;
         r->z  = z;
@@ -33760,7 +33788,7 @@ namespace styx {
         const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
         const hull_measured mz = hull_form_measure( form );
-        const hull_split    s  = temp_split_faces ? hull_split_form( form, scratch ) :
+        const hull_split    s  = STYX_HOOK_SPLIT_FACES() ? hull_split_form( form, scratch ) :
                                                     hull_split{ form, nullptr, nullptr, 0 };
         const hull_form    &h  = s.form;
         hull_copied         c  = hull_form_copy( h, scratch );
@@ -34729,19 +34757,6 @@ namespace styx {
         }
       }
 
-#if defined( QH_PHASES )
-      inline fp64  qh_phase[8] = {};
-      inline int64 qh_phase_at = 0;
-#define QH_PHASE( i )                         \
-  do {                                        \
-    const int64 now = os::ticks();            \
-    qh_phase[i] += fp64( now - qh_phase_at ); \
-    qh_phase_at = now;                        \
-  } while( 0 )
-#else
-#define QH_PHASE( i )
-#endif
-
       // How many opposite pairs of directions the broad phase uses: 7 (the 6 axes and the 8
       // corner diagonals) or 13 (all 26 directions with components in { -1, 0, 1 }). 7 was as
       // fast or faster on every input measured: half the sums, and a polytope with about half
@@ -34913,7 +34928,7 @@ namespace styx {
         const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
         usize broad_points
       ) {
-        QH_PHASE( 7 );
+        STYX_HOOK_QUICKHULL_PHASE( 0 );
         // From broad_points points up (quickhull_options, hull.h), the broad phase: the points
         // furthest in the 2 * qh_pairs directions of qh_extremes (hull vertices) give the tolerance
         // and the first simplex, and are added to it before the first pass drops the points inside.
@@ -35769,11 +35784,10 @@ namespace styx {
         // Every face in creation order; an entry whose slot was reused is stale.
         col::block_array<fm_born, Large> order( scratch );
         const qh_tet                     t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
-        QH_PHASE( 0 );
-        QH_PHASE( 1 );
+        STYX_HOOK_QUICKHULL_PHASE( 1 );
         const qh_added added =
           qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, m.outside, order );
-        QH_PHASE( 2 );
+        STYX_HOOK_QUICKHULL_PHASE( 2 );
         // The memory the expansion uses is dead once the live faces are listed: everything pushed
         // after the mark (the ring, the work lists, the order's later blocks) is given back
         // then, and the stages after reuse it while it is still in the caches. The live faces'
@@ -35789,7 +35803,7 @@ namespace styx {
           work.deferred = scratch.push_array<qh_point>( n );
         }
         qh_first_handout( m, points, n, added, extremes > 0, order, work, ring, scratch );
-        QH_PHASE( 3 );
+        STYX_HOOK_QUICKHULL_PHASE( 3 );
         bool budget_reached = false;
         if( out.vertex_limit > 0 || out.face_limit > 0 ) {
           budget_reached = qh_expand_budget( m, points, n, order, work, ring, out, scratch );
@@ -35817,17 +35831,17 @@ namespace styx {
             qh_expand( m, points, n, order, work, arena_blocks, scratch );
           }
         }
-        QH_PHASE( 4 );
+        STYX_HOOK_QUICKHULL_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
         scratch.pop( scratch.pos() - mark );
         const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
         const qh_mass   mass  = qh_mass_of( points, polys );
-        QH_PHASE( 5 );
+        STYX_HOOK_QUICKHULL_PHASE( 5 );
         qh_result r =
           qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
         r.budget_reached = budget_reached;
-        QH_PHASE( 6 );
+        STYX_HOOK_QUICKHULL_PHASE( 6 );
         return r;
       }
 
@@ -39259,10 +39273,6 @@ namespace styx {
       constexpr fp64   epa_relative_tolerance = 1e-9;
       constexpr uint32 epa_max_iterations     = 128;
 
-      // EXPERIMENT (explorations): why the last EPA run stopped: 1 no face, 2 lower bound fell,
-      // 3 passed the upper bound, 4 iteration cap, 5 converged, 6 horizon below 3 edges.
-      inline uint32 temp_epa_exit = 0;
-
       // The scale of a shape's stored values, which EPA allows in its bound checks: half of
       // fp32's spacing at a float hull's largest coordinate, 0 for every other shape. A float
       // hull's faces are bent by its rounding up to about that, so a support or a face may miss
@@ -39593,27 +39603,26 @@ namespace styx {
           uint32     iterations = 0;
           bool       converged  = false;
           const fp64 serr       = epa_storage_scale( a.core ) + epa_storage_scale( b.core );
-          temp_epa_exit         = 0;
-          fm_face kept;          // the last face that was right
-          uint32  kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
+          fm_face    kept;          // the last face that was right
+          uint32     kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
           for( ;; ) {
             const uint32 best = epa_closest( poly.mesh );
             if( best == qh_none ) {
-              temp_epa_exit = 1;
+              STYX_HOOK_EPA_EXIT( 1 );
               break;
             }
             const fm_face &face = poly.mesh.faces[best];
             if(
               have && ( face.offset < kept.offset - eps - serr || face.offset > upper + eps + serr )
             ) {
-              temp_epa_exit = face.offset < kept.offset - eps - serr ? 2 : 3;
+              STYX_HOOK_EPA_EXIT( face.offset < kept.offset - eps - serr ? 2 : 3 );
               break;
             }
             kept      = face;
             kept_slot = best;
             have      = true;
             if( iterations == epa_max_iterations ) {
-              temp_epa_exit = 4;
+              STYX_HOOK_EPA_EXIT( 4 );
               break;
             }
             const gjk_vertex v = epa_support( a, b, face.normal );
@@ -39624,14 +39633,14 @@ namespace styx {
                                epa_relative_tolerance * face.offset :
                                eps;
             if( h - face.offset <= tol ) {
-              converged     = true;
-              temp_epa_exit = 5;
+              converged = true;
+              STYX_HOOK_EPA_EXIT( 5 );
               break;
             }
             const uint32 eye = poly.add_point( v );
             poly.mesh.find_horizon( best, v.w );
             if( poly.mesh.horizon.count < 3 ) {
-              temp_epa_exit = 6;
+              STYX_HOOK_EPA_EXIT( 6 );
               break;
             }
             kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused
@@ -41743,20 +41752,6 @@ namespace styx {
         return r;
       }
 
-      // EXPERIMENT (explorations/hull_apex): when set, gives the face the manifold uses for hull
-      // face f in place of the walk, with its normal: the apex's ring when f is a triangle of an
-      // apex's fan. ids has room for vertex_count.
-      struct temp_feature_face_res {
-        uint32 count;
-        vec3   normal;
-      };
-      inline temp_feature_face_res ( *temp_feature_face )(
-        const hull_data &h, uint32 f, uint32 *ids
-      ) = nullptr;
-      inline temp_feature_face_res ( *temp_feature_facef )(
-        const hull_dataf &h, uint32 f, uint32 *ids
-      ) = nullptr;
-
       // A hull core's feature facing l (local, length 1), in local space, its points pushed to
       // scratch. The float hulls' overloads are in manifold_helpersf.inl.
       inline manifold_feature hull_feature(
@@ -41777,16 +41772,11 @@ namespace styx {
           // The face walked into room for every vertex, the rest given back.
           f.face      = best;
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-          if( temp_feature_face != nullptr ) {
-            const temp_feature_face_res r = temp_feature_face( h, best, ids );
-            f.count                       = r.count;
-            f.normal                      = r.normal;
-          } else {
-            f.count  = hull_face( h, best, ids );
-            f.normal = h.normals[best];
-          }
+          f.ids       = ids;
+          f.count     = hull_face( h, best, ids );
+          f.normal    = h.normals[best];
+          STYX_HOOK_HULL_FEATURE( h, f );
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-          f.ids    = ids;
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];
@@ -42282,16 +42272,11 @@ namespace styx {
         ) {
           f.face      = best;
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-          if( temp_feature_facef != nullptr ) {
-            const temp_feature_face_res r = temp_feature_facef( h, best, ids );
-            f.count                       = r.count;
-            f.normal                      = r.normal;
-          } else {
-            f.count  = hull_face( h, best, ids );
-            f.normal = vec3( h.nx[best], h.ny[best], h.nz[best] );
-          }
+          f.ids       = ids;
+          f.count     = hull_face( h, best, ids );
+          f.normal    = vec3( h.nx[best], h.ny[best], h.nz[best] );
+          STYX_HOOK_HULL_FEATURE( h, f );
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-          f.ids    = ids;
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];

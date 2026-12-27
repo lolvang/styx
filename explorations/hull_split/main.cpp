@@ -1,6 +1,7 @@
 // Split hulls: the library's split of hull faces of 5 or more corners into pieces of up to 4
 // corners, with each piece's own corners lowered under its parent's planes
-// (helpers::hull_split_form), against the same hulls unsplit (helpers::temp_split_faces off).
+// (helpers::hull_split_form), against the same hulls unsplit (the hook STYX_HOOK_SPLIT_FACES
+// false).
 //
 // Per kind and size it reports the structure and build cost, convexity and the support's
 // shortfall against the furthest vertex, the time of gjk_epa_contact and manifold, and the
@@ -11,6 +12,25 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+
+#include "../../src/types/types.h"
+
+#include "../../src/os/os.h"
+
+// The library's hooks this program sets (src/geometric/helpers/hooks.inl).
+static unsigned epa_exit = 0; // why the last EPA run stopped, 0 when none ran
+#define STYX_HOOK_EPA_EXIT( why ) epa_exit = why
+static bool split_faces = true;
+#define STYX_HOOK_SPLIT_FACES() split_faces
+// The build's phases, in ticks: 1 to 5 the lean hull's, 6 the converter's lowering.
+static styx::int64 split_ticks[7] = {};
+static styx::int64 split_at       = 0;
+static void        lean_phase( unsigned phase ) {
+  const styx::int64 now = styx::os::ticks();
+  split_ticks[phase] += now - split_at;
+  split_at = now;
+}
+#define STYX_HOOK_LEAN_PHASE( phase ) lean_phase( phase )
 
 #include "../../src/styx.h"
 #include "../compiler.h"
@@ -412,9 +432,9 @@ namespace {
     for( uint32 i = 0; i < nq; ++i ) {
       const shape a{ vec3( 0, 0, 0 ), qs[i].ra, cores[qs[i].a] };
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
-      gh::temp_epa_exit = 0;
-      out.c[i]          = gjk_epa_contact( a, b, scratch );
-      out.early += gh::temp_epa_exit != 0 && gh::temp_epa_exit != 5 ? 1 : 0;
+      epa_exit = 0;
+      out.c[i] = gjk_epa_contact( a, b, scratch );
+      out.early += epa_exit != 0 && epa_exit != 5 ? 1 : 0;
       scratch.reset();
       uint32 frames = 0;
       out.m[i]      = settled_manifold( a, b, scratch, out.h[i], frames );
@@ -706,12 +726,12 @@ namespace {
         fp64          above[nvar] = {};
         support_check sup[nvar]   = {};
         for( uint32 k = 0; k < nh; ++k ) {
-          const vec3 *pts      = all + usize( k ) * ( target + 8 );
-          gh::temp_split_faces = false;
-          d0[k]                = make_hull_data( pts, ns[k], arena, scratch, qb ).hull;
+          const vec3 *pts = all + usize( k ) * ( target + 8 );
+          split_faces     = false;
+          d0[k]           = make_hull_data( pts, ns[k], arena, scratch, qb ).hull;
           scratch.reset();
-          gh::temp_split_faces = true;
-          d1[k]                = make_hull_data( pts, ns[k], arena, scratch, qb ).hull;
+          split_faces = true;
+          d1[k]       = make_hull_data( pts, ns[k], arena, scratch, qb ).hull;
           scratch.reset();
           f0[k] = convert_hull_dataf( *d0[k], arena );
           f1[k] = convert_hull_dataf( *d1[k], arena );
@@ -773,8 +793,8 @@ namespace {
         for( int r = 0; r < 5; ++r ) {
           const usize m0 = arena.pos();
           for( int split = 0; split < 2; ++split ) {
-            gh::temp_split_faces = split == 1;
-            const int64 s0       = os::ticks();
+            split_faces    = split == 1;
+            const int64 s0 = os::ticks();
             for( uint32 k = 0; k < nh; ++k ) {
               keep_value(
                 make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb )
@@ -784,7 +804,7 @@ namespace {
             }
             t[split] = std::fmin( t[split], us_since( s0, nh ) );
           }
-          gh::temp_split_faces = true;
+          split_faces = true;
           for( int split = 0; split < 2; ++split ) {
             const int64 s0 = os::ticks();
             for( uint32 k = 0; k < nh; ++k ) {
@@ -853,7 +873,7 @@ namespace {
         arena.pop( arena.pos() - mark );
       }
     }
-    gh::temp_split_faces = true;
+    split_faces = true;
 
     std::printf(
       "\n## Structure and build (level %s)\n\n"
@@ -952,10 +972,10 @@ namespace {
           kind >= kind_exact_prism ? kind_prism : kind, target, prng,
           all + usize( k ) * ( target + 8 )
         );
-        gh::temp_split_faces = false;
+        split_faces = false;
         d0[k] = make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb ).hull;
         scratch.reset();
-        gh::temp_split_faces = true;
+        split_faces = true;
         d1[k] = make_hull_data( all + usize( k ) * ( target + 8 ), ns[k], arena, scratch, qb ).hull;
         scratch.reset();
       }
@@ -967,9 +987,9 @@ namespace {
         const usize m0 = arena.pos();
         fp64        t[11];
         for( int split = 0; split < 2; ++split ) {
-          gh::temp_split_faces = split == 1;
-          for( int i = 0; i < 6; ++i ) {
-            gh::temp_split_ticks[i] = 0;
+          split_faces = split == 1;
+          for( int i = 0; i < 7; ++i ) {
+            split_ticks[i] = 0;
           }
           const int64 s0 = os::ticks();
           for( uint32 k = 0; k < nh; ++k ) {
@@ -982,24 +1002,24 @@ namespace {
           t[split] = us_since( s0, nh );
         }
         for( int i = 0; i < 5; ++i ) {
-          t[2 + i] = fp64( gh::temp_split_ticks[i] ) * os::tick_seconds() * 1e6 / nh;
+          t[2 + i] = fp64( split_ticks[i + 1] ) * os::tick_seconds() * 1e6 / nh;
         }
         for( int split = 0; split < 2; ++split ) {
-          gh::temp_split_ticks[5] = 0;
-          const int64 s0          = os::ticks();
+          split_ticks[6] = 0;
+          const int64 s0 = os::ticks();
           for( uint32 k = 0; k < nh; ++k ) {
             keep_value( convert_hull_dataf( split == 1 ? *d1[k] : *d0[k], arena )->vertex_count );
           }
           t[7 + split] = us_since( s0, nh );
         }
-        t[9] = fp64( gh::temp_split_ticks[5] ) * os::tick_seconds() * 1e6 / nh;
+        t[9] = fp64( split_ticks[6] ) * os::tick_seconds() * 1e6 / nh;
         for( int i = 0; i < 10; ++i ) {
           best[i] = std::fmin( best[i], t[i] );
         }
         arena.pop( arena.pos() - m0 );
       }
-      gh::temp_split_faces = true;
-      const char *names[]  = { "sphere", "", "prism", "", "", "exact prism" };
+      split_faces         = true;
+      const char *names[] = { "sphere", "", "prism", "", "", "exact prism" };
       std::printf(
         "| %s %u | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f |\n",
         names[kind], target, best[0], best[1], best[2], best[3], best[4], best[5], best[6], best[7],
@@ -1440,9 +1460,9 @@ namespace {
         pts[2 * j + 1] = vec3( 0.8 * std::cos( a ), 0.5, 0.8 * std::sin( a ) );
       }
       const quickhull_options qh = build_options( kind_exact_prism );
-      gh::temp_split_faces       = false;
+      split_faces                = false;
       const hull_data_placed d0  = make_hull_data( pts, 2 * rims[ri], arena, scratch, qh );
-      gh::temp_split_faces       = true;
+      split_faces                = true;
       const hull_data_placed d1  = make_hull_data( pts, 2 * rims[ri], arena, scratch, qh );
       scratch.reset();
       const quat  one( 0, 0, 0, 1 );

@@ -27,16 +27,11 @@ namespace styx {
         ) {
           f.face      = best;
           uint32 *ids = scratch.push_array<uint32>( h.vertex_count );
-          if( temp_feature_facef != nullptr ) {
-            const temp_feature_face_res r = temp_feature_facef( h, best, ids );
-            f.count                       = r.count;
-            f.normal                      = r.normal;
-          } else {
-            f.count  = hull_face( h, best, ids );
-            f.normal = vec3( h.nx[best], h.ny[best], h.nz[best] );
-          }
+          f.ids       = ids;
+          f.count     = hull_face( h, best, ids );
+          f.normal    = vec3( h.nx[best], h.ny[best], h.nz[best] );
+          STYX_HOOK_HULL_FEATURE( h, f );
           scratch.pop( ( h.vertex_count - f.count ) * sizeof( uint32 ) );
-          f.ids    = ids;
           f.points = scratch.push_array<vec3>( f.count );
           for( uint32 k = 0; k < f.count; ++k ) {
             const uint32 v = ids[k];

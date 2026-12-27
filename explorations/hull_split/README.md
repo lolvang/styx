@@ -8,11 +8,11 @@ The split alone still leaves the surface folded inward at some chords: a piece's
 
 The double hull and the float hull get the same structure. The float hulls are the converter's on the split double hulls, and the lowered float hull is lowered again in fp32 after the conversion. The manifold must see the whole face, not one piece of it, so the experiment hook `helpers::temp_feature_face` (from [`hull_apex`](../hull_apex/README.md)) returns the whole face for any piece, with the face's normal.
 
-Everything here is temporary. The hooks are globals in the library, marked EXPERIMENT, and are off by default.
+Everything here is temporary. The hooks are macros the library calls (src/geometric/helpers/hooks.inl), empty by default.
 
 ## Files
 
-`main.cpp` measures the library's split (helpers::hull_split_form, quads, with lowering), against the same hulls built with the experiment switch `helpers::temp_split_faces` off. It builds 32 hulls of each kind and size, the kinds and queries of [`float_builds`](../float_builds/README.md), in four variants:
+`main.cpp` measures the library's split (helpers::hull_split_form, quads, with lowering), against the same hulls built with the hook `STYX_HOOK_SPLIT_FACES` answering false. It builds 32 hulls of each kind and size, the kinds and queries of [`float_builds`](../float_builds/README.md), in four variants:
 
 ```
 D0   the double hull unsplit
@@ -48,7 +48,7 @@ python build.py explore hull-split off-centre
 
 trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check. float-build times make_hull_dataf on vec3f points against the double build alone, with each one's scratch peak. rounded-copy times hull_rounded_copy against the build it copies (the table in "A rounded copy" below). off-centre slides a small box over a split prism's top cap and counts the manifold's points (the table in "A small box off the centre quad" below).
 
-The second times the build's phases only (the table in "Build time" below), through the library's timing hook `helpers::temp_split_ticks`.
+The second times the build's phases only (the table in "Build time" below), through the library's hook `STYX_HOOK_LEAN_PHASE`.
 
 ## Results in the library
 

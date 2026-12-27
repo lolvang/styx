@@ -10,12 +10,20 @@
 // every answer with a double hull holding the same (widened) values. The original double hull
 // against that widened one is the yardstick: the error storing the hull in fp32 costs already.
 //
-// The switch is a temporary global in the library (helpers::temp_fp32_scan; EPA's
-// temp_epa_allow has left it); support calls are counted in gjk_support and EPA's exits in epa.
+// The library asks the hook STYX_HOOK_FP32_SCAN which scan to use (EPA's allowance has left it);
+// two more hooks count the support calls and EPA's exits.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+
+// The library's hooks this program sets (src/geometric/helpers/hooks.inl).
+static unsigned epa_exit = 0; // why the last EPA run stopped, 0 when none ran
+#define STYX_HOOK_EPA_EXIT( why ) epa_exit = why
+static unsigned long long support_calls = 0;
+#define STYX_HOOK_SUPPORT_CALL() ++support_calls
+static bool fp32_scan = false;
+#define STYX_HOOK_FP32_SCAN() fp32_scan
 
 #include "../../src/styx.h"
 #include "../compiler.h"
@@ -159,7 +167,7 @@ namespace {
     fp64          gjk, epa, mpr; // iterations per query
     uint32        unconv;        // queries with converged false
     uint32        early;         // EPA runs that stopped other than converged
-    uint32        exits[7];      // EPA runs by gh::temp_epa_exit
+    uint32        exits[7];      // EPA runs by epa_exit
   };
 
   // The early EPA stops by reason: fell, passed the upper bound, cap, horizon; "-" for none.
@@ -188,19 +196,19 @@ namespace {
     for( uint32 k = 0; k < 7; ++k ) {
       out.exits[k] = 0;
     }
-    const uint64 calls_from = gh::temp_support_calls;
+    const uint64 calls_from = support_calls;
     fp64         gjk = 0, epa = 0, mpr = 0;
     for( uint32 i = 0; i < nq; ++i ) {
-      gh::temp_epa_exit = 0;
+      epa_exit = 0;
       out.c[i] = run_one( fn, cores, qs[i], scratch, fn == fn_manifold ? &out.m[i] : nullptr );
       out.unconv += out.c[i].converged ? 0 : 1;
       gjk += out.c[i].gjk_iterations;
       epa += out.c[i].epa_iterations;
       mpr += out.c[i].mpr_iterations;
-      out.early += gh::temp_epa_exit != 0 && gh::temp_epa_exit != 5 ? 1 : 0;
-      ++out.exits[gh::temp_epa_exit];
+      out.early += epa_exit != 0 && epa_exit != 5 ? 1 : 0;
+      ++out.exits[epa_exit];
     }
-    out.calls = fp64( gh::temp_support_calls - calls_from ) / nq;
+    out.calls = fp64( support_calls - calls_from ) / nq;
     out.gjk   = gjk / nq;
     out.epa   = epa / nq;
     out.mpr   = mpr / nq;
@@ -271,7 +279,7 @@ namespace {
     // 4 fp32 scan with EPA's allowance in its upper-bound check: since that hook left the
     // library (EPA now always allows half of fp32's spacing for float hulls in its bound checks), 4
     // runs as 3, and the README keeps its earlier results.
-    gh::temp_fp32_scan = v >= 3;
+    fp32_scan = v >= 3;
   }
 
   void run( bool small ) {

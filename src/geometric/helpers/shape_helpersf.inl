@@ -7,6 +7,7 @@
 // double hull's on the widened values, except that the support climbs from its own size
 // (hull_climb_verticesf) and may then pick another of tied vertices.
 
+#include "hooks.inl"
 #include "shape_helpers.inl"
 
 namespace styx {
@@ -16,11 +17,8 @@ namespace styx {
         return vec3( h.nx[f], h.ny[f], h.nz[f] );
       }
 
-      // EXPERIMENT (explorations/fp32_support): the float hull's scan in fp32 only.
-      inline bool temp_fp32_scan = false;
-
       inline uint32 hull_scan( const hull_dataf &h, const vec3 &d ) {
-        if( temp_fp32_scan ) {
+        if( STYX_HOOK_FP32_SCAN() ) {
           return batch::furthest_along_in_fp32( h.x, h.y, h.z, h.padded_count, d, h.bound );
         }
         return batch::furthest_along( h.x, h.y, h.z, h.padded_count, d, h.bound );

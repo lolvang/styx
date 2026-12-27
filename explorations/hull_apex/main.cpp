@@ -8,7 +8,7 @@
 // the face's normal, and the apex's neighbours are exactly the face's corners. The double hull
 // gets its apexes from make_hull_data's faces; the float hull is the converter's on that hull,
 // each apex placed again over its corners' rounded values. The manifold sees the face, not a
-// triangle: the experiment hook helpers::temp_feature_face gives an apex's ring for any of its
+// triangle: the hook STYX_HOOK_HULL_FEATURE gives an apex's ring for any of its
 // fan's triangles.
 //
 // Per kind and size it reports the structure and build cost, convexity and the support's
@@ -17,6 +17,34 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+
+// The library's hooks this program sets (src/geometric/helpers/hooks.inl).
+static unsigned epa_exit = 0; // why the last EPA run stopped, 0 when none ran
+#define STYX_HOOK_EPA_EXIT( why ) epa_exit = why
+static unsigned long long support_calls = 0;
+#define STYX_HOOK_SUPPORT_CALL() ++support_calls
+static bool split_faces = true;
+#define STYX_HOOK_SPLIT_FACES() split_faces
+namespace styx {
+  namespace geometric {
+    struct hull_data;
+    struct hull_dataf;
+    namespace helpers {
+      struct manifold_feature;
+    }
+  } // namespace geometric
+} // namespace styx
+static bool apex_faces = false; // whether the manifold gets an apex's ring for its fan
+static void apex_face(
+  const styx::geometric::hull_data &, styx::geometric::helpers::manifold_feature &
+);
+static void apex_face(
+  const styx::geometric::hull_dataf &, styx::geometric::helpers::manifold_feature &
+);
+#define STYX_HOOK_HULL_FEATURE( hull, feature ) \
+  if( apex_faces ) {                            \
+    apex_face( hull, feature );                 \
+  }
 
 #include "../../src/styx.h"
 #include "../compiler.h"
@@ -454,43 +482,45 @@ namespace {
     }
     return vertex_count;
   }
+} // namespace
 
-  // Face f, or the ring of the apex whose fan it is in, with the ring's Newell normal.
-
-  gh::temp_feature_face_res apex_face( const hull_data &h, uint32 f, uint32 *ids ) {
-    const uint32 n    = gh::hull_face( h, f, ids );
-    const uint32 real = real_of( &h, h.vertex_count );
-    for( uint32 i = 0; i < n; ++i ) {
-      if( ids[i] >= real ) {
-        const uint32 a = ids[i], b = h.vertex_first[a], e = h.vertex_first[a + 1];
-        vec3         pc[4096];
-        for( uint32 j = 0; j < e - b; ++j ) {
-          ids[j] = h.vertex_neighbours[e - 1 - j];
-          pc[j]  = hp( h, ids[j] );
-        }
-        return { e - b, newell_normal( pc, e - b ) };
+// The feature of the face, or of the ring of the apex whose fan it is in, with the ring's Newell
+// normal.
+static void apex_face( const hull_data &h, gh::manifold_feature &f ) {
+  const uint32 real = real_of( &h, h.vertex_count );
+  for( uint32 i = 0; i < f.count; ++i ) {
+    if( f.ids[i] >= real ) {
+      const uint32 a = f.ids[i], b = h.vertex_first[a], e = h.vertex_first[a + 1];
+      vec3         pc[4096];
+      for( uint32 j = 0; j < e - b; ++j ) {
+        f.ids[j] = h.vertex_neighbours[e - 1 - j];
+        pc[j]    = hp( h, f.ids[j] );
       }
+      f.count  = e - b;
+      f.normal = newell_normal( pc, e - b );
+      return;
     }
-    return { n, h.normals[f] };
   }
+}
 
-  gh::temp_feature_face_res apex_facef( const hull_dataf &h, uint32 f, uint32 *ids ) {
-    const uint32 n    = gh::hull_face( h, f, ids );
-    const uint32 real = real_of( &h, h.vertex_count );
-    for( uint32 i = 0; i < n; ++i ) {
-      if( ids[i] >= real ) {
-        const uint32 a = ids[i], b = h.vertex_first[a], e = h.vertex_first[a + 1];
-        vec3         pc[4096];
-        for( uint32 j = 0; j < e - b; ++j ) {
-          ids[j] = h.vertex_neighbours[e - 1 - j];
-          pc[j]  = hp( h, ids[j] );
-        }
-        return { e - b, newell_normal( pc, e - b ) };
+static void apex_face( const hull_dataf &h, gh::manifold_feature &f ) {
+  const uint32 real = real_of( &h, h.vertex_count );
+  for( uint32 i = 0; i < f.count; ++i ) {
+    if( f.ids[i] >= real ) {
+      const uint32 a = f.ids[i], b = h.vertex_first[a], e = h.vertex_first[a + 1];
+      vec3         pc[4096];
+      for( uint32 j = 0; j < e - b; ++j ) {
+        f.ids[j] = h.vertex_neighbours[e - 1 - j];
+        pc[j]    = hp( h, f.ids[j] );
       }
+      f.count  = e - b;
+      f.normal = newell_normal( pc, e - b );
+      return;
     }
-    return { n, vec3( h.nx[f], h.ny[f], h.nz[f] ) };
   }
+}
 
+namespace {
   // ---- Checks
   // -----------------------------------------------------------------------------------
 
@@ -639,9 +669,9 @@ namespace {
     for( uint32 i = 0; i < nq; ++i ) {
       const shape a{ vec3( 0, 0, 0 ), qs[i].ra, cores[qs[i].a] };
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
-      gh::temp_epa_exit = 0;
-      out.c[i]          = gjk_epa_contact( a, b, scratch );
-      out.early += gh::temp_epa_exit != 0 && gh::temp_epa_exit != 5 ? 1 : 0;
+      epa_exit = 0;
+      out.c[i] = gjk_epa_contact( a, b, scratch );
+      out.early += epa_exit != 0 && epa_exit != 5 ? 1 : 0;
       scratch.reset();
       out.m[i] = manifold( a, b, scratch );
       scratch.reset();
@@ -800,9 +830,8 @@ namespace {
       { "sphere",      "ellipsoid",           "prism", "prism, resting", "noisy box",
         "exact prism", "exact prism, resting" };
     char   rows_s[64][320], rows_c[64][320], rows_q[64][320], rows_e[64][400];
-    uint32 rows            = 0;
-    gh::temp_feature_face  = apex_face;
-    gh::temp_feature_facef = apex_facef;
+    uint32 rows = 0;
+    apex_faces  = true;
     for( int kind = 0; kind < 7; ++kind ) {
       const uint32            sizes_round[] = { 64, 256, 512 };
       const uint32            sizes_prism[] = { 16, 64, 128, 256 };
@@ -958,15 +987,15 @@ namespace {
         const query *q = resting ? qr : qs;
         fp64         ns_q[4], calls[4];
         for( int v = 0; v < 4; ++v ) {
-          gh::temp_support_calls = 0;
+          support_calls = 0;
           collect( cores + v * nh, q, nq, scratch, ans[v] );
           ns_q[v] = 1e300;
           for( int r = 0; r < 5; ++r ) {
-            const int64 s0         = os::ticks();
-            gh::temp_support_calls = 0;
+            const int64 s0 = os::ticks();
+            support_calls  = 0;
             keep_value( time_queries( cores + v * nh, q, nq, scratch ) );
             ns_q[v]  = std::fmin( ns_q[v], us_since( s0, nq ) * 1e3 );
-            calls[v] = fp64( gh::temp_support_calls ) / nq;
+            calls[v] = fp64( support_calls ) / nq;
           }
         }
         std::snprintf(
@@ -993,8 +1022,7 @@ namespace {
         arena.pop( arena.pos() - mark );
       }
     }
-    gh::temp_feature_face  = nullptr;
-    gh::temp_feature_facef = nullptr;
+    apex_faces = false;
 
     std::printf(
       "\n## Structure and build (level %s)\n\n"
@@ -1073,8 +1101,8 @@ namespace {
 } // namespace
 
 int main( int argc, char **argv ) {
-  gh::temp_split_faces = false; // measured on the hulls as built before the face split
-  const bool quick     = argc > 1 && std::strcmp( argv[1], "quick" ) == 0;
+  split_faces      = false; // measured on the hulls as built before the face split
+  const bool quick = argc > 1 && std::strcmp( argv[1], "quick" ) == 0;
   std::printf( "\n# Apexes lifted until the fan is convex\n" );
   apex_convex = true;
   run( quick );

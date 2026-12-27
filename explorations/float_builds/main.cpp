@@ -15,6 +15,12 @@
 #include <cstdio>
 #include <cstring>
 
+// The library's hooks this program sets (src/geometric/helpers/hooks.inl).
+static unsigned epa_exit = 0; // why the last EPA run stopped, 0 when none ran
+#define STYX_HOOK_EPA_EXIT( why ) epa_exit = why
+static bool split_faces = true;
+#define STYX_HOOK_SPLIT_FACES() split_faces
+
 #include "../../src/styx.h"
 #include "../compiler.h"
 
@@ -358,7 +364,7 @@ namespace {
     for( uint32 i = 0; i < nq; ++i ) {
       const shape a{ vec3( 0, 0, 0 ), qs[i].ra, cores[qs[i].a] };
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
-      gh::temp_epa_exit = 0;
+      epa_exit = 0;
       if( with_manifold ) {
         out.m[i] = manifold( a, b, scratch );
         out.c[i] = out.m[i].contact;
@@ -367,8 +373,8 @@ namespace {
       }
       scratch.reset();
       out.unconv += out.c[i].converged ? 0 : 1;
-      out.passed += gh::temp_epa_exit == 3 ? 1 : 0;
-      out.early += gh::temp_epa_exit != 0 && gh::temp_epa_exit != 5 ? 1 : 0;
+      out.passed += epa_exit == 3 ? 1 : 0;
+      out.early += epa_exit != 0 && epa_exit != 5 ? 1 : 0;
     }
   }
 
@@ -869,7 +875,7 @@ int main( int argc, char **argv ) {
     epa_scale( quick ); // on the hulls as the library builds them today
     return 0;
   }
-  gh::temp_split_faces = false; // measured on the hulls as built before the face split
+  split_faces = false; // measured on the hulls as built before the face split
   run( argc > 1 && std::strcmp( argv[1], "quick" ) == 0 );
   return 0;
 }

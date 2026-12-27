@@ -4,7 +4,7 @@ A float hull (hull_dataf) stores its vertices in fp32. Its support scans them wi
 
 The library's answer is the yardstick. The owner decided (float-shapes plan, decision 0.5) that a float hull need not answer as the double hull does, only within rounding. So every answer is compared with a double hull holding the same widened values. The original double hull, before its values were rounded to fp32, is compared with it too: that difference is what storing the hull in fp32 costs anyway.
 
-Everything here is temporary. The switches are globals in the library, marked EXPERIMENT, and nothing of it is meant to stay as it is.
+Everything here is temporary. The switches are hooks the library calls (src/geometric/helpers/hooks.inl), and nothing of it is meant to stay as it is.
 
 ## Files
 
@@ -26,7 +26,7 @@ The random pairs are at random rotations and offsets of 1 to 2.4. Each query run
 O  the original double hull
 W  a double hull holding the float hull's values, widened: the reference
 F  the float hull as the library has it
-S  F with its scan in fp32 only (helpers::temp_fp32_scan)
+S  F with its scan in fp32 only (the hook STYX_HOOK_FP32_SCAN)
 E  S with EPA allowing for the shortfall in its upper-bound check (temp_epa_allow)
 ```
 
@@ -34,7 +34,7 @@ The fp32 scan is batch::furthest_along_in_fp32. It works in one pass, as the wid
 
 EPA's allowance is temp_support_shortfall per shape: 8 u √3 bound for a float hull that scans in fp32, else 0. EPA adds the two shapes' allowances to its tolerance in the check that stops it once a face passes the upper bound. Its convergence test is left as it is (see the findings).
 
-The program also counts support calls per query, unconverged queries, and EPA's early stops by reason (temp_epa_exit). Its `chain` and `climb` arguments time the scans alone, chained, and check the climb against the scan on double hulls.
+The program also counts support calls per query, unconverged queries, and EPA's early stops by reason (the hooks STYX_HOOK_SUPPORT_CALL and STYX_HOOK_EPA_EXIT). Its `chain` and `climb` arguments time the scans alone, chained, and check the climb against the scan on double hulls.
 
 ## Running
 

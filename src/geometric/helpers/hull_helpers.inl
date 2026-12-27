@@ -5,6 +5,7 @@
 
 #include "../../memory/copy.h"
 #include "../../memory/equal.h"
+#include "hooks.inl"
 
 namespace styx {
   namespace geometric {
@@ -973,13 +974,6 @@ namespace styx {
 
       // ---- Split faces ------------------------------------------------------------------------
 
-      // EXPERIMENT (explorations/hull_split): whether the lean hull splits its faces of
-      // hull_split_from or more corners. On while it is measured.
-      inline bool temp_split_faces = true;
-      // TEMP timing of the lean hull's build (explorations/hull_split phases): split form, copy,
-      // lowering, neighbours and edges, start table; then the converter's lowering.
-      inline int64 temp_split_ticks[6] = {};
-
       // A face of many corners bends by the storage's rounding, and the climb can stop on it
       // short of the true support, by up to about the bend times the face's radius over its edge.
       // The lean hull splits each face of hull_split_from or more corners into pieces of up to
@@ -1282,20 +1276,17 @@ namespace styx {
         const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
         const hull_measured mz = hull_form_measure( form );
-        int64               t0 = os::ticks();
-        const hull_split    s  = temp_split_faces ? hull_split_form( form, scratch ) :
+        STYX_HOOK_LEAN_PHASE( 0 );
+        const hull_split    s  = STYX_HOOK_SPLIT_FACES() ? hull_split_form( form, scratch ) :
                                                     hull_split{ form, nullptr, nullptr, 0 };
-        int64               t1 = os::ticks();
-        temp_split_ticks[0] += t1 - t0;
+        STYX_HOOK_LEAN_PHASE( 1 );
         const hull_form &h = s.form;
         hull_copied      c = hull_form_copy( h, out );
-        t0                 = os::ticks();
-        temp_split_ticks[1] += t0 - t1;
+        STYX_HOOK_LEAN_PHASE( 2 );
         if( s.piece_first != 0 ) {
           hull_lower_pieces( s, c );
         }
-        t1 = os::ticks();
-        temp_split_ticks[2] += t1 - t0;
+        STYX_HOOK_LEAN_PHASE( 3 );
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
         uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
@@ -1323,10 +1314,9 @@ namespace styx {
         r->area          = mz.area;
         r->mean_width    = mz.mean_width;
         r->piece_first   = s.piece_first;
-        t0               = os::ticks();
-        temp_split_ticks[3] += t0 - t1;
+        STYX_HOOK_LEAN_PHASE( 4 );
         hull_fill_starts( *r );
-        temp_split_ticks[4] += os::ticks() - t0;
+        STYX_HOOK_LEAN_PHASE( 5 );
         return r;
       }
 
@@ -1359,7 +1349,7 @@ namespace styx {
           ny[f] = fp32( h.normals[f].y );
           nz[f] = fp32( h.normals[f].z );
         }
-        const int64 tl = os::ticks();
+        STYX_HOOK_LEAN_PHASE( 0 );
         if( h.piece_first != 0 ) {
           // The pieces' own corners lowered again in fp32's rounding, parents first, as the
           // double build did (hull_split_form); the pieces keep their face's normal.
@@ -1413,7 +1403,7 @@ namespace styx {
             }
           }
         }
-        temp_split_ticks[5] += os::ticks() - tl;
+        STYX_HOOK_LEAN_PHASE( 6 );
         r->x  = x;
         r->y  = y;
         r->z  = z;
@@ -1464,7 +1454,7 @@ namespace styx {
         const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
         const hull_measured mz = hull_form_measure( form );
-        const hull_split    s  = temp_split_faces ? hull_split_form( form, scratch ) :
+        const hull_split    s  = STYX_HOOK_SPLIT_FACES() ? hull_split_form( form, scratch ) :
                                                     hull_split{ form, nullptr, nullptr, 0 };
         const hull_form    &h  = s.form;
         hull_copied         c  = hull_form_copy( h, scratch );
@@ -2433,19 +2423,6 @@ namespace styx {
         }
       }
 
-#if defined( QH_PHASES )
-      inline fp64  qh_phase[8] = {};
-      inline int64 qh_phase_at = 0;
-#define QH_PHASE( i )                         \
-  do {                                        \
-    const int64 now = os::ticks();            \
-    qh_phase[i] += fp64( now - qh_phase_at ); \
-    qh_phase_at = now;                        \
-  } while( 0 )
-#else
-#define QH_PHASE( i )
-#endif
-
       // How many opposite pairs of directions the broad phase uses: 7 (the 6 axes and the 8
       // corner diagonals) or 13 (all 26 directions with components in { -1, 0, 1 }). 7 was as
       // fast or faster on every input measured: half the sums, and a polytope with about half
@@ -2617,7 +2594,7 @@ namespace styx {
         const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
         usize broad_points
       ) {
-        QH_PHASE( 7 );
+        STYX_HOOK_QUICKHULL_PHASE( 0 );
         // From broad_points points up (quickhull_options, hull.h), the broad phase: the points
         // furthest in the 2 * qh_pairs directions of qh_extremes (hull vertices) give the tolerance
         // and the first simplex, and are added to it before the first pass drops the points inside.
@@ -3473,11 +3450,10 @@ namespace styx {
         // Every face in creation order; an entry whose slot was reused is stale.
         col::block_array<fm_born, Large> order( scratch );
         const qh_tet                     t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
-        QH_PHASE( 0 );
-        QH_PHASE( 1 );
+        STYX_HOOK_QUICKHULL_PHASE( 1 );
         const qh_added added =
           qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, m.outside, order );
-        QH_PHASE( 2 );
+        STYX_HOOK_QUICKHULL_PHASE( 2 );
         // The memory the expansion uses is dead once the live faces are listed: everything pushed
         // after the mark (the ring, the work lists, the order's later blocks) is given back
         // then, and the stages after reuse it while it is still in the caches. The live faces'
@@ -3493,7 +3469,7 @@ namespace styx {
           work.deferred = scratch.push_array<qh_point>( n );
         }
         qh_first_handout( m, points, n, added, extremes > 0, order, work, ring, scratch );
-        QH_PHASE( 3 );
+        STYX_HOOK_QUICKHULL_PHASE( 3 );
         bool budget_reached = false;
         if( out.vertex_limit > 0 || out.face_limit > 0 ) {
           budget_reached = qh_expand_budget( m, points, n, order, work, ring, out, scratch );
@@ -3521,17 +3497,17 @@ namespace styx {
             qh_expand( m, points, n, order, work, arena_blocks, scratch );
           }
         }
-        QH_PHASE( 4 );
+        STYX_HOOK_QUICKHULL_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
         scratch.pop( scratch.pos() - mark );
         const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
         const qh_mass   mass  = qh_mass_of( points, polys );
-        QH_PHASE( 5 );
+        STYX_HOOK_QUICKHULL_PHASE( 5 );
         qh_result r =
           qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
         r.budget_reached = budget_reached;
-        QH_PHASE( 6 );
+        STYX_HOOK_QUICKHULL_PHASE( 6 );
         return r;
       }
 

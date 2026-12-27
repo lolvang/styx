@@ -2,9 +2,9 @@
 
 A face of many corners bends by the storage's rounding: up to about 6e-8 in fp32, about 1e-16 in fp64. The climb can then stop on such a face short of the true support. This exploration tries to fix that in the hull's structure rather than with a list beside it. An apex goes on every face of 5 or more corners and is joined to each corner, so the face becomes a fan of triangles. For a direction near the face's normal the climb then reaches the apex, and the apex's neighbours are exactly the face's corners.
 
-The double hull and the float hull get the same structure. The double hull's apexes come from make_hull_data's faces. The float hull is the converter's on that hull, with each apex placed again over its corners' rounded values. The manifold must see the face, not one triangle of it, so the experiment hook `helpers::temp_feature_face` (and `temp_feature_facef` for float hulls) in `hull_feature` returns the apex's ring for any triangle of its fan, with the ring's normal.
+The double hull and the float hull get the same structure. The double hull's apexes come from make_hull_data's faces. The float hull is the converter's on that hull, with each apex placed again over its corners' rounded values. The manifold must see the face, not one triangle of it, so the hook `STYX_HOOK_HULL_FEATURE` in `hull_feature` gives the apex's ring for any triangle of its fan, with the ring's normal.
 
-Everything here is temporary. The hooks are globals in the library, marked EXPERIMENT, and are off by default.
+Everything here is temporary. The hooks are macros the library calls (src/geometric/helpers/hooks.inl), empty by default.
 
 ## Files
 

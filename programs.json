@@ -601,7 +601,7 @@
     },
     {
       "step": "hull-split",
-      "description": "EXPERIMENT: the library's split of hull faces of 5 or more corners into pieces of up to 4 corners with lowered corners, against the same hulls unsplit (helpers::temp_split_faces off): structure, build cost, convexity, the support's shortfall, the time of gjk_epa_contact and manifold, and their answers against the unsplit double hull with the face the manifold picks, in explorations/hull_split",
+      "description": "EXPERIMENT: the library's split of hull faces of 5 or more corners into pieces of up to 4 corners with lowered corners, against the same hulls unsplit (the hook STYX_HOOK_SPLIT_FACES false): structure, build cost, convexity, the support's shortfall, the time of gjk_epa_contact and manifold, and their answers against the unsplit double hull with the face the manifold picks, in explorations/hull_split",
       "source": "explorations/hull_split/main.cpp",
       "levels": ["v3", "v1", "neon"],
       "cpu": "oldest"

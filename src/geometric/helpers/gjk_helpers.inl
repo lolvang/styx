@@ -2,6 +2,7 @@
 #include <cfloat>
 
 #include "../shape.h"
+#include "hooks.inl"
 
 namespace styx {
   namespace geometric {
@@ -43,11 +44,8 @@ namespace styx {
 
       // The core's furthest point in world direction d: d * rotation is the direction in the
       // core's local space (the transpose turns it back).
-      // EXPERIMENT (explorations/fp32_support): support calls, counted.
-      inline uint64 temp_support_calls = 0;
-
       inline vec3 gjk_support( const gjk_shape &s, const vec3 &d ) {
-        ++temp_support_calls;
+        STYX_HOOK_SUPPORT_CALL();
         return s.position + s.rotation * support( s.core, d * s.rotation );
       }
 
