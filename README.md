@@ -2272,7 +2272,11 @@ runs `test/layers/<layer>.cpp` instead: the same tests of that layer alone, whic
 faster. The layers above a changed one use it too, so finish with all tests. The test program prints which
 CPU level, trig, norm and SIMD modes it was built with, then runs every test. Two slower trig
 accuracy sweeps (10× the angles of the quick ones) are hidden; run them with `test.exe "[trig]"`.
-The tests are quick checks of everything, a few seconds in a debug build.
+The tests are quick checks of everything.
+
+`zig.py` compiles each layer's tests as an object of its own, in parallel, and Catch
+(`test/catch.cpp`) as one that it keeps, which halves the build time. The other builds compile
+`test/tests.cpp` whole.
 
 The validations (`validations/`) are the exhaustive checks: the tests' own checks on much larger
 inputs, such as the grid hull against Quickhull on 3,000 points or every collision pair in many
@@ -2453,7 +2457,8 @@ single_headers/       generated from src/; don't edit
 test/                 Catch2 tests: tests.cpp includes setup.h (the single header and Catch) and
                       every layer's *_test.h files, which are grouped like src/ (vecmath/, memory/, ...)
   layers/             per layer a header with its tests, and a program of those alone (python
-                      zig.py test physics)
+                      zig.py test physics); zig builds all tests from these sources
+  catch.cpp           Catch by itself, for the zig build
   single_headers/     one program per single header and a few mixes (python zig.py test-headers)
 validations/          exhaustive checks: the tests' checks on large inputs, run by name
 benchmarks/           speed measurements, one folder per benchmark

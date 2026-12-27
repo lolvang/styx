@@ -1,6 +1,7 @@
 #pragma once
 // What every test program starts with: the options the tests build styx with, styx, printing for
-// its types, Catch, and run_catch.
+// its types, Catch, and run_catch. Several objects of one program may include it, so its functions
+// are inline.
 #define _USE_MATH_DEFINES
 // styx includes the real <windows.h> first, so a name in styx that one of its macros would break
 // (near, far, small, min, max, ...) fails here as it would for code that includes windows.h
@@ -33,51 +34,51 @@ struct styx_test_mem_fail {
 #include <iostream>
 
 using namespace styx;
-std::ostream& operator<<( std::ostream& os, quat const& v ) {
+inline std::ostream& operator<<( std::ostream& os, quat const& v ) {
   os.precision( 16 );
   os << "quat(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
   return os;
 }
-std::ostream& operator<<( std::ostream& os, quatf const& v ) {
+inline std::ostream& operator<<( std::ostream& os, quatf const& v ) {
   os.precision( 16 );
   os << "quatf(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
   return os;
 }
 
-std::ostream& operator<<( std::ostream& os, vec4 const& v ) {
+inline std::ostream& operator<<( std::ostream& os, vec4 const& v ) {
   os.precision( 16 );
   os << "vec4(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
   return os;
 }
-std::ostream& operator<<( std::ostream& os, vec4f const& v ) {
+inline std::ostream& operator<<( std::ostream& os, vec4f const& v ) {
   os.precision( 16 );
   os << "vec4f(" << v.x << "," << v.y << "," << v.z << "," << v.w << ")";
   return os;
 }
 
-std::ostream& operator<<( std::ostream& os, vec3 const& v ) {
+inline std::ostream& operator<<( std::ostream& os, vec3 const& v ) {
   os.precision( 16 );
   os << "vec3(" << v.x << "," << v.y << "," << v.z << ")";
   return os;
 }
-std::ostream& operator<<( std::ostream& os, vec3f const& v ) {
+inline std::ostream& operator<<( std::ostream& os, vec3f const& v ) {
   os.precision( 16 );
   os << "vec3(" << v.x << "," << v.y << "," << v.z << ")";
   return os;
 }
 
-std::ostream& operator<<( std::ostream& os, vec2 const& v ) {
+inline std::ostream& operator<<( std::ostream& os, vec2 const& v ) {
   os.precision( 16 );
   os << "vec2(" << v.x << "," << v.y << ")";
   return os;
 }
-std::ostream& operator<<( std::ostream& os, vec2f const& v ) {
+inline std::ostream& operator<<( std::ostream& os, vec2f const& v ) {
   os.precision( 16 );
   os << "vec2f(" << v.x << "," << v.y << ")";
   return os;
 }
 
-std::ostream& operator<<( std::ostream& os, mat4 const& v ) {
+inline std::ostream& operator<<( std::ostream& os, mat4 const& v ) {
   os.precision( 16 );
   os << "mat4(\n"
      << v._r[0].x << "," << v._r[0].y << "," << v._r[0].z << "," << v._r[0].w << ",\n"
@@ -86,7 +87,7 @@ std::ostream& operator<<( std::ostream& os, mat4 const& v ) {
      << v._r[3].x << "," << v._r[3].y << "," << v._r[3].z << "," << v._r[3].w << "\n)";
   return os;
 }
-std::ostream& operator<<( std::ostream& os, mat4f const& v ) {
+inline std::ostream& operator<<( std::ostream& os, mat4f const& v ) {
   os.precision( 16 );
   os << "mat4f(\n"
      << v._r[0].x << "," << v._r[0].y << "," << v._r[0].z << "," << v._r[0].w << ",\n"
@@ -96,7 +97,7 @@ std::ostream& operator<<( std::ostream& os, mat4f const& v ) {
   return os;
 }
 
-std::ostream& operator<<( std::ostream& os, mat3 const& v ) {
+inline std::ostream& operator<<( std::ostream& os, mat3 const& v ) {
   os.precision( 16 );
   os << "mat3(\n"
      << v._r[0].x << "," << v._r[0].y << "," << v._r[0].z << ",\n"
@@ -104,7 +105,7 @@ std::ostream& operator<<( std::ostream& os, mat3 const& v ) {
      << v._r[2].x << "," << v._r[2].y << "," << v._r[2].z << "\n)";
   return os;
 }
-std::ostream& operator<<( std::ostream& os, mat3f const& v ) {
+inline std::ostream& operator<<( std::ostream& os, mat3f const& v ) {
   os.precision( 16 );
   os << "mat3f(\n"
      << v._r[0].x << "," << v._r[0].y << "," << v._r[0].z << ",\n"
@@ -113,14 +114,14 @@ std::ostream& operator<<( std::ostream& os, mat3f const& v ) {
   return os;
 }
 
-std::ostream& operator<<( std::ostream& os, mat2 const& v ) {
+inline std::ostream& operator<<( std::ostream& os, mat2 const& v ) {
   os.precision( 16 );
   os << "mat2(\n"
      << v( 0, 0 ) << "," << v( 0, 1 ) << ",\n"
      << v( 1, 0 ) << "," << v( 1, 1 ) << "\n)";
   return os;
 }
-std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
+inline std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
   os.precision( 16 );
   os << "matf2(\n"
      << v( 0, 0 ) << "," << v( 0, 1 ) << ",\n"
@@ -128,12 +129,18 @@ std::ostream& operator<<( std::ostream& os, mat2f const& v ) {
   return os;
 }
 
+#if defined( STYX_TEST_CATCH_APART )
+#include "catch.hpp"
+int catch_session( int argc, char* argv[] ); // in catch.cpp
+#else
 #define CATCH_CONFIG_RUNNER
 #include "catch.hpp"
+inline int catch_session( int argc, char* argv[] ) { return Catch::Session().run( argc, argv ); }
+#endif
 
 
 // The instruction sets the build may use, against what the CPU has.
-bool check_compat() {
+inline bool check_compat() {
   cpuinfo d;
   bool    ok = true;
 #if defined( VECMATH_HAS_SSE2 )
@@ -186,7 +193,7 @@ bool check_compat() {
 // Prints the build's configuration, checks the CPU has its instructions, and runs Catch with
 // the arguments. The tests' main, and the validations' (validations/validations.cpp) after it
 // has turned their names into Catch's.
-int run_catch( int argc, char* argv[] ) {
+inline int run_catch( int argc, char* argv[] ) {
 #if defined( VECMATH_FAST_TRIG_ON )
   const char* trig = "fast";
 #else
@@ -244,7 +251,7 @@ int run_catch( int argc, char* argv[] ) {
     using styx::timer::Timer;
     Timer t      = Timer();
     fp64  tick   = t.tick();
-    int   result = Catch::Session().run( argc, argv );
+    int   result = catch_session( argc, argv );
     tick         = t.tick();
     printf( "Completed in %fs \n", tick );
     return result;

@@ -117,6 +117,35 @@ fn minCpuTarget(b: *std.Build, base: std.Build.ResolvedTarget, l: Level) std.Bui
   return b.resolveTargetQuery(q);
 }
 
+// Every tests' source: the layers, each an object of its own, so that they compile in parallel.
+const all_tests = "all";
+
+// The names of the .cpp files in a folder, sorted, so that every build has the same command line.
+fn sourcesIn(b: *std.Build, folder: []const u8) []const []const u8 {
+  const io = b.graph.io;
+  const path = b.root.joinString(b.allocator, folder) catch @panic("OOM");
+  var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch |err| {
+    std.debug.panic("cannot open {s}: {t}", .{ path, err });
+  };
+  defer dir.close(io);
+  b.dependOnDirectoryContents(b.path(folder));
+  var names = std.ArrayList([]const u8).empty;
+  var it = dir.iterate();
+  while (it.next(io) catch |err| std.debug.panic("cannot list {s}: {t}", .{ path, err })) |entry| {
+    if (entry.kind == .file and std.mem.endsWith(u8, entry.name, ".cpp")) {
+      names.append(b.allocator, b.dupe(entry.name)) catch @panic("OOM");
+    }
+  }
+  std.mem.sort([]const u8, names.items, {}, struct {
+    fn before(_: void, x: []const u8, y: []const u8) bool {
+      return std.mem.lessThan(u8, x, y);
+    }
+  }.before);
+  return names.items;
+}
+
+// A program of tests from one source, or from every layer's when source is all_tests. Catch is an
+// object of its own, unless the source doesn't use it.
 fn addTests(
   b: *std.Build,
   name: []const u8,
@@ -133,20 +162,41 @@ fn addTests(
     .optimize = optimize,
     .link_libcpp = true
   });
-  module.addCMacro(levelMacro(level), "1");
+  // As flags of the tests' sources and not the module's macros, so that every level shares Catch's
+  // object.
+  var flags = std.ArrayList([]const u8).empty;
+  flags.appendSlice(b.allocator, &cflags) catch @panic("OOM");
+  flags.append(b.allocator, b.fmt("-D{s}=1", .{levelMacro(level)})) catch @panic("OOM");
   if (fast_trig) |on| {
-    module.addCMacro("VECMATH_FAST_TRIG", if (on) "1" else "0");
+    flags.append(b.allocator, if (on) "-DVECMATH_FAST_TRIG=1" else "-DVECMATH_FAST_TRIG=0") catch @panic("OOM");
   }
   if (fast_simd) {
-    module.addCMacro("VECMATH_FAST_SIMD", "1");
+    flags.append(b.allocator, "-DVECMATH_FAST_SIMD=1") catch @panic("OOM");
   }
   if (mem_poison) {
-    module.addCMacro("STYX_MEM_POISON", "1");
+    flags.append(b.allocator, "-DSTYX_MEM_POISON=1") catch @panic("OOM");
   }
-  module.addCSourceFile(.{
-    .file = b.path(source),
-    .flags = &cflags
-  });
+  if (!std.mem.startsWith(u8, source, "test/single_headers/")) {
+    flags.append(b.allocator, "-DSTYX_TEST_CATCH_APART") catch @panic("OOM");
+    module.addCSourceFile(.{
+      .file = b.path("test/catch.cpp"),
+      .flags = &cflags
+    });
+  }
+  if (std.mem.eql(u8, source, all_tests)) {
+    flags.append(b.allocator, "-DSTYX_TEST_PART") catch @panic("OOM");
+    for (sourcesIn(b, "test/layers")) |file| {
+      module.addCSourceFile(.{
+        .file = b.path(b.fmt("test/layers/{s}", .{file})),
+        .flags = flags.items
+      });
+    }
+  } else {
+    module.addCSourceFile(.{
+      .file = b.path(source),
+      .flags = flags.items
+    });
+  }
   const exe = b.addExecutable(.{
     .name = name,
     .root_module = module
@@ -613,7 +663,7 @@ pub fn build(b: *std.Build) void {
   // The test steps build one program per level: every test, or with -Dlayer one layer's.
   const layer = b.option([]const u8, "layer", spec.option(b, "layer"));
   const test_name = if (layer) |l| b.fmt("test-{s}", .{l}) else "test";
-  const test_source = if (layer) |l| b.fmt("test/layers/{s}.cpp", .{l}) else "test/tests.cpp";
+  const test_source = if (layer) |l| b.fmt("test/layers/{s}.cpp", .{l}) else all_tests;
   var out = Out{ .b = b, .run = run, .pargs = pargs, .placed = std.StringHashMap(*std.Build.Step).init(b.allocator) };
   const named = namedArgs(
     b,
@@ -652,29 +702,16 @@ pub fn build(b: *std.Build) void {
   // header or a mix, built at -Dlevel and at scalar for the target CPU and run. A source checks
   // that its headers compile alone and hold every layer they should.
   const test_headers = spec.step(b, "test-headers");
-  {
-    const io = b.graph.io;
-    const dir_path = b.root.joinString(b.allocator, "test/single_headers") catch @panic("OOM");
-    var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| {
-      std.debug.panic("cannot open {s}: {t}", .{ dir_path, err });
-    };
-    defer dir.close(io);
-    b.dependOnDirectoryContents(b.path("test/single_headers"));
-    var it = dir.iterate();
-    while (it.next(io) catch |err| std.debug.panic("cannot list {s}: {t}", .{ dir_path, err })) |entry| {
-      if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".cpp")) {
+  for (sourcesIn(b, "test/single_headers")) |file| {
+    const stem = file[0 .. file.len - 4];
+    const source = b.fmt("test/single_headers/{s}", .{file});
+    const levels = [_]Level{ level, .scalar };
+    for (levels, 0..) |l, i| {
+      if (i == 1 and l == level) {
         continue;
       }
-      const stem = entry.name[0 .. entry.name.len - 4];
-      const source = b.fmt("test/single_headers/{s}", .{entry.name});
-      const levels = [_]Level{ level, .scalar };
-      for (levels, 0..) |l, i| {
-        if (i == 1 and l == level) {
-          continue;
-        }
-        const name = b.fmt("{s}-{s}", .{ stem, @tagName(l) });
-        out.add(test_headers, "test-headers", addTests(b, name, source, target, optimize, l, fast_trig, fast_simd, mem_poison));
-      }
+      const name = b.fmt("{s}-{s}", .{ stem, @tagName(l) });
+      out.add(test_headers, "test-headers", addTests(b, name, source, target, optimize, l, fast_trig, fast_simd, mem_poison));
     }
   }
 
