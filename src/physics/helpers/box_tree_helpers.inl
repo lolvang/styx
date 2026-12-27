@@ -722,6 +722,56 @@ namespace styx {
         }
       }
 
+      // ---- Moving the origin ----
+
+      inline void shift_box( axis_box &b, const vec3 &by ) {
+        const fp64 d[3] = { by.x, by.y, by.z };
+        for( uint32 k = 0; k < 3; ++k ) {
+          b.lower[k] += d[k];
+          b.upper[k] += d[k];
+        }
+      }
+
+      // Outwards.
+      inline void shift_box( axis_boxf &b, const vec3 &by ) {
+        const fp64 d[3] = { by.x, by.y, by.z };
+        for( uint32 k = 0; k < 3; ++k ) {
+          b.lower[k] = rounded_down( b.lower[k] + d[k] );
+          b.upper[k] = rounded_up( b.upper[k] + d[k] );
+        }
+      }
+
+      // The boxes below a node, once those of the bodies are moved.
+      inline void shift_node( broad_phase &p, box_tree &t, uint32 node, const vec3 &by ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j];
+          if( c == no_box ) {
+            continue;
+          }
+          if( ( c & box_leaf ) == 0 ) {
+            shift_node( p, t, c, by );
+            set_box( p, node << 3 | j, node_box( p, c ) );
+          } else {
+            set_box( p, node << 3 | j, p.bodies[c & ~box_leaf].larger );
+          }
+        }
+        set_area( p, t, node, node_box( p, node ) );
+      }
+
+      // All boxes of the bodies in `count` slots, and of the trees.
+      inline void shift_boxes( broad_phase &p, uint32 count, const vec3 &by ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          p.bodies[i].position += by;
+          shift_box( p.exact[i], by );
+          shift_box( p.bodies[i].larger, by );
+        }
+        for( box_tree &t : p.trees ) {
+          if( t.root != no_box ) {
+            shift_node( p, t, t.root, by );
+          }
+        }
+      }
+
       // ---- Searches ----
 
       // Slots found, the arena's last block, with room to grow.

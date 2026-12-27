@@ -8,7 +8,8 @@ namespace styx {
   namespace physics {
     inline saved_bodies save_bodies(
       const world &w, const body_id *ids, uint32 count,
-      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch,
+      const stored_origin &from_here
     ) {
       const usize                    mark  = scratch.pos();
       const geometric::hulls_by_data table = geometric::sort_by_data( hulls, scratch );
@@ -24,13 +25,20 @@ namespace styx {
       uint8        *data = static_cast<uint8 *>( memory.push_bytes( helpers::header_size, 1 ) );
       const usize   from = memory.pos();
       for( uint32 place = 0; place < p.count && r.status == storing_ok; ++place ) {
-        r.status = helpers::write_body( w, p, place, ring, table, memory );
+        r.status = helpers::write_body( w, p, place, ring, from_here.at, table, memory );
         r.at     = r.status == storing_ok ? r.at : id_of_body( w, p.slots[place] );
       }
       const usize size = helpers::header_size + memory.pos() - from;
       if( r.status == storing_ok ) {
         helpers::stored_header h{
-          helpers::stored_mark, size, 0, helpers::stored_version, p.count, p.joints, p.contacts
+          helpers::stored_mark,
+          size,
+          0,
+          helpers::stored_version,
+          p.count,
+          p.joints,
+          p.contacts,
+          { from_here.cell[0], from_here.cell[1], from_here.cell[2] }
         };
         for( uint32 pass = 0; pass < 2; ++pass ) { // the sum is of the others
           mem::byte_stream s = mem::write_stream( data, helpers::header_size );
@@ -49,8 +57,17 @@ namespace styx {
       col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
       mem::arena_ref memory
     ) {
-      body_load l{ storing_damaged,   0, 0, 0, nullptr, bytes, helpers::header_size,
-                   { { nullptr, 0 } } };
+      body_load l{
+        storing_damaged,
+        0,
+        0,
+        0,
+        nullptr,
+        bytes,
+        helpers::header_size,
+        { { nullptr, 0 } },
+        { vec3( 0, 0, 0 ), { 0, 0, 0 } }
+      };
       if( bytes.count < helpers::header_size ) {
         return l;
       }
@@ -82,8 +99,9 @@ namespace styx {
         const usize          mark = scratch.pos();
         helpers::stored_body r    = helpers::read_body( s, l.loaded );
         r.b.core                  = geometric::read_core( s, l.hulls ).core;
-        const body_id id          = helpers::put_body( w, r, scratch );
-        l.ids[l.loaded]           = id;
+        r.b.position += l.origin.at;
+        const body_id id = helpers::put_body( w, r, scratch );
+        l.ids[l.loaded]  = id;
         if( r.kind == helpers::stored_asleep ) {
           helpers::join_ring( w, id, l.ids[r.ring] );
         }

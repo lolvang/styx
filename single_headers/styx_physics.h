@@ -2605,6 +2605,7 @@ namespace styx {
     inline void pass( byte_stream &s, uint8 &v ) { pass_bytes( s, &v, sizeof v ); }
     inline void pass( byte_stream &s, uint32 &v ) { pass_bytes( s, &v, sizeof v ); }
     inline void pass( byte_stream &s, uint64 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, int64 &v ) { pass_bytes( s, &v, sizeof v ); }
     inline void pass( byte_stream &s, fp64 &v ) { pass_bytes( s, &v, sizeof v ); }
 
     // Rounded to a fp32 on the way.
@@ -47058,6 +47059,12 @@ namespace styx {
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );
 
+    // Adds `by` to the position of everything in the world: bodies, boxes, contact points and
+    // w.loaded. Nothing wakes, and the next step goes on as if nothing had happened, but for the
+    // rounding of positions. In a world so large that far out they get coarse, keeps those near
+    // the player short: move_grid (grid.h) does it. 0.02 to 0.06 us per body.
+    void move_origin( world &w, const vec3 &by );
+
     // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
     // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
     // step, add_body, remove_body and find_pairs see to it themselves. Looks at the
@@ -48320,6 +48327,56 @@ namespace styx {
         }
       }
 
+      // ---- Moving the origin ----
+
+      inline void shift_box( axis_box &b, const vec3 &by ) {
+        const fp64 d[3] = { by.x, by.y, by.z };
+        for( uint32 k = 0; k < 3; ++k ) {
+          b.lower[k] += d[k];
+          b.upper[k] += d[k];
+        }
+      }
+
+      // Outwards.
+      inline void shift_box( axis_boxf &b, const vec3 &by ) {
+        const fp64 d[3] = { by.x, by.y, by.z };
+        for( uint32 k = 0; k < 3; ++k ) {
+          b.lower[k] = rounded_down( b.lower[k] + d[k] );
+          b.upper[k] = rounded_up( b.upper[k] + d[k] );
+        }
+      }
+
+      // The boxes below a node, once those of the bodies are moved.
+      inline void shift_node( broad_phase &p, box_tree &t, uint32 node, const vec3 &by ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = p.nodes[node].child[j];
+          if( c == no_box ) {
+            continue;
+          }
+          if( ( c & box_leaf ) == 0 ) {
+            shift_node( p, t, c, by );
+            set_box( p, node << 3 | j, node_box( p, c ) );
+          } else {
+            set_box( p, node << 3 | j, p.bodies[c & ~box_leaf].larger );
+          }
+        }
+        set_area( p, t, node, node_box( p, node ) );
+      }
+
+      // All boxes of the bodies in `count` slots, and of the trees.
+      inline void shift_boxes( broad_phase &p, uint32 count, const vec3 &by ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          p.bodies[i].position += by;
+          shift_box( p.exact[i], by );
+          shift_box( p.bodies[i].larger, by );
+        }
+        for( box_tree &t : p.trees ) {
+          if( t.root != no_box ) {
+            shift_node( p, t, t.root, by );
+          }
+        }
+      }
+
       // ---- Searches ----
 
       // Slots found, the arena's last block, with room to grow.
@@ -49026,6 +49083,14 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
+      // For move_origin: the points of a contact in the world. The rest is relative to its bodies.
+      inline void shift_points( contact_pair &c, const vec3 &by ) {
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          c.m.points[k].point_a += by;
+          c.m.points[k].point_b += by;
+        }
+      }
+
       // For remove_body: wakes what the body touched when it fell asleep.
       inline void wake_resting_neighbours( world &w, body_id id ) {
         if( w.bodies[id.slot].asleep ) {
@@ -49249,6 +49314,24 @@ namespace styx {
 
     inline body_id id_of_body( const world &w, uint32 slot ) {
       return body_id{ slot, w.bodies[slot].generation };
+    }
+
+    inline void move_origin( world &w, const vec3 &by ) {
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        w.bodies[i].position += by;
+      }
+      helpers::shift_box( w.loaded, by );
+      if( w.broad.options.enabled ) {
+        helpers::shift_boxes( w.broad, w.body_count, by );
+      }
+      for( uint32 i = 0; i < w.contacts.count; ++i ) {
+        helpers::shift_points( w.contacts.items[i], by );
+      }
+      for( uint32 i = 0; i < w.resting.count; ++i ) {
+        if( w.resting.items[i].held ) {
+          helpers::shift_points( w.resting.items[i].contact, by );
+        }
+      }
     }
 
     inline void update_boxes( world &w, mem::arena_ref scratch ) {
@@ -56509,6 +56592,13 @@ namespace styx {
       storing_unsound      = 4, // a body whose position, speed or mass is no number
     };
 
+    // What stored positions are relative to, for a world whose origin moves (move_origin in
+    // world.h). Bytes made with one place at the origin can then be loaded with another there.
+    struct stored_origin {
+      vec3  at;      // taken from each position as it is stored, and added as it is loaded
+      int64 cell[3]; // goes along in the bytes and is not read: the caller's name for the place
+    };
+
     struct saved_bodies {
       storing_status          status;
       body_id                 at;    // when not ok: a body that it failed at
@@ -56529,7 +56619,8 @@ namespace styx {
     // in the world and the table of hulls, and is given back.
     saved_bodies save_bodies(
       const world &w, const body_id *ids, uint32 count,
-      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch,
+      const stored_origin &origin = stored_origin{ vec3( 0, 0, 0 ), { 0, 0, 0 } }
     );
 
     // A load on its way.
@@ -56541,6 +56632,9 @@ namespace styx {
       col::slice<const uint8>  bytes;
       usize                    at; // where in them the next body is
       geometric::hulls_by_name hulls;
+      // The cell that was given when they were saved. Set `at`, 0 until then, before load_some to
+      // where that is now
+      stored_origin origin;
     };
 
     // Looks through the bytes and changes nothing yet. Bytes that were damaged, cut short or made
@@ -56945,13 +57039,14 @@ namespace styx {
   namespace physics {
     namespace helpers {
       constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
-      constexpr uint32 stored_version = 1;                     // raise it with any change here
-      constexpr usize  header_size    = 40;
+      constexpr uint32 stored_version = 2;                     // raise it with any change here
+      constexpr usize  header_size    = 64;
       constexpr usize  record_room    = 1024; // more than any one record takes
 
       struct stored_header {
         uint64 mark, size, sum;
         uint32 version, bodies, joints, contacts;
+        int64  cell[3]; // stored_origin::cell
       };
 
       inline void pass_header( mem::byte_stream &s, stored_header &h ) {
@@ -56960,6 +57055,9 @@ namespace styx {
         mem::pass( s, h.bodies );
         mem::pass( s, h.joints );
         mem::pass( s, h.contacts );
+        for( int64 &c : h.cell ) {
+          mem::pass( s, c );
+        }
         mem::pass( s, h.size );
         mem::pass( s, h.sum ); // last: of all the others and what follows
       }
@@ -57224,12 +57322,13 @@ namespace styx {
       // Writes the body at `place` with its joints and contacts. Not ok when it couldn't be loaded.
       // `ring` holds per place the first body of the same ring.
       inline storing_status write_body(
-        const world &w, save_plan &p, uint32 place, const uint32 *ring,
+        const world &w, save_plan &p, uint32 place, const uint32 *ring, const vec3 &origin,
         const geometric::hulls_by_data &hulls, mem::arena_ref memory
       ) {
         const uint32 slot = p.slots[place];
         stored_body  r;
-        r.b        = w.bodies[slot];
+        r.b = w.bodies[slot];
+        r.b.position -= origin;
         r.kind     = is_static( r.b )          ? stored_static :
                      r.b.asleep && !r.b.frozen ? stored_asleep :
                                                  stored_moving;
@@ -57354,9 +57453,16 @@ namespace styx {
         stored_header    h;
         mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
         pass_header( s, h );
-        body_load l{ storing_ok, h.bodies, h.joints,    0,
-                     nullptr,    bytes,    header_size, geometric::sort_by_name( hulls, memory ) };
-        l.ids = memory.push_array<body_id>( h.bodies );
+        body_load l;
+        l.status = storing_ok;
+        l.bodies = h.bodies;
+        l.joints = h.joints;
+        l.loaded = 0;
+        l.bytes  = bytes;
+        l.at     = header_size;
+        l.hulls  = geometric::sort_by_name( hulls, memory );
+        l.origin = stored_origin{ vec3( 0, 0, 0 ), { h.cell[0], h.cell[1], h.cell[2] } };
+        l.ids    = memory.push_array<body_id>( h.bodies );
         return l;
       }
 
@@ -57479,7 +57585,8 @@ namespace styx {
   namespace physics {
     inline saved_bodies save_bodies(
       const world &w, const body_id *ids, uint32 count,
-      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch,
+      const stored_origin &from_here
     ) {
       const usize                    mark  = scratch.pos();
       const geometric::hulls_by_data table = geometric::sort_by_data( hulls, scratch );
@@ -57495,13 +57602,20 @@ namespace styx {
       uint8        *data = static_cast<uint8 *>( memory.push_bytes( helpers::header_size, 1 ) );
       const usize   from = memory.pos();
       for( uint32 place = 0; place < p.count && r.status == storing_ok; ++place ) {
-        r.status = helpers::write_body( w, p, place, ring, table, memory );
+        r.status = helpers::write_body( w, p, place, ring, from_here.at, table, memory );
         r.at     = r.status == storing_ok ? r.at : id_of_body( w, p.slots[place] );
       }
       const usize size = helpers::header_size + memory.pos() - from;
       if( r.status == storing_ok ) {
         helpers::stored_header h{
-          helpers::stored_mark, size, 0, helpers::stored_version, p.count, p.joints, p.contacts
+          helpers::stored_mark,
+          size,
+          0,
+          helpers::stored_version,
+          p.count,
+          p.joints,
+          p.contacts,
+          { from_here.cell[0], from_here.cell[1], from_here.cell[2] }
         };
         for( uint32 pass = 0; pass < 2; ++pass ) { // the sum is of the others
           mem::byte_stream s = mem::write_stream( data, helpers::header_size );
@@ -57520,8 +57634,17 @@ namespace styx {
       col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
       mem::arena_ref memory
     ) {
-      body_load l{ storing_damaged,   0, 0, 0, nullptr, bytes, helpers::header_size,
-                   { { nullptr, 0 } } };
+      body_load l{
+        storing_damaged,
+        0,
+        0,
+        0,
+        nullptr,
+        bytes,
+        helpers::header_size,
+        { { nullptr, 0 } },
+        { vec3( 0, 0, 0 ), { 0, 0, 0 } }
+      };
       if( bytes.count < helpers::header_size ) {
         return l;
       }
@@ -57553,8 +57676,9 @@ namespace styx {
         const usize          mark = scratch.pos();
         helpers::stored_body r    = helpers::read_body( s, l.loaded );
         r.b.core                  = geometric::read_core( s, l.hulls ).core;
-        const body_id id          = helpers::put_body( w, r, scratch );
-        l.ids[l.loaded]           = id;
+        r.b.position += l.origin.at;
+        const body_id id = helpers::put_body( w, r, scratch );
+        l.ids[l.loaded]  = id;
         if( r.kind == helpers::stored_asleep ) {
           helpers::join_ring( w, id, l.ids[r.ring] );
         }
@@ -57606,13 +57730,25 @@ namespace styx {
     // Files, threads and compression are the caller's. A place may take any number of steps to
     // read: what isn't there yet is outside w.loaded, which move_grid keeps, and stands still.
     //
+    // The centre of the middle cell is always at 0, so positions are short and precise near the
+    // focus however far it goes. When the grid moves, all positions shift by whole cells, and
+    // `shift` says by how much: add it to the camera and whatever else you keep a position of. A
+    // side that is a whole number, or one of halves or quarters, shifts without rounding.
+    //
     // For the same distance from the focus to the edge, more and smaller cells load less of the
     // world and less at a time, but more often. Cells should be larger than anything that moves,
     // with all that it is joined to.
 
+    // A cell by its number along each axis.
+    struct grid_cell {
+      int64 at[3];
+    };
+
     struct grid_options {
-      vec3 origin = vec3( 0, 0, 0 ); // a corner of cell 0, 0, 0
-      fp64 side   = 100;             // of a cell, m
+      // The cell whose centre is at 0 to begin with, such as cell_grid::middle from when the game
+      // was saved
+      grid_cell start = { { 0, 0, 0 } };
+      fp64      side  = 100; // of a cell, m; the same for as long as a world is stored
       // Cells loaded on each side of the one in the middle, so N = 2 * around + 1 is always odd:
       // 1 for 3 x 3, 2 for 5 x 5
       uint32 around = 1;
@@ -57630,7 +57766,7 @@ namespace styx {
     // Along each axis cell k is 2 k and the border between k and k + 1 is 2 k + 1. The caller only
     // needs to tell places apart.
     struct place_id {
-      int32 x, y, z;
+      int64 x, y, z;
     };
     inline bool operator==( const place_id &a, const place_id &b ) {
       return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -57639,7 +57775,7 @@ namespace styx {
 
     // The place of what reaches over more than one border along an axis, such as ground under the
     // whole world. It is loaded first and doesn't leave until the grid closes.
-    constexpr place_id place_everywhere = { INT32_MIN, INT32_MIN, INT32_MIN };
+    constexpr place_id place_everywhere = { INT64_MIN, INT64_MIN, INT64_MIN };
 
     enum place_state : uint8 {
       place_absent = 0,
@@ -57652,10 +57788,6 @@ namespace styx {
       place_state             state;
       col::slice<const uint8> bytes;
     };
-    struct grid_cell {
-      int32 at[3];
-    };
-
     // The caller changes only `closing`, between calls. The rest is move_grid's.
     struct cell_grid {
       grid_options   options;
@@ -57663,7 +57795,7 @@ namespace styx {
       bool           closing; // everything is to leave, as when the game is saved
       bool           open;    // it has a middle
       bool           emptied; // it has closed, and what left was listed
-      grid_cell      middle;
+      grid_cell      middle;  // its centre is at 0
       bool           any_loaded;
       grid_cell      lower, upper; // the first and last cell of w.loaded, if any
       grid_place    *places;       // those of the cells round the middle; everywhere is the last
@@ -57684,8 +57816,8 @@ namespace styx {
       usize      mark;
     };
 
-    // The memory, for as long as the grid is used, holds 32 bytes per place: ( 2 N + 1 )^2 of them,
-    // or ^3 for cubes. While bodies leave or come it also holds up to 24 bytes for each. Nothing
+    // The memory, for as long as the grid is used, holds 48 bytes per place: ( 2 N + 1 )^2 of them,
+    // or ^3 for cubes. While bodies leave or come it also holds up to 36 bytes for each. Nothing
     // else may use it.
     cell_grid make_grid( const grid_options &o, mem::arena_ref memory );
 
@@ -57708,6 +57840,8 @@ namespace styx {
       col::slice<stored_place> stored;
       col::slice<place_id>     wanted;
       col::slice<done_place>   done;
+      // What was added to all positions in the world, the focus's too: 0 unless the grid moved
+      vec3 shift;
       // From the focus to the closest border of w.loaded, below 0 outside it: slow down or show a
       // loading screen when it gets small. Unbounded below 0 when nothing is loaded.
       fp64 to_edge;
@@ -57721,6 +57855,8 @@ namespace styx {
     // Call it between steps. It moves the grid when the focus has left the middle cell, saves and
     // removes what leaves, loads what was given, and sets w.loaded.
     //
+    // `focus` is a position like any other, relative to the middle cell as it was before the call.
+    //
     // Give the bodies a lasting_id each (body in world.h), or piles that are stored in several
     // parts lose what the parts gave each other.
     //
@@ -57728,13 +57864,13 @@ namespace styx {
     // then it stands still. Don't change bodies outside w.loaded while the grid isn't settled.
     //
     // A place that was never stored is asked for as well: give no bytes for it, or make its bodies
-    // then, with add_body, and give none.
+    // then, with add_body, round place_centre, and give none.
     //
     // With `closing` all bodies leave, whatever the focus is, until `settled`; those the grid can't
     // store are still in the world. Then the world is empty, and all that there is, is stored.
     //
     // What it returns lies in `out`, another arena, for the caller to give back before the next
-    // call. Scratch holds up to 72 bytes per body in the world when the grid moves.
+    // call. Scratch holds up to 84 bytes per body in the world when the grid moves.
     grid_work move_grid(
       world &w, cell_grid &g, const vec3 &focus, col::slice<const geometric::named_hull> hulls,
       const contact_options &o, mem::arena_ref out, mem::arena_ref scratch
@@ -57744,6 +57880,9 @@ namespace styx {
     // They must stay until the place is among those done. False when it isn't wanted any more:
     // then it stays stored, and will be asked for again.
     bool give_place( cell_grid &g, place_id place, col::slice<const uint8> bytes );
+
+    // Where a place is now: the centre of the cell, or of the border between cells.
+    vec3 place_centre( const cell_grid &g, place_id place );
   } // namespace physics
 } // namespace styx
 
@@ -57754,7 +57893,10 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      constexpr fp64 most_cell = 5e8; // so that places fit in an int32
+      // How far from the middle one a cell can be to be told from the next, and how far out the
+      // middle can go, so that twice its number is still one.
+      constexpr fp64  most_off  = 1e15;
+      constexpr int64 most_cell = int64( 1 ) << 60;
 
       inline uint32 places_across( const cell_grid &g ) { return 4 * g.options.around + 3; }
 
@@ -57762,16 +57904,24 @@ namespace styx {
         return axis != 1 || g.options.cubes;
       }
 
-      inline fp64 cell_of( const cell_grid &g, fp64 at, uint32 axis ) {
-        const vec3 &o         = g.options.origin;
-        const fp64  origin[3] = { o.x, o.y, o.z };
-        return std::floor( ( at - origin[axis] ) / g.options.side );
+      // The cell at a coordinate, counted from the middle one, whose centre is at 0.
+      inline fp64 cell_of( const cell_grid &g, fp64 at ) {
+        return std::floor( at / g.options.side + 0.5 );
       }
 
-      inline fp64 border_of( const cell_grid &g, int32 cell, uint32 axis ) {
-        const vec3 &o         = g.options.origin;
-        const fp64  origin[3] = { o.x, o.y, o.z };
-        return origin[axis] + cell * g.options.side;
+      // Where a cell begins.
+      inline fp64 border_of( const cell_grid &g, int64 cell, uint32 axis ) {
+        return ( fp64( cell - g.middle.at[axis] ) - 0.5 ) * g.options.side;
+      }
+
+      // What the positions of the bodies stored at a place are relative to: its centre, or for
+      // everywhere that of the middle cell.
+      inline stored_origin origin_of( const cell_grid &g, place_id p ) {
+        const grid_cell &m = g.middle;
+        if( p == place_everywhere ) {
+          return stored_origin{ vec3( 0, 0, 0 ), { 2 * m.at[0], 2 * m.at[1], 2 * m.at[2] } };
+        }
+        return stored_origin{ place_centre( g, p ), { p.x, p.y, p.z } };
       }
 
       // Whether the place belongs to the cells round the middle.
@@ -57782,10 +57932,10 @@ namespace styx {
         if( p == place_everywhere ) {
           return true;
         }
-        const int32 at[3] = { p.x, p.y, p.z }, reach = 2 * int32( g.options.around ) + 1;
+        const int64 at[3] = { p.x, p.y, p.z }, reach = 2 * int64( g.options.around ) + 1;
         bool        in = true;
         for( uint32 k = 0; k < 3; ++k ) {
-          const int32 from = at[k] - 2 * g.middle.at[k];
+          const int64 from = at[k] - 2 * g.middle.at[k];
           in               = in && ( !has_axis( g, k ) || ( from >= -reach && from <= reach ) );
         }
         return in;
@@ -57796,8 +57946,8 @@ namespace styx {
         if( p == place_everywhere ) {
           return g.places[g.place_count - 1];
         }
-        const int32 n     = int32( places_across( g ) );
-        const int32 at[3] = { p.x, p.y, p.z };
+        const int64 n     = int64( places_across( g ) );
+        const int64 at[3] = { p.x, p.y, p.z };
         uint32      index = 0;
         for( uint32 k = 0; k < 3; ++k ) {
           if( has_axis( g, k ) ) {
@@ -57809,16 +57959,16 @@ namespace styx {
 
       // The place of what fills a box, by the first and last cell that it reaches.
       inline place_id place_of( const cell_grid &g, const axis_box &b ) {
-        int32 at[3] = { 0, 0, 0 };
+        int64 at[3] = { 0, 0, 0 };
         for( uint32 k = 0; k < 3; ++k ) {
           if( !has_axis( g, k ) ) {
             continue;
           }
-          const fp64 first = cell_of( g, b.lower[k], k ), last = cell_of( g, b.upper[k], k );
-          if( !( first >= -most_cell && last <= most_cell && last - first <= 1 ) ) {
+          const fp64 first = cell_of( g, b.lower[k] ), last = cell_of( g, b.upper[k] );
+          if( !( first >= -most_off && last <= most_off && last - first <= 1 ) ) {
             return place_everywhere; // or its position is no number
           }
-          at[k] = int32( first ) + int32( last );
+          at[k] = 2 * g.middle.at[k] + int64( first ) + int64( last );
         }
         return place_id{ at[0], at[1], at[2] };
       }
@@ -57921,7 +58071,10 @@ namespace styx {
           }
           end = next;
         }
-        const saved_bodies s = save_bodies( w, g.leaving + from, end - from, hulls, out, scratch );
+        const saved_bodies s = save_bodies(
+          w, g.leaving + from, end - from, hulls, out, scratch,
+          origin_of( g, g.leaving_place[from] )
+        );
         if( s.status == storing_ok ) {
           lists.stored[lists.stored_count++] = stored_place{ g.leaving_place[from], s.bytes };
           g.saved                            = end;
@@ -58084,7 +58237,9 @@ namespace styx {
             const col::slice<const uint8> b = block_at( g.now.bytes, g.next_block );
             g.mark                          = g.memory.pos();
             g.block                         = begin_load( b, hulls, g.memory );
-            g.in_block                      = true;
+            const int64 *cell               = g.block.origin.cell;
+            g.block.origin.at = place_centre( g, place_id{ cell[0], cell[1], cell[2] } );
+            g.in_block        = true;
             g.next_block += b.count;
           }
           const uint32 before = g.block.loaded;
@@ -58101,17 +58256,28 @@ namespace styx {
       // The middle cell for a focus: the one it is in, once it is far enough out of the last.
       inline grid_cell middle_for( const cell_grid &g, const vec3 &focus ) {
         const fp64 at[3] = { focus.x, focus.y, focus.z };
+        const fp64 past  = g.open ? g.options.past : 0;
         grid_cell  c     = g.middle;
         for( uint32 k = 0; k < 3; ++k ) {
-          const fp64 past = g.options.past * g.options.side;
-          const bool in   = g.open && at[k] >= border_of( g, c.at[k], k ) - past &&
-                            at[k] <= border_of( g, c.at[k] + 1, k ) + past;
-          const fp64 cell = cell_of( g, at[k], k );
-          if( has_axis( g, k ) && !in && std::fabs( cell ) < most_cell - g.options.around - 1 ) {
-            c.at[k] = int32( cell );
+          const fp64 off = cell_of( g, at[k] );
+          if(
+            has_axis( g, k ) && std::fabs( at[k] ) > ( 0.5 + past ) * g.options.side &&
+            std::fabs( off ) <= most_off && c.at[k] + int64( off ) <= most_cell &&
+            c.at[k] + int64( off ) >= -most_cell
+          ) {
+            c.at[k] += int64( off );
           }
         }
         return c;
+      }
+
+      // What moves the centre of another cell to 0.
+      inline vec3 middle_shift( const cell_grid &g, const grid_cell &to ) {
+        const fp64 side = g.options.side;
+        return vec3(
+          fp64( g.middle.at[0] - to.at[0] ) * side, fp64( g.middle.at[1] - to.at[1] ) * side,
+          fp64( g.middle.at[2] - to.at[2] ) * side
+        );
       }
 
       // Puts the middle elsewhere, or closes the grid, and lists what then leaves.
@@ -58133,8 +58299,8 @@ namespace styx {
         }
         for( uint32 k = 0; k < 3; ++k ) {
           if( has_axis( g, k ) ) {
-            const int32 low = middle.at[k] - int32( g.options.around );
-            const int32 top = middle.at[k] + int32( g.options.around );
+            const int64 low = middle.at[k] - int64( g.options.around );
+            const int64 top = middle.at[k] + int64( g.options.around );
             g.lower.at[k]   = g.lower.at[k] > low ? g.lower.at[k] : low;
             g.upper.at[k]   = g.upper.at[k] < top ? g.upper.at[k] : top;
             g.any_loaded    = g.any_loaded && g.lower.at[k] <= g.upper.at[k];
@@ -58148,16 +58314,16 @@ namespace styx {
       inline col::slice<place_id> want_places( cell_grid &g, mem::arena_ref out ) {
         place_id   *wanted = out.push_array<place_id>( g.place_count );
         usize       n      = 0;
-        const int32 reach = 2 * int32( g.options.around ) + 1, up = g.options.cubes ? reach : 0;
-        const int32 x = 2 * g.middle.at[0], y = 2 * g.middle.at[1], z = 2 * g.middle.at[2];
+        const int64 reach = 2 * int64( g.options.around ) + 1, up = g.options.cubes ? reach : 0;
+        const int64 x = 2 * g.middle.at[0], y = 2 * g.middle.at[1], z = 2 * g.middle.at[2];
         grid_place &all = place_at( g, place_everywhere );
         if( all.state == place_absent ) {
           all         = grid_place{ place_everywhere, place_wanted, { nullptr, 0 } };
           wanted[n++] = place_everywhere;
         }
-        for( int32 i = -reach; i <= reach; ++i ) {
-          for( int32 j = -up; j <= up; ++j ) {
-            for( int32 k = -reach; k <= reach; ++k ) {
+        for( int64 i = -reach; i <= reach; ++i ) {
+          for( int64 j = -up; j <= up; ++j ) {
+            for( int64 k = -reach; k <= reach; ++k ) {
               const place_id id{ x + i, y + j, z + k };
               grid_place    &p = place_at( g, id );
               if( p.state == place_absent ) {
@@ -58173,14 +58339,14 @@ namespace styx {
 
       // Whether all of the cells from `a` to `b` are loaded, with the borders round them.
       inline bool all_loaded( const cell_grid &g, const grid_cell &a, const grid_cell &b ) {
-        int32 from[3], to[3];
+        int64 from[3], to[3];
         for( uint32 k = 0; k < 3; ++k ) {
           from[k] = has_axis( g, k ) ? 2 * a.at[k] - 1 : 0;
           to[k]   = has_axis( g, k ) ? 2 * b.at[k] + 1 : 0;
         }
-        for( int32 x = from[0]; x <= to[0]; ++x ) {
-          for( int32 y = from[1]; y <= to[1]; ++y ) {
-            for( int32 z = from[2]; z <= to[2]; ++z ) {
+        for( int64 x = from[0]; x <= to[0]; ++x ) {
+          for( int64 y = from[1]; y <= to[1]; ++y ) {
+            for( int64 z = from[2]; z <= to[2]; ++z ) {
               if( place_at( g, place_id{ x, y, z } ).state != place_loaded ) {
                 return false;
               }
@@ -58207,12 +58373,12 @@ namespace styx {
           more = false;
           for( uint32 side = 0; side < 6; ++side ) {
             const uint32 k = side >> 1;
-            const int32  s = ( side & 1 ) != 0 ? 1 : -1;
+            const int64  s = ( side & 1 ) != 0 ? 1 : -1;
             grid_cell    a = g.lower, b = g.upper; // the layer of cells beyond that side
             a.at[k] = b.at[k] = ( s > 0 ? g.upper.at[k] : g.lower.at[k] ) + s;
-            const int32 off   = a.at[k] - g.middle.at[k];
+            const int64 off   = a.at[k] - g.middle.at[k];
             if(
-              !has_axis( g, k ) || ( off < 0 ? -off : off ) > int32( g.options.around ) ||
+              !has_axis( g, k ) || ( off < 0 ? -off : off ) > int64( g.options.around ) ||
               !all_loaded( g, a, b )
             ) {
               continue;
@@ -58239,6 +58405,7 @@ namespace styx {
   namespace physics {
     inline cell_grid make_grid( const grid_options &o, mem::arena_ref memory ) {
       cell_grid g{ o, memory }; // the rest is 0
+      g.middle       = o.start;
       g.now          = grid_place{ place_everywhere, place_absent, { nullptr, 0 } };
       const uint32 n = helpers::places_across( g );
       g.place_count  = n * n * ( o.cubes ? n : 1 ) + 1;
@@ -58255,8 +58422,13 @@ namespace styx {
     ) {
       const usize         mark = scratch.pos();
       helpers::work_lists lists{ nullptr, nullptr, 0, 0 };
-      grid_work           r{ { nullptr, 0 }, { nullptr, 0 }, { nullptr, 0 }, 0,
-                             false,          false,          body_id{ 0, 0 } };
+      grid_work           r;
+      r.stored   = col::slice<stored_place>{ nullptr, 0 };
+      r.wanted   = col::slice<place_id>{ nullptr, 0 };
+      r.done     = col::slice<done_place>{ nullptr, 0 };
+      r.shift    = vec3( 0, 0, 0 );
+      r.full     = false;
+      r.unstored = body_id{ 0, 0 };
       lists.done = scratch.push_array<done_place>( 2 * usize( g.place_count ) );
 
       // The grid moves only between places and after what left the last time
@@ -58265,7 +58437,11 @@ namespace styx {
         const bool      same   = middle.at[0] == g.middle.at[0] && middle.at[1] == g.middle.at[1] &&
                                  middle.at[2] == g.middle.at[2];
         if( g.closing ? !g.emptied : !g.open || !same ) {
-          helpers::put_middle( w, g, middle, !g.closing, lists, scratch );
+          if( !same && !g.closing ) {
+            r.shift = helpers::middle_shift( g, middle );
+            move_origin( w, r.shift );
+          }
+          helpers::put_middle( w, g, g.closing ? g.middle : middle, !g.closing, lists, scratch );
           if( g.leaving_count == 0 ) {
             g.memory.pop( g.memory.pos() - g.mark );
           }
@@ -58296,7 +58472,8 @@ namespace styx {
       for( uint32 i = 0; i < g.place_count && g.open; ++i ) {
         r.settled = r.settled && g.places[i].state == place_loaded;
       }
-      const fp64 at[3] = { focus.x, focus.y, focus.z };
+      const vec3 f     = focus + r.shift;
+      const fp64 at[3] = { f.x, f.y, f.z };
       r.to_edge        = g.any_loaded ? unbounded : -unbounded;
       for( uint32 k = 0; k < 3; ++k ) {
         r.to_edge = std::fmin( r.to_edge, at[k] - w.loaded.lower[k] );
@@ -58304,6 +58481,17 @@ namespace styx {
       }
       scratch.pop( scratch.pos() - mark );
       return r;
+    }
+
+    inline vec3 place_centre( const cell_grid &g, place_id p ) {
+      const int64 at[3]  = { p.x, p.y, p.z };
+      fp64        off[3] = { 0, 0, 0 };
+      for( uint32 k = 0; k < 3 && p != place_everywhere; ++k ) {
+        if( helpers::has_axis( g, k ) ) {
+          off[k] = fp64( at[k] - 2 * g.middle.at[k] ) * 0.5 * g.options.side;
+        }
+      }
+      return vec3( off[0], off[1], off[2] );
     }
 
     inline bool give_place( cell_grid &g, place_id place, col::slice<const uint8> bytes ) {

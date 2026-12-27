@@ -8,7 +8,10 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      constexpr fp64 most_cell = 5e8; // so that places fit in an int32
+      // How far from the middle one a cell can be to be told from the next, and how far out the
+      // middle can go, so that twice its number is still one.
+      constexpr fp64  most_off  = 1e15;
+      constexpr int64 most_cell = int64( 1 ) << 60;
 
       inline uint32 places_across( const cell_grid &g ) { return 4 * g.options.around + 3; }
 
@@ -16,16 +19,24 @@ namespace styx {
         return axis != 1 || g.options.cubes;
       }
 
-      inline fp64 cell_of( const cell_grid &g, fp64 at, uint32 axis ) {
-        const vec3 &o         = g.options.origin;
-        const fp64  origin[3] = { o.x, o.y, o.z };
-        return std::floor( ( at - origin[axis] ) / g.options.side );
+      // The cell at a coordinate, counted from the middle one, whose centre is at 0.
+      inline fp64 cell_of( const cell_grid &g, fp64 at ) {
+        return std::floor( at / g.options.side + 0.5 );
       }
 
-      inline fp64 border_of( const cell_grid &g, int32 cell, uint32 axis ) {
-        const vec3 &o         = g.options.origin;
-        const fp64  origin[3] = { o.x, o.y, o.z };
-        return origin[axis] + cell * g.options.side;
+      // Where a cell begins.
+      inline fp64 border_of( const cell_grid &g, int64 cell, uint32 axis ) {
+        return ( fp64( cell - g.middle.at[axis] ) - 0.5 ) * g.options.side;
+      }
+
+      // What the positions of the bodies stored at a place are relative to: its centre, or for
+      // everywhere that of the middle cell.
+      inline stored_origin origin_of( const cell_grid &g, place_id p ) {
+        const grid_cell &m = g.middle;
+        if( p == place_everywhere ) {
+          return stored_origin{ vec3( 0, 0, 0 ), { 2 * m.at[0], 2 * m.at[1], 2 * m.at[2] } };
+        }
+        return stored_origin{ place_centre( g, p ), { p.x, p.y, p.z } };
       }
 
       // Whether the place belongs to the cells round the middle.
@@ -36,10 +47,10 @@ namespace styx {
         if( p == place_everywhere ) {
           return true;
         }
-        const int32 at[3] = { p.x, p.y, p.z }, reach = 2 * int32( g.options.around ) + 1;
+        const int64 at[3] = { p.x, p.y, p.z }, reach = 2 * int64( g.options.around ) + 1;
         bool        in = true;
         for( uint32 k = 0; k < 3; ++k ) {
-          const int32 from = at[k] - 2 * g.middle.at[k];
+          const int64 from = at[k] - 2 * g.middle.at[k];
           in               = in && ( !has_axis( g, k ) || ( from >= -reach && from <= reach ) );
         }
         return in;
@@ -50,8 +61,8 @@ namespace styx {
         if( p == place_everywhere ) {
           return g.places[g.place_count - 1];
         }
-        const int32 n     = int32( places_across( g ) );
-        const int32 at[3] = { p.x, p.y, p.z };
+        const int64 n     = int64( places_across( g ) );
+        const int64 at[3] = { p.x, p.y, p.z };
         uint32      index = 0;
         for( uint32 k = 0; k < 3; ++k ) {
           if( has_axis( g, k ) ) {
@@ -63,16 +74,16 @@ namespace styx {
 
       // The place of what fills a box, by the first and last cell that it reaches.
       inline place_id place_of( const cell_grid &g, const axis_box &b ) {
-        int32 at[3] = { 0, 0, 0 };
+        int64 at[3] = { 0, 0, 0 };
         for( uint32 k = 0; k < 3; ++k ) {
           if( !has_axis( g, k ) ) {
             continue;
           }
-          const fp64 first = cell_of( g, b.lower[k], k ), last = cell_of( g, b.upper[k], k );
-          if( !( first >= -most_cell && last <= most_cell && last - first <= 1 ) ) {
+          const fp64 first = cell_of( g, b.lower[k] ), last = cell_of( g, b.upper[k] );
+          if( !( first >= -most_off && last <= most_off && last - first <= 1 ) ) {
             return place_everywhere; // or its position is no number
           }
-          at[k] = int32( first ) + int32( last );
+          at[k] = 2 * g.middle.at[k] + int64( first ) + int64( last );
         }
         return place_id{ at[0], at[1], at[2] };
       }
@@ -175,7 +186,10 @@ namespace styx {
           }
           end = next;
         }
-        const saved_bodies s = save_bodies( w, g.leaving + from, end - from, hulls, out, scratch );
+        const saved_bodies s = save_bodies(
+          w, g.leaving + from, end - from, hulls, out, scratch,
+          origin_of( g, g.leaving_place[from] )
+        );
         if( s.status == storing_ok ) {
           lists.stored[lists.stored_count++] = stored_place{ g.leaving_place[from], s.bytes };
           g.saved                            = end;
@@ -338,7 +352,9 @@ namespace styx {
             const col::slice<const uint8> b = block_at( g.now.bytes, g.next_block );
             g.mark                          = g.memory.pos();
             g.block                         = begin_load( b, hulls, g.memory );
-            g.in_block                      = true;
+            const int64 *cell               = g.block.origin.cell;
+            g.block.origin.at = place_centre( g, place_id{ cell[0], cell[1], cell[2] } );
+            g.in_block        = true;
             g.next_block += b.count;
           }
           const uint32 before = g.block.loaded;
@@ -355,17 +371,28 @@ namespace styx {
       // The middle cell for a focus: the one it is in, once it is far enough out of the last.
       inline grid_cell middle_for( const cell_grid &g, const vec3 &focus ) {
         const fp64 at[3] = { focus.x, focus.y, focus.z };
+        const fp64 past  = g.open ? g.options.past : 0;
         grid_cell  c     = g.middle;
         for( uint32 k = 0; k < 3; ++k ) {
-          const fp64 past = g.options.past * g.options.side;
-          const bool in   = g.open && at[k] >= border_of( g, c.at[k], k ) - past &&
-                            at[k] <= border_of( g, c.at[k] + 1, k ) + past;
-          const fp64 cell = cell_of( g, at[k], k );
-          if( has_axis( g, k ) && !in && std::fabs( cell ) < most_cell - g.options.around - 1 ) {
-            c.at[k] = int32( cell );
+          const fp64 off = cell_of( g, at[k] );
+          if(
+            has_axis( g, k ) && std::fabs( at[k] ) > ( 0.5 + past ) * g.options.side &&
+            std::fabs( off ) <= most_off && c.at[k] + int64( off ) <= most_cell &&
+            c.at[k] + int64( off ) >= -most_cell
+          ) {
+            c.at[k] += int64( off );
           }
         }
         return c;
+      }
+
+      // What moves the centre of another cell to 0.
+      inline vec3 middle_shift( const cell_grid &g, const grid_cell &to ) {
+        const fp64 side = g.options.side;
+        return vec3(
+          fp64( g.middle.at[0] - to.at[0] ) * side, fp64( g.middle.at[1] - to.at[1] ) * side,
+          fp64( g.middle.at[2] - to.at[2] ) * side
+        );
       }
 
       // Puts the middle elsewhere, or closes the grid, and lists what then leaves.
@@ -387,8 +414,8 @@ namespace styx {
         }
         for( uint32 k = 0; k < 3; ++k ) {
           if( has_axis( g, k ) ) {
-            const int32 low = middle.at[k] - int32( g.options.around );
-            const int32 top = middle.at[k] + int32( g.options.around );
+            const int64 low = middle.at[k] - int64( g.options.around );
+            const int64 top = middle.at[k] + int64( g.options.around );
             g.lower.at[k]   = g.lower.at[k] > low ? g.lower.at[k] : low;
             g.upper.at[k]   = g.upper.at[k] < top ? g.upper.at[k] : top;
             g.any_loaded    = g.any_loaded && g.lower.at[k] <= g.upper.at[k];
@@ -402,16 +429,16 @@ namespace styx {
       inline col::slice<place_id> want_places( cell_grid &g, mem::arena_ref out ) {
         place_id   *wanted = out.push_array<place_id>( g.place_count );
         usize       n      = 0;
-        const int32 reach = 2 * int32( g.options.around ) + 1, up = g.options.cubes ? reach : 0;
-        const int32 x = 2 * g.middle.at[0], y = 2 * g.middle.at[1], z = 2 * g.middle.at[2];
+        const int64 reach = 2 * int64( g.options.around ) + 1, up = g.options.cubes ? reach : 0;
+        const int64 x = 2 * g.middle.at[0], y = 2 * g.middle.at[1], z = 2 * g.middle.at[2];
         grid_place &all = place_at( g, place_everywhere );
         if( all.state == place_absent ) {
           all         = grid_place{ place_everywhere, place_wanted, { nullptr, 0 } };
           wanted[n++] = place_everywhere;
         }
-        for( int32 i = -reach; i <= reach; ++i ) {
-          for( int32 j = -up; j <= up; ++j ) {
-            for( int32 k = -reach; k <= reach; ++k ) {
+        for( int64 i = -reach; i <= reach; ++i ) {
+          for( int64 j = -up; j <= up; ++j ) {
+            for( int64 k = -reach; k <= reach; ++k ) {
               const place_id id{ x + i, y + j, z + k };
               grid_place    &p = place_at( g, id );
               if( p.state == place_absent ) {
@@ -427,14 +454,14 @@ namespace styx {
 
       // Whether all of the cells from `a` to `b` are loaded, with the borders round them.
       inline bool all_loaded( const cell_grid &g, const grid_cell &a, const grid_cell &b ) {
-        int32 from[3], to[3];
+        int64 from[3], to[3];
         for( uint32 k = 0; k < 3; ++k ) {
           from[k] = has_axis( g, k ) ? 2 * a.at[k] - 1 : 0;
           to[k]   = has_axis( g, k ) ? 2 * b.at[k] + 1 : 0;
         }
-        for( int32 x = from[0]; x <= to[0]; ++x ) {
-          for( int32 y = from[1]; y <= to[1]; ++y ) {
-            for( int32 z = from[2]; z <= to[2]; ++z ) {
+        for( int64 x = from[0]; x <= to[0]; ++x ) {
+          for( int64 y = from[1]; y <= to[1]; ++y ) {
+            for( int64 z = from[2]; z <= to[2]; ++z ) {
               if( place_at( g, place_id{ x, y, z } ).state != place_loaded ) {
                 return false;
               }
@@ -461,12 +488,12 @@ namespace styx {
           more = false;
           for( uint32 side = 0; side < 6; ++side ) {
             const uint32 k = side >> 1;
-            const int32  s = ( side & 1 ) != 0 ? 1 : -1;
+            const int64  s = ( side & 1 ) != 0 ? 1 : -1;
             grid_cell    a = g.lower, b = g.upper; // the layer of cells beyond that side
             a.at[k] = b.at[k] = ( s > 0 ? g.upper.at[k] : g.lower.at[k] ) + s;
-            const int32 off   = a.at[k] - g.middle.at[k];
+            const int64 off   = a.at[k] - g.middle.at[k];
             if(
-              !has_axis( g, k ) || ( off < 0 ? -off : off ) > int32( g.options.around ) ||
+              !has_axis( g, k ) || ( off < 0 ? -off : off ) > int64( g.options.around ) ||
               !all_loaded( g, a, b )
             ) {
               continue;

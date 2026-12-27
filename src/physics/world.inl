@@ -149,6 +149,24 @@ namespace styx {
       return body_id{ slot, w.bodies[slot].generation };
     }
 
+    inline void move_origin( world &w, const vec3 &by ) {
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        w.bodies[i].position += by;
+      }
+      helpers::shift_box( w.loaded, by );
+      if( w.broad.options.enabled ) {
+        helpers::shift_boxes( w.broad, w.body_count, by );
+      }
+      for( uint32 i = 0; i < w.contacts.count; ++i ) {
+        helpers::shift_points( w.contacts.items[i], by );
+      }
+      for( uint32 i = 0; i < w.resting.count; ++i ) {
+        if( w.resting.items[i].held ) {
+          helpers::shift_points( w.resting.items[i].contact, by );
+        }
+      }
+    }
+
     inline void update_boxes( world &w, mem::arena_ref scratch ) {
       if( w.broad.options.enabled ) {
         helpers::update_trees( w, w.broad.reach, 0, scratch );

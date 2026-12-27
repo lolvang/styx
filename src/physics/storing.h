@@ -37,6 +37,13 @@ namespace styx {
       storing_unsound      = 4, // a body whose position, speed or mass is no number
     };
 
+    // What stored positions are relative to, for a world whose origin moves (move_origin in
+    // world.h). Bytes made with one place at the origin can then be loaded with another there.
+    struct stored_origin {
+      vec3  at;      // taken from each position as it is stored, and added as it is loaded
+      int64 cell[3]; // goes along in the bytes and is not read: the caller's name for the place
+    };
+
     struct saved_bodies {
       storing_status          status;
       body_id                 at;    // when not ok: a body that it failed at
@@ -57,7 +64,8 @@ namespace styx {
     // in the world and the table of hulls, and is given back.
     saved_bodies save_bodies(
       const world &w, const body_id *ids, uint32 count,
-      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch,
+      const stored_origin &origin = stored_origin{ vec3( 0, 0, 0 ), { 0, 0, 0 } }
     );
 
     // A load on its way.
@@ -69,6 +77,9 @@ namespace styx {
       col::slice<const uint8>  bytes;
       usize                    at; // where in them the next body is
       geometric::hulls_by_name hulls;
+      // The cell that was given when they were saved. Set `at`, 0 until then, before load_some to
+      // where that is now
+      stored_origin origin;
     };
 
     // Looks through the bytes and changes nothing yet. Bytes that were damaged, cut short or made

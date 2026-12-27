@@ -84,7 +84,7 @@ namespace styx {
 
       mem::growing_arena            grid_memory( 1 << 16, 1 << 16, 1 << 26 );
       mem::growing_arena            swapped( 1 << 16, 1 << 16, 1 << 26 );
-      const vec3                    focus( 0, 1, 0 );
+      vec3                          focus( 0, 1, 0 );
       const col::slice<const uint8> bytes{ nullptr, 0 };
       {
         physics::grid_options go;
@@ -95,6 +95,7 @@ namespace styx {
         // before each step
         const physics::grid_work now =
           physics::move_grid( w, g, focus, hulls, o.contacts, swapped, scratch );
+        focus += now.shift; // and the camera, and other positions that you keep
         for( const physics::stored_place &s : now.stored ) {
           // add s.bytes at the end of what the store has for s.place
         }

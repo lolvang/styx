@@ -246,6 +246,14 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
+      // For move_origin: the points of a contact in the world. The rest is relative to its bodies.
+      inline void shift_points( contact_pair &c, const vec3 &by ) {
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          c.m.points[k].point_a += by;
+          c.m.points[k].point_b += by;
+        }
+      }
+
       // For remove_body: wakes what the body touched when it fell asleep.
       inline void wake_resting_neighbours( world &w, body_id id ) {
         if( w.bodies[id.slot].asleep ) {

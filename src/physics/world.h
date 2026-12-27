@@ -318,6 +318,12 @@ namespace styx {
     // The id of the body in a slot in use, as joints name their bodies.
     body_id id_of_body( const world &w, uint32 slot );
 
+    // Adds `by` to the position of everything in the world: bodies, boxes, contact points and
+    // w.loaded. Nothing wakes, and the next step goes on as if nothing had happened, but for the
+    // rounding of positions. In a world so large that far out they get coarse, keeps those near
+    // the player short: move_grid (grid.h) does it. 0.02 to 0.06 us per body.
+    void move_origin( world &w, const vec3 &by );
+
     // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
     // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
     // step, add_body, remove_body and find_pairs see to it themselves. Looks at the

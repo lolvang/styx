@@ -50,13 +50,14 @@ namespace styx {
       split_mix::Rng64   rng;
       place_id           reading[4000];
       uint32             reading_count, most_handled, dropped, bad;
+      uint32             shifts;
       uint32             late; // most steps that a place takes to read
       grid_work          last;
 
       grid_scene( uint32 bodies, uint32 solver, const grid_options &options )
       : storing_scene( bodies, solver ), grid_memory( 1 << 20, 1 << 20, 1 << 28 ),
         out( 1 << 20, 1 << 20, 1 << 28 ), g( make_grid( options, grid_memory ) ), rng( 5 ),
-        reading_count( 0 ), most_handled( 0 ), dropped( 0 ), bad( 0 ), late( 5 ) {}
+        reading_count( 0 ), most_handled( 0 ), dropped( 0 ), bad( 0 ), shifts( 0 ), late( 5 ) {}
 
       uint32 bodies_in() const { return w.body_count - w.free_body_count; }
 
@@ -67,11 +68,20 @@ namespace styx {
         return h.bodies;
       }
 
-      void move( const vec3 &focus ) {
+      // One step with the focus relative to the middle cell, which it stays.
+      void step_at( vec3 &focus ) {
+        move_to( focus );
+        focus += last.shift;
+        run( 1 );
+      }
+      void move( const vec3 &focus ) { move_to( focus - middle() ); }
+      void move_to( const vec3 &focus ) {
         out.reset();
-        const uint32 before = bodies_in();
-        last                = move_grid( w, g, focus, hulls(), o.contacts, out, scratch );
-        uint32 handled      = bodies_in() > before ? bodies_in() - before : before - bodies_in();
+        const uint32    before = bodies_in();
+        const grid_cell was    = g.middle;
+        last                   = move_grid( w, g, focus, hulls(), o.contacts, out, scratch );
+        shifts += was.at[0] != g.middle.at[0] || was.at[2] != g.middle.at[2] ? 1 : 0;
+        uint32 handled = bodies_in() > before ? bodies_in() - before : before - bodies_in();
         for( usize i = 0; i < last.stored.count; ++i ) {
           store.add( last.stored.data[i] );
           handled += bodies_of( last.stored.data[i].bytes );
@@ -111,6 +121,31 @@ namespace styx {
         reading_count = still;
       }
 
+      // Where the middle cell is in the world as it was built.
+      vec3 middle() const {
+        return vec3( fp64( g.middle.at[0] ), fp64( g.middle.at[1] ), fp64( g.middle.at[2] ) ) *
+               g.options.side;
+      }
+
+      // Everything that is stored, into another world where cell 0 is at 0.
+      void load_all( storing_scene &to ) {
+        to.names[0].core = names[0].core;
+        for( uint32 i = 0; i < store.count; ++i ) {
+          const place_store::entry &e = store.items[i];
+          for( usize at = 0; e.used && at < e.size; ) {
+            const col::slice<const uint8> b = ph::block_at( { e.data, e.size }, at );
+            REQUIRE( b.count > 0 );
+            body_load l = start_load( b, to.hulls(), to.bytes );
+            REQUIRE( l.status == storing_ok );
+            const int64 *c = l.origin.cell;
+            l.origin.at =
+              vec3( fp64( c[0] ), fp64( c[1] ), fp64( c[2] ) ) * ( 0.5 * g.options.side );
+            load_some( to.w, l, l.bodies, to.o.contacts, to.scratch );
+            at += b.count;
+          }
+        }
+      }
+
       void settle( const vec3 &focus ) {
         uint32 n = 0;
         do {
@@ -131,16 +166,7 @@ namespace styx {
           }
         }
         storing_scene all( room, 0 );
-        all.names[0].core = names[0].core;
-        for( uint32 i = 0; i < store.count; ++i ) {
-          const place_store::entry &e = store.items[i];
-          for( usize at = 0; e.used && at < e.size; ) {
-            const col::slice<const uint8> b = ph::block_at( { e.data, e.size }, at );
-            REQUIRE( b.count > 0 );
-            REQUIRE( all.load( b ).status == storing_ok );
-            at += b.count;
-          }
-        }
+        load_all( all );
         for( uint32 i = 0; i < all.w.body_count; ++i ) {
           ++times[all.w.bodies[i].lasting_id];
         }
@@ -200,7 +226,6 @@ namespace styx {
         options.side            = k == 0 ? 9 : k == 1 ? 6 : k == 2 ? 4.5 : 6;
         options.around          = k == 0 ? 1 : k == 1 ? 2 : k == 2 ? 3 : 1;
         options.cubes           = k == 3;
-        options.origin          = vec3( 1, k == 3 ? 0.3 : 0, 2 );
         options.bodies_per_step = 20;
         grid_scene   s( 900, k % 2, options );
         const uint32 ids = s.build_land( 5 );
@@ -231,7 +256,7 @@ namespace styx {
           s.move( focus );
           s.run( 1 );
           empty += s.last.to_edge < 0 ? 1 : 0;
-          faults += i % 50 == 0 ? faults_of_resting( s.w ) : 0;
+          faults += i % 50 == 0 ? faults_of_resting( s.w ) + faults_of_trees( s.w ) : 0;
           if( i % 175 == 174 ) {
             s.settle( focus );
             CHECK( s.last.to_edge >= ( options.around - options.past ) * options.side - 1e-9 );
@@ -242,6 +267,7 @@ namespace styx {
         CHECK( faults == 0 );
         CHECK( s.bad == 0 );
         CHECK( s.dropped > 0 );
+        CHECK( s.shifts > 20 );
         CHECK( empty > 0 );
         CHECK( s.most_handled <= 22 ); // 20, and a pair that is joined
         s.g.closing = true;
@@ -251,20 +277,12 @@ namespace styx {
         CHECK( s.wrong_ids( ids, 900 ) == 0 );
         // all of it at once, in a world of its own
         storing_scene all( 900, k % 2 );
-        all.names[0].core = s.names[0].core;
-        for( uint32 i = 0; i < s.store.count; ++i ) {
-          const place_store::entry &e = s.store.items[i];
-          for( usize n = 0; e.used && n < e.size; ) {
-            const col::slice<const uint8> b = ph::block_at( { e.data, e.size }, n );
-            all.load( b );
-            n += b.count;
-          }
-        }
+        s.load_all( all );
         CHECK( joints_in( all.w ) == joints );
         uint32 moved = 0;
         for( uint32 i = 0; i < all.w.body_count; ++i ) {
           const body &b = all.w.bodies[i];
-          moved += b.position == at[b.lasting_id - 1] ? 0 : 1;
+          moved += len( b.position - at[b.lasting_id - 1] ) < 1e-13 ? 0 : 1;
         }
         CHECK( moved == 0 );
       }
@@ -384,6 +402,75 @@ namespace styx {
       CHECK( !u.last.full );
       CHECK( u.last.settled );
       CHECK( u.bodies_in() == 0 );
+    }
+
+    // Moving the origin leaves everything as it was, seen from the bodies: the trees and pairs are
+    // right, what sleeps sleeps on, and moving there and back gives the same steps.
+    TEST_CASE( "physics_move_origin" ) {
+      for( uint32 k = 0; k < 4; ++k ) {
+        CAPTURE( k );
+        storing_scene s( 80, k % 2 ), t( 80, k % 2 );
+        s.build( k );
+        t.build( k );
+        s.run( k < 2 ? 40 : 300 );
+        t.run( k < 2 ? 40 : 300 );
+        const uint32 active = s.w.active.count;
+        const vec3   by( 96, -32, 1024 );
+        move_origin( s.w, by );
+        CHECK( s.w.active.count == active );
+        CHECK( find_unreported( s.w ) == no_body );
+        CHECK( faults_of_trees( s.w ) == 0 );
+        CHECK( pairs_that_differ( s.w, 0.02, 1.0 / 60, s.scratch ) == 0 );
+        fp64 apart = 0;
+        s.run( 1 );
+        t.run( 1 );
+        for( uint32 i = 0; i < s.w.body_count; ++i ) {
+          const body &a = s.w.bodies[i], &b = t.w.bodies[i];
+          apart = std::fmax( apart, len( a.position - by - b.position ) );
+          CHECK( a.asleep == b.asleep );
+        }
+        // what falls differs as much after any change of its last bits
+        CHECK( apart < ( active > 0 ? 0.01 : 1e-12 ) );
+        CHECK( faults_of_resting( s.w ) == 0 );
+      }
+    }
+
+    // A world a million million cells out does the same to the bit as one at 0.
+    TEST_CASE( "physics_grid_far_out" ) {
+      grid_options options;
+      options.side            = 6;
+      options.bodies_per_step = 30;
+      grid_scene  a( 900, 0, options );
+      const int64 out = int64( 1000000000000 ) * 7; // of 7 places, so they are kept in one order
+      options.start   = grid_cell{ { out, 0, -out } };
+      grid_scene b( 900, 0, options );
+      a.build_land( 4 );
+      b.build_land( 4 );
+      uint32 apart = 0;
+      vec3   focus( 0, 1, 0 ), other = focus;
+      for( uint32 i = 0; i < 300; ++i ) {
+        const vec3 way( 0.1 * std::cos( i * 0.02 ), 0, 0.1 );
+        focus += way;
+        other += way;
+        grid_scene *scenes[2] = { &a, &b };
+        vec3       *at[2]     = { &focus, &other };
+        for( uint32 n = 0; n < 2; ++n ) {
+          scenes[n]->step_at( *at[n] );
+        }
+        apart += focus == other && a.w.body_count == b.w.body_count ? 0 : 1;
+      }
+      for( uint32 i = 0; i < a.w.body_count; ++i ) {
+        const body &p = a.w.bodies[i], &q = b.w.bodies[i];
+        apart += p.used == q.used &&
+                     ( !p.used || ( p.position == q.position && p.lasting_id == q.lasting_id ) ) ?
+                   0 :
+                   1;
+      }
+      CHECK( apart == 0 );
+      CHECK( a.shifts >= 3 );
+      CHECK( b.g.middle.at[0] - a.g.middle.at[0] == out );
+      CHECK( b.g.middle.at[2] - a.g.middle.at[2] == -out );
+      CHECK( a.store.count > 20 );
     }
   } // namespace physics_test
 } // namespace styx

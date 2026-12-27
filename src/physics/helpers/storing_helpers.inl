@@ -13,13 +13,14 @@ namespace styx {
   namespace physics {
     namespace helpers {
       constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
-      constexpr uint32 stored_version = 1;                     // raise it with any change here
-      constexpr usize  header_size    = 40;
+      constexpr uint32 stored_version = 2;                     // raise it with any change here
+      constexpr usize  header_size    = 64;
       constexpr usize  record_room    = 1024; // more than any one record takes
 
       struct stored_header {
         uint64 mark, size, sum;
         uint32 version, bodies, joints, contacts;
+        int64  cell[3]; // stored_origin::cell
       };
 
       inline void pass_header( mem::byte_stream &s, stored_header &h ) {
@@ -28,6 +29,9 @@ namespace styx {
         mem::pass( s, h.bodies );
         mem::pass( s, h.joints );
         mem::pass( s, h.contacts );
+        for( int64 &c : h.cell ) {
+          mem::pass( s, c );
+        }
         mem::pass( s, h.size );
         mem::pass( s, h.sum ); // last: of all the others and what follows
       }
@@ -292,12 +296,13 @@ namespace styx {
       // Writes the body at `place` with its joints and contacts. Not ok when it couldn't be loaded.
       // `ring` holds per place the first body of the same ring.
       inline storing_status write_body(
-        const world &w, save_plan &p, uint32 place, const uint32 *ring,
+        const world &w, save_plan &p, uint32 place, const uint32 *ring, const vec3 &origin,
         const geometric::hulls_by_data &hulls, mem::arena_ref memory
       ) {
         const uint32 slot = p.slots[place];
         stored_body  r;
-        r.b        = w.bodies[slot];
+        r.b = w.bodies[slot];
+        r.b.position -= origin;
         r.kind     = is_static( r.b )          ? stored_static :
                      r.b.asleep && !r.b.frozen ? stored_asleep :
                                                  stored_moving;
@@ -422,9 +427,16 @@ namespace styx {
         stored_header    h;
         mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
         pass_header( s, h );
-        body_load l{ storing_ok, h.bodies, h.joints,    0,
-                     nullptr,    bytes,    header_size, geometric::sort_by_name( hulls, memory ) };
-        l.ids = memory.push_array<body_id>( h.bodies );
+        body_load l;
+        l.status = storing_ok;
+        l.bodies = h.bodies;
+        l.joints = h.joints;
+        l.loaded = 0;
+        l.bytes  = bytes;
+        l.at     = header_size;
+        l.hulls  = geometric::sort_by_name( hulls, memory );
+        l.origin = stored_origin{ vec3( 0, 0, 0 ), { h.cell[0], h.cell[1], h.cell[2] } };
+        l.ids    = memory.push_array<body_id>( h.bodies );
         return l;
       }
 

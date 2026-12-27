@@ -47,6 +47,7 @@ namespace styx {
     inline void pass( byte_stream &s, uint8 &v ) { pass_bytes( s, &v, sizeof v ); }
     inline void pass( byte_stream &s, uint32 &v ) { pass_bytes( s, &v, sizeof v ); }
     inline void pass( byte_stream &s, uint64 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, int64 &v ) { pass_bytes( s, &v, sizeof v ); }
     inline void pass( byte_stream &s, fp64 &v ) { pass_bytes( s, &v, sizeof v ); }
 
     // Rounded to a fp32 on the way.

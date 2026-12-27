@@ -1784,6 +1784,7 @@ physics::cell_grid g = physics::make_grid( go, grid_memory );
 // before each step
 const physics::grid_work now =
   physics::move_grid( w, g, focus, hulls, o.contacts, swapped, scratch );
+focus += now.shift; // and the camera, and other positions that you keep
 for( const physics::stored_place &s : now.stored ) {
   // add s.bytes at the end of what the store has for s.place
 }
@@ -1802,6 +1803,12 @@ nothing else, and `now.to_edge` says how far the focus is from the closest borde
 nothing was ever stored for is asked for too, which is where to generate the world as it is explored.
 Set `g.closing` to store all of it, as when the game is saved, and go on until `now.settled`.
 
+The centre of the middle cell is always the origin, so positions are short, and as precise a million
+kilometres out as at the start. When the grid moves, everything in the world is shifted by whole
+cells, and `now.shift` is what was added: 0 in most steps. A shift wakes nothing and takes 0.3 ms
+for 12,500 sleeping bodies. What is stored is relative to its own cell. Save `g.middle` with the
+game and start from it with `go.start`; `physics::place_centre` says where a place is now.
+
 What lies over the border between two cells has a place of its own, and comes in with whichever is
 loaded first, so nothing is stored twice. Cells should be larger than anything that moves, with all
 that it is joined to. Larger things, such as ground under the whole world, stay in memory.
@@ -1813,12 +1820,12 @@ the focus came to an edge:
 
 | N | Side (m) | Bodies in memory | Steps per swap, most | Slowest move_grid (ms) | Closest edge (m) |
 |---:|---:|---:|---:|---:|---:|
-| 3 | 50 | 12,510 | 25 | 1.3 | 36.7 |
-| 5 | 25 | 8,756 | 10 | 1.3 | 44.3 |
-| 9 | 12.5 | 7,173 | 5 | 1.2 | 47.2 |
-| 17 | 6.25 | 6,442 | 2 | 0.7 | 48.7 |
+| 3 | 50 | 12,518 | 27 | 1.4 | 36.0 |
+| 5 | 25 | 8,771 | 11 | 1.3 | 43.8 |
+| 9 | 12.5 | 7,179 | 5 | 1.3 | 47.2 |
+| 17 | 6.25 | 6,445 | 2 | 0.9 | 48.7 |
 
-The price is more places to read: 84 of them over 290 m with N = 3, and 3,290 with N = 17, most of
+The price is more places to read: 70 of them over 290 m with N = 3, and 3,220 with N = 17, most of
 them empty.
 
 **Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the

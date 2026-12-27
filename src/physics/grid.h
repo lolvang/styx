@@ -22,13 +22,25 @@ namespace styx {
     // Files, threads and compression are the caller's. A place may take any number of steps to
     // read: what isn't there yet is outside w.loaded, which move_grid keeps, and stands still.
     //
+    // The centre of the middle cell is always at 0, so positions are short and precise near the
+    // focus however far it goes. When the grid moves, all positions shift by whole cells, and
+    // `shift` says by how much: add it to the camera and whatever else you keep a position of. A
+    // side that is a whole number, or one of halves or quarters, shifts without rounding.
+    //
     // For the same distance from the focus to the edge, more and smaller cells load less of the
     // world and less at a time, but more often. Cells should be larger than anything that moves,
     // with all that it is joined to.
 
+    // A cell by its number along each axis.
+    struct grid_cell {
+      int64 at[3];
+    };
+
     struct grid_options {
-      vec3 origin = vec3( 0, 0, 0 ); // a corner of cell 0, 0, 0
-      fp64 side   = 100;             // of a cell, m
+      // The cell whose centre is at 0 to begin with, such as cell_grid::middle from when the game
+      // was saved
+      grid_cell start = { { 0, 0, 0 } };
+      fp64      side  = 100; // of a cell, m; the same for as long as a world is stored
       // Cells loaded on each side of the one in the middle, so N = 2 * around + 1 is always odd:
       // 1 for 3 x 3, 2 for 5 x 5
       uint32 around = 1;
@@ -46,7 +58,7 @@ namespace styx {
     // Along each axis cell k is 2 k and the border between k and k + 1 is 2 k + 1. The caller only
     // needs to tell places apart.
     struct place_id {
-      int32 x, y, z;
+      int64 x, y, z;
     };
     inline bool operator==( const place_id &a, const place_id &b ) {
       return a.x == b.x && a.y == b.y && a.z == b.z;
@@ -55,7 +67,7 @@ namespace styx {
 
     // The place of what reaches over more than one border along an axis, such as ground under the
     // whole world. It is loaded first and doesn't leave until the grid closes.
-    constexpr place_id place_everywhere = { INT32_MIN, INT32_MIN, INT32_MIN };
+    constexpr place_id place_everywhere = { INT64_MIN, INT64_MIN, INT64_MIN };
 
     enum place_state : uint8 {
       place_absent = 0,
@@ -68,10 +80,6 @@ namespace styx {
       place_state             state;
       col::slice<const uint8> bytes;
     };
-    struct grid_cell {
-      int32 at[3];
-    };
-
     // The caller changes only `closing`, between calls. The rest is move_grid's.
     struct cell_grid {
       grid_options   options;
@@ -79,7 +87,7 @@ namespace styx {
       bool           closing; // everything is to leave, as when the game is saved
       bool           open;    // it has a middle
       bool           emptied; // it has closed, and what left was listed
-      grid_cell      middle;
+      grid_cell      middle;  // its centre is at 0
       bool           any_loaded;
       grid_cell      lower, upper; // the first and last cell of w.loaded, if any
       grid_place    *places;       // those of the cells round the middle; everywhere is the last
@@ -100,8 +108,8 @@ namespace styx {
       usize      mark;
     };
 
-    // The memory, for as long as the grid is used, holds 32 bytes per place: ( 2 N + 1 )^2 of them,
-    // or ^3 for cubes. While bodies leave or come it also holds up to 24 bytes for each. Nothing
+    // The memory, for as long as the grid is used, holds 48 bytes per place: ( 2 N + 1 )^2 of them,
+    // or ^3 for cubes. While bodies leave or come it also holds up to 36 bytes for each. Nothing
     // else may use it.
     cell_grid make_grid( const grid_options &o, mem::arena_ref memory );
 
@@ -124,6 +132,8 @@ namespace styx {
       col::slice<stored_place> stored;
       col::slice<place_id>     wanted;
       col::slice<done_place>   done;
+      // What was added to all positions in the world, the focus's too: 0 unless the grid moved
+      vec3 shift;
       // From the focus to the closest border of w.loaded, below 0 outside it: slow down or show a
       // loading screen when it gets small. Unbounded below 0 when nothing is loaded.
       fp64 to_edge;
@@ -137,6 +147,8 @@ namespace styx {
     // Call it between steps. It moves the grid when the focus has left the middle cell, saves and
     // removes what leaves, loads what was given, and sets w.loaded.
     //
+    // `focus` is a position like any other, relative to the middle cell as it was before the call.
+    //
     // Give the bodies a lasting_id each (body in world.h), or piles that are stored in several
     // parts lose what the parts gave each other.
     //
@@ -144,13 +156,13 @@ namespace styx {
     // then it stands still. Don't change bodies outside w.loaded while the grid isn't settled.
     //
     // A place that was never stored is asked for as well: give no bytes for it, or make its bodies
-    // then, with add_body, and give none.
+    // then, with add_body, round place_centre, and give none.
     //
     // With `closing` all bodies leave, whatever the focus is, until `settled`; those the grid can't
     // store are still in the world. Then the world is empty, and all that there is, is stored.
     //
     // What it returns lies in `out`, another arena, for the caller to give back before the next
-    // call. Scratch holds up to 72 bytes per body in the world when the grid moves.
+    // call. Scratch holds up to 84 bytes per body in the world when the grid moves.
     grid_work move_grid(
       world &w, cell_grid &g, const vec3 &focus, col::slice<const geometric::named_hull> hulls,
       const contact_options &o, mem::arena_ref out, mem::arena_ref scratch
@@ -160,6 +172,9 @@ namespace styx {
     // They must stay until the place is among those done. False when it isn't wanted any more:
     // then it stays stored, and will be asked for again.
     bool give_place( cell_grid &g, place_id place, col::slice<const uint8> bytes );
+
+    // Where a place is now: the centre of the cell, or of the border between cells.
+    vec3 place_centre( const cell_grid &g, place_id place );
   } // namespace physics
 } // namespace styx
 
