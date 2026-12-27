@@ -1,0 +1,241 @@
+# Geometry
+
+The geometric layer is convex shapes and the queries between them: the shapes and their support
+functions, convex hulls built from point sets, distance and intersection, contacts and contact
+manifolds, meshes for debug drawing and scenes as text. It is what a physics engine asks about
+two bodies, without the engine.
+
+Everything is in the namespace `styx::geometric`; vectors and quaternions are `styx` types.
+Include `src/geometric/geometric.h`, or the single header `single_headers/styx_geometric.h`. It
+builds on [vecmath](../vecmath/README.md), [memory](../memory/README.md),
+[collections](../collections/README.md), [algo](../algo/README.md) and
+[batch](../batch/README.md). [physics](../physics/README.md) is built on top of it.
+
+- [Example](#example): two shapes to a contact manifold
+- [Shapes](#shapes) and their support functions, volume and mass properties
+- [Which query to use](#which-query-to-use)
+- [Small helpers](#small-helpers), [shapes as bytes](#shapes-as-bytes) and [files](#files)
+- [hulls.md](hulls.md): convex hulls of point sets
+- [contact.md](contact.md): distance, intersection, contact, manifolds and MPR
+- [drawing.md](drawing.md): debug meshes and scene files
+
+## Example
+
+A box sunk 1 mm into the ground, and the points that hold it up:
+
+```cpp
+#include "styx_geometric.h"
+#include <cstdio>
+
+using namespace styx;
+namespace geo = styx::geometric;
+
+int main() {
+  // work memory for the queries: 64 KB at first, in steps of 64 KB, at most 64 MB
+  mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 26 );
+
+  const geo::shape ground =
+    geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 5, 0.5, 5 ) );
+  const geo::shape box =
+    geo::make_box( vec3( 0, 0.499, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) );
+
+  const geo::manifold_res m = geo::manifold( box, ground, scratch );
+  for( uint32 i = 0; i < m.count; ++i ) {
+    const geo::manifold_point &p = m.points[i];
+    std::printf( "%g %g %g  distance %g\n", p.point_a.x, p.point_a.y, p.point_a.z, p.distance );
+  }
+  std::printf( "normal %g %g %g\n", m.normal.x, m.normal.y, m.normal.z );
+
+  // next frame: hand the result back as a history
+  const geo::manifold_history h = geo::manifold_history_of( m, box, ground );
+  const geo::manifold_res     n = geo::manifold( box, ground, scratch, 0.01, vec3( 0, 0, 0 ), h );
+  std::printf( "count %u, frames reused %u\n", n.count, n.still_frames );
+}
+```
+
+It prints four points at distance -0.001 with the normal (0, 1, 0), each 0.01 (the default
+margin) in from the box's corners, and then that the second call reused them.
+
+## Shapes
+
+`styx::geometric::shape` is a convex shape placed in the world: a core in its own local space,
+turned by a unit quaternion and moved to a position. The core is one of a fixed set of kinds,
+each origin-centred with its axis along y, plus a rounding radius: the shape is the core grown by
+a sphere of that radius, so a point with a radius is a sphere and a segment with one a capsule.
+The three kinds after the hull are other ways of storing one (see [hulls.md](hulls.md)).
+
+```cpp
+enum shape_type { shape_point, shape_segment, shape_rectangle, shape_disc, shape_ellipse,
+                  shape_box, shape_ellipsoid, shape_cylinder, shape_frustum, shape_hull,
+                  shape_polygon_hull, shape_hullf, shape_polygon_hullf };
+
+struct shape {
+  vec3       position; // where the core's origin, its centre of mass, is
+  quat       rotation; // length 1
+  shape_core core;     // type, radius and params
+};
+
+shape make_box( const vec3 &position, const quat &rotation, const vec3 &half_extents,
+                fp64 radius = 0 );
+// ... one generator function per kind (make_point, make_segment, ..., make_frustum),
+// plus make_sphere( position, radius )
+
+vec3 support( const shape &s, const vec3 &d );         // furthest point in direction d, world
+vec3 support( const shape_core &core, const vec3 &d ); // the same in the core's own space
+```
+
+Shapes are plain structs, made with the generator functions, which take the natural sizes and
+the middle of the shape along its axis as the position. Rectangles, discs and ellipses lie in
+the xz-plane; segments, cylinders and frustums run along y. Each core's origin is its centre of
+mass, so the position is where the centre of mass ends up. For the symmetric kinds that is the
+middle; a frustum (a cone when one radius is 0) has its centre of mass below the middle when it
+narrows upwards, and its generator moves the core onto it, rounding included, and the position
+with it.
+
+The support function returns the point of the shape furthest in a direction, the one input that
+distance and collision algorithms such as GJK need from a shape. The direction need not have
+length 1. A shape is 128 bytes, aligned to 32.
+
+The volume comes from functions, not a stored field, so the shape doesn't grow for it:
+
+```cpp
+fp64 shape_volume( const shape &s );            // the volume the queries see, rounding included
+fp64 shape_volume_unrounded( const shape &s );  // the core alone; 0 for a point, segment, flat core
+// ... and the same for a shape_core
+```
+
+The rounded volume follows from Steiner's formula: a convex core with volume V, surface area A
+and mean width w (its average width over all directions), grown by a radius r, has the volume
+V + A r + 2π w r² + 4/3 π r³. The three measures don't depend on the radius, so the volume stays
+right when the radius changes. They are closed forms for most kinds. The ellipse's perimeter and
+the ellipsoid's surface area are elliptic integrals (Carlson's RG), computed when those shapes are
+made and kept in their parameters. Hulls store their volume, area and mean width when they are
+built.
+
+A solid hull's mean width is an estimate from 32 directions, within about 2%, which moves a
+rounded hull's volume by at most about 0.9% when the radius is as large as the hull. Making it
+exact walks every edge, which would add 20 to 45% to a large hull's build, so it is a separate
+call: `refine_mean_width( hull, scratch )`, or the same on a hull shape.
+
+A body for a solver needs more than the volume: its centre of mass and its inertia tensor. Those
+come per unit density, so the caller multiplies the volume and the tensor by its density:
+
+```cpp
+struct mass_properties {
+  fp64 volume;  // shape_volume( core ), or the unrounded volume
+  vec3 centre;  // the centre of mass in the core's frame
+  mat3 inertia; // about centre, in the core's frame, per unit density
+};
+mass_properties shape_mass_properties( const shape &s, mem::arena_ref scratch );
+mass_properties shape_mass_properties_unrounded( const shape &s, mem::arena_ref scratch );
+// ... and the same for a shape_core
+```
+
+The tensor is in the core's frame; R I Rᵀ with the shape's rotation gives the world's. Most kinds
+have closed forms. The shapes of revolution (sphere, capsule, cylinder, frustum, disc) revolve
+their rounded half cross-section about the axis. The box and lozenge split into the core, slabs,
+quarter cylinders and eighths of a ball. A hull is a fan of tetrahedra, and its rounding splits into
+a prism on each face, a wedge of a cylinder on each edge and a sector of a ball at each corner.
+The rounded ellipse and ellipsoid have no closed form. Their rounding layer, a tube round the
+ellipse's rim or a shell over the ellipsoid, is integrated by Gauss-Legendre quadrature over the
+rim or the surface, with the points doubled from 16 until two counts agree to 1e-10. That takes
+about 1.5 µs for an ellipse and 18 µs for an ellipsoid of moderate proportions, and up to
+milliseconds for ones 1000 times longer than they are thin. Ask once per body, when it is made.
+
+Only hulls and the rounded ellipse and ellipsoid use the scratch, and give it back. The centre is
+returned rather than assumed at the origin because rounding a lopsided hull moves its centre of
+mass: the added layer's centre is the surface's centroid, not the volume's. `hull_rounded_copy(
+base, radius, out, scratch )` makes a copy of a built hull for one rounding radius, its vertices
+moved so the rounded body's centre is at its origin. Its returned centroid is where to place a shape
+of it, covering the same body as the base placed at its own centroid. It costs about a third to
+four fifths of a build on large hulls and almost nothing on small ones, and it shares the base's
+faces, so the base must outlive it.
+
+## Which query to use
+
+All of them take any two shapes, of any kinds. [contact.md](contact.md) has their results, costs
+and accuracy.
+
+| You want to know | Call |
+|---|---|
+| whether they touch or overlap | `intersect`, the default |
+| the same, shapes with small or no radii | `mpr_intersect` |
+| the same, overlapping shapes with large radii | `gjk_intersect` |
+| cheaply, that they are far apart along a direction | `distance_along` |
+| how far apart they are, and the closest points | `distance` |
+| depth, normal and points of an overlap | `contact`, the default |
+| the same, and the distance when apart | `gjk_epa_contact` |
+| a rough depth, with no memory | `mpr_penetration` |
+| up to four points or a few more, to rest one on the other | `manifold` |
+| the same, for round or noisy hull sides | `cap_manifold` |
+
+## Small helpers
+
+`geometric.h` also has three free functions that no shape is needed for.
+
+```cpp
+vec3 barycentric( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c );
+vec3 maxsupport( const vec3 &dir, const vec3 &sup1, const vec3 &sup2 );
+
+struct line_triangle_res {
+  bool hit;         // the line crosses the triangle
+  vec3 point;       // the intersection point
+  vec3 barycentric; // the point's barycentric coordinates for ( a, b, c )
+};
+line_triangle_res line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &a,
+                                      const vec3 &b, const vec3 &c );
+```
+
+`barycentric` returns the weights u, v, w with p = u a + v b + w c. For p in the triangle's plane
+these are its barycentric coordinates. It divides by the triple product of a, b and c, so it does
+not work for a triangle whose plane goes through the origin.
+
+`maxsupport` returns whichever of two points is furthest in a direction. `line_triangle_test`
+crosses the whole line through p along d, in both directions, with the triangle. `point` and
+`barycentric` are 0 when it misses or the line is parallel to the triangle.
+
+## Shapes as bytes
+
+`shape_bytes.h` stores shape cores in a
+[byte stream](../memory/README.md), for a caller who saves them (physics does). A hull is not
+among the bytes, only a number that stands for it, so the caller gives a table of its hulls and
+their numbers.
+
+```cpp
+struct named_hull {
+  uint64     name; // the caller's own, always the same for this hull
+  shape_core core; // of any shape that uses the hull; its radius isn't read
+};
+hulls_by_data sort_by_data( col::slice<const named_hull> hulls, mem::arena_ref arena );
+hulls_by_name sort_by_name( col::slice<const named_hull> hulls, mem::arena_ref arena );
+
+bool          write_core( mem::byte_stream &s, const shape_core &core,
+                          const hulls_by_data &hulls ); // at most 52 bytes
+read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls );
+```
+
+`write_core` returns false when the core's hull is not in the table, and writes a point instead.
+`read_core` returns a status (`read_core_ok`, `read_core_damaged` or `read_core_unknown`) and the
+core, which is a point unless it went well. There are also `pass` functions that put a `vec3`,
+`quat` or `mat3` in a stream without the padding it has in memory.
+
+For a [memory region](../memory/README.md) that holds hulls or shapes, `layout.h` gives the
+layer's `layout_fingerprint()`.
+
+## Files
+
+| File | What is in it |
+|---|---|
+| `geometric.h` | includes the layer; `barycentric`, `maxsupport`, `line_triangle_test` |
+| `shape.h` | the shapes, the hulls' structs, support functions, volume, mass properties |
+| `hull.h` | the hull builders ([hulls.md](hulls.md)) |
+| `gjk.h` | distance and intersection with GJK |
+| `contact.h` | `contact` and `gjk_epa_contact` |
+| `manifold.h` | `manifold`, `cap_manifold` and their histories |
+| `mpr.h` | MPR and `intersect` |
+| `debug_mesh.h` | triangle meshes of shapes, for drawing ([drawing.md](drawing.md)) |
+| `scene_file.h` | scenes as text, for a renderer ([drawing.md](drawing.md)) |
+| `shape_bytes.h` | shapes as bytes, to store them |
+| `layout.h` | the layer's layout fingerprint |
+| `*.inl` | the headers' implementations |
+| `helpers/` | the shapes' internals, namespace `styx::geometric::helpers` |

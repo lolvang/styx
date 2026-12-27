@@ -4,7 +4,7 @@
 //
 // Every level must give the scalar formulas' bits, so the results are compared bit for bit (equal
 // bits, or both NaN). VECMATH_FAST_SIMD compares within an error bound instead, for the operations
-// it may compute in another order (the README lists them): mat4 determinant and inverse.
+// it may compute in another order (src/vecmath/README.md lists them): mat4 determinant and inverse.
 // The references fuse exactly where the library does with VECMATH_HAS_FMA (std::fma here) and
 // nowhere else (clang's pragma below; MSVC does not fuse at -fp:precise).
 #include <cmath>

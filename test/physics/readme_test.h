@@ -1,6 +1,6 @@
 #pragma once
 
-// The code of the README's Physics chapter, block by block as it stands there: change both.
+// The code of src/physics/README.md, block by block as it stands there: change both.
 // Between the blocks are checks that it does what the text says.
 namespace styx {
   namespace physics_test {

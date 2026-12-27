@@ -7339,7 +7339,7 @@ namespace styx {
 //   VECMATH_FAST_SIMD: each operation may use its fastest SIMD algorithm, as long as it is as
 //     stable and about as precise, even when that changes the order of the computation. Results
 //     then differ between levels and from the scalar code in the last bits. Without it the SIMD
-//     code follows the scalar formulas bit for bit. The README lists the operations it changes.
+//     code follows the scalar formulas bit for bit. README.md here lists the operations it changes.
 //     It turns on VECMATH_FAST_TRIG unless that is defined as 0.
 //   VECMATH_FAST_TRIG: see sincos.inl.
 #if defined( VECMATH_FAST_SIMD )
@@ -47004,7 +47004,7 @@ namespace styx {
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 17 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,493 bytes per body, or 913 without a broad phase, and at most 570 per
+    // pairs_per_body: 1,493 bytes per body, or 913 without a broad phase, and at most 633 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give

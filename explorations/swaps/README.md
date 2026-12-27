@@ -1,7 +1,7 @@
 # Swaps
 
 What does it cost to take a part of a world out of memory and put another in? This measures the
-library's own code (`storing.h`, `grid.h`), and is where the numbers in styx's README come from.
+library's own code (`storing.h`, `grid.h`), and is where the numbers in src/physics/README.md come from.
 
 ```
 python build.py explore swaps

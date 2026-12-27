@@ -10,7 +10,7 @@
     python build.py explore all run                      build and run every exploration
     python build.py validate hull-grid,mem-copy          two validations
     python build.py simulate local-to-world --runs 5     a simulation, five runs
-    python build.py readme                               write the README's build reference (--check)
+    python build.py readme                               write tools/README.md's tables (--check)
 
 -Dcompiler is clang (the one that zig ships; the default), msvc or gcc; python zig.py and python
 msvc.py are short for the first two. Options are -Dname=value, a
@@ -800,7 +800,7 @@ def add_steps(spec: Spec) -> None:
         EXPLORATIONS.setdefault(name, []).append(p)
 
 
-# --- the README's build reference (python build.py readme [--check]) ----------------------------
+# --- the build reference in tools/README.md (python build.py readme [--check]) -------------------
 
 README_PARTS = ("options", "steps")
 CODE_WORD = re.compile(r"[/<>_]|^-D|^--|^\w+\.\w+$")
@@ -840,7 +840,7 @@ def option_values(o: dict[str, object]) -> str:
 
 
 def program_builds(entries: list[dict[str, object]]) -> str:
-    """What a programs.json step builds, for the README: its levels and CPU, or its minimum level."""
+    """What a programs.json step builds, for tools/README.md: its levels and CPU, or its minimum level."""
     parts = []
     for p in entries:
         levels = str_list(p, "levels")
@@ -861,7 +861,7 @@ def program_builds(entries: list[dict[str, object]]) -> str:
 
 
 def readme_part(spec: Spec, part: str) -> str:
-    """The generated markdown between the README's <!-- build:<part> --> markers."""
+    """The generated markdown between tools/README.md's <!-- build:<part> --> markers."""
     lines: list[str] = []
     if part == "options":
         lines += ["| Option | Values | Default | What it does |", "|---|---|---|---|"]
@@ -887,28 +887,28 @@ def readme_part(spec: Spec, part: str) -> str:
 
 
 def readme(spec: Spec, check: bool) -> int:
-    """Writes the generated parts of README.md (between <!-- build:<part> --> and
+    """Writes the generated parts of tools/README.md (between <!-- build:<part> --> and
     <!-- /build:<part> -->), or with check tells whether they are up to date."""
-    path = ROOT / "README.md"
+    path = ROOT / "tools" / "README.md"
     text = path.read_text(encoding="utf-8")
     new = text
     for part in README_PARTS:
         begin, end = f"<!-- build:{part} -->", f"<!-- /build:{part} -->"
         if new.count(begin) != 1 or new.count(end) != 1:
-            fail(f"README.md: needs one {begin} and one {end}")
+            fail(f"tools/README.md: needs one {begin} and one {end}")
         head, rest = new.split(begin)
         new = f"{head}{begin}\n{readme_part(spec, part)}\n{end}{rest.split(end, 1)[1]}"
     if check:
         if new != text:
-            print("README.md: the build reference is out of date; run python build.py readme")
+            print("tools/README.md: the build reference is out of date; run python build.py readme")
             return 1
-        print("README.md: the build reference is up to date")
+        print("tools/README.md: the build reference is up to date")
         return 0
     if new != text:
         path.write_bytes(new.encode("utf-8"))
-        print("README.md: build reference updated")
+        print("tools/README.md: build reference updated")
     else:
-        print("README.md: build reference already up to date")
+        print("tools/README.md: build reference already up to date")
     return 0
 
 
