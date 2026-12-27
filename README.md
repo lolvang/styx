@@ -1612,6 +1612,13 @@ A body keeps its place for as long as it lives. An id is that place and a genera
 each time the place is freed, so an old id finds nothing instead of someone else's body. In a loop
 over all of them, skip those whose `used` is false.
 
+To remove many bodies, such as a part of the world that is left behind, give them all to
+`remove_bodies`. It goes through the world's joints and contacts once instead of once per body:
+
+```cpp
+physics::remove_bodies( w, ids, count, scratch );
+```
+
 The mass and the inertia come from the shape and the density. Besides `add_ball` there are
 `add_spring` and `add_hinge`, whose limits are fields of the joint. Two joined bodies don't collide,
 and neither do bodies of the same `group`.

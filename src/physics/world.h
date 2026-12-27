@@ -265,8 +265,13 @@ namespace styx {
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
     // the last search. False for a stale id, which changes nothing. Looks at all the world's joints
-    // and contacts.
+    // and contacts: for many bodies, call remove_bodies.
     bool remove_body( world &w, body_id id );
+
+    // The same for many bodies at once, which looks at all joints and contacts only once. Returns
+    // how many were removed; stale ids and those given twice change nothing. Scratch holds 1 byte
+    // per body in the world and is given back.
+    uint32 remove_bodies( world &w, const body_id *ids, uint32 count, mem::arena_ref scratch );
 
     // The body, or nullptr for a stale id. The pointer stays valid until the body is removed.
     body       *find_body( world &w, body_id id );

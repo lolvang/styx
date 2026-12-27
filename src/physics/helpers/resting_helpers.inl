@@ -217,6 +217,18 @@ namespace styx {
 
       // For remove_body: wakes what the body touched when it fell asleep.
       inline void wake_resting_neighbours( world &w, body_id id ) {
+        if( w.bodies[id.slot].asleep ) {
+          for( uint32 at = w.resting.first[id.slot]; at != no_contact;
+               at        = next_resting( w, at, id.slot ) ) {
+            const contact_pair &c = w.resting.items[at].contact;
+            if( c.a == id.slot ) {
+              wake_touched( w, c.b, c.generation_b );
+            } else {
+              wake_touched( w, c.a, c.generation_a );
+            }
+          }
+          return;
+        }
         for( uint32 i = 0; i < w.resting.count; ++i ) {
           const resting_contact &r = w.resting.items[i];
           const contact_pair    &c = r.contact;
@@ -226,6 +238,15 @@ namespace styx {
           if( r.held && c.b == id.slot && c.generation_b == id.generation ) {
             wake_touched( w, c.a, c.generation_a );
           }
+        }
+      }
+
+      // For remove_bodies: wakes what a leaving body touched and that stays.
+      inline void wake_left( world &w, const contact_pair &c, const uint8 *leaving ) {
+        const bool a = c.generation_a == w.bodies[c.a].generation;
+        const bool b = c.generation_b == w.bodies[c.b].generation;
+        if( a && b && leaving[c.a] != leaving[c.b] ) {
+          wake_body( w, leaving[c.a] ? c.b : c.a );
         }
       }
     } // namespace helpers

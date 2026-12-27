@@ -107,6 +107,27 @@ namespace styx {
         w.bodies[slot].next_asleep   = no_island;
       }
 
+      // Takes all that are leaving, the body in `slot` among them, out of its ring in one round.
+      inline void leave_island( world &w, uint32 slot, const uint8 *leaving ) {
+        uint32 first = no_island, last = no_island, at = slot;
+        while( at != no_island ) {
+          const uint32 next        = w.bodies[at].next_asleep;
+          w.bodies[at].next_asleep = no_island;
+          if( !leaving[at] ) {
+            if( first == no_island ) {
+              first = at;
+            } else {
+              w.bodies[last].next_asleep = at;
+            }
+            last = at;
+          }
+          at = next == slot ? no_island : next;
+        }
+        if( first != last ) {
+          w.bodies[last].next_asleep = first;
+        }
+      }
+
       // Wakes a body and all that it fell asleep with, and takes their ring apart.
       inline void wake_island( world &w, uint32 slot ) {
         uint32 at = slot;

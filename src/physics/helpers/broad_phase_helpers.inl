@@ -295,9 +295,13 @@ namespace styx {
         add_box( p, tree, slot, scratch );
       }
 
-      // For remove_body.
-      inline void note_removed( world &w, uint32 slot ) {
-        broad_phase &p = w.broad;
+      // For remove_body and remove_bodies, last: the body is gone and its slot free.
+      inline void free_slot( world &w, uint32 slot ) {
+        broad_phase &p          = w.broad;
+        const uint32 generation = w.bodies[slot].generation;
+        note_active( w, slot );
+        w.bodies[slot]                     = free_body( next_generation( generation ) );
+        w.free_bodies[w.free_body_count++] = slot;
         if( p.options.enabled && p.bodies[slot].tree != 2 ) {
           take_out_box( p, slot );
           mark_changed( p, slot );

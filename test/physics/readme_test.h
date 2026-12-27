@@ -30,6 +30,15 @@ namespace styx {
       CHECK( gone );
       CHECK( physics::find_body( w, a ) != nullptr );
 
+      const physics::body_id ids[2] =
+        { physics::add_body( w, ball, 700, scratch ), physics::add_body( w, ball, 700, scratch ) };
+      const uint32 count = 2;
+
+      physics::remove_bodies( w, ids, count, scratch );
+
+      CHECK( physics::find_body( w, ids[0] ) == nullptr );
+      CHECK( physics::find_body( w, ids[1] ) == nullptr );
+
       b = physics::add_body( w, ball, 700, scratch );
 
       physics::step_options o; // 22 substeps, resting bodies fall asleep

@@ -46723,8 +46723,13 @@ namespace styx {
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
     // the last search. False for a stale id, which changes nothing. Looks at all the world's joints
-    // and contacts.
+    // and contacts: for many bodies, call remove_bodies.
     bool remove_body( world &w, body_id id );
+
+    // The same for many bodies at once, which looks at all joints and contacts only once. Returns
+    // how many were removed; stale ids and those given twice change nothing. Scratch holds 1 byte
+    // per body in the world and is given back.
+    uint32 remove_bodies( world &w, const body_id *ids, uint32 count, mem::arena_ref scratch );
 
     // The body, or nullptr for a stale id. The pointer stays valid until the body is removed.
     body       *find_body( world &w, body_id id );
@@ -47132,6 +47137,27 @@ namespace styx {
         }
         w.bodies[before].next_asleep = next == before ? no_island : next;
         w.bodies[slot].next_asleep   = no_island;
+      }
+
+      // Takes all that are leaving, the body in `slot` among them, out of its ring in one round.
+      inline void leave_island( world &w, uint32 slot, const uint8 *leaving ) {
+        uint32 first = no_island, last = no_island, at = slot;
+        while( at != no_island ) {
+          const uint32 next        = w.bodies[at].next_asleep;
+          w.bodies[at].next_asleep = no_island;
+          if( !leaving[at] ) {
+            if( first == no_island ) {
+              first = at;
+            } else {
+              w.bodies[last].next_asleep = at;
+            }
+            last = at;
+          }
+          at = next == slot ? no_island : next;
+        }
+        if( first != last ) {
+          w.bodies[last].next_asleep = first;
+        }
       }
 
       // Wakes a body and all that it fell asleep with, and takes their ring apart.
@@ -48306,9 +48332,13 @@ namespace styx {
         add_box( p, tree, slot, scratch );
       }
 
-      // For remove_body.
-      inline void note_removed( world &w, uint32 slot ) {
-        broad_phase &p = w.broad;
+      // For remove_body and remove_bodies, last: the body is gone and its slot free.
+      inline void free_slot( world &w, uint32 slot ) {
+        broad_phase &p          = w.broad;
+        const uint32 generation = w.bodies[slot].generation;
+        note_active( w, slot );
+        w.bodies[slot]                     = free_body( next_generation( generation ) );
+        w.free_bodies[w.free_body_count++] = slot;
         if( p.options.enabled && p.bodies[slot].tree != 2 ) {
           take_out_box( p, slot );
           mark_changed( p, slot );
@@ -48625,6 +48655,18 @@ namespace styx {
 
       // For remove_body: wakes what the body touched when it fell asleep.
       inline void wake_resting_neighbours( world &w, body_id id ) {
+        if( w.bodies[id.slot].asleep ) {
+          for( uint32 at = w.resting.first[id.slot]; at != no_contact;
+               at        = next_resting( w, at, id.slot ) ) {
+            const contact_pair &c = w.resting.items[at].contact;
+            if( c.a == id.slot ) {
+              wake_touched( w, c.b, c.generation_b );
+            } else {
+              wake_touched( w, c.a, c.generation_a );
+            }
+          }
+          return;
+        }
         for( uint32 i = 0; i < w.resting.count; ++i ) {
           const resting_contact &r = w.resting.items[i];
           const contact_pair    &c = r.contact;
@@ -48634,6 +48676,15 @@ namespace styx {
           if( r.held && c.b == id.slot && c.generation_b == id.generation ) {
             wake_touched( w, c.a, c.generation_a );
           }
+        }
+      }
+
+      // For remove_bodies: wakes what a leaving body touched and that stays.
+      inline void wake_left( world &w, const contact_pair &c, const uint8 *leaving ) {
+        const bool a = c.generation_a == w.bodies[c.a].generation;
+        const bool b = c.generation_b == w.bodies[c.b].generation;
+        if( a && b && leaving[c.a] != leaving[c.b] ) {
+          wake_body( w, leaving[c.a] ? c.b : c.a );
         }
       }
     } // namespace helpers
@@ -48739,11 +48790,44 @@ namespace styx {
       }
       helpers::wake_resting_neighbours( w, id );
       helpers::leave_island( w, id.slot );
-      helpers::note_active( w, id.slot );
-      w.bodies[id.slot] = helpers::free_body( helpers::next_generation( id.generation ) );
-      w.free_bodies[w.free_body_count++] = id.slot;
-      helpers::note_removed( w, id.slot );
+      helpers::free_slot( w, id.slot );
       return true;
+    }
+
+    inline uint32 remove_bodies(
+      world &w, const body_id *ids, uint32 count, mem::arena_ref scratch
+    ) {
+      const usize mark    = scratch.pos();
+      uint8      *leaving = scratch.push_array_zeroed<uint8>( w.body_count );
+      for( uint32 i = 0; i < count; ++i ) {
+        if( find_body( w, ids[i] ) != nullptr ) {
+          leaving[ids[i].slot] = 1;
+        }
+      }
+      for( uint32 i = 0; i < w.joint_count; ++i ) {
+        const joint &j = w.joints[i];
+        if( j.used && ( leaving[j.a] || leaving[j.b] ) ) {
+          helpers::free_joint( w, i );
+        }
+      }
+      for( uint32 i = 0; i < w.contacts.count; ++i ) {
+        helpers::wake_left( w, w.contacts.items[i], leaving );
+      }
+      for( uint32 i = 0; i < w.resting.count; ++i ) {
+        if( w.resting.items[i].held ) {
+          helpers::wake_left( w, w.resting.items[i].contact, leaving );
+        }
+      }
+      uint32 removed = 0;
+      for( uint32 i = 0; i < count; ++i ) {
+        if( find_body( w, ids[i] ) != nullptr ) {
+          helpers::leave_island( w, ids[i].slot, leaving );
+          helpers::free_slot( w, ids[i].slot );
+          ++removed;
+        }
+      }
+      scratch.pop( scratch.pos() - mark );
+      return removed;
     }
 
     inline const body *find_body( const world &w, body_id id ) {

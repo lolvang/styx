@@ -794,6 +794,90 @@ namespace styx {
       CHECK( s.w.resting.count < 400 ); // the places are used again
     }
 
+    // How many bodies differ in anything that a step reads.
+    inline uint32 bodies_apart( const world &a, const world &b ) {
+      uint32 n = a.body_count != b.body_count || a.free_body_count != b.free_body_count ? 1 : 0;
+      for( uint32 i = 0; i < a.body_count; ++i ) {
+        const body &p = a.bodies[i], &q = b.bodies[i];
+        const bool  same = p.used == q.used && p.generation == q.generation &&
+                           p.asleep == q.asleep && p.next_asleep == q.next_asleep &&
+                           p.sleep_time == q.sleep_time && p.inverse_mass == q.inverse_mass &&
+                           p.position == q.position && p.velocity == q.velocity;
+        n += same ? 0 : 1;
+      }
+      return n;
+    }
+
+    // A soft step, with the lists of contacts looked at after the search: what the end of a step
+    // wakes has its contacts set aside until the next one.
+    inline uint32 faults_in_step( step_scene &s ) {
+      const usize           mark = s.scratch.pos();
+      const contact_options o    = s.o.contacts;
+      find_contacts( s.w, find_pairs( s.w, o.reach, 0, s.scratch ), o, 0, s.scratch );
+      const uint32 *island = wake_islands( s.w, s.scratch );
+      const uint32  faults = faults_of_resting( s.w );
+      soft_step( s.w, s.dt, s.o.soft, s.scratch );
+      sleep_islands( s.w, island, s.dt, s.o.sleep, s.scratch );
+      s.scratch.pop( s.scratch.pos() - mark );
+      return faults;
+    }
+
+    // Many bodies removed at once leave the same world as one after another: from heaps and chains
+    // that move, that sleep whole and in part, with the ground under them, and with ids that are
+    // stale or given twice.
+    TEST_CASE( "physics_step_remove_bodies" ) {
+      uint32 apart = 0, faults = 0, wrong = 0, sleeping = 0, ringed = 0;
+      for( uint32 k = 0; k < 12; ++k ) {
+        split_mix::Rng64 rng( k );
+        step_scene       s[2] = { step_scene( 70 ), step_scene( 70 ) };
+        for( uint32 i = 0; i < 2; ++i ) {
+          s[i].o.sleep.time        = 0.2;
+          s[i].o.sleep.gentle_wait = k % 3 == 0 ? 0 : 0.2;
+          for( uint32 j = 0; j < 4; ++j ) {
+            const vec3 at( j % 2 * 6.0, -0.5, j / 2 * 6.0 );
+            s[i].add( geo::make_box( at, quat::identity(), vec3( 3, 0.5, 3 ) ), 0 );
+          }
+          for( uint32 j = 0; j < 60; ++j ) { // in heaps over the tiles and their borders
+            const vec3    at( j % 5 * 1.5, 0.5 + j / 15 * 1.01, j / 5 % 3 * 1.02 + 2 );
+            const body_id id = s[i].add_cube( at );
+            if( j >= 15 && j % 5 == 4 ) { // chains
+              add_ball( s[i].w, body_id{ id.slot - 15, 1 }, id, at - vec3( 0, 0.505, 0 ) );
+            }
+          }
+          s[i].run( k % 4 == 0 ? 5 : 60 );
+        }
+        for( uint32 round = 0; round < 4; ++round ) {
+          body_id gone[20];
+          uint32  one_by_one = 0;
+          for( uint32 i = 0; i < 20; ++i ) { // now and then the ground, a free slot or a twin
+            const uint32 slot = uint32( rng.next() % s[0].w.body_count );
+            gone[i] = slot < 4 && round < 2 ? body_id{ 9, 1 } : id_of_body( s[0].w, slot );
+          }
+          sleeping += s[0].w.resting.held > 0 ? 1 : 0;
+          for( uint32 i = 0; i < s[0].w.body_count; ++i ) {
+            ringed += s[0].w.bodies[i].next_asleep != no_island ? 1 : 0;
+          }
+          for( uint32 i = 0; i < 20; ++i ) {
+            one_by_one += remove_body( s[0].w, gone[i] ) ? 1 : 0;
+          }
+          const usize mark = s[1].scratch.pos();
+          wrong += remove_bodies( s[1].w, gone, 20, s[1].scratch ) != one_by_one ? 1 : 0;
+          wrong += s[1].scratch.pos() != mark ? 1 : 0;
+          wrong += one_by_one == 20 && round == 3 ? 1 : 0; // all of them were there
+          apart += bodies_apart( s[0].w, s[1].w );
+          for( uint32 i = 0; i < 30; ++i ) {
+            faults += faults_in_step( s[0] ) + faults_in_step( s[1] );
+            apart += bodies_apart( s[0].w, s[1].w );
+          }
+        }
+      }
+      CHECK( apart == 0 );
+      CHECK( faults == 0 );
+      CHECK( wrong == 0 );
+      CHECK( sleeping > 20 );
+      CHECK( ringed > 200 );
+    }
+
     // One that fell asleep upon another falls when that goes away, also if both slept in between.
     TEST_CASE( "physics_step_support_slept" ) {
       for( uint32 k = 0; k < 2; ++k ) {
