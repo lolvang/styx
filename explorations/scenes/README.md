@@ -34,7 +34,7 @@ and the scene's count.
 | `bridge` | 80 | two trucks with plows cross a hanging bridge of planks with crates on it |
 | `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
 | `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
-| `dance` | 22 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
+| `dance` | 36 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
 | `mixer` | 242 | a column of blocks and rocks falls on a cross that spins above an open floor |
 | `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
 
@@ -54,12 +54,25 @@ The strings' other ends are moved between the steps. A spring's damping doesn't 
 so the points go 40 ms ahead to make up for it. They must also stay within reach: an arm that is
 pulled further locks straight and then swings through.
 
+In the jumps and leaps the strings let go. Motors in the figures' joints then drive them to the pose
+that the script's points ask for (`limbs.h`), and the dancers push off from the floor with their
+hips and knees, up to 600 N m each alone and 900 together. How high they get is up to the legs, the
+solver and gravity. Together they jump higher and swing half around each other, held only by their
+hands.
+
+Their feet are round ends without ankles, which can't balance a body or give it a spin. So the scene
+helps while they are on the floor: a level push and a torque keep the dancer upright, and brake what
+spin is left after a landing. As the feet leave the floor it also sets the level speed and the spin
+that will take the dancer to where the script lands, and stops any tumbling. None of this lifts
+them, and in the air nothing acts on them but gravity and the partner's hands.
+
 ## How far each scene gets
 
 Each scene has a count that says how far it has got, to compare the runs by: bricks moved by more
 than 0.5 m, dominoes and pins fallen, how far the trucks have driven, rocks and figures at the
 bottom, how far the blocks lie from the cross, how far the dancers are from their moves, and clumps
 of five rocks or more. The clumps first grow in number and then fall, as they swallow each other.
+The dancers' count rises in the jumps, where they only aim for the script's points.
 
 The page draws the count over the graph of times, with the same solver's fine run dashed beside it.
 Where the two part, the steps are too long. Under a fine run the dashed line is the other solver's.

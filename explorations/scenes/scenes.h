@@ -1,7 +1,7 @@
 #pragma once
 // The scenes: each a function that fills a stage, and what goes on in it besides the physics.
 #include "../../src/styx.h"
-#include "dance.h"
+#include "limbs.h"
 #include <cmath>
 
 namespace scenes {
@@ -15,6 +15,21 @@ namespace scenes {
   struct camera {
     vec3 at;
     fp64 distance, yaw, pitch;
+  };
+
+  // A figure's bodies, those in pairs with the one at -z first, and its joints.
+  struct figure_parts {
+    physics::body_id  pelvis, chest, head;
+    physics::body_id  upper[2], lower[2], thigh[2], shin[2];
+    physics::joint_id waist, neck, shoulder[2], elbow[2], hip[2], knee[2];
+  };
+
+  // Where a jumping dancer is in its jump, by what its body does and not by the clock.
+  enum jump_phase : uint8 { phase_floor, phase_push, phase_air, phase_landing };
+  struct jumper {
+    jump_phase phase;
+    fp64       last;         // the jump it pushed off for last, -1 before the first
+    fp64       height, rise; // m and m/s: where the hips are led on the floor
   };
 
   struct stage;
@@ -37,7 +52,10 @@ namespace scenes {
     uint32                      string_count;
     physics::joint_id           grips[dance_grip_count]; // where the dancers hold each other
     bool                        holds[dance_grip_count];
-    fp64                        clock; // s, how far the strings have been played
+    figure_parts                dancers[2];
+    jumper                      jumpers[2];
+    bool                        jumping; // whether the dancers' own legs carry them now
+    fp64                        clock;   // s, how far the strings have been played
     bool                        sleep;
     const geometric::hull_data *rock[12]; // shared by all rocks
     progress                    done;
@@ -53,9 +71,9 @@ namespace scenes {
     : arena( memory ), scratch( temporary ),
       w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b, resting ) ), rng( 12345 ),
       seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, gate( physics::no_body ), gate_time( 0 ),
-      attraction( 0 ), string_count( 0 ), holds{}, clock( 0 ), sleep( true ),
-      done{ nullptr, nullptr }, start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
-      colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
+      attraction( 0 ), string_count( 0 ), holds{}, jumpers{}, jumping( false ), clock( 0 ),
+      sleep( true ), done{ nullptr, nullptr }, start( memory.push_array_zeroed<vec3>( 2000 ) ),
+      tracked_count( 0 ), colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
       for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
         vec3 points[14];
         for( vec3 &p : points ) {
@@ -94,28 +112,32 @@ namespace scenes {
       j.limit                    = true;
       j.lower = j.upper = 0;
     }
-    void hinge(
+    physics::joint_id hinge(
       physics::body_id a, physics::body_id b, const vec3 &p, const vec3 &axis, fp64 lower,
       fp64 upper, fp64 friction = 0
     ) {
-      physics::joint &j = *physics::find_joint( w, physics::add_hinge( w, a, b, p, axis ) );
-      j.limit           = true;
-      j.lower           = lower;
-      j.upper           = upper;
-      j.friction        = friction;
+      const physics::joint_id id = physics::add_hinge( w, a, b, p, axis );
+      physics::joint         &j  = *physics::find_joint( w, id );
+      j.limit                    = true;
+      j.lower                    = lower;
+      j.upper                    = upper;
+      j.friction                 = friction;
+      return id;
     }
     // A ball joint that holds b's axis within `tilt` of `middle`, which a carries, and its twist
     // within `twist` either way.
-    void ball(
+    physics::joint_id ball(
       physics::body_id a, physics::body_id b, const vec3 &p, const vec3 &axis, const vec3 &middle,
       fp64 tilt, fp64 twist, fp64 friction
     ) {
-      physics::joint &j = *physics::find_joint( w, physics::add_ball( w, a, b, p, axis, middle ) );
+      const physics::joint_id id = physics::add_ball( w, a, b, p, axis, middle );
+      physics::joint         &j  = *physics::find_joint( w, id );
       j.limit = j.tilt_limit = true;
       j.lower                = -twist;
       j.upper                = twist;
       j.most_tilt            = tilt;
       j.friction             = friction;
+      return id;
     }
     // A motor on a hinge: to a speed, rad/s, with the torque that brings its second body alone
     // there at `most` rad/s^2.
@@ -256,7 +278,7 @@ namespace scenes {
       for( uint32 i = 0; i < dance_points; ++i ) {
         physics::joint &j = string_of( s, dancer, i );
         j.local_a         = to.p[i] - s.w.bodies[j.a].position;
-        j.hertz           = string_hertz;
+        j.hertz           = s.jumping ? 1e-3 : string_hertz;
       }
     }
     for( uint32 i = 0; i < dance_grip_count; ++i ) {
@@ -275,8 +297,10 @@ namespace scenes {
           string_hertz, 1
         );
         physics::joint &grip = *physics::find_joint( s.w, s.grips[i] );
-        grip.local_a         = on_a;
-        grip.local_b         = on_b;
+        // the forearms are light, so a spring as soft as the strings lets go of a flying partner
+        grip.hertz   = s.jumping ? 40 : string_hertz;
+        grip.local_a = on_a;
+        grip.local_b = on_b;
       } else if( !held && s.holds[i] ) {
         physics::remove_joint( s.w, s.grips[i] );
       }
@@ -287,6 +311,308 @@ namespace scenes {
     }
   }
 
+  // ---- Jumping ----
+
+  // The dancers' muscles: how soon they follow, s, and what a shoulder can do, N m. Two who swing
+  // around each other in the air pull with more than 600 N, and arms that give way tip them over.
+  // The legs' strength comes with the jump, and is more than a person's, as they have no ankles.
+  constexpr fp64 muscle_time = 0.04;
+  constexpr fp64 arm_torque  = 250;
+
+  // B's rotation in A's frame, or a hinge's angle.
+  inline void flex( stage &s, physics::joint_id id, const quat &pose, fp64 angle, fp64 torque ) {
+    physics::joint &j = *physics::find_joint( s.w, id );
+    j.target_pose     = pose;
+    j.target_angle    = angle;
+    j.target_time     = muscle_time;
+    j.friction        = torque;
+  }
+  inline void relax( stage &s, physics::joint_id id, fp64 friction ) {
+    physics::joint &j = *physics::find_joint( s.w, id );
+    j.target_time     = 0;
+    j.friction        = friction;
+  }
+
+  // The figure's joints to the pose that has its points where these are. They follow muscle_time
+  // late, so give them points as far ahead.
+  inline void pose_figure( stage &s, uint32 dancer, const dance_targets &points, fp64 legs ) {
+    const figure_parts &f     = s.dancers[dancer];
+    const limb_pose     to    = limbs_of( points );
+    const quat          lying = quat::rotation_x( -pi / 2 ), as_built = quat::identity();
+    flex( s, f.waist, lying * to.chest, 0, 300 );
+    flex( s, f.neck, to.head, 0, 30 );
+    for( uint32 i = 0; i < 2; ++i ) {
+      flex( s, f.shoulder[i], to.upper[i], 0, arm_torque );
+      flex( s, f.elbow[i], as_built, to.elbow[i], 0.7 * arm_torque );
+      flex( s, f.hip[i], lying * to.thigh[i], 0, legs );
+      flex( s, f.knee[i], as_built, to.knee[i], legs );
+    }
+  }
+  inline void relax_figure( stage &s, uint32 dancer ) {
+    const figure_parts &f = s.dancers[dancer];
+    relax( s, f.waist, 12 );
+    relax( s, f.neck, 3 );
+    for( uint32 i = 0; i < 2; ++i ) {
+      relax( s, f.shoulder[i], 2 );
+      relax( s, f.elbow[i], 1.5 );
+      relax( s, f.hip[i], 8 );
+      relax( s, f.knee[i], 4 );
+    }
+  }
+
+  struct mass_point {
+    vec3 at, velocity;
+    fp64 mass;
+  };
+  inline mass_point middle_of( const stage &s, uint32 dancer ) {
+    const uint32 first = s.dancers[dancer].pelvis.slot;
+    mass_point   m     = { vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), 0 };
+    for( uint32 i = first; i < first + 11; ++i ) {
+      const physics::body &b = s.w.bodies[i];
+      m.at += b.position / b.inverse_mass;
+      m.velocity += b.velocity / b.inverse_mass;
+      m.mass += 1 / b.inverse_mass;
+    }
+    m.at       = m.at / m.mass;
+    m.velocity = m.velocity / m.mass;
+    return m;
+  }
+  inline bool stands( stage &s, uint32 dancer ) {
+    bool on_floor = false;
+    for( uint32 i = 0; i < 2; ++i ) {
+      const physics::body &b = s.at( s.dancers[dancer].shin[i] );
+      on_floor |= ( b.position + rotate( vec3( 0, -0.16, 0 ), b.rotation ) ).y < 0.075;
+    }
+    return on_floor;
+  }
+
+  // v, shortened to a length of most.
+  inline vec3 held_to( const vec3 &v, fp64 most ) {
+    const fp64 l = len( v );
+    return l > most ? v * ( most / l ) : v;
+  }
+
+  // The direction that a frame faces, radians about the vertical.
+  inline fp64 facing_of( const quat &q ) {
+    const vec3 ahead = rotate( vec3( 1, 0, 0 ), q );
+    return std::atan2( -ahead.z, ahead.x );
+  }
+  inline fp64 pelvis_facing( stage &s, uint32 dancer ) {
+    return facing_of( s.at( s.dancers[dancer].pelvis ).rotation * quat::rotation_x( -pi / 2 ) );
+  }
+  inline vec3 hips_at( const dance_targets &t ) {
+    return ( t.p[point_hip] + t.p[point_hip + 1] ) * 0.5;
+  }
+  // How far the script turns a dancer from one time to a later, radians, more than half around or
+  // not.
+  inline fp64 scripted_turn( uint32 dancer, fp64 from, fp64 to ) {
+    const couple_place a = place_at( beats_at( from ) ), b = place_at( beats_at( to ) );
+    return b.heading + b.turn[dancer] - a.heading - a.turn[dancer];
+  }
+
+  // How the whole of a dancer spins about its middle: its angular momentum, and its inertia about a
+  // level axis and about the vertical, near enough.
+  struct whole_spin {
+    vec3 momentum;
+    fp64 level, upright;
+  };
+  inline whole_spin spin_of( const stage &s, uint32 dancer, const mass_point &m ) {
+    const uint32 first = s.dancers[dancer].pelvis.slot;
+    whole_spin   sum   = { vec3( 0, 0, 0 ), 0, 0 };
+    for( uint32 i = first; i < first + 11; ++i ) {
+      const physics::body &b    = s.w.bodies[i];
+      const fp64           mass = 1 / b.inverse_mass;
+      const vec3           r    = b.position - m.at;
+      sum.momentum +=
+        cross( r, b.velocity - m.velocity ) * mass +
+        rotate( b.inertia_local * rotate( b.angular_velocity, conj( b.rotation ) ), b.rotation );
+      sum.level += ( r.y * r.y + 0.01 ) * mass;
+      sum.upright += ( r.x * r.x + r.z * r.z + 0.01 ) * mass;
+    }
+    return sum;
+  }
+  // Changes the speed and the spin of the whole of it, which bends no joint.
+  inline void nudge(
+    stage &s, uint32 dancer, const mass_point &m, const vec3 &push, const vec3 &turn
+  ) {
+    const uint32 first = s.dancers[dancer].pelvis.slot;
+    for( uint32 i = first; i < first + 11; ++i ) {
+      physics::body &b = s.w.bodies[i];
+      b.velocity += push + cross( turn, b.position - m.at );
+      b.angular_velocity += turn;
+    }
+  }
+
+  // Two round feet can't balance a body, so while one is on the floor, something steadies it: a
+  // level push on the whole of it towards where it should be, and a torque that brings its trunk
+  // upright. Neither lifts it nor turns it to face anywhere.
+  inline void steady( stage &s, uint32 dancer, fp64 time, fp64 dt ) {
+    if( !stands( s, dancer ) ) {
+      return;
+    }
+    constexpr fp64      w = 2 * pi * 1.5, tilt_w = 2 * pi * 2.5; // critically damped
+    constexpr fp64      most_push = 10, most_turn = 40;          // m/s^2 and rad/s^2
+    const figure_parts &f    = s.dancers[dancer];
+    const mass_point    m    = middle_of( s, dancer );
+    const whole_spin    spin = spin_of( s, dancer, m );
+    const dance_targets to = targets_at( time, dancer ), next = targets_at( time + 0.01, dancer );
+    const vec3          here = hips_at( to ), there = hips_at( next );
+    vec3 push = ( here - m.at ) * ( w * w ) + ( ( there - here ) / 0.01 - m.velocity ) * ( 2 * w );
+    push.y    = 0;
+    const vec3 trunk = s.at( f.head ).position - s.at( f.pelvis ).position;
+    vec3 turn = cross( norm( trunk ), norm( to.p[point_head] - here ) ) * ( tilt_w * tilt_w ) -
+                spin.momentum * ( 2 * tilt_w / spin.level );
+    // planted feet stop what spin a landing has left
+    turn.y = s.jumpers[dancer].phase == phase_push ? 0 : -spin.momentum.y / spin.upright * 25;
+    nudge( s, dancer, m, held_to( push, most_push ) * dt, held_to( turn, most_turn ) * dt );
+  }
+
+  // As its feet leave the floor a dancer gives itself what it can't get in the air: no tumbling,
+  // and the level speed and the spin that take it to where the script lands, facing as it does
+  // there, in the time that the legs' push will keep it up.
+  inline void toe_off( stage &s, uint32 dancer, fp64 time ) {
+    const fp64       t     = beats_at( time );
+    const dance_move move  = dance_parts[part_at( t )].move;
+    const bool       alone = move == move_leap;
+    const flight     f     = flight_in( move, t );
+    const fp64       lands = time + ( leaves + f.airborne - f.in ) * jump_beat;
+    const mass_point m     = middle_of( s, dancer );
+    const whole_spin spin  = spin_of( s, dancer, m );
+    // until it is a little lower than now, its knees bent some more
+    const fp64 rise   = std::fmax( m.velocity.y, 0.5 );
+    const fp64 aloft  = ( rise + std::sqrt( rise * rise + 2 * 10 * 0.1 ) ) / 10;
+    const fp64 behind = std::remainder(
+      facing_of( hips_of( targets_at( time, dancer ) ) ) - pelvis_facing( s, dancer ), 2 * pi
+    );
+    // the limbs drawn in make a leap's spin faster, and a pair loses a little to its arms
+    const fp64 give  = alone ? 0.85 : 1.1;
+    const fp64 left  = scripted_turn( dancer, time, lands ) + behind; // radians
+    const vec3 there = hips_at( targets_at( lands, dancer ) );
+    vec3       push  = ( there - m.at ) / aloft - m.velocity;
+    if( !alone ) {
+      // the two swing around the middle between them, held together by their hands
+      const vec3 out = m.at - place_at( t ).middle;
+      push           = cross( vec3( 0, left / aloft * give, 0 ), out ) - m.velocity;
+    }
+    push.y    = 0;
+    vec3 turn = spin.momentum * ( -1 / spin.level );
+    turn.y    = left / aloft * give - spin.momentum.y / spin.upright;
+    nudge( s, dancer, m, push, turn );
+  }
+
+  // One dancer's jump. The clock says when to push off, and the rest is up to what the body does:
+  // the legs drive the hips over the feet where those stand, and reach for the floor in the air by
+  // how it flies, however high that is.
+  inline void leap_off( stage &s, uint32 dancer, fp64 time, fp64 dt ) {
+    constexpr fp64   crouch = 0.63, standing = 0.8, off = 0.86, landing = 0.68; // m, of the hips
+    jumper          &j          = s.jumpers[dancer];
+    const fp64       t          = beats_at( time );
+    const flight     f          = flight_in( dance_parts[part_at( t )].move, t );
+    const fp64       speed      = std::sqrt( 2 * 10 * f.height ); // m/s, to leave with
+    const mass_point m          = middle_of( s, dancer );
+    const physics::body &pelvis = s.at( s.dancers[dancer].pelvis );
+    const bool           floor  = stands( s, dancer );
+    const fp64           high   = pelvis.position.y;
+    if( !s.jumping ) {
+      j = jumper{ phase_floor, -1, high, 0 };
+    }
+    if( j.phase == phase_air && floor && m.velocity.y < 0 ) {
+      j.phase = phase_landing;
+    } else if( j.phase == phase_push && ( high > off || !floor ) ) {
+      j.phase       = phase_air;
+      jumper &other = s.jumpers[1 - dancer];
+      if( dance_parts[part_at( t )].move == move_jump && other.phase == phase_push ) {
+        // hand in hand they leave the floor together, as fast as the two are on average
+        const uint32     partner = 1 - dancer;
+        const mass_point his     = middle_of( s, partner );
+        const vec3       even( 0, ( his.velocity.y - m.velocity.y ) / 2, 0 ), none( 0, 0, 0 );
+        nudge( s, dancer, m, even, none );
+        nudge( s, partner, his, even * -1.0, none );
+        other.phase = phase_air;
+        toe_off( s, partner, time );
+      }
+      toe_off( s, dancer, time );
+    } else if(
+      j.phase != phase_air && j.phase != phase_push && f.in >= sinks && f.in < leaves &&
+      j.last < f.jump
+    ) {
+      j.phase = phase_push;
+      j.last  = f.jump;
+    } else if( j.phase == phase_landing && ( high < landing + 0.02 || pelvis.velocity.y > 0 ) ) {
+      j.phase  = phase_floor;
+      j.height = high;
+      j.rise   = 0;
+    }
+
+    // the time on the script whose pose fits: in the air, the one as far through its flight
+    fp64 seconds = time;
+    if( j.phase == phase_air ) {
+      const fp64 through = std::fmax( 0.0, std::fmin( 0.5 - 0.5 * m.velocity.y / speed, 1.0 ) );
+      seconds += ( leaves + through * f.airborne - f.in ) * jump_beat;
+    }
+    dance_targets to    = targets_at( seconds + muscle_time, dancer );
+    const vec3    hips  = ( to.p[point_hip] + to.p[point_hip + 1] ) * 0.5;
+    const quat    level = hips_of( to );
+    if( j.phase == phase_air ) {
+      // the hips as they are, and the feet where they are to be under the body, were it upright
+      const quat now   = pelvis.rotation * quat::rotation_x( -pi / 2 );
+      const vec3 ahead = rotate( vec3( 1, 0, 0 ), now ), want = rotate( vec3( 1, 0, 0 ), level );
+      const quat yaw =
+        quat::rotation_y( std::atan2( -ahead.z, ahead.x ) - std::atan2( -want.z, want.x ) );
+      const vec3 under( m.at.x + 0.08 * m.velocity.x, high, m.at.z + 0.08 * m.velocity.z );
+      for( uint32 i = 0; i < 5; ++i ) {
+        to.p[i] = pelvis.position + rotate( rotate( to.p[i] - hips, conj( level ) ), now );
+      }
+      for( uint32 i = point_foot; i < dance_points; ++i ) {
+        to.p[i] = under + rotate( to.p[i] - hips, yaw );
+      }
+      pose_figure( s, dancer, to, f.legs );
+      return;
+    }
+
+    fp64 lift = 0; // m/s, of the hips
+    if( j.phase == phase_push ) {
+      const fp64 share = std::fmax( 0.06, ( high - crouch ) / ( off - crouch ) );
+      lift = 1.45 * speed * std::sqrt( share ); // more than it leaves with, as the legs lag
+    } else if( j.phase == phase_landing ) {
+      lift = -std::sqrt( 2 * 16 * std::fmax( high - landing, 0.0 ) );
+    } else {
+      // up between the jumps, and down in time for the next, no faster than a body falls
+      const fp64 left = ( f.in < sinks ? sinks - f.in :
+                          f.last       ? 9 :
+                                         f.bar + sinks - f.in ) *
+                        jump_beat;
+      const fp64 goal = left > 0.36 ? standing : crouch, w = 2 * pi * 1.8;
+      const fp64 pull = ( goal - j.height ) * w * w - 2 * w * j.rise;
+      j.rise += std::fmax( -8.0, std::fmin( pull, 8.0 ) ) * dt;
+      j.height += j.rise * dt;
+      lift = j.rise + 10 * ( j.height - high );
+    }
+    const vec3 later =
+      pelvis.position + vec3( pelvis.velocity.x, lift, pelvis.velocity.z ) * muscle_time;
+    for( vec3 &p : to.p ) {
+      p += later - hips;
+    }
+    for( uint32 i = point_foot; i < dance_points; ++i ) {
+      to.p[i].y = 0.06;
+    }
+    pose_figure( s, dancer, to, f.legs );
+  }
+
+  // The jumps are the dancers' own: their strings let go, and their joints push off from the floor.
+  inline void jump( stage &s, fp64 time, fp64 dt ) {
+    const bool jumping = is_jump( dance_parts[part_at( beats_at( time ) )].move );
+    for( uint32 dancer = 0; dancer < 2; ++dancer ) {
+      if( jumping ) {
+        leap_off( s, dancer, time, dt );
+        steady( s, dancer, time, dt );
+      } else if( s.jumping ) {
+        relax_figure( s, dancer );
+      }
+    }
+    s.jumping = jumping;
+  }
+
   // Returns true when it removed the gate.
   inline bool act( stage &s, fp64 time, fp64 dt ) {
     if( s.attraction > 0 ) {
@@ -294,6 +620,7 @@ namespace scenes {
     }
     if( s.string_count > 0 ) {
       s.clock = time + dt;
+      jump( s, s.clock, dt );
       play_strings( s, s.clock );
     }
     if( s.gate != physics::no_body && time >= s.gate_time ) {
@@ -611,12 +938,6 @@ namespace scenes {
     s.seconds = 26;
   }
 
-  // A figure's bodies, those in pairs with the one at -z first.
-  struct figure_parts {
-    physics::body_id pelvis, chest, head;
-    physics::body_id upper[2], lower[2], thigh[2], shin[2];
-  };
-
   // A figure of 11 capsules, its pelvis at p: hinges at elbows and knees, ball joints elsewhere,
   // with about a person's reach. It faces +x before `facing` turns it: shoulders reach forwards and
   // out, hips forwards. Their friction, N m, is that of a limp body: it lets the figure sink
@@ -633,8 +954,8 @@ namespace scenes {
     f.head   = s.add( geometric::make_sphere( p + y * 0.85, 0.13 ), 1000, 5 );
     s.tracked[s.tracked_count++] = f.pelvis.slot;
     const vec3 forward           = rotate( vec3( 0.2, 1, 0 ), facing );
-    s.ball( f.pelvis, f.chest, p + y * 0.14, y, forward, 0.7, 0.6, 12 );
-    s.ball( f.chest, f.head, p + y * 0.7, y, y, 0.9, 1.2, 3 );
+    f.waist = s.ball( f.pelvis, f.chest, p + y * 0.14, y, forward, 0.7, 0.6, 12 );
+    f.neck  = s.ball( f.chest, f.head, p + y * 0.7, y, y, 0.9, 1.2, 3 );
     for( uint32 i = 0; i < 2; ++i ) {
       const fp64 z        = i == 0 ? -1 : 1;
       const vec3 shoulder = p + y * 0.55 + across * ( 0.22 * z );
@@ -648,10 +969,10 @@ namespace scenes {
       f.shin[i] = s.add( geometric::make_segment( hip - y * 0.6, facing, 0.16, 0.06 ), 1000, 5 );
       const vec3 reach = rotate( vec3( 0.6, -0.5, 0.8 * z ), facing );
       const vec3 swing = rotate( vec3( 0.8, -1, 0.35 * z ), facing );
-      s.ball( f.chest, f.upper[i], shoulder, -y, reach, 1.7, 1.2, 2 );
-      s.hinge( f.upper[i], f.lower[i], shoulder - y * 0.28, across, 0, 2.4, 1.5 );
-      s.ball( f.pelvis, f.thigh[i], hip, -y, swing, 1.1, 0.7, 8 );
-      s.hinge( f.thigh[i], f.shin[i], hip - y * 0.4, across, -2.4, 0, 4 );
+      f.shoulder[i]    = s.ball( f.chest, f.upper[i], shoulder, -y, reach, 1.7, 1.2, 2 );
+      f.elbow[i] = s.hinge( f.upper[i], f.lower[i], shoulder - y * 0.28, across, 0, 2.4, 1.5 );
+      f.hip[i]   = s.ball( f.pelvis, f.thigh[i], hip, -y, swing, 1.1, 0.7, 8 );
+      f.knee[i]  = s.hinge( f.thigh[i], f.shin[i], hip - y * 0.4, across, -2.4, 0, 4 );
     }
     for( uint32 slot = f.pelvis.slot; slot < f.pelvis.slot + 11; ++slot ) { // one after another
       s.w.bodies[slot].group    = group;
@@ -686,15 +1007,16 @@ namespace scenes {
   // Two figures dance: springs pull their hips, heads, hands and feet after scripted points
   // (dance.h), and their joints have to find how the rest gets there. Where they hold each other a
   // spring joins the two, and the one that is led is not pulled there. The springs hang on a static
-  // body inside the floor.
+  // body inside the floor. In the jumps they let go, and the dancers' own legs push off.
   inline void dance( stage &s ) {
     s.ground();
     const physics::body_id frame = s.box( vec3( 0, -0.5, 0 ), vec3( 0.1, 0.1, 0.1 ), 0, 5 );
     for( uint32 dancer = 0; dancer < 2; ++dancer ) {
-      const quat             facing = quat::rotation( vec3( 0, 1, 0 ), pi * dancer );
-      const vec3             p = placed( place_at( 0 ), dancer, vec3( 0, 0.9, 0 ) ), y( 0, 1, 0 );
-      const vec3             side = rotate( vec3( 0, 0, 1 ), facing );
-      const figure_parts     f    = figure( s, p, vec3( 0, 0, 0 ), dancer + 1, dancer * 3, facing );
+      const quat         facing = quat::rotation( vec3( 0, 1, 0 ), pi * dancer );
+      const vec3         p      = placed( place_at( 0 ), dancer, vec3( 0, 0.9, 0 ) ), y( 0, 1, 0 );
+      const vec3         side   = rotate( vec3( 0, 0, 1 ), facing );
+      const figure_parts f      = figure( s, p, vec3( 0, 0, 0 ), dancer + 1, dancer * 3, facing );
+      s.dancers[dancer]         = f;
       const physics::body_id pulled[dance_points] = { f.pelvis,   f.pelvis,  f.head,   f.lower[0],
                                                       f.lower[1], f.shin[0], f.shin[1] };
       const vec3             at[dance_points]     = {

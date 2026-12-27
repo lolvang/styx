@@ -1,6 +1,7 @@
 #pragma once
 // The moves of the dance scene: where a couple's hips, heads, hands and feet should be at a time.
-// Only these points are scripted; the figures' joints find the rest.
+// Only these points are scripted; the figures' joints find the rest. In the jumps they are what the
+// dancers' muscles aim for, and gravity decides.
 #include "../../src/styx.h"
 #include <cmath>
 
@@ -10,7 +11,7 @@ namespace scenes {
   // Three beats to a bar. The jumps have a slower beat, as gravity says how long a body is in the
   // air: at the dance's own they would be low hops.
   constexpr fp64 beat      = 0.4 / 1.5; // s
-  constexpr fp64 jump_beat = 0.4;       // s
+  constexpr fp64 jump_beat = 0.5;       // s
   constexpr fp64 circle    = 2 * 3.14159265358979323846;
 
   // A hand reaches 0.53 m from its shoulder, which is 0.55 above the hips and 0.22 to the side, and
@@ -28,11 +29,11 @@ namespace scenes {
     move_stand,
     move_waltz, // in a close hold around each other and around the floor
     move_spin,  // she turns by herself, he leads her on
-    move_jump,  // both, hand in hand, half around each other in the air
+    move_jump,  // both, hand in hand, a quarter around each other in the air
     move_lift,  // he carries her around
     move_pivot, // the close hold again, twice as fast
     move_apart, // away from each other
-    move_leap,  // each by itself, once around in the air
+    move_leap,  // each by itself, half around in the air
     move_dip,   // she leans back over his arm
   };
 
@@ -49,10 +50,11 @@ namespace scenes {
   constexpr uint32 dance_part_count = sizeof( dance_parts ) / sizeof( dance_parts[0] );
   constexpr fp64   dance_beats      = 120;
 
+  inline bool is_jump( dance_move move ) { return move == move_jump || move == move_leap; }
+
   // How long a beat of a part is, s, and how many beats the part has.
   inline fp64 beat_of( uint32 part ) {
-    const dance_move move = dance_parts[part].move;
-    return move == move_jump || move == move_leap ? jump_beat : beat;
+    return is_jump( dance_parts[part].move ) ? jump_beat : beat;
   }
   inline fp64 beats_in( uint32 part ) {
     const bool last = part + 1 == dance_part_count;
@@ -105,67 +107,93 @@ namespace scenes {
 
   // ---- Jumps ----
 
-  // A jump each bar: a beat to sink and push off, the flight, and the landing. What a body has as
-  // it leaves the floor it keeps in the air: its spin, and its speed but for gravity. So the floor
-  // has to give both, in the push, and take them back after the landing.
-  constexpr fp64 jump_height = 0.38;                                              // m
-  constexpr fp64 sinks       = 0.5;                                               // beats
-  const fp64     airborne    = 2 * std::sqrt( 2 * jump_height / 10 ) / jump_beat; // beats
-  constexpr fp64 settles     = 0.62;                                              // beats
+  // A jump each bar: the dancer sinks, pushes off, flies and lands. The legs do it, so nothing may
+  // go faster than they can: sinking takes its time, as only gravity pulls a body down. What a body
+  // has as it leaves the floor it keeps in the air, its spin and its speed but for gravity, and the
+  // floor gives both in the push and takes them back after the landing.
+  constexpr fp64 sinks  = 0.8;  // beats
+  constexpr fp64 leaves = 1.25; // when, beats
+  constexpr fp64 gives  = 0.45; // beats from landing until the knees stop bending
+
+  // The two jump higher together than alone, and take longer over it.
+  struct jump_plan {
+    fp64   from; // beats, when the first begins
+    fp64   bar;  // beats from one to the next
+    uint32 count;
+    fp64   height; // m
+    fp64   legs;   // N m, the most that a hip or a knee can do
+  };
+  constexpr jump_plan pair_jumps = { 54, 4, 3, 0.75, 900 };
+  constexpr jump_plan lone_jumps = { 99, 3, 2, 0.45, 600 };
 
   struct flight {
-    fp64 in;   // beats into its jump; 0 before the first and 3 after the last
-    fp64 jump; // how many came before
+    fp64 in;       // beats into its jump; 0 before the first and a whole bar after the last
+    fp64 jump;     // how many came before
+    fp64 height;   // m
+    fp64 airborne; // beats
+    fp64 bar;      // beats
+    bool last;
+    fp64 legs; // N m
   };
-  inline flight flight_at( fp64 t, fp64 from, uint32 jumps ) {
-    const fp64 bar = std::floor( ( t - from ) / 3 );
-    if( bar < 0 ) {
-      return flight{ 0, 0 };
+  inline flight flight_at( fp64 t, const jump_plan &p ) {
+    const fp64 bar = std::fmin( std::floor( ( t - p.from ) / p.bar ), fp64( p.count ) );
+    flight     f   = { 0,     0,     p.height, 2 * std::sqrt( 2 * p.height / 10 ) / jump_beat,
+                       p.bar, false, p.legs };
+    if( bar >= p.count ) {
+      f.in   = p.bar;
+      f.jump = p.count - 1.0;
+    } else if( bar >= 0 ) {
+      f.in   = t - p.from - p.bar * bar;
+      f.jump = bar;
     }
-    return bar < jumps ? flight{ t - from - 3 * bar, bar } : flight{ 3, fp64( jumps ) - 1 };
+    f.last = f.jump + 1 >= p.count;
+    return f;
+  }
+  // In a part of jumps.
+  inline flight flight_in( dance_move move, fp64 t ) {
+    return flight_at( t, move == move_jump ? pair_jumps : lone_jumps );
   }
 
   // How high the feet are, m, and the hips over where they stand.
   inline fp64 feet_up( const flight &f ) {
-    const fp64 u = ( f.in - 1 ) / airborne;
-    return u > 0 && u < 1 ? jump_height * 4 * u * ( 1 - u ) : 0;
+    const fp64 u = ( f.in - leaves ) / f.airborne;
+    return u > 0 && u < 1 ? f.height * 4 * u * ( 1 - u ) : 0;
   }
   inline fp64 hips_up( const flight &f ) {
-    constexpr fp64 low = -0.2, stretched = 0.04;
-    const fp64     speed = 4 * jump_height / airborne, landed = f.in - 1 - airborne; // m per beat
-    if( f.in < sinks ) {
-      return course( f.in / sinks, 0, 0, low, 0 );
+    constexpr fp64 low = -0.22, stretched = 0;
+    // m per beat. The hips aim for more in the push, as the legs have to come along and lag behind
+    const fp64 speed = 4 * f.height / f.airborne, landed = f.in - leaves - f.airborne;
+    if( f.in < sinks ) { // the first from standing, the others out of the last landing
+      const fp64 crouched = f.bar - leaves - f.airborne - gives,
+                 x        = ( f.in + crouched ) / ( sinks + crouched );
+      return f.jump == 0 ? course( f.in / sinks, 0, 0, low, 0 ) :
+                           low + 0.05 * ( 0.5 - 0.5 * std::cos( circle * x ) );
     }
-    if( f.in < 1 ) {
-      const fp64 push = 1 - sinks;
-      return course( ( f.in - sinks ) / push, low, 0, stretched, speed * push );
+    if( f.in < leaves ) {
+      const fp64 push = leaves - sinks;
+      return course( ( f.in - sinks ) / push, low, 0, stretched, 1.6 * speed * push );
     }
     if( landed < 0 ) {
       return stretched + feet_up( f );
     }
-    constexpr fp64 give = 0.34;
-    return landed < give     ? course( landed / give, stretched, -speed * give, low, 0 ) :
-           landed < 2 * give ? course( landed / give - 1, low, 0, 0, 0 ) :
-                               0;
+    return landed < gives ? course( landed / gives, stretched, -speed * gives, low, 0 ) : low;
   }
 
   // How far the jumps have turned the body by now, each by `whole`. It winds up the other way,
-  // leaves the floor `lead` ahead of the feet, and turns the last of it on the floor again. The
+  // leaves the floor `lead` ahead of the feet, and lands with all of it done. The
   // feet stay where they are until they leave the floor, and land where the body will end.
   inline fp64 jumped( const flight &f, fp64 whole, fp64 wind, fp64 lead, bool feet ) {
-    const fp64 rate = ( whole - 2 * lead ) / airborne, landed = f.in - 1 - airborne;
-    fp64       now = whole;
+    const fp64 rate = ( whole - lead ) / f.airborne;
+    fp64       now  = whole;
     if( feet ) {
-      now = whole * glide( f.in, 1, 1 + airborne );
+      now = whole * glide( f.in, leaves, leaves + f.airborne );
     } else if( f.in < sinks ) {
       now = course( f.in / sinks, 0, 0, -wind, 0 );
-    } else if( f.in < 1 ) {
-      const fp64 push = 1 - sinks;
-      now             = course( ( f.in - sinks ) / push, -wind, 0, lead, rate * push );
-    } else if( landed < 0 ) {
-      now = lead + rate * ( f.in - 1 );
-    } else if( landed < settles ) {
-      now = course( landed / settles, whole - lead, rate * settles, whole, 0 );
+    } else if( f.in < leaves ) {
+      const fp64 push = leaves - sinks;
+      now             = course( ( f.in - sinks ) / push, -wind, 0, lead, 1.5 * rate * push );
+    } else if( f.in < leaves + f.airborne ) {
+      now = lead + rate * ( f.in - leaves );
     }
     return whole * f.jump + now;
   }
@@ -190,7 +218,7 @@ namespace scenes {
         return 0.95;
       } break;
       case move_jump: {
-        return 0.7;
+        return 0.5; // close, as what pulls them apart as they swing around grows with it
       } break;
       case move_lift: {
         return 0.52;
@@ -207,7 +235,7 @@ namespace scenes {
 
   // At t beats, for the bodies or for the feet, which stay behind where a jump turns.
   inline couple_place place_at( fp64 t, bool feet = false ) {
-    const flight together = flight_at( t, 54, 4 ), alone = flight_at( t, 99, 2 );
+    const flight together = flight_at( t, pair_jumps ), alone = flight_at( t, lone_jumps );
     const fp64   turned = jumped( together, 0.5, 0.05, 0.07, feet );
     const fp64   spun   = jumped( alone, 1, 0.07, 0.08, feet );
     const fp64   way    = jumped( alone, 0.125, 0, 0.015, feet ); // the leaps go somewhere too
@@ -293,12 +321,14 @@ namespace scenes {
         }
       } break;
       case move_jump: {
-        const flight f = flight_at( t, part.from, 4 );
+        const flight f = flight_at( t, pair_jumps );
         p.hips.y       = 0.85 + hips_up( f );
         for( uint32 i = 0; i < 2; ++i ) {
           const fp64 z = i == 0 ? -1 : 1, way = she ? -z : z;
-          p.hand[i]     = between( move, dancer, vec3( 0, p.hips.y + 0.42, 0.3 * way ) );
-          const fp64 up = feet_up( f ) / jump_height; // the knees drawn up
+          p.hand[i] = between(
+            move, dancer, vec3( 0, p.hips.y + 0.17, 0.3 * way )
+          ); // level with their middles, or the pull tips them
+          const fp64 up = feet_up( f ) / f.height; // the knees drawn up
           p.foot[i]     = vec3( -0.12 * up, 0.06 + feet_up( f ) + 0.2 * up, 0.13 * z );
         }
       } break;
@@ -330,12 +360,15 @@ namespace scenes {
         }
       } break;
       case move_leap: {
-        const flight f  = flight_at( t, part.from, 2 );
-        const fp64   up = feet_up( f ) / jump_height;
+        const flight f  = flight_at( t, lone_jumps );
+        const fp64   up = feet_up( f ) / f.height;
         p.hips.y        = 0.85 + hips_up( f );
         for( uint32 i = 0; i < 2; ++i ) { // one leg forwards, one back, and the arms up
           const fp64 z = i == 0 ? -1 : 1;
-          p.hand[i]    = vec3( 0.18, p.hips.y + 0.55 + 0.3 * up, ( 0.66 - 0.18 * up ) * z );
+          p.hand[i]    = vec3(
+            0.22, p.hips.y + 0.5,
+            ( 0.66 - 0.42 * ( ease( f.in, 1.1, 1.6 ) - ease( f.in, 2.2, 2.7 ) ) ) * z
+          );
           p.foot[i] =
             vec3( ( i == 0 ? 0.32 : -0.22 ) * up, 0.06 + feet_up( f ) + 0.18 * up, 0.13 * z );
         }
@@ -425,11 +458,15 @@ namespace scenes {
 
   // Each part grows out of the last over its first beats.
   inline dance_targets targets_at( fp64 time, uint32 dancer ) {
-    const fp64    t     = beats_at( time );
-    const uint32  part  = part_at( t );
-    dance_targets to    = targets_of( dance_parts[part], dancer, t );
-    const fp64    from  = dance_parts[part].from,
-                  grown = ease( t, from, from + ( part == 1 ? 3 : 1.5 ) );
+    const fp64    t    = beats_at( time );
+    const uint32  part = part_at( t );
+    dance_targets to   = targets_of( dance_parts[part], dancer, t );
+    const fp64 from = dance_parts[part].from, grown = ease(
+                                                t, from,
+                                                from + ( part == 1                         ? 3 :
+                                                         is_jump( dance_parts[part].move ) ? 0.5 :
+                                                                                             1.5 )
+                                              );
     if( part > 0 && grown < 1 ) {
       const dance_targets last = targets_of( dance_parts[part - 1], dancer, t );
       for( uint32 i = 0; i < dance_points; ++i ) {
@@ -458,7 +495,9 @@ namespace scenes {
     const fp64       t    = beats_at( time );
     const dance_part part = dance_parts[part_at( t )];
     // taken once the hands have met, and let go in time for the next move
-    const fp64 from = part.from + ( part.from == 2 ? 4 : 1.5 );
+    const fp64 from = part.from + ( part.from == 2         ? 4 :
+                                    part.move == move_jump ? 0.7 :
+                                                             1.5 ); // before the push
     if( t < from ) {
       return false;
     }
