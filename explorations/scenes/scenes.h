@@ -108,8 +108,18 @@ namespace scenes {
       j.upper           = upper;
       j.friction        = friction;
     }
-    void ball( physics::body_id a, physics::body_id b, const vec3 &p, fp64 friction ) {
-      physics::find_joint( w, physics::add_ball( w, a, b, p ) )->friction = friction;
+    // A ball joint that holds b's axis within `tilt` of `middle`, which a carries, and its twist
+    // within `twist` either way.
+    void ball(
+      physics::body_id a, physics::body_id b, const vec3 &p, const vec3 &axis, const vec3 &middle,
+      fp64 tilt, fp64 twist, fp64 friction
+    ) {
+      physics::joint &j = *physics::find_joint( w, physics::add_ball( w, a, b, p, axis, middle ) );
+      j.limit = j.tilt_limit = true;
+      j.lower                = -twist;
+      j.upper                = twist;
+      j.most_tilt            = tilt;
+      j.friction             = friction;
     }
     void turn(
       physics::body_id wheel, physics::body_id frame, fp64 speed, fp64 most,
@@ -527,7 +537,8 @@ namespace scenes {
     s.seconds = 26;
   }
 
-  // A figure of 11 capsules, its pelvis at p: hinges at elbows and knees, ball joints elsewhere.
+  // A figure of 11 capsules, its pelvis at p: hinges at elbows and knees, ball joints elsewhere,
+  // with about a person's reach. It faces +x: shoulders reach forwards and out, hips forwards.
   // Their friction, N m, is that of a limp body: it lets the figure sink together but not swing on.
   inline void figure( stage &s, const vec3 &p, const vec3 &velocity, uint32 group, uint32 paint ) {
     const quat             up = quat::identity(), lying = quat::rotation_x( pi / 2 );
@@ -540,8 +551,9 @@ namespace scenes {
     s.tracked[s.tracked_count++] = pelvis.slot;
     physics::body_id all[11]     = { pelvis, chest, head };
     uint32           count       = 3;
-    s.ball( pelvis, chest, p + vec3( 0, 0.14, 0 ), 12 );
-    s.ball( chest, head, p + vec3( 0, 0.7, 0 ), 3 );
+    const vec3       y( 0, 1, 0 );
+    s.ball( pelvis, chest, p + vec3( 0, 0.14, 0 ), y, vec3( 0.2, 1, 0 ), 0.7, 0.6, 12 );
+    s.ball( chest, head, p + vec3( 0, 0.7, 0 ), y, y, 0.9, 1.2, 3 );
     for( fp64 z = -1; z < 2; z += 2 ) {
       const vec3 shoulder = p + vec3( 0, 0.55, 0.22 * z ), hip = p + vec3( 0, -0.08, 0.11 * z );
       const vec3 across( 0, 0, 1 );
@@ -554,9 +566,9 @@ namespace scenes {
         s.add( geometric::make_segment( hip - vec3( 0, 0.2, 0 ), up, 0.14, 0.075 ), 1000, paint );
       const physics::body_id shin =
         s.add( geometric::make_segment( hip - vec3( 0, 0.6, 0 ), up, 0.16, 0.06 ), 1000, 5 );
-      s.ball( chest, upper, shoulder, 2 );
+      s.ball( chest, upper, shoulder, -y, vec3( 0.6, -0.5, 0.8 * z ), 1.7, 1.2, 2 );
       s.hinge( upper, lower, shoulder - vec3( 0, 0.28, 0 ), across, 0, 2.4, 1.5 );
-      s.ball( pelvis, thigh, hip, 8 );
+      s.ball( pelvis, thigh, hip, -y, vec3( 0.8, -1, 0.35 * z ), 1.1, 0.7, 8 );
       s.hinge( thigh, shin, hip - vec3( 0, 0.4, 0 ), across, -2.4, 0, 4 );
       const physics::body_id limbs[4] = { upper, lower, thigh, shin };
       for( physics::body_id limb : limbs ) {
@@ -582,11 +594,13 @@ namespace scenes {
       const vec3 p(
         -0.8 - 1.4 * ( i / 5 ), steps * 0.4 + 1.0, 1.8 * ( i % 5 ) - 3.6 + 0.3 * ( i / 5 % 2 )
       );
-      const vec3 v( s.rng.drand( 3, 5 ), s.rng.drand( 0, 2 ), s.rng.drand( -0.3, 0.3 ) );
+      // the rows behind have further to go before the stairs
+      const fp64 push = 4 + i / 5;
+      const vec3 v( s.rng.drand( push, push + 2 ), s.rng.drand( 0, 2 ), s.rng.drand( -0.3, 0.3 ) );
       figure( s, p, v, i + 1, i % 4 );
     }
     s.done    = progress{ "figures down", figures_down };
-    s.view    = camera{ vec3( 4, 3, 0 ), 18, 0.7, 0.35 };
+    s.view    = camera{ vec3( 6.5, 2, 0 ), 23, 0.7, 0.35 };
     s.seconds = 16;
   }
 
