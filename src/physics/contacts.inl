@@ -52,6 +52,7 @@ namespace styx {
             match_points( c, *from );
             c.asleep_force  = from->asleep_force;
             c.asleep_middle = from->asleep_middle;
+            c.asleep_slot   = from->asleep_slot;
           }
           add_contact( w.contacts, c );
         }
@@ -118,7 +119,9 @@ namespace styx {
       }
       helpers::release_resting( w, raised, scratch );
       for( uint32 i = 0; i < raised.count; ++i ) {
+        const fp64 time = w.bodies[raised.slots[i]].sleep_time;
         helpers::wake_body( w, raised.slots[i] );
+        w.bodies[raised.slots[i]].sleep_time = time;
       }
       scratch.pop( scratch.pos() - mark );
     }

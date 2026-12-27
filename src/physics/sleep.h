@@ -34,8 +34,9 @@ namespace styx {
       fp64 gentle_speed = 0.2;
       // How much longer than `time` a body waits for its whole island, s.
       fp64 gentle_wait = 0.5;
-      // How much harder one may push before the sleeper wakes, as a share of the sleeper's weight.
-      // Below 1 a stack may wake itself, as the forces in it rise when its top falls asleep.
+      // How much harder one may push before the sleeper wakes, as a share of the force
+      // between them as it fell asleep, or of its weight if that is more. Below 1 a stack may wake
+      // itself, as the forces in it rise when its top falls asleep.
       fp64 gentle_push = 1;
       // How far the place where they touch may wander over the sleeper, as a share of its bound
       // (world.h).
@@ -52,7 +53,7 @@ namespace styx {
 
     // After the solver, dt being its step: puts the islands to sleep that have been slow for long
     // enough, and wakes the sleepers whose slow neighbours changed. Scratch, 13 bytes per slot
-    // and one per contact, is given back.
+    // and 13 per contact, is given back.
     void sleep_islands(
       world &w, const uint32 *island, fp64 dt, const sleep_options &o, mem::arena_ref scratch
     );

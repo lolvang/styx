@@ -113,6 +113,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_pair, from_point );
       STYX_LAYOUT_FIELD( h, contact_pair, from_resting );
       STYX_LAYOUT_FIELD( h, contact_pair, asleep_force );
+      STYX_LAYOUT_FIELD( h, contact_pair, asleep_slot );
       STYX_LAYOUT_FIELD( h, contact_pair, asleep_middle );
       STYX_LAYOUT_TYPE( h, resting_contact );
       STYX_LAYOUT_FIELD( h, resting_contact, contact );

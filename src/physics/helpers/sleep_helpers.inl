@@ -50,12 +50,19 @@ namespace styx {
 
       // After the solver: wakes the sleeping bodies that something awake pushes harder than when
       // they fell asleep, and those that leaned on something awake that has gone or gone elsewhere.
-      // The next search then wakes their islands. Scratch holds a byte per last contact.
+      // The next search then wakes their islands. Scratch holds 5 bytes per last contact and 8 per
+      // contact.
+      //
+      // Looks at everything first and wakes afterwards, as one that is woken meanwhile would make
+      // the contacts that it has set aside look gone.
       inline void wake_leaned_on(
         world &w, fp64 dt, const sleep_options &o, mem::arena_ref scratch
       ) {
-        const contact_set &old  = w.last_contacts;
-        uint8             *goes = scratch.push_array_zeroed<uint8>( old.count );
+        const contact_set &old    = w.last_contacts;
+        uint8             *goes   = scratch.push_array_zeroed<uint8>( old.count );
+        uint32            *fallen = scratch.push_array<uint32>( w.contacts.count + old.count );
+        uint32            *pushed = scratch.push_array<uint32>( w.contacts.count );
+        uint32             fallen_count = 0, pushed_count = 0;
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
           contact_pair &c = w.contacts.items[i];
           if( c.from != no_contact && !c.from_resting ) {
@@ -63,29 +70,34 @@ namespace styx {
           }
           const body &a = w.bodies[c.a], &b = w.bodies[c.b];
           if( a.asleep && b.asleep ) {
-            continue; // keeps the force: the first that slept has not pressed on the other since
+            // the first that slept has not pressed on the other since
+            c.asleep_force = std::fmax( c.asleep_force, force_of( c, dt ) );
+            c.asleep_slot  = no_island;
+            continue;
           }
           if( a.asleep == b.asleep || is_static( a ) || is_static( b ) ) {
             c.asleep_force = -1;
+            c.asleep_slot  = no_island;
             continue;
           }
-          const uint32 slot  = a.asleep ? c.a : c.b;
-          const body  &s     = w.bodies[slot];
-          const fp64   force = force_of( c, dt ), weight = weight_of( w, s );
+          const uint32 slot   = a.asleep ? c.a : c.b;
+          const body  &s      = w.bodies[slot];
+          const fp64   weight = weight_of( w, s ), force = force_of( c, dt );
           const vec3   middle = middle_on_sleeper( w, c );
-          if( c.from_resting ) { // both slept, and now the other one is awake
-            c.asleep_force =
-              std::fmax( c.asleep_force, force_of( w.resting.items[c.from].contact, dt ) );
+          if( c.asleep_force < 0 ) {
+            c.asleep_force = s.slept_at == w.searches ? force : 0;
+          }
+          if( c.asleep_slot != slot ) {
             c.asleep_middle = middle;
-          } else if( c.asleep_force < 0 ) {
-            c.asleep_force  = s.slept_at == w.searches ? force : 0;
-            c.asleep_middle = middle;
+            c.asleep_slot   = slot;
           }
           const bool leans = c.asleep_force > leaning_share * weight;
           const bool gone =
             has_gap( c ) || len( middle - c.asleep_middle ) > o.gentle_shift * s.bound;
-          if( force > c.asleep_force + o.gentle_push * weight || ( leans && gone ) ) {
-            wake_body( w, slot );
+          if( leans && gone ) {
+            fallen[fallen_count++] = slot;
+          } else if( force > c.asleep_force + o.gentle_push * std::fmax( weight, c.asleep_force ) ) {
+            pushed[pushed_count++] = slot;
           }
         }
         for( uint32 i = 0; i < old.count; ++i ) {
@@ -95,7 +107,19 @@ namespace styx {
           }
           const uint32 slot = w.bodies[c.a].asleep ? c.a : c.b;
           if( c.asleep_force > leaning_share * weight_of( w, w.bodies[slot] ) ) {
-            wake_body( w, slot );
+            fallen[fallen_count++] = slot;
+          }
+        }
+        for( uint32 i = 0; i < fallen_count; ++i ) {
+          wake_body( w, fallen[i] );
+        }
+        // What is only pushed has not moved, so it still counts as slow, and its island can sleep
+        // whole. Otherwise a pile may keep itself awake: whenever some sleep the forces on the
+        // others change, and push some awake.
+        for( uint32 i = 0; i < pushed_count; ++i ) {
+          if( w.bodies[pushed[i]].asleep ) {
+            wake_body( w, pushed[i] );
+            w.bodies[pushed[i]].sleep_time = o.time;
           }
         }
       }

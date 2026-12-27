@@ -424,6 +424,23 @@ namespace styx {
       }
     }
 
+    // A wall that comes to rest falls asleep, and its parts don't push each other awake as they do.
+    TEST_CASE( "physics_step_wall_sleeps" ) {
+      step_scene s( 41 );
+      s.add_ground();
+      for( uint32 i = 0; i < 40; ++i ) { // 8 rows of 5 that land unevenly
+        const uint32 row = i / 5, along = i % 5;
+        const vec3   at( along + 0.5 * ( row % 2 ), 0.25 + 0.5 * row + 0.02 * along * row, 0 );
+        s.add( geo::make_box( at, quat::identity(), vec3( 0.498, 0.25, 0.25 ) ), 1800 );
+      }
+      s.run( 200 );
+      uint32 awake = 0;
+      for( uint32 i = 1; i < s.w.body_count; ++i ) {
+        awake += s.w.bodies[i].asleep ? 0 : 1;
+      }
+      CHECK( awake == 0 );
+    }
+
     // One body that moves keeps awake what it touches and what is joined to that, and the rest
     // sleeps, but wakes when its support goes away, or when it is pushed or hit. What moves is
     // given its speed anew in each step.

@@ -103,9 +103,14 @@ namespace styx {
 
       // Raises a body that sleeps and all that it fell asleep with. With `hit` also what those have
       // contacts set aside with (raise_neighbours), as the blow goes on to them.
-      inline void raise_island( const world &w, raised_bodies &r, uint32 slot, bool hit ) {
-        uint32 at = slot;
+      inline void raise_island( world &w, raised_bodies &r, uint32 slot, bool hit ) {
+        const fp64 time = hit ? 0 : w.bodies[slot].sleep_time;
+        uint32     at   = slot;
         do {
+          body &b = w.bodies[at];
+          if( b.asleep ) { // how long it counts as slow once awake: no longer than what woke it
+            b.sleep_time = r.up[at] == 0 ? time : std::fmin( b.sleep_time, time );
+          }
           if( w.bodies[at].asleep && r.up[at] == 0 ) {
             r.slots[r.count++] = at;
           }
@@ -117,7 +122,7 @@ namespace styx {
       }
 
       // The islands of which a body was woken since the last search.
-      inline void raise_woken( const world &w, raised_bodies &r ) {
+      inline void raise_woken( world &w, raised_bodies &r ) {
         for( uint32 k = 0; k < w.active.count; ++k ) {
           const uint32 i = w.active.slots[k];
           if( !w.bodies[i].asleep ) {
@@ -127,7 +132,7 @@ namespace styx {
       }
 
       // Those that a contact found from `from` on wakes.
-      inline void raise_touched( const world &w, raised_bodies &r, uint32 from ) {
+      inline void raise_touched( world &w, raised_bodies &r, uint32 from ) {
         for( uint32 i = from; i < w.contacts.count; ++i ) {
           const contact_pair &c = w.contacts.items[i];
           if( disturbs( w, c.b ) ) {
@@ -141,7 +146,7 @@ namespace styx {
 
       // Those that a body which was hit, not searched for yet, has a contact set aside with, and so
       // on.
-      inline void raise_neighbours( const world &w, raised_bodies &r ) {
+      inline void raise_neighbours( world &w, raised_bodies &r ) {
         for( uint32 k = r.done; k < r.count; ++k ) {
           const uint32 i = r.slots[k];
           for( uint32 at = w.resting.first[i]; at != no_contact && r.up[i] == 3;

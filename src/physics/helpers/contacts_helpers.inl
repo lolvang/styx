@@ -356,6 +356,7 @@ namespace styx {
         c.from         = no_contact;
         c.from_resting = false;
         c.asleep_force = -1;
+        c.asleep_slot  = no_island;
         c.impulse      = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
           c.from_point[k] = no_point;

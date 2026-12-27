@@ -126,10 +126,11 @@ namespace styx {
       bool   from_resting;
       // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep:
       // the force between them, N, and the middle of the points in the sleeper's frame. A contact
-      // that came later has no force. While both sleep the force stays, and is below 0 if they fell
-      // asleep at once; while both are awake it is below 0.
-      fp64 asleep_force;
-      vec3 asleep_middle;
+      // that came later has no force. While both sleep the force stays; while both are awake it is
+      // below 0.
+      fp64   asleep_force;
+      uint32 asleep_slot; // the sleeper whose frame the middle is in; no_island without
+      vec3   asleep_middle;
     };
 
     // The contacts of one search, sorted by a, then b.
