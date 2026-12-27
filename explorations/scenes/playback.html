@@ -52,6 +52,8 @@
     <label>Scene <select id="scene"></select></label>
     <label>Speed <select id="speed"><option value="0.25">0.25x</option><option value="0.5">0.5x</option><option value="1" selected>1x</option><option value="2">2x</option></select></label>
     <button id="reset">Reset view</button>
+    <button id="save">Save video</button>
+    <label><input type="checkbox" id="stats" checked> Numbers in video</label>
     <label><input type="checkbox" id="pale" checked> Sleepers pale</label>
     <label><input type="checkbox" id="blind"> Hide names</label>
     <input type="range" id="time" min="0" max="600" value="0" aria-label="Time">
@@ -84,6 +86,10 @@
   <p>Drag a panel to turn all of them, drag with shift held to move them, and use the mouse wheel to zoom. Lines
   on the ground are 1 m apart. Space plays and pauses; the left and right arrows step one frame. Maximize
   shows one panel alone, and the same button brings the others back. Hide names shuffles the panels and hides the names and numbers.</p>
+  <p>Save video writes the whole run to an MP4 file, from the first frame to the last, with the view, the speed
+  and the panels as they are now: one panel if it is maximized, else all that are shown, side by side. Numbers
+  in video writes the time and each panel's numbers above its picture. Every frame is drawn for the
+  video, so it doesn't matter how fast the page runs. The same button stops it.</p>
 </details>
 <script>
 const scenes = /*SCENES*/[];
@@ -531,8 +537,8 @@ function sized(canvas) {
   return [w, h, ratio];
 }
 
-function drawScene(run, frame, canvas, sky) {
-  const [w, h] = sized(canvas);
+// Draws a run's frame on `glass`, w by h pixels.
+function drawScene(run, frame, w, h, sky) {
   if (glass.width !== w || glass.height !== h) {
     glass.width = w;
     glass.height = h;
@@ -560,7 +566,6 @@ function drawScene(run, frame, canvas, sky) {
   gl.uniform3fv(paintAll.at.sky, sky);
   gl.uniform1f(paintAll.at.haze, eyeAt.distance * 1.6 + 20);
   drawBatches();
-  canvas.getContext("2d").drawImage(glass, 0, 0);
 }
 
 // What every frame's step took, and over it the scene's count: this run's, and its guide's dashed.
@@ -591,6 +596,18 @@ function drawGraph(run, frame, canvas, ink, dim) {
   g.fillRect(frame / frames * w, 0, 2 * ratio, h);
 }
 
+// A run's numbers at a frame, as [name, value].
+function readingsOf(run, frame) {
+  const [gap, deep, awake, contacts, done] = run.all.subarray(frame * run.values, frame * run.values + LEAD);
+  return [
+    ["step", `${run.whole[frame].toFixed(2)} ms`], ["awake", `${awake} of ${item.bodies.length}`],
+    ["mean", `${run.mean.toFixed(2)} ms`], ["contacts", String(contacts)],
+    ["worst", `${run.worst.toFixed(2)} ms`], ["overlap", `${(deep / 10).toFixed(1)} mm`],
+    [item.counts, String(done / 10)], ["joint gap", `${(gap / 10).toFixed(1)} mm`],
+    ...(run.woken && run.woken[0] > 0 ? [["woken", `${run.woken[1]} of ${run.woken[0]}, ${run.woken[2].toFixed(0)} mm`]] : []),
+  ];
+}
+
 function showReadings(read, readings) {
   while (read.children.length < readings.length) {
     const cell = document.createElement("div");
@@ -605,32 +622,217 @@ function showReadings(read, readings) {
   });
 }
 
+const colour = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const skyNow = () => [1, 3, 5].map(k => parseInt(colour("--sky").slice(k, k + 2), 16) / 255);
+
 function draw() {
   if (!panels.length) {
     return;
   }
-  const frame = frameNow(), style = getComputedStyle(document.documentElement);
-  const colour = n => style.getPropertyValue(n).trim(), sky = colour("--sky");
-  const rgb = [1, 3, 5].map(k => parseInt(sky.slice(k, k + 2), 16) / 255);
+  const frame = frameNow(), sky = skyNow();
   byId("time").value = frame;
   byId("clock").textContent = (frame / 60).toFixed(2) + " s";
   for (const { run, read, canvas, graph, section } of panels) {
     if (!section.clientWidth) { // another panel is maximized
       continue;
     }
-    drawScene(run, frame, canvas, rgb);
+    const [w, h] = sized(canvas);
+    drawScene(run, frame, w, h, sky);
+    canvas.getContext("2d").drawImage(glass, 0, 0);
     if (!graph.hidden) {
       drawGraph(run, frame, graph, colour("--bar"), colour("--ink"));
     }
-    const [gap, deep, awake, contacts, done] = run.all.subarray(frame * run.values, frame * run.values + LEAD);
-    showReadings(read, [
-      ["step", `${run.whole[frame].toFixed(2)} ms`], ["awake", `${awake} of ${item.bodies.length}`],
-      ["mean", `${run.mean.toFixed(2)} ms`], ["contacts", String(contacts)],
-      ["worst", `${run.worst.toFixed(2)} ms`], ["overlap", `${(deep / 10).toFixed(1)} mm`],
-      [item.counts, String(done / 10)], ["joint gap", `${(gap / 10).toFixed(1)} mm`],
-      ...(run.woken && run.woken[0] > 0 ? [["woken", `${run.woken[1]} of ${run.woken[0]}, ${run.woken[2].toFixed(0)} mm`]] : []),
-    ]);
+    showReadings(read, readingsOf(run, frame));
   }
+}
+
+// ---- Saving a video ----
+
+// An MP4 file with one H.264 track. Each sample is { data, key, at }, in the order to decode, `at`
+// the tick to show it; every one lasts `each` ticks, TICKS to the second.
+const TICKS = 600;
+function mp4(samples, each, w, h, setup) {
+  const bytes = (size, value) => Array.from({ length: size }, (_, k) => Math.floor(value / 256 ** (size - 1 - k)) & 255);
+  const u16 = v => bytes(2, v), u32 = v => bytes(4, v), text = s => [...s].map(c => c.charCodeAt(0));
+  const zeros = n => new Array(n).fill(0);
+  const box = (name, ...parts) => { const all = parts.flat(); return [...u32(all.length + 8), ...text(name), ...all]; };
+  const table = (name, version, rows) => box(name, u32(version * 2 ** 24), u32(rows.length), rows.flat());
+  const turn = [1, 0, 0, 0, 1, 0, 0, 0, 0x4000].flatMap((v, k) => u32(v * 0x10000));
+  const long = u32(samples.length * each);
+  const late = samples.map((s, i) => s.at - i * each); // shown after its turn to be decoded, ticks
+  const keys = samples.flatMap((s, i) => s.key ? [u32(i + 1)] : []);
+  const picture = box("avc1", zeros(6), u16(1), zeros(16), u16(w), u16(h), u32(72 * 65536), u32(72 * 65536), u32(0),
+    u16(1), zeros(32), u16(24), u16(0xffff), box("avcC", [...setup]));
+  const head = box("ftyp", text("isom"), u32(512), text("isomiso2avc1mp41"));
+  const index = from => {
+    let next = from;
+    const places = samples.map(s => { const at = next; next += s.data.length; return u32(at); });
+    return box("moov",
+      box("mvhd", u32(0), zeros(8), u32(TICKS), long, u32(65536), u16(256), zeros(10), turn, zeros(24), u32(2)),
+      box("trak",
+        box("tkhd", u32(3), zeros(8), u32(1), u32(0), long, zeros(8), zeros(8), turn, u32(w * 65536), u32(h * 65536)),
+        box("mdia",
+          box("mdhd", u32(0), zeros(8), u32(TICKS), long, u16(0x55c4), u16(0)), // no language
+          box("hdlr", u32(0), u32(0), text("vide"), zeros(12), text("video"), [0]),
+          box("minf",
+            box("vmhd", u32(1), zeros(8)),
+            box("dinf", table("dref", 0, [box("url ", u32(1))])),
+            box("stbl",
+              table("stsd", 0, [picture]),
+              table("stts", 0, [[...u32(samples.length), ...u32(each)]]),
+              late.some(v => v !== 0) ? table("ctts", 1, late.map(v => [...u32(1), ...u32(v >>> 0)])) : [],
+              table("stss", 0, keys),
+              table("stsc", 0, [[...u32(1), ...u32(1), ...u32(1)]]), // one sample in each chunk
+              box("stsz", u32(0), u32(0), u32(samples.length), samples.flatMap(s => u32(s.data.length))),
+              table("stco", 0, places))))));
+  };
+  const size = samples.reduce((sum, s) => sum + s.data.length, 8);
+  const start = head.length + index(0).length + 8;
+  return new Blob([new Uint8Array([...head, ...index(start), ...u32(size), ...text("mdat")]), ...samples.map(s => s.data)], { type: "video/mp4" });
+}
+
+// The first H.264 level that this browser can encode the size at.
+async function encoding(w, h, rate) {
+  for (const level of ["28", "33", "34"]) {
+    const config = { codec: "avc1.6400" + level, width: w, height: h, framerate: rate, bitrate: Math.round(w * h * rate * 0.05), avc: { format: "avc" } };
+    if ((await VideoEncoder.isConfigSupported(config)).supported) {
+      return config;
+    }
+  }
+  throw new Error(`this browser can't encode H.264 at ${w} x ${h}`);
+}
+
+// Lets the page show its progress. A timer would be slowed down when the page is in the background.
+const breathe = () => new Promise(done => {
+  const { port1, port2 } = new MessageChannel();
+  port1.onmessage = () => { port1.close(); done(); };
+  port2.postMessage(0);
+});
+
+// Writes a run's name, the time and its numbers in a strip at x, y, `wide` pixels wide, in letters
+// `size` high. Returns how high the strip is.
+function writeStats(g, run, name, frame, x, y, wide, size) {
+  const rows = byId("blind").checked ? [] : readingsOf(run, frame), line = 1.4 * size, pad = 0.6 * size, gap = 2 * size;
+  const across = wide > 56 * size ? 4 : 2, each = (wide - 2 * pad - (across - 1) * gap) / across;
+  const plain = `${size}px system-ui, sans-serif`;
+  const write = (left, right, from, to, down) => {
+    g.textAlign = "left";
+    g.fillText(left, from, down);
+    g.textAlign = "right";
+    g.fillText(right, to, down);
+  };
+  g.fillStyle = colour("--ink");
+  g.font = "600 " + plain;
+  write(name, `${(frame / 60).toFixed(2)} s`, x + pad, x + wide - pad, y + pad);
+  g.font = plain;
+  rows.forEach(([n, value], i) => {
+    const from = x + pad + i % across * (each + gap);
+    write(n, value, from, from + each, y + pad + (1 + Math.floor(i / across)) * line);
+  });
+  g.textAlign = "left";
+  return 2 * Math.ceil(((1 + Math.ceil(rows.length / across)) * line + 2 * pad) / 2);
+}
+
+let saving = false;
+async function saveVideo() {
+  const speed = Number(byId("speed").value), shown = panels.filter(p => p.section.clientWidth), sky = skyNow();
+  // A panel keeps its shape on the screen: alone its picture is 1080 high, and side by side they are
+  // 1920 wide.
+  const across = Math.ceil(Math.sqrt(shown.length)), down = Math.ceil(shown.length / across);
+  const shape = shown[0].canvas.clientWidth / shown[0].canvas.clientHeight, even = v => 2 * Math.round(v / 2);
+  const wide = shown.length > 1 ? even(1920 / across) : Math.min(3840, even(1080 * shape)), high = even(wide / shape);
+  // Slower than 1x every frame is shown longer, and faster than that some are left out.
+  const rate = 60 * Math.min(1, speed), skip = Math.max(1, speed), count = Math.ceil(frames / skip);
+  const sheet = document.createElement("canvas"), g = sheet.getContext("2d");
+  const size = Math.round(high / 45);
+  // the numbers go above each picture, so that they hide nothing
+  const strip = byId("stats").checked ? writeStats(g, shown[0].run, "", 0, 0, 0, wide, size) : 0;
+  sheet.width = wide * across;
+  sheet.height = (strip + high) * down;
+  g.textBaseline = "top";
+  const samples = [];
+  let setup = null, failed = null;
+  const encoder = new VideoEncoder({
+    output: (chunk, about) => {
+      const data = new Uint8Array(chunk.byteLength);
+      chunk.copyTo(data);
+      samples.push({ data, key: chunk.type === "key", at: Math.round(chunk.timestamp * TICKS / 1e6) });
+      if (about?.decoderConfig?.description) {
+        const d = about.decoderConfig.description;
+        setup = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : new Uint8Array(d);
+      }
+    },
+    error: e => { failed = e; },
+  });
+  try {
+    encoder.configure(await encoding(sheet.width, sheet.height, rate));
+    for (let i = 0; i < count && saving && !failed; ++i) {
+      g.fillStyle = colour("--bg");
+      g.fillRect(0, 0, sheet.width, sheet.height);
+      shown.forEach(({ run, name }, k) => {
+        const x = k % across * wide, y = Math.floor(k / across) * (strip + high);
+        const frame = Math.min(frames - 1, Math.floor(i * skip));
+        drawScene(run, frame, wide, high, sky);
+        g.drawImage(glass, x, y + strip);
+        if (strip) {
+          writeStats(g, run, name, frame, x, y, wide, size);
+        } else if (shown.length > 1) {
+          g.font = `600 ${size}px system-ui, sans-serif`;
+          g.fillStyle = colour("--ink");
+          g.fillText(name, x + size, y + size);
+        }
+      });
+      const picture = new VideoFrame(sheet, { timestamp: Math.round(i * 1e6 / rate), duration: Math.round(1e6 / rate) });
+      encoder.encode(picture, { keyFrame: i % rate === 0 }); // one a second, to jump to
+      picture.close();
+      byId("save").textContent = `Stop, ${Math.floor(100 * i / count)}%`;
+      await breathe();
+      while (encoder.encodeQueueSize > 8 && !failed) {
+        await breathe();
+      }
+    }
+    if (saving && !failed) {
+      await encoder.flush();
+    }
+    if (failed) {
+      throw failed;
+    }
+    if (saving) {
+      const link = document.createElement("a"), names = [item.name, ...(shown.length > 1 ? [] : [shown[0].name]), speed + "x"];
+      link.href = URL.createObjectURL(mp4(samples, TICKS / rate, sheet.width, sheet.height, setup));
+      link.download = names.join(" ").replace(/[^\w.]+/g, "-") + ".mp4";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    }
+  } finally {
+    if (encoder.state !== "closed") {
+      encoder.close();
+    }
+  }
+}
+
+// While it saves, nothing that the video shows can be changed.
+async function toggleSaving() {
+  if (saving) {
+    saving = false;
+    return;
+  }
+  if (!panels.length) {
+    return;
+  }
+  const others = [byId("panels"), byId("which"), ...document.querySelectorAll("header .row > :not(#save)")];
+  saving = true;
+  play(false);
+  others.forEach(e => { e.inert = true; });
+  try {
+    await saveVideo();
+  } catch (e) {
+    alert("The video wasn't saved: " + e.message);
+  }
+  saving = false;
+  others.forEach(e => { e.inert = false; });
+  byId("save").textContent = "Save video";
+  draw();
 }
 
 function play(on) {
@@ -656,6 +858,7 @@ function tick(now) {
 byId("play").onclick = () => play(!playing);
 byId("restart").onclick = () => { time = 0; play(true); draw(); };
 byId("reset").onclick = () => { resetView(); draw(); };
+byId("save").onclick = toggleSaving;
 byId("scene").onchange = e => open(Number(e.target.value));
 byId("time").oninput = e => { play(false); time = Number(e.target.value) / 60; draw(); };
 byId("blind").onchange = build;
@@ -701,7 +904,7 @@ byId("panels").addEventListener("wheel", e => {
   draw();
 }, { passive: false });
 document.addEventListener("keydown", e => {
-  if (["SELECT", "INPUT", "BUTTON"].includes(e.target.tagName)) {
+  if (saving || ["SELECT", "INPUT", "BUTTON"].includes(e.target.tagName)) {
     return;
   }
   if (e.key === " ") {
@@ -717,6 +920,10 @@ if (gl === null) {
   byId("panels").textContent = "This page needs WebGL 2.";
 } else {
   startGl();
+  if (!window.VideoEncoder) {
+    byId("save").disabled = true;
+    byId("save").title = "This browser has no video encoder for pages, or the page isn't opened from localhost";
+  }
   scenes.forEach((s, i) => byId("scene").append(new Option(`${s.name}, ${s.bodies.length} bodies`, i)));
   open(0);
   requestAnimationFrame(tick);

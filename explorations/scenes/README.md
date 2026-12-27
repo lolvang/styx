@@ -92,6 +92,10 @@ mostly 0 and packs well.
 
 Drag to turn, drag with shift held to move, and use the wheel to zoom; all runs share one view.
 Maximize shows one run alone, and the same button brings the others back. Sleeping bodies are paler.
+
+Save video writes the whole run to an MP4 file, with the view, speed and panels as they are then.
+Numbers in video writes each run's numbers above its picture.
+
 The graph under each run shows what every frame's step took, and a click in it goes there.
 
 The scenes are chaotic, so after a while no two runs agree. A fine run is only one way that it
