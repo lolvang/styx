@@ -707,6 +707,32 @@ namespace styx {
       CHECK( worst < 0.15 );
     }
 
+    // A chain whose joints have limits swings as fast when it is hit after the soft step had it as
+    // after AVBD had: limits taken over don't brake what they let through.
+    TEST_CASE( "physics_avbd_limits_taken_over" ) {
+      fp64 fastest[2] = { 0, 0 };
+      for( uint32 k = 0; k < 2; ++k ) {
+        avbd_scene s( 5 );
+        s.add_chain( vec3( 0, 9, 0 ), 4, true );
+        for( uint32 i = 0; i < s.w.joint_count; ++i ) {
+          s.w.joints[i].limit = true;
+          s.w.joints[i].lower = -0.3;
+          s.w.joints[i].upper = 0.3;
+        }
+        s.w.gravity = vec3( 10, 0, 0 ); // along it
+        s.run( 30 );
+        s.o.solver = k == 0 ? solver_avbd : solver_soft;
+        s.run( 1 );
+        s.o.solver             = solver_avbd;
+        s.w.bodies[4].velocity = vec3( 0, 20, 0 );
+        for( uint32 i = 0; i < 30; ++i ) {
+          s.run( 1 );
+          fastest[k] = std::fmax( fastest[k], len( s.w.bodies[4].velocity ) );
+        }
+      }
+      CHECK( std::fabs( fastest[1] / fastest[0] - 1 ) < 0.1 );
+    }
+
     TEST_CASE( "physics_avbd_joint_slot_reused" ) {
       avbd_scene s( 3 );
       s.add_chain( vec3( 0, 9, 0 ), 1 );

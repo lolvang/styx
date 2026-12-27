@@ -53072,6 +53072,9 @@ namespace styx {
       // and bounce, while closer to its cap the last iteration's small error makes a large force,
       // which the next solver would start from.
       constexpr fp64 takeover_joint = 100;
+      // Its limits' stay as low as they are in joints that have been running: from as high as the
+      // others, figures that are hit fly apart.
+      constexpr fp64 takeover_limit = 1;
 
       // The share of last step's forces that joints start with. A joint's holds the correction of
       // its gap as well as its load, so fewer iterations, which leave more of that, carry less.
@@ -53082,7 +53085,7 @@ namespace styx {
       inline avbd_joint_memory joint_from( const world &w, const joint &j, fp64 h, fp64 keep ) {
         const joint_impulse &p   = j.impulse;
         const fp64           per = keep > 0 ? 1 / ( h * keep ) : 0;
-        const fp64           k   = takeover_joint * pair_stiffness( w, j.a, j.b, h );
+        const fp64           k   = pair_stiffness( w, j.a, j.b, h );
         avbd_joint_memory    m;
         m.lambda[0] = p.force.x * -per;
         m.lambda[1] = p.force.y * -per;
@@ -53099,7 +53102,7 @@ namespace styx {
           m.friction_penalty[0][i] = m.friction_penalty[1][i] = 0; // the usual start
         }
         for( int i = 0; i < 7; ++i ) {
-          m.penalty[0][i] = m.penalty[1][i] = k;
+          m.penalty[0][i] = m.penalty[1][i] = ( i < 5 ? takeover_joint : takeover_limit ) * k;
         }
         return m;
       }
