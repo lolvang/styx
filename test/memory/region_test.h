@@ -340,8 +340,7 @@ namespace styx {
     // The test program dumps a region at a fixed address to a file and starts itself with
     // --region-child <file>, which restores the file in a new process and checks the scene.
 
-    constexpr uintptr     k_child_address = 0x1a00'0000'0000ull; // 26 TiB, in styx's range
-    constexpr const char *k_child_file    = "styx_region_dump_test.bin";
+    constexpr uintptr k_child_address = 0x1a00'0000'0000ull; // 26 TiB, in styx's range
 
     inline FILE *open_file( const char *path, const char *mode ) {
 #if defined( _MSC_VER )
@@ -397,28 +396,30 @@ namespace styx {
     }
 
     TEST_CASE( "region_restore_in_another_process" ) {
+      char self[4096], file[4104];
+      REQUIRE( own_path( self, sizeof self ) );
+      // Named after the program, as the test programs of several levels run at the same time.
+      std::snprintf( file, sizeof file, "%s.region", self );
       {
         placed_region p =
           region::try_place( place_at{ reinterpret_cast<void *>( k_child_address ) }, k_region, 4 );
         REQUIRE( p.placed );
         build_scene( p.r );
-        FILE *f = open_file( k_child_file, "wb" );
+        FILE *f = open_file( file, "wb" );
         REQUIRE( f != nullptr );
         const bool written = p.r.dump( write_file, f, k_layout );
         CHECK( std::fclose( f ) == 0 );
         REQUIRE( written );
       }
-      char self[4096];
-      REQUIRE( own_path( self, sizeof self ) );
-      char command[4200];
+      char command[8400];
 #if defined( _WIN32 )
       // cmd strips the outer quotes of a command line that starts with one.
-      std::snprintf( command, sizeof command, "\"\"%s\" --region-child %s\"", self, k_child_file );
+      std::snprintf( command, sizeof command, "\"\"%s\" --region-child \"%s\"\"", self, file );
 #else
-      std::snprintf( command, sizeof command, "\"%s\" --region-child %s", self, k_child_file );
+      std::snprintf( command, sizeof command, "\"%s\" --region-child \"%s\"", self, file );
 #endif
       const int status = std::system( command );
-      std::remove( k_child_file );
+      std::remove( file );
       CHECK( status == 0 );
     }
   } // namespace region_test

@@ -543,6 +543,35 @@ def run_program(exe: Path, name: str, stdout: Path | None = None, env: dict[str,
         fail(f"{name} failed (exit {r.returncode})")
 
 
+def run_tests_at_once(jobs: list[Job], env: dict[str, str] | None = None, args: list[str] | None = None) -> list[str]:
+    """Runs the built test programs, several at the same time, and prints what each wrote when it is
+    done. The names of those that failed."""
+    if len(jobs) == 1:
+        try:
+            run_program(jobs[0].path(".exe"), jobs[0].name, env=env, args=args)
+        except BuildError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return [jobs[0].name]
+        return []
+
+    def one(j: Job) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run([str(j.path(".exe")), *(args or [])], cwd=j.out, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    failed: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 4) // 2)) as pool:
+        running = {pool.submit(one, j): j for j in jobs}
+        for done in concurrent.futures.as_completed(running):
+            name, r = running[done].name, done.result()
+            print(f"{name}: ran", flush=True)
+            sys.stdout.buffer.write(r.stdout)
+            sys.stdout.flush()
+            if r.returncode != 0:
+                print(f"error: {name} failed (exit {r.returncode})", file=sys.stderr, flush=True)
+                failed.append(name)
+    return failed
+
+
 def test_job(opts: Options, step: str, name: str, level: str, cpu: str | None = None,
              source: str = "test/tests.cpp", default_mode: str = "debug") -> Job:
     """The test program (or the validations') for the level, as build/msvc/<step>/<name>.exe.
@@ -558,7 +587,7 @@ def test_job(opts: Options, step: str, name: str, level: str, cpu: str | None = 
 
 def run_tests(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str, str | None]], run: bool = True) -> None:
     """Builds every (name, level, cpu) test program, or with -Dlayer the layer's, into build/msvc/<step>/, in parallel, then
-    runs them one after another (unless run is false or -Drun=false). Goes on after a failure as
+    runs them at the same time (unless run is false or -Drun=false). Goes on after a failure as
     zig does, and fails at the end if any build or run did."""
     update_single_header(opts)
     layer = opt_str(opts, "layer")
@@ -568,15 +597,8 @@ def run_tests(msvc: Msvc, opts: Options, step: str, builds: list[tuple[str, str,
     jobs = [test_job(opts, step, name, level, cpu, source=source) for name, level, cpu in builds]
     failed = [j.name for j in build_all(msvc, jobs)]
     if run and runs(opts):
-        for j in jobs:
-            if j.name in failed:
-                continue
-            try:
-                run_program(j.path(".exe"), j.name, env=msvc.env if opts.get("asan") else None,
-                            args=program_args(opts))
-            except BuildError as e:
-                print(f"error: {e}", file=sys.stderr)
-                failed.append(j.name)
+        failed += run_tests_at_once([j for j in jobs if j.name not in failed],
+                                    msvc.env if opts.get("asan") else None, program_args(opts))
     if failed:
         fail(f"failed: {', '.join(failed)}")
 
@@ -601,14 +623,7 @@ def step_test_headers(msvc: Msvc, opts: Options) -> None:
     ]
     failed = [j.name for j in build_all(msvc, jobs)]
     if runs(opts):
-        for j in jobs:
-            if j.name in failed:
-                continue
-            try:
-                run_program(j.path(".exe"), j.name)
-            except BuildError as e:
-                print(f"error: {e}", file=sys.stderr)
-                failed.append(j.name)
+        failed += run_tests_at_once([j for j in jobs if j.name not in failed])
     if failed:
         fail(f"failed: {', '.join(failed)}")
 

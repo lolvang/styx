@@ -2035,8 +2035,10 @@ from the few the table marks as one build's only (`-Dasan` exists only in `msvc.
 syntax: `-Dname=value`, a bare `-Dname` for a true bool. `-l` lists the steps, `-h` the options.
 With no step, both build the test program without running it. Both rebuild only what changed
 and compile a step's programs in parallel; the programs then run one after another, so benchmark
-timings don't compete. msvc.py keeps what each program was built from
-in `build/msvc/<step>/<program>.build.json` (the commands, and the source and headers cl read).
+timings don't compete. Only the test steps with several programs run them at the same time; there
+`zig.py` names the one that failed and `msvc.py` shows what each wrote. msvc.py keeps what each
+program was built from in `build/msvc/<step>/<program>.build.json` (the commands, and the source and
+headers cl read).
 
 zig keeps every compile's objects, programs and debug info in `.zig-cache` and never deletes any of
 it. When that folder holds more than 50 GB, `zig.py` deletes it before it builds, unless another

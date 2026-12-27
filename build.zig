@@ -319,6 +319,20 @@ const Out = struct {
     self.addWith(step, dir, exe, self.pargs);
   }
 
+  // One of several test programs of a step: they run at the same time, which programs that write
+  // to the terminal can't. So what they write is not shown: run one that failed again by the command
+  // that zig prints, to see the check.
+  fn addTest(self: *Out, step: *std.Build.Step, dir: []const u8, exe: *std.Build.Step.Compile) void {
+    step.dependOn(self.place(dir, exe));
+    if (self.run) {
+      const run = self.b.addRunArtifact(exe);
+      run.addArgs(self.pargs);
+      run.has_side_effects = true;
+      run.expectExitCode(0);
+      step.dependOn(&run.step);
+    }
+  }
+
   // As add, with the given arguments instead of -Dpargs.
   fn addWith(self: *Out, step: *std.Build.Step, dir: []const u8, exe: *std.Build.Step.Compile, args: []const []const u8) void {
     step.dependOn(self.place(dir, exe));
@@ -691,11 +705,11 @@ pub fn build(b: *std.Build) void {
     }
     if (cpuHasLevel(target.result.cpu, l)) {
       const name = b.fmt("{s}-{s}", .{ test_name, @tagName(l) });
-      out.add(test_all, "test-all", addTests(b, name, test_source, target, optimize, l, fast_trig, fast_simd, mem_poison));
+      out.addTest(test_all, "test-all", addTests(b, name, test_source, target, optimize, l, fast_trig, fast_simd, mem_poison));
     }
     const min_name = b.fmt("{s}-min-{s}", .{ test_name, @tagName(l) });
     const min_exe = addTests(b, min_name, test_source, minCpuTarget(b, target, l), optimize, l, fast_trig, fast_simd, mem_poison);
-    out.add(test_min_cpu, "test-min-cpu", min_exe);
+    out.addTest(test_min_cpu, "test-min-cpu", min_exe);
   }
 
   // zig build test-headers: every source in test/single_headers/, each including one single
@@ -711,7 +725,7 @@ pub fn build(b: *std.Build) void {
         continue;
       }
       const name = b.fmt("{s}-{s}", .{ stem, @tagName(l) });
-      out.add(test_headers, "test-headers", addTests(b, name, source, target, optimize, l, fast_trig, fast_simd, mem_poison));
+      out.addTest(test_headers, "test-headers", addTests(b, name, source, target, optimize, l, fast_trig, fast_simd, mem_poison));
     }
   }
 
