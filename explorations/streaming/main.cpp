@@ -96,12 +96,13 @@ const pile piles[] = { { "stacks of 10", stacks },    { "pyramid of 12 rows", py
 // ---- A world of its own ----
 
 struct arenas {
-  mem::growing_arena memory, scratch, a, b, resting, c, d, e;
+  mem::growing_arena memory, scratch, a, b, resting, c, d, e, cells, swapped;
   arenas()
   : memory( 1 << 20, 1 << 20, usize( 1 ) << 32 ), scratch( 1 << 20, 1 << 20, usize( 1 ) << 32 ),
     a( 1 << 20, 1 << 20, usize( 1 ) << 30 ), b( 1 << 20, 1 << 20, usize( 1 ) << 30 ),
     resting( 1 << 20, 1 << 20, usize( 1 ) << 30 ), c( 1 << 20, 1 << 20, usize( 1 ) << 30 ),
-    d( 1 << 20, 1 << 20, usize( 1 ) << 30 ), e( 1 << 20, 1 << 20, usize( 1 ) << 30 ) {}
+    d( 1 << 20, 1 << 20, usize( 1 ) << 30 ), e( 1 << 20, 1 << 20, usize( 1 ) << 30 ),
+    cells( 1 << 20, 1 << 20, usize( 1 ) << 30 ), swapped( 1 << 20, 1 << 20, usize( 1 ) << 30 ) {}
 };
 
 struct run {
@@ -111,7 +112,7 @@ struct run {
   physics::step_options o;
 
   run( void ( *build )( stage & ), uint32 seed, bool with_avbd )
-  : s( room.memory, room.scratch, room.a, room.b, room.resting ),
+  : s( room.memory, room.scratch, room.a, room.b, room.resting, room.cells, room.swapped ),
     avbd( physics::make_avbd_state( s.w, room.memory, room.c, room.d, room.e ) ) {
     s.rng    = split_mix::Rng64( 1000 + seed );
     o.solver = with_avbd ? physics::solver_avbd : physics::solver_soft;

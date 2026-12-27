@@ -377,6 +377,8 @@ int main() {
 
 #if defined( __clang__ )
   std::printf( "compiler: clang %s\n", __clang_version__ );
+#elif defined( __GNUC__ )
+  std::printf( "compiler: gcc %s\n", __VERSION__ );
 #else
   std::printf( "compiler: MSVC %d\n", _MSC_FULL_VER );
 #endif

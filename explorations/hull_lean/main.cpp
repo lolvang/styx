@@ -2149,8 +2149,7 @@ namespace {
           const fp64 per = 1e9 * os::tick_seconds() / fp64( fprof[4] );
           std::printf(
             "          ns per call: extremes %7.0f top pass %7.0f regions %7.0f (%5.0f split, "
-            "%6.1f "
-            "points each)\n",
+            "%6.1f points each) rest %7.0f\n",
             fprof[0] * per, fprof[1] * per, fprof[2] * per, regions / sets,
             regions > 0 ? ( tests / sets - 4 ) * k.n / 3 / ( regions / sets ) : 0.0,
             ( fprof[3] - fprof[0] - fprof[1] - fprof[2] ) * per
