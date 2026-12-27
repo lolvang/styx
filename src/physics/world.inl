@@ -2,6 +2,7 @@
 
 #include "helpers/active_helpers.inl"
 #include "helpers/broad_phase_helpers.inl"
+#include "helpers/removal_helpers.inl"
 #include "helpers/resting_helpers.inl"
 #include "helpers/world_helpers.inl"
 
@@ -106,37 +107,7 @@ namespace styx {
     inline uint32 remove_bodies(
       world &w, const body_id *ids, uint32 count, mem::arena_ref scratch
     ) {
-      const usize mark    = scratch.pos();
-      uint8      *leaving = scratch.push_array_zeroed<uint8>( w.body_count );
-      for( uint32 i = 0; i < count; ++i ) {
-        if( find_body( w, ids[i] ) != nullptr ) {
-          leaving[ids[i].slot] = 1;
-        }
-      }
-      for( uint32 i = 0; i < w.joint_count; ++i ) {
-        const joint &j = w.joints[i];
-        if( j.used && ( leaving[j.a] || leaving[j.b] ) ) {
-          helpers::free_joint( w, i );
-        }
-      }
-      for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        helpers::wake_left( w, w.contacts.items[i], leaving );
-      }
-      for( uint32 i = 0; i < w.resting.count; ++i ) {
-        if( w.resting.items[i].held ) {
-          helpers::wake_left( w, w.resting.items[i].contact, leaving );
-        }
-      }
-      uint32 removed = 0;
-      for( uint32 i = 0; i < count; ++i ) {
-        if( find_body( w, ids[i] ) != nullptr ) {
-          helpers::leave_island( w, ids[i].slot, leaving );
-          helpers::free_slot( w, ids[i].slot );
-          ++removed;
-        }
-      }
-      scratch.pop( scratch.pos() - mark );
-      return removed;
+      return helpers::remove_listed( w, ids, count, true, scratch );
     }
 
     inline const body *find_body( const world &w, body_id id ) {

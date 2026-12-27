@@ -24,10 +24,8 @@ namespace styx {
       uint8        *data = static_cast<uint8 *>( memory.push_bytes( helpers::header_size, 1 ) );
       const usize   from = memory.pos();
       for( uint32 place = 0; place < p.count && r.status == storing_ok; ++place ) {
-        if( !helpers::write_body( w, p, place, ring, table, memory ) ) {
-          r.status = storing_unnamed_hull;
-          r.at     = id_of_body( w, p.slots[place] );
-        }
+        r.status = helpers::write_body( w, p, place, ring, table, memory );
+        r.at     = r.status == storing_ok ? r.at : id_of_body( w, p.slots[place] );
       }
       const usize size = helpers::header_size + memory.pos() - from;
       if( r.status == storing_ok ) {
@@ -66,17 +64,9 @@ namespace styx {
         return l;
       }
       const usize mark = memory.pos();
-      l.hulls          = geometric::sort_by_name( hulls, memory );
-      l.status         = helpers::check_stored( bytes, h, l.hulls );
-      if( l.status != storing_ok ) {
-        memory.pop( memory.pos() - mark );
-        l.hulls.items = col::slice<geometric::named_hull>{ nullptr, 0 };
-        return l;
-      }
-      l.bodies = h.bodies;
-      l.joints = h.joints;
-      l.ids    = memory.push_array<body_id>( h.bodies );
-      return l;
+      l.status = helpers::check_stored( bytes, h, geometric::sort_by_name( hulls, memory ) );
+      memory.pop( memory.pos() - mark );
+      return l.status == storing_ok ? helpers::begin_load( bytes, hulls, memory ) : l;
     }
 
     inline bool load_some(

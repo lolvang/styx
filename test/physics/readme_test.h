@@ -82,6 +82,35 @@ namespace styx {
       }
       CHECK( load.loaded == 1 );
 
+      mem::growing_arena            grid_memory( 1 << 16, 1 << 16, 1 << 26 );
+      mem::growing_arena            swapped( 1 << 16, 1 << 16, 1 << 26 );
+      const vec3                    focus( 0, 1, 0 );
+      const col::slice<const uint8> bytes{ nullptr, 0 };
+      {
+        physics::grid_options go;
+        go.side              = 50; // of a cell, m
+        go.around            = 2;  // cells on each side of the middle one: 5 x 5
+        physics::cell_grid g = physics::make_grid( go, grid_memory );
+
+        // before each step
+        const physics::grid_work now =
+          physics::move_grid( w, g, focus, hulls, o.contacts, swapped, scratch );
+        for( const physics::stored_place &s : now.stored ) {
+          // add s.bytes at the end of what the store has for s.place
+        }
+        for( const physics::place_id &p : now.wanted ) {
+          // read what the store has for p, now or over the next steps, and then
+          physics::give_place( g, p, bytes ); // no bytes when it has nothing
+        }
+        for( const physics::done_place &d : now.done ) {
+          // the bytes given for d.place can go, and if d.result is place_came, so can what is
+          // stored
+        }
+        swapped.reset(); // an arena of its own for what is returned
+        CHECK( now.wanted.count == 11 * 11 + 1 );
+      }
+      w.loaded = physics::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
+
       physics::avbd_state state =
         physics::make_avbd_state( w, arena, avbd_a, avbd_b, avbd_resting );
       o.solver = physics::solver_avbd;

@@ -1770,6 +1770,57 @@ ms per 1,000 sleeping boxes on their ground, in a world of 100,000; lower is bet
 
 They take 372 bytes per body, with their contacts.
 
+**A grid round a focus** does all of that for you. The world is cut into cells, as many as you like,
+and those round the focus, such as the player, are in memory: N x N of them for any odd N, or
+N x N x N with `go.cubes`. When the focus moves into another cell, the row behind leaves and the one
+ahead comes in, at most `go.bodies_per_step` bodies per step:
+
+```cpp
+physics::grid_options go;
+go.side             = 50; // of a cell, m
+go.around           = 2;  // cells on each side of the middle one: 5 x 5
+physics::cell_grid g = physics::make_grid( go, grid_memory );
+
+// before each step
+const physics::grid_work now =
+  physics::move_grid( w, g, focus, hulls, o.contacts, swapped, scratch );
+for( const physics::stored_place &s : now.stored ) {
+  // add s.bytes at the end of what the store has for s.place
+}
+for( const physics::place_id &p : now.wanted ) {
+  // read what the store has for p, now or over the next steps, and then
+  physics::give_place( g, p, bytes ); // no bytes when it has nothing
+}
+for( const physics::done_place &d : now.done ) {
+  // the bytes given for d.place can go, and if d.result is place_came, so can what is stored
+}
+swapped.reset(); // an arena of its own for what is returned
+```
+
+The grid sets `w.loaded`, so what isn't there yet stands still. A place that is slow to read delays
+nothing else, and `now.to_edge` says how far the focus is from the closest border. A place that
+nothing was ever stored for is asked for too, which is where to generate the world as it is explored.
+Set `g.closing` to store all of it, as when the game is saved, and go on until `now.settled`.
+
+What lies over the border between two cells has a place of its own, and comes in with whichever is
+loaded first, so nothing is stored twice. Cells should be larger than anything that moves, with all
+that it is joined to. Larger things, such as ground under the whole world, stay in memory.
+
+Smaller cells and more of them load less for the same distance to the edge, and swap less at a time
+but more often. Here the focus moves at 20 m/s over stacks of boxes that sleep, with 50 m from
+the middle cell to the edge and up to 500 bodies per step. Lower is better, except for the closest
+the focus came to an edge:
+
+| N | Side (m) | Bodies in memory | Steps per swap, most | Slowest move_grid (ms) | Closest edge (m) |
+|---:|---:|---:|---:|---:|---:|
+| 3 | 50 | 12,510 | 25 | 1.3 | 36.7 |
+| 5 | 25 | 8,756 | 10 | 1.3 | 44.3 |
+| 9 | 12.5 | 7,173 | 5 | 1.2 | 47.2 |
+| 17 | 6.25 | 6,442 | 2 | 0.7 | 48.7 |
+
+The price is more places to read: 84 of them over 290 m with N = 3, and 3,290 with N = 17, most of
+them empty.
+
 **Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
 high. `o.seams.step` sets that height, and `o.seams.enabled = false` turns it off. Higher edges and
@@ -2363,7 +2414,7 @@ src/
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
                       joints.h, contacts.h, queries.h, seams.h, soft_step.h, avbd.h, sleep.h,
-                      borders.h, storing.h, step.h, layout.h; physics.h includes them all)
+                      borders.h, storing.h, grid.h, step.h, layout.h; physics.h includes them all)
     helpers/          its internals, namespace styx::physics::helpers; the solvers' lanes of four
                       doubles are in avx, sse, neon and scalar, those of eight in avx512
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem

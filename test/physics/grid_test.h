@@ -1,0 +1,389 @@
+#pragma once
+#include <cmath>
+#include <cstring>
+
+namespace styx {
+  namespace physics_test {
+    // What a caller has on disk: the bytes of each place, one block after another.
+    struct place_store {
+      struct entry {
+        place_id place;
+        uint8   *data;
+        usize    size;
+        bool     used, lent; // lent: the grid has its bytes
+      };
+      mem::growing_arena memory;
+      entry              items[4000];
+      uint32             count;
+
+      place_store() : memory( 1 << 20, 1 << 20, 1 << 28 ), count( 0 ) {}
+      entry *find( place_id p ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          if( items[i].used && items[i].place == p ) {
+            return &items[i];
+          }
+        }
+        return nullptr;
+      }
+      void add( const stored_place &s ) {
+        entry      *e    = find( s.place );
+        const usize had  = e != nullptr ? e->size : 0;
+        uint8      *data = memory.push_array<uint8>( had + s.bytes.count );
+        if( had > 0 ) {
+          std::memcpy( data, e->data, had );
+        }
+        std::memcpy( data + had, s.bytes.data, s.bytes.count );
+        if( e == nullptr ) {
+          REQUIRE( count < 4000 );
+          e = &items[count++];
+        }
+        CHECK( ( had == 0 || !e->lent ) );
+        *e = entry{ s.place, data, had + s.bytes.count, true, false };
+      }
+    };
+
+    // A scene with a grid round a focus, whose places take some steps to read.
+    struct grid_scene : storing_scene {
+      place_store        store;
+      mem::growing_arena grid_memory, out;
+      cell_grid          g;
+      split_mix::Rng64   rng;
+      place_id           reading[4000];
+      uint32             reading_count, most_handled, dropped, bad;
+      uint32             late; // most steps that a place takes to read
+      grid_work          last;
+
+      grid_scene( uint32 bodies, uint32 solver, const grid_options &options )
+      : storing_scene( bodies, solver ), grid_memory( 1 << 20, 1 << 20, 1 << 28 ),
+        out( 1 << 20, 1 << 20, 1 << 28 ), g( make_grid( options, grid_memory ) ), rng( 5 ),
+        reading_count( 0 ), most_handled( 0 ), dropped( 0 ), bad( 0 ), late( 5 ) {}
+
+      uint32 bodies_in() const { return w.body_count - w.free_body_count; }
+
+      static uint32 bodies_of( col::slice<const uint8> bytes ) {
+        ph::stored_header h;
+        mem::byte_stream  s = mem::read_stream( bytes.data, bytes.count );
+        ph::pass_header( s, h );
+        return h.bodies;
+      }
+
+      void move( const vec3 &focus ) {
+        out.reset();
+        const uint32 before = bodies_in();
+        last                = move_grid( w, g, focus, hulls(), o.contacts, out, scratch );
+        uint32 handled      = bodies_in() > before ? bodies_in() - before : before - bodies_in();
+        for( usize i = 0; i < last.stored.count; ++i ) {
+          store.add( last.stored.data[i] );
+          handled += bodies_of( last.stored.data[i].bytes );
+        }
+        most_handled = handled > most_handled ? handled : most_handled;
+        for( usize i = 0; i < last.done.count; ++i ) {
+          const done_place    d = last.done.data[i];
+          place_store::entry *e = store.find( d.place );
+          dropped += d.result == place_dropped ? 1 : 0;
+          bad += d.result == place_damaged || d.result == place_unnamed_hull ? 1 : 0;
+          if( e != nullptr ) {
+            e->lent = false;
+            e->used = d.result != place_came;
+          }
+        }
+        for( usize i = 0; i < last.wanted.count; ++i ) {
+          REQUIRE( reading_count < 4000 );
+          reading[reading_count++] = last.wanted.data[i];
+        }
+        uint32 still = 0;
+        for( uint32 i = 0; i < reading_count; ++i ) {
+          const place_id p = reading[i];
+          if( late > 0 && rng.next() % late != 0 ) {
+            reading[still++] = p;
+            continue;
+          }
+          place_store::entry     *e = store.find( p );
+          col::slice<const uint8> data{ nullptr, 0 };
+          if( e != nullptr ) {
+            data = col::slice<const uint8>{ e->data, e->size };
+          }
+          const bool taken = give_place( g, p, data );
+          if( e != nullptr ) {
+            e->lent = taken || e->lent;
+          }
+        }
+        reading_count = still;
+      }
+
+      void settle( const vec3 &focus ) {
+        uint32 n = 0;
+        do {
+          move( focus );
+          run( 1 );
+        } while( !last.settled && ++n < 5000 );
+        CHECK( last.settled );
+      }
+
+      // How often each lasting id from 1 on is in the world or in the store.
+      void count_ids( uint32 *times, uint32 ids, uint32 room ) {
+        for( uint32 i = 0; i <= ids; ++i ) {
+          times[i] = 0;
+        }
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( w.bodies[i].used ) {
+            ++times[w.bodies[i].lasting_id];
+          }
+        }
+        storing_scene all( room, 0 );
+        all.names[0].core = names[0].core;
+        for( uint32 i = 0; i < store.count; ++i ) {
+          const place_store::entry &e = store.items[i];
+          for( usize at = 0; e.used && at < e.size; ) {
+            const col::slice<const uint8> b = ph::block_at( { e.data, e.size }, at );
+            REQUIRE( b.count > 0 );
+            REQUIRE( all.load( b ).status == storing_ok );
+            at += b.count;
+          }
+        }
+        for( uint32 i = 0; i < all.w.body_count; ++i ) {
+          ++times[all.w.bodies[i].lasting_id];
+        }
+      }
+      uint32 wrong_ids( uint32 ids, uint32 room ) {
+        uint32 times[2000], wrong = 0;
+        count_ids( times, ids, room );
+        for( uint32 i = 1; i <= ids; ++i ) {
+          wrong += times[i] != 1 ? 1 : 0;
+        }
+        return wrong + times[0];
+      }
+
+      // Ground in tiles that cross the cells' borders, with a pile on each, a chain across some
+      // borders, and one body under it all.
+      uint32 build_land( int32 tiles ) {
+        split_mix::Rng64 r( 8 );
+        for( int32 x = -tiles; x <= tiles; ++x ) {
+          for( int32 z = -tiles; z <= tiles; ++z ) {
+            const vec3 at( x * 7.0, 0, z * 7.0 );
+            add(
+              geo::make_box( at - vec3( 0, 0.5, 0 ), quat::identity(), vec3( 3.5, 0.5, 3.5 ) ), 0
+            );
+            for( uint32 h = 0; h < 3; ++h ) {
+              const vec3 p = at + vec3( r.drand( -0.05, 0.05 ), 0.5 + h, r.drand( -0.05, 0.05 ) );
+              add( geo::make_box( p, quat::identity(), vec3( 0.5 ) ), 1000 );
+            }
+            add( stone( at + vec3( 2.5, 0.5, 2 ) ), 800 );
+            if( ( x + z ) % 2 == 0 ) {
+              const vec3 p = at + vec3( -2.5, 0.25, -2.2 );
+              body_id    l = id_of_body( w, w.body_count );
+              add( geo::make_box( p, quat::identity(), vec3( 0.6, 0.25, 0.25 ) ), 1000 );
+              body_id m = body_id{ w.body_count, 1 };
+              add(
+                geo::make_box( p + vec3( 1.3, 0, 0 ), quat::identity(), vec3( 0.6, 0.25, 0.25 ) ),
+                1000
+              );
+              l = id_of_body( w, m.slot - 1 );
+              add_ball( w, l, m, p + vec3( 0.65, 0, 0 ) );
+            }
+          }
+        }
+        add( geo::make_box( vec3( 0, -4, 0 ), quat::identity(), vec3( 99, 1, 99 ) ), 0 );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          w.bodies[i].lasting_id = i + 1;
+        }
+        return w.body_count;
+      }
+    };
+
+    // A focus that wanders far and back over a land that sleeps: at any time all bodies are there
+    // once, none moves while the grid does, and what is under them holds.
+    TEST_CASE( "physics_grid_wanders" ) {
+      for( uint32 k = 0; k < 4; ++k ) {
+        CAPTURE( k );
+        grid_options options;
+        options.side            = k == 0 ? 9 : k == 1 ? 6 : k == 2 ? 4.5 : 6;
+        options.around          = k == 0 ? 1 : k == 1 ? 2 : k == 2 ? 3 : 1;
+        options.cubes           = k == 3;
+        options.origin          = vec3( 1, k == 3 ? 0.3 : 0, 2 );
+        options.bodies_per_step = 20;
+        grid_scene   s( 900, k % 2, options );
+        const uint32 ids = s.build_land( 5 );
+        for( uint32 i = 0; i < 700 && s.w.active.count > 0; ++i ) {
+          s.run( 1 );
+        }
+        vec3 at[900];
+        for( uint32 i = 0; i < ids; ++i ) {
+          at[i] = s.w.bodies[i].position;
+          REQUIRE( ( s.w.bodies[i].asleep || is_static( s.w.bodies[i] ) ) );
+        }
+        const uint32 joints = joints_in( s.w );
+        s.settle( vec3( 0, 1, 0 ) );
+        CHECK( s.bodies_in() < ids * 3 / 4 );
+        CHECK( s.last.to_edge > options.around * options.side );
+        vec3   focus( 0, 1, 0 ), way( 0.4, 0, 0.1 );
+        uint32 wrong = 0, faults = 0, empty = 0;
+        for( uint32 i = 0; i < 700; ++i ) {
+          if( i % 60 == 0 ) {
+            const vec3 to( s.rng.drand( -30, 30 ), 1, s.rng.drand( -30, 30 ) );
+            way = ( to - focus ) / 60.0;
+          }
+          focus += way;
+          if( i == 350 ) { // and at once
+            focus = vec3( 28, 1, -28 );
+            way   = vec3( 0, 0, 0 );
+          }
+          s.move( focus );
+          s.run( 1 );
+          empty += s.last.to_edge < 0 ? 1 : 0;
+          faults += i % 50 == 0 ? faults_of_resting( s.w ) : 0;
+          if( i % 175 == 174 ) {
+            s.settle( focus );
+            CHECK( s.last.to_edge >= ( options.around - options.past ) * options.side - 1e-9 );
+            wrong += s.wrong_ids( ids, 900 );
+          }
+        }
+        CHECK( wrong == 0 );
+        CHECK( faults == 0 );
+        CHECK( s.bad == 0 );
+        CHECK( s.dropped > 0 );
+        CHECK( empty > 0 );
+        CHECK( s.most_handled <= 22 ); // 20, and a pair that is joined
+        s.g.closing = true;
+        s.settle( focus );
+        CHECK( s.bodies_in() == 0 );
+        CHECK( joints_in( s.w ) == 0 );
+        CHECK( s.wrong_ids( ids, 900 ) == 0 );
+        // all of it at once, in a world of its own
+        storing_scene all( 900, k % 2 );
+        all.names[0].core = s.names[0].core;
+        for( uint32 i = 0; i < s.store.count; ++i ) {
+          const place_store::entry &e = s.store.items[i];
+          for( usize n = 0; e.used && n < e.size; ) {
+            const col::slice<const uint8> b = ph::block_at( { e.data, e.size }, n );
+            all.load( b );
+            n += b.count;
+          }
+        }
+        CHECK( joints_in( all.w ) == joints );
+        uint32 moved = 0;
+        for( uint32 i = 0; i < all.w.body_count; ++i ) {
+          const body &b = all.w.bodies[i];
+          moved += b.position == at[b.lasting_id - 1] ? 0 : 1;
+        }
+        CHECK( moved == 0 );
+      }
+    }
+
+    // Balls that roll about while the focus wanders: none is lost, falls through the ground or
+    // goes faster than it did.
+    TEST_CASE( "physics_grid_moving" ) {
+      for( uint32 k = 0; k < 2; ++k ) {
+        CAPTURE( k );
+        grid_options options;
+        options.side            = 6;
+        options.around          = 1 + k;
+        options.bodies_per_step = 30;
+        grid_scene s( 900, k, options );
+        uint32     ids    = s.build_land( 5 );
+        s.o.sleep.enabled = false;
+        for( uint32 i = 0; i < 60; ++i ) {
+          const vec3 at( s.rng.drand( -25, 25 ), 0.31, s.rng.drand( -25, 25 ) );
+          body      &b = s.add( geo::make_sphere( at + vec3( 0, 3.5, 0 ), 0.3 ), 500 );
+          b.velocity   = vec3( s.rng.drand( -4, 4 ), 0, s.rng.drand( -4, 4 ) );
+          b.lasting_id = ++ids;
+        }
+        fp64   fastest = 0, lowest = 1;
+        uint32 frozen = 0;
+        for( uint32 i = 0; i < 400; ++i ) {
+          const fp64 a = i * 0.02;
+          s.move( vec3( 14 * std::cos( a ), 1, 14 * std::sin( a ) ) );
+          s.run( 1 );
+          frozen += s.w.frozen.count;
+          for( uint32 j = 0; j < s.w.body_count; ++j ) {
+            const body &b = s.w.bodies[j];
+            if( b.used && b.inverse_mass != 0 ) {
+              fastest = std::fmax( fastest, len( b.velocity ) );
+              lowest  = std::fmin( lowest, b.position.y );
+            }
+          }
+        }
+        s.settle( vec3( 0, 1, 0 ) );
+        CHECK( s.wrong_ids( ids, 900 ) == 0 );
+        CHECK( fastest < 12 );
+        CHECK( lowest > 0.1 );
+        CHECK( frozen > 0 );
+      }
+    }
+
+    // What goes wrong is reported, and the grid goes on: damaged bytes, a hull without a name, a
+    // body whose position is no number, and a world without room.
+    TEST_CASE( "physics_grid_reports" ) {
+      grid_options options;
+      options.side = 6;
+      grid_scene   s( 900, 0, options );
+      const uint32 ids = s.build_land( 4 );
+      s.late           = 0;
+      s.settle( vec3( 0, 1, 0 ) );
+
+      for( uint32 i = 0; i < s.store.count; ++i ) {
+        s.store.items[i].data[s.store.items[i].size / 2] ^= 1;
+      }
+      const uint32 bodies = s.bodies_in();
+      s.settle( vec3( 20, 1, 0 ) );
+      CHECK( s.bad > 5 );
+      CHECK( s.bodies_in() < bodies );
+      for( uint32 i = 0; i < s.store.count; ++i ) {
+        s.store.items[i].data[s.store.items[i].size / 2] ^= 1;
+      }
+
+      grid_scene   t( 900, 0, options );
+      const uint64 name = t.build_land( 3 );
+      CHECK( name < ids );
+      const fp64 none                     = std::nan( "" );
+      t.w.bodies[5].position              = vec3( none, 1, 1 );
+      t.g.closing                         = true;
+      const geo::named_hull         other = { 78, t.names[0].core };
+      const col::slice<const uint8> no{ nullptr, 0 };
+      CHECK( !give_place( t.g, place_everywhere, no ) );
+      uint32 unstored = 0;
+      for( uint32 i = 0; i < 200; ++i ) {
+        t.move( vec3( 0, 1, 0 ) );
+        unstored += t.last.unstored.generation != 0 ? 1 : 0;
+      }
+      CHECK( t.last.settled );
+      CHECK( unstored == 1 );
+      CHECK( t.bodies_in() == 2 ); // and the one it is joined to
+      remove_body( t.w, id_of_body( t.w, 5 ) );
+      remove_body( t.w, id_of_body( t.w, 6 ) );
+
+      // the table calls the rock something else now
+      t.g.closing = false;
+      t.names[0]  = other;
+      t.settle( vec3( 0, 1, 0 ) );
+      CHECK( t.bad > 0 );
+      CHECK( t.bodies_in() > 20 );
+
+      // too little room waits, and goes on elsewhere or once there is some
+      storing_scene fill( 900, 0 );
+      grid_scene    u( 30, 0, options );
+      u.names[0].core = t.names[0].core;
+      u.names[0].name = 77;
+      u.late          = 0;
+      for( uint32 i = 0; i < s.store.count; ++i ) {
+        if( s.store.items[i].used ) {
+          u.store.add(
+            { s.store.items[i].place, { s.store.items[i].data, s.store.items[i].size } }
+          );
+        }
+      }
+      for( uint32 i = 0; i < 30; ++i ) {
+        u.move( vec3( 0, 1, -16 ) );
+      }
+      CHECK( u.last.full );
+      CHECK( !u.last.settled );
+      CHECK( u.bodies_in() <= 30 );
+      for( uint32 i = 0; i < 60; ++i ) {
+        u.move( vec3( 500, 1, 0 ) );
+      }
+      CHECK( !u.last.full );
+      CHECK( u.last.settled );
+      CHECK( u.bodies_in() == 0 );
+    }
+  } // namespace physics_test
+} // namespace styx

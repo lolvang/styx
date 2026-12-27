@@ -34,6 +34,7 @@ namespace styx {
       storing_joint_split  = 1, // a body is joined to one that is not among them
       storing_unnamed_hull = 2, // a hull that is not in the table
       storing_damaged      = 3, // the bytes are not what save_bodies made, or of another version
+      storing_unsound      = 4, // a body whose position, speed or mass is no number
     };
 
     struct saved_bodies {

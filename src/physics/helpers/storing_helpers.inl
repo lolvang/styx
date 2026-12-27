@@ -165,6 +165,22 @@ namespace styx {
         }
       }
 
+      inline bool is_finite( const vec3 &v ) {
+        return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+      }
+
+      // Whether the one at `place` can be put in a world: a body with a position that is no number
+      // can't, for one.
+      inline bool is_sound( const stored_body &r, uint32 place ) {
+        const body &b = r.b;
+        const fp64  l = b.rotation.x * b.rotation.x + b.rotation.y * b.rotation.y +
+                        b.rotation.z * b.rotation.z + b.rotation.w * b.rotation.w;
+        return r.kind <= stored_moving && r.ring <= place && is_finite( b.position ) &&
+               std::fabs( l - 1 ) < 1e-3 && is_finite( b.velocity ) &&
+               is_finite( b.angular_velocity ) && std::isfinite( b.inverse_mass ) &&
+               ( b.inverse_mass != 0 ) == ( r.kind != stored_static ) && b.inverse_mass >= 0;
+      }
+
       // ---- Saving ----
 
       // The bodies to save and, per body, lists of the joints and the latest contacts that go
@@ -273,9 +289,9 @@ namespace styx {
         return 1;
       }
 
-      // Writes the body at `place` with its joints and contacts. False for a hull without a name.
+      // Writes the body at `place` with its joints and contacts. Not ok when it couldn't be loaded.
       // `ring` holds per place the first body of the same ring.
-      inline bool write_body(
+      inline storing_status write_body(
         const world &w, save_plan &p, uint32 place, const uint32 *ring,
         const geometric::hulls_by_data &hulls, mem::arena_ref memory
       ) {
@@ -323,7 +339,7 @@ namespace styx {
         s = mem::write_stream( room, sizeof room ); // once more, now that the numbers are known
         pass_body( s, r );
         std::memcpy( start, room, s.at );
-        return named;
+        return !named ? storing_unnamed_hull : is_sound( r, place ) ? storing_ok : storing_unsound;
       }
 
       // Per place, the first body of the ring it sleeps in; itself when it has none.
@@ -350,21 +366,6 @@ namespace styx {
       }
 
       // ---- Loading ----
-
-      inline bool is_finite( const vec3 &v ) {
-        return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
-      }
-
-      // Whether a body that was read can be put in a world as the one at `place`.
-      inline bool is_sound( const stored_body &r, uint32 place ) {
-        const body &b = r.b;
-        const fp64  l = b.rotation.x * b.rotation.x + b.rotation.y * b.rotation.y +
-                        b.rotation.z * b.rotation.z + b.rotation.w * b.rotation.w;
-        return r.kind <= stored_moving && r.ring <= place && is_finite( b.position ) &&
-               std::fabs( l - 1 ) < 1e-3 && is_finite( b.velocity ) &&
-               is_finite( b.angular_velocity ) && std::isfinite( b.inverse_mass ) &&
-               ( b.inverse_mass != 0 ) == ( r.kind != stored_static ) && b.inverse_mass >= 0;
-      }
 
       inline stored_body read_body( mem::byte_stream &s, uint32 place ) {
         stored_body r;
@@ -411,6 +412,20 @@ namespace styx {
         }
         const bool whole = s.at == bytes.count && joints == h.joints && contacts == h.contacts;
         return whole ? status : storing_damaged;
+      }
+
+      // The load of bytes that were looked through before.
+      inline body_load begin_load(
+        col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+        mem::arena_ref memory
+      ) {
+        stored_header    h;
+        mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
+        pass_header( s, h );
+        body_load l{ storing_ok, h.bodies, h.joints,    0,
+                     nullptr,    bytes,    header_size, geometric::sort_by_name( hulls, memory ) };
+        l.ids = memory.push_array<body_id>( h.bodies );
+        return l;
       }
 
       // Puts a body in the world that is asleep, frozen or static.

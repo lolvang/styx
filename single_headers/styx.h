@@ -46615,8 +46615,9 @@ namespace styx {
 // parts can be called on their own: the contact search (contacts.h), the pass that keeps bodies
 // from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), waking and
 // sleeping (sleep.h), and what happens at the borders of a world of which only a part is loaded
-// (borders.h). Searches from one body or shape are in queries.h. Which bodies are close
-// enough to look at is kept in each world by its broad phase (broad_phase.h).
+// (borders.h), storing the rest (storing.h) and swapping parts of it round a focus (grid.h).
+// Searches from one body or shape are in queries.h. Which bodies are close enough to look at is
+// kept in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -48780,6 +48781,7 @@ namespace styx {
 } // namespace styx
 
 
+
 // The contacts between sleeping bodies, and between them and static ones: nothing about them
 // changes, so the search for contacts sets them aside until one of the bodies wakes.
 
@@ -49064,6 +49066,50 @@ namespace styx {
 
 namespace styx {
   namespace physics {
+    namespace helpers {
+      // remove_bodies (world.h). When it `wakes`, what the bodies touched and that stays is woken;
+      // move_grid has no need, as that is outside what is loaded and sleeps on until it is back.
+      inline uint32 remove_listed(
+        world &w, const body_id *ids, uint32 count, bool wakes, mem::arena_ref scratch
+      ) {
+        const usize mark    = scratch.pos();
+        uint8      *leaving = scratch.push_array_zeroed<uint8>( w.body_count );
+        for( uint32 i = 0; i < count; ++i ) {
+          if( find_body( w, ids[i] ) != nullptr ) {
+            leaving[ids[i].slot] = 1;
+          }
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used && ( leaving[j.a] || leaving[j.b] ) ) {
+            free_joint( w, i );
+          }
+        }
+        for( uint32 i = 0; i < w.contacts.count && wakes; ++i ) {
+          wake_left( w, w.contacts.items[i], leaving );
+        }
+        for( uint32 i = 0; i < w.resting.count && wakes; ++i ) {
+          if( w.resting.items[i].held ) {
+            wake_left( w, w.resting.items[i].contact, leaving );
+          }
+        }
+        uint32 removed = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          if( find_body( w, ids[i] ) != nullptr ) {
+            leave_island( w, ids[i].slot, leaving );
+            free_slot( w, ids[i].slot );
+            ++removed;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return removed;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
     inline world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
       mem::arena_ref contacts_b, mem::arena_ref resting, const broad_phase_options &o
@@ -49163,37 +49209,7 @@ namespace styx {
     inline uint32 remove_bodies(
       world &w, const body_id *ids, uint32 count, mem::arena_ref scratch
     ) {
-      const usize mark    = scratch.pos();
-      uint8      *leaving = scratch.push_array_zeroed<uint8>( w.body_count );
-      for( uint32 i = 0; i < count; ++i ) {
-        if( find_body( w, ids[i] ) != nullptr ) {
-          leaving[ids[i].slot] = 1;
-        }
-      }
-      for( uint32 i = 0; i < w.joint_count; ++i ) {
-        const joint &j = w.joints[i];
-        if( j.used && ( leaving[j.a] || leaving[j.b] ) ) {
-          helpers::free_joint( w, i );
-        }
-      }
-      for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        helpers::wake_left( w, w.contacts.items[i], leaving );
-      }
-      for( uint32 i = 0; i < w.resting.count; ++i ) {
-        if( w.resting.items[i].held ) {
-          helpers::wake_left( w, w.resting.items[i].contact, leaving );
-        }
-      }
-      uint32 removed = 0;
-      for( uint32 i = 0; i < count; ++i ) {
-        if( find_body( w, ids[i] ) != nullptr ) {
-          helpers::leave_island( w, ids[i].slot, leaving );
-          helpers::free_slot( w, ids[i].slot );
-          ++removed;
-        }
-      }
-      scratch.pop( scratch.pos() - mark );
-      return removed;
+      return helpers::remove_listed( w, ids, count, true, scratch );
     }
 
     inline const body *find_body( const world &w, body_id id ) {
@@ -56458,6 +56474,111 @@ namespace styx {
 } // namespace styx
 
 
+
+namespace styx {
+  namespace physics {
+    // Bodies as bytes, to take a part of the world out and put it back later:
+    //
+    //   // out: the borders first, then what they leave outside
+    //   w.loaded                       = box;
+    //   const col::slice<body_id> gone = find_outside( w, box, memory, scratch );
+    //   const uint32 count             = uint32( gone.count );
+    //   const saved_bodies cell = save_bodies( w, gone.data, count, hulls, memory, scratch );
+    //   remove_bodies( w, gone.data, count, scratch );
+    //
+    //   // in, 500 bodies per step
+    //   body_load l = start_load( cell.bytes, hulls, memory );
+    //   while( load_some( w, l, 500, o.contacts, scratch ) ) {
+    //     step( w, state, dt, o, scratch );
+    //   }
+    //   w.loaded = larger_box;
+    //
+    // The bytes hold the bodies with all that belongs to them, their joints, and what the contacts
+    // of the sleeping ones gave. They hold no pointers and no slots, so they can go to a file and
+    // into another world. Files, compression and when to do it are the caller's.
+    //
+    // Hulls are not among them. A body borrows its hull, and the bytes hold the number that the
+    // caller's table gives it (geometric::named_hull, shape_bytes.h). An empty table does when
+    // there are none.
+
+    enum storing_status : uint32 {
+      storing_ok           = 0,
+      storing_joint_split  = 1, // a body is joined to one that is not among them
+      storing_unnamed_hull = 2, // a hull that is not in the table
+      storing_damaged      = 3, // the bytes are not what save_bodies made, or of another version
+      storing_unsound      = 4, // a body whose position, speed or mass is no number
+    };
+
+    struct saved_bodies {
+      storing_status          status;
+      body_id                 at;    // when not ok: a body that it failed at
+      col::slice<const uint8> bytes; // none when not ok
+    };
+
+    // The bodies as they are now, for between steps; stale ids and those given twice are left out.
+    // The world stays as it is. Static bodies come first among the bytes, then the others in the
+    // order given.
+    //
+    // What two sleeping or frozen bodies gave each other is stored, so that a pile stands as it
+    // did. For a contact with a body that is not among them, such as a large piece of ground that
+    // stays, that needs a lasting_id in the other one.
+    //
+    // The bytes lie in `memory` for the caller to give back: about 320 for a box that sleeps, 155
+    // for one that is static, 390 per joint and 106 per contact with 4 points. Scratch, another
+    // arena, holds 4 bytes per body in the world, 16 per body saved, 4 per joint and per contact
+    // in the world and the table of hulls, and is given back.
+    saved_bodies save_bodies(
+      const world &w, const body_id *ids, uint32 count,
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+    );
+
+    // A load on its way.
+    struct body_load {
+      storing_status status;
+      uint32         bodies, joints; // how many there are in all: the world needs room for them
+      uint32         loaded;         // the bodies that are in the world so far
+      body_id       *ids;            // theirs, in the order of the bytes
+      col::slice<const uint8>  bytes;
+      usize                    at; // where in them the next body is
+      geometric::hulls_by_name hulls;
+    };
+
+    // Looks through the bytes and changes nothing yet. Bytes that were damaged, cut short or made
+    // up are refused, whatever is in them, and so are those with a hull that the table lacks.
+    //
+    // The bytes must stay until the load is done, and lie anywhere. `memory` keeps 8 bytes per body
+    // and the table of hulls until then.
+    body_load start_load(
+      col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      mem::arena_ref memory
+    );
+
+    // Puts up to `most` more bodies in the world, with their joints to those already there. True
+    // while there are more.
+    //
+    // Sleeping bodies come back asleep, with their contacts, which are searched for as they come:
+    // `o` is the step's own. Others come frozen (borders.h), and go on with their speed from the
+    // next step on, once they are inside w.loaded. So load a part at a time only outside it, or
+    // what is there would move while the rest is missing; nothing outside does.
+    //
+    // It doesn't look whether a body is in the world already. A full world is reported through
+    // STYX_MEM_FAIL, then abort. Does nothing for a load that is not ok. Scratch is given back: as
+    // for find_contacts, with one pair's manifold at a time.
+    bool load_some(
+      world &w, body_load &l, uint32 most, const contact_options &o, mem::arena_ref scratch
+    );
+
+    // All at once.
+    body_load load_bodies(
+      world &w, col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      const contact_options &o, mem::arena_ref memory, mem::arena_ref scratch
+    );
+  } // namespace physics
+} // namespace styx
+
+
+
+
 namespace styx {
   namespace physics {
     // Searches of the world from one body, or from a shape that need not be a body, for between
@@ -56810,6 +56931,1392 @@ namespace styx {
       }
       scratch.pop( scratch.pos() - mark );
       return col::slice<contact_pair>{ found.items, found.count };
+    }
+  } // namespace physics
+} // namespace styx
+
+#include <cmath>
+
+
+// The bytes of storing.h: a header, then the bodies one after another. Behind each body are its
+// joints and contacts with bodies before it, so they can be put in as they come.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
+      constexpr uint32 stored_version = 1;                     // raise it with any change here
+      constexpr usize  header_size    = 40;
+      constexpr usize  record_room    = 1024; // more than any one record takes
+
+      struct stored_header {
+        uint64 mark, size, sum;
+        uint32 version, bodies, joints, contacts;
+      };
+
+      inline void pass_header( mem::byte_stream &s, stored_header &h ) {
+        mem::pass( s, h.mark );
+        mem::pass( s, h.version );
+        mem::pass( s, h.bodies );
+        mem::pass( s, h.joints );
+        mem::pass( s, h.contacts );
+        mem::pass( s, h.size );
+        mem::pass( s, h.sum ); // last: of all the others and what follows
+      }
+
+      // Differs for any two blocks that differ in one place, and all but surely for others.
+      inline uint64 sum_of( const uint8 *data, usize size, uint64 h ) {
+        for( usize at = 0; at < size; at += 8 ) {
+          uint64      word = 0;
+          const usize left = size - at;
+          std::memcpy( &word, data + at, left < 8 ? left : 8 );
+          h = ( h ^ word ) * 0x9e3779b97f4a7c15ull;
+          h ^= h >> 32;
+        }
+        return h;
+      }
+      inline uint64 sum_of_stored( const uint8 *data, usize size ) {
+        const uint64 h = sum_of( data, header_size - 8, stored_mark );
+        return sum_of( data + header_size, size - header_size, h );
+      }
+
+      enum stored_kind : uint8 {
+        stored_static = 0,
+        stored_asleep = 1,
+        stored_moving = 2, // or frozen
+      };
+
+      // What is stored of a body besides its shape's core.
+      struct stored_body {
+        body   b; // its mass and speed as when it is awake
+        uint8  kind;
+        uint32 ring; // the first body of those it sleeps with, or itself
+        uint32 joints, contacts;
+      };
+
+      inline void pass_body( mem::byte_stream &s, stored_body &r ) {
+        body &b = r.b;
+        mem::pass( s, r.kind );
+        mem::pass( s, r.joints );
+        mem::pass( s, r.contacts );
+        mem::pass( s, b.lasting_id );
+        geometric::pass( s, b.position );
+        geometric::pass( s, b.rotation );
+        mem::pass( s, b.friction );
+        mem::pass( s, b.restitution );
+        mem::pass( s, b.rolling );
+        mem::pass( s, b.group );
+        if( r.kind == stored_asleep ) {
+          mem::pass( s, b.sleep_time );
+          mem::pass( s, r.ring );
+        }
+        // static ones have neither mass nor speed, as a rule
+        const vec3 none( 0, 0, 0 );
+        bool       moves = !( b.velocity == none ) || !( b.angular_velocity == none );
+        bool       heavy = b.inverse_mass != 0 || !( b.inertia_local == mat3( 0.0 ) );
+        mem::pass_flag( s, moves );
+        mem::pass_flag( s, heavy );
+        if( moves ) {
+          geometric::pass( s, b.velocity );
+          geometric::pass( s, b.angular_velocity );
+        }
+        if( heavy ) {
+          mem::pass( s, b.inverse_mass );
+          geometric::pass( s, b.inertia_local );
+          geometric::pass( s, b.inverse_inertia_local );
+          mem::pass_flag( s, b.gyroscopic );
+        }
+      }
+
+      // `ends` are the places of the joint's bodies among the bytes.
+      inline void pass_joint( mem::byte_stream &s, joint &j, uint32 ends[2] ) {
+        mem::pass( s, ends[0] );
+        mem::pass( s, ends[1] );
+        geometric::pass( s, j.local_a );
+        geometric::pass( s, j.local_b );
+        mem::pass_flag( s, j.hinge );
+        geometric::pass( s, j.axis_a );
+        geometric::pass( s, j.axis_b );
+        geometric::pass( s, j.perp_a[0] );
+        geometric::pass( s, j.perp_a[1] );
+        geometric::pass( s, j.ref_a );
+        geometric::pass( s, j.ref_b );
+        mem::pass_flag( s, j.limit );
+        mem::pass( s, j.lower );
+        mem::pass( s, j.upper );
+        mem::pass_flag( s, j.tilt_limit );
+        mem::pass( s, j.most_tilt );
+        mem::pass( s, j.hertz );
+        mem::pass( s, j.damping_ratio );
+        mem::pass( s, j.friction );
+        mem::pass( s, j.motor_speed );
+        mem::pass( s, j.target_time );
+        mem::pass( s, j.target_angle );
+        geometric::pass( s, j.target_pose );
+        geometric::pass( s, j.impulse.force );
+        mem::pass( s, j.impulse.align[0] );
+        mem::pass( s, j.impulse.align[1] );
+        mem::pass( s, j.impulse.limit );
+        mem::pass( s, j.impulse.tilt );
+        geometric::pass( s, j.impulse.friction );
+      }
+
+      // What a contact gave the body that it is stored with, and where. The shapes are asked anew
+      // for the rest, so a fp32 is enough.
+      struct stored_contact {
+        bool   among; // the other body is among the bytes too
+        uint64 other; // its place there, else its lasting id
+        fp64   force; // contact_pair::asleep_force
+        fp64   twist; // about the normal: the same for both bodies
+        vec3   friction, rolling;
+        uint8  count;
+        fp64   normal[geometric::manifold_point_room];
+        vec3   point[geometric::manifold_point_room]; // in the body's frame
+      };
+
+      inline void pass_rounded( mem::byte_stream &s, vec3 &v ) {
+        fp64 at[3] = { v.x, v.y, v.z };
+        for( fp64 &x : at ) {
+          mem::pass_rounded( s, x );
+        }
+        v = vec3( at[0], at[1], at[2] );
+      }
+
+      inline void pass_contact( mem::byte_stream &s, stored_contact &c ) {
+        mem::pass_flag( s, c.among );
+        mem::pass( s, c.other );
+        mem::pass_rounded( s, c.force );
+        mem::pass_rounded( s, c.twist );
+        pass_rounded( s, c.friction );
+        pass_rounded( s, c.rolling );
+        mem::pass( s, c.count );
+        s.ended = s.ended || c.count > geometric::manifold_point_room;
+        for( uint32 k = 0; k < c.count && !s.ended; ++k ) {
+          mem::pass_rounded( s, c.normal[k] );
+          pass_rounded( s, c.point[k] );
+        }
+      }
+
+      inline bool is_finite( const vec3 &v ) {
+        return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+      }
+
+      // Whether the one at `place` can be put in a world: a body with a position that is no number
+      // can't, for one.
+      inline bool is_sound( const stored_body &r, uint32 place ) {
+        const body &b = r.b;
+        const fp64  l = b.rotation.x * b.rotation.x + b.rotation.y * b.rotation.y +
+                        b.rotation.z * b.rotation.z + b.rotation.w * b.rotation.w;
+        return r.kind <= stored_moving && r.ring <= place && is_finite( b.position ) &&
+               std::fabs( l - 1 ) < 1e-3 && is_finite( b.velocity ) &&
+               is_finite( b.angular_velocity ) && std::isfinite( b.inverse_mass ) &&
+               ( b.inverse_mass != 0 ) == ( r.kind != stored_static ) && b.inverse_mass >= 0;
+      }
+
+      // ---- Saving ----
+
+      // The bodies to save and, per body, lists of the joints and the latest contacts that go
+      // behind it.
+      struct save_plan {
+        uint32 *slots; // in the order of the bytes
+        uint32  count;
+        uint32 *place;                        // per slot, where it comes there, or no_body
+        uint32 *first_joint, *next_joint;     // per place, and per joint
+        uint32 *first_contact, *next_contact; // per place, and per contact of world::contacts
+        uint32  joints, contacts;             // written so far
+        body_id split;                        // a body with a joint that is split, or 0
+      };
+
+      inline save_plan plan_save(
+        const world &w, const body_id *ids, uint32 count, mem::arena_ref scratch
+      ) {
+        save_plan p;
+        p.place = scratch.push_array<uint32>( w.body_count );
+        p.slots = scratch.push_array<uint32>( count );
+        p.count = p.joints = p.contacts = 0;
+        p.split                         = body_id{ 0, 0 };
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          p.place[i] = no_body;
+        }
+        // static ones first: a contact is held in the list of the other body, which so comes later
+        for( uint32 pass = 0; pass < 2; ++pass ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            const body  *b    = find_body( w, ids[i] );
+            const uint32 slot = ids[i].slot;
+            if( b != nullptr && p.place[slot] == no_body && is_static( *b ) == ( pass == 0 ) ) {
+              p.place[slot]      = p.count;
+              p.slots[p.count++] = slot;
+            }
+          }
+        }
+        p.first_joint   = scratch.push_array<uint32>( p.count );
+        p.first_contact = scratch.push_array<uint32>( p.count );
+        p.next_joint    = scratch.push_array<uint32>( w.joint_count );
+        p.next_contact  = scratch.push_array<uint32>( w.contacts.count );
+        for( uint32 i = 0; i < p.count; ++i ) {
+          p.first_joint[i] = p.first_contact[i] = no_contact;
+        }
+        for( uint32 i = w.joint_count; i-- > 0; ) { // backwards, so that the lists rise
+          const joint &j = w.joints[i];
+          if( !j.used || ( p.place[j.a] == no_body && p.place[j.b] == no_body ) ) {
+            continue;
+          }
+          const uint32 a = p.place[j.a], b = p.place[j.b];
+          if( a == no_body || b == no_body ) {
+            p.split = id_of_body( w, a == no_body ? j.b : j.a );
+            continue;
+          }
+          const uint32 later   = a > b ? a : b;
+          p.next_joint[i]      = p.first_joint[later];
+          p.first_joint[later] = i;
+        }
+        for( uint32 i = w.contacts.count; i-- > 0; ) {
+          const contact_pair &c = w.contacts.items[i];
+          const uint32        a = p.place[c.a], b = p.place[c.b];
+          if( a == no_body && b == no_body ) {
+            continue;
+          }
+          const uint32 later     = a == no_body ? b : b == no_body ? a : a > b ? a : b;
+          p.next_contact[i]      = p.first_contact[later];
+          p.first_contact[later] = i;
+        }
+        return p;
+      }
+
+      inline void write_record( mem::arena_ref memory, const uint8 *data, usize size ) {
+        std::memcpy( memory.push_bytes( size, 1 ), data, size );
+      }
+
+      // Writes a contact behind the body at `place`, if it belongs there. How many it wrote.
+      inline uint32 write_contact(
+        const world &w, const save_plan &p, uint32 place, const contact_pair &c,
+        mem::arena_ref memory
+      ) {
+        const uint32 slot = p.slots[place], other = c.a == slot ? c.b : c.a;
+        const body  &o = w.bodies[other];
+        const bool   here =
+          c.generation_a == w.bodies[c.a].generation && c.generation_b == w.bodies[c.b].generation;
+        const bool among = p.place[other] != no_body;
+        if( !here || ( among ? p.place[other] > place : o.lasting_id == 0 ) ) {
+          return 0;
+        }
+        const fp64     side = c.a == slot ? 1 : -1;
+        const vec3    *at   = c.a == slot ? c.local_a : c.local_b;
+        stored_contact r;
+        r.among    = among;
+        r.other    = among ? p.place[other] : o.lasting_id;
+        r.force    = c.asleep_force;
+        r.twist    = c.impulse.twist;
+        r.friction = c.impulse.friction * side;
+        r.rolling  = c.impulse.rolling * side;
+        r.count    = uint8( c.m.count );
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          r.normal[k] = c.impulse.normal[k];
+          r.point[k]  = at[k];
+        }
+        uint8            room[record_room];
+        mem::byte_stream s = mem::write_stream( room, sizeof room );
+        pass_contact( s, r );
+        write_record( memory, room, s.at );
+        return 1;
+      }
+
+      // Writes the body at `place` with its joints and contacts. Not ok when it couldn't be loaded.
+      // `ring` holds per place the first body of the same ring.
+      inline storing_status write_body(
+        const world &w, save_plan &p, uint32 place, const uint32 *ring,
+        const geometric::hulls_by_data &hulls, mem::arena_ref memory
+      ) {
+        const uint32 slot = p.slots[place];
+        stored_body  r;
+        r.b        = w.bodies[slot];
+        r.kind     = is_static( r.b )          ? stored_static :
+                     r.b.asleep && !r.b.frozen ? stored_asleep :
+                                                 stored_moving;
+        r.ring     = ring[place];
+        r.joints   = 0;
+        r.contacts = 0;
+        if( r.b.asleep ) {
+          r.b.inverse_mass          = r.b.awake_inverse_mass;
+          r.b.inverse_inertia_local = r.b.awake_inverse_inertia_local;
+        }
+        if( r.b.frozen ) {
+          r.b.velocity         = r.b.frozen_velocity;
+          r.b.angular_velocity = r.b.frozen_angular;
+        }
+        uint8            room[record_room];
+        mem::byte_stream s = mem::write_stream( room, sizeof room );
+        pass_body( s, r );
+        const bool  named = geometric::write_core( s, r.b.core, hulls );
+        uint8      *start = static_cast<uint8 *>( memory.push_bytes( s.at, 1 ) );
+        const usize size  = s.at;
+        std::memcpy( start, room, size );
+        for( uint32 i = p.first_joint[place]; i != no_contact; i = p.next_joint[i] ) {
+          joint  j       = w.joints[i];
+          uint32 ends[2] = { p.place[j.a], p.place[j.b] };
+          s              = mem::write_stream( room, sizeof room );
+          pass_joint( s, j, ends );
+          write_record( memory, room, s.at );
+          ++r.joints;
+        }
+        for( uint32 i = p.first_contact[place]; i != no_contact; i = p.next_contact[i] ) {
+          r.contacts += write_contact( w, p, place, w.contacts.items[i], memory );
+        }
+        for( uint32 at            = r.kind == stored_static ? no_contact : w.resting.first[slot];
+             at != no_contact; at = next_resting( w, at, slot ) ) {
+          r.contacts += write_contact( w, p, place, w.resting.items[at].contact, memory );
+        }
+        p.joints += r.joints;
+        p.contacts += r.contacts;
+        s = mem::write_stream( room, sizeof room ); // once more, now that the numbers are known
+        pass_body( s, r );
+        std::memcpy( start, room, s.at );
+        return !named ? storing_unnamed_hull : is_sound( r, place ) ? storing_ok : storing_unsound;
+      }
+
+      // Per place, the first body of the ring it sleeps in; itself when it has none.
+      inline const uint32 *find_rings(
+        const world &w, const save_plan &p, mem::arena_ref scratch
+      ) {
+        uint32 *ring = scratch.push_array<uint32>( p.count );
+        for( uint32 i = 0; i < p.count; ++i ) {
+          ring[i] = no_body;
+        }
+        for( uint32 i = 0; i < p.count; ++i ) {
+          if( ring[i] != no_body ) {
+            continue;
+          }
+          ring[i] = i;
+          for( uint32 at = w.bodies[p.slots[i]].next_asleep; at != no_island && at != p.slots[i];
+               at        = w.bodies[at].next_asleep ) {
+            if( p.place[at] != no_body ) {
+              ring[p.place[at]] = i;
+            }
+          }
+        }
+        return ring;
+      }
+
+      // ---- Loading ----
+
+      inline stored_body read_body( mem::byte_stream &s, uint32 place ) {
+        stored_body r;
+        r.b    = free_body( 1 );
+        r.kind = stored_static;
+        r.ring = place;
+        pass_body( s, r );
+        return r;
+      }
+
+      // Goes through all of the bytes behind the header as a load will, and says whether it can.
+      inline storing_status check_stored(
+        col::slice<const uint8> bytes, const stored_header &h, const geometric::hulls_by_name &hulls
+      ) {
+        mem::byte_stream s      = mem::read_stream( bytes.data, bytes.count );
+        storing_status   status = storing_ok;
+        uint64           joints = 0, contacts = 0;
+        s.at = header_size;
+        for( uint32 place = 0; place < h.bodies; ++place ) {
+          const stored_body              r    = read_body( s, place );
+          const geometric::read_core_res core = geometric::read_core( s, hulls );
+          if( s.ended || !is_sound( r, place ) || core.status == geometric::read_core_damaged ) {
+            return storing_damaged;
+          }
+          status = core.status == geometric::read_core_unknown ? storing_unnamed_hull : status;
+          for( uint32 k = 0; k < r.joints; ++k ) {
+            joint  j;
+            uint32 ends[2];
+            pass_joint( s, j, ends );
+            const uint32 later = ends[0] > ends[1] ? ends[0] : ends[1];
+            if( s.ended || later != place || ends[0] == ends[1] ) {
+              return storing_damaged;
+            }
+          }
+          for( uint32 k = 0; k < r.contacts; ++k ) {
+            stored_contact c;
+            pass_contact( s, c );
+            if( s.ended || ( c.among && c.other >= place ) ) {
+              return storing_damaged;
+            }
+          }
+          joints += r.joints;
+          contacts += r.contacts;
+        }
+        const bool whole = s.at == bytes.count && joints == h.joints && contacts == h.contacts;
+        return whole ? status : storing_damaged;
+      }
+
+      // The load of bytes that were looked through before.
+      inline body_load begin_load(
+        col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+        mem::arena_ref memory
+      ) {
+        stored_header    h;
+        mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
+        pass_header( s, h );
+        body_load l{ storing_ok, h.bodies, h.joints,    0,
+                     nullptr,    bytes,    header_size, geometric::sort_by_name( hulls, memory ) };
+        l.ids = memory.push_array<body_id>( h.bodies );
+        return l;
+      }
+
+      // Puts a body in the world that is asleep, frozen or static.
+      inline body_id put_body( world &w, const stored_body &r, mem::arena_ref scratch ) {
+        const body_id id              = take_body_slot( w );
+        body          b               = r.b;
+        b.generation                  = id.generation;
+        b.used                        = true;
+        b.bound                       = bound_of( b.core );
+        b.inverse_inertia             = world_inverse_inertia( b );
+        b.awake_inverse_mass          = b.inverse_mass;
+        b.awake_inverse_inertia_local = b.inverse_inertia_local;
+        if( r.kind != stored_static ) {
+          const vec3 v = b.velocity, turn = b.angular_velocity;
+          sleep_body( b );
+          b.frozen = r.kind == stored_moving;
+          if( b.frozen ) {
+            b.frozen_velocity                = v;
+            b.frozen_angular                 = turn;
+            w.frozen.slots[w.frozen.count++] = id.slot;
+          }
+        }
+        drop_contacts_of( w, id.slot );
+        w.bodies[id.slot] = b;
+        note_active( w, id.slot );
+        note_added( w, id.slot, scratch );
+        return id;
+      }
+
+      // Puts a body in the ring of one that still sleeps.
+      inline void join_ring( world &w, body_id id, body_id first ) {
+        body *b = find_body( w, first );
+        if( b == nullptr || !b->asleep || b->frozen || first.slot == id.slot ) {
+          return;
+        }
+        w.bodies[id.slot].next_asleep = b->next_asleep == no_island ? first.slot : b->next_asleep;
+        b->next_asleep                = id.slot;
+      }
+
+      inline void put_joint( world &w, joint j, body_id a, body_id b ) {
+        if( find_body( w, a ) == nullptr || find_body( w, b ) == nullptr ) {
+          return; // it was removed since the first part of the load
+        }
+        const joint_id id = take_joint_slot( w );
+        j.a               = a.slot;
+        j.b               = b.slot;
+        j.generation      = id.generation;
+        j.used            = true;
+        w.joints[id.slot] = j;
+        ++w.joined[pair_key( a.slot, b.slot )];
+      }
+
+      // Gives a contact that was found now what the body in `slot` got from it when it was stored,
+      // each point from the closest one then.
+      inline void give_stored( contact_pair &c, uint32 slot, const stored_contact &r ) {
+        const fp64  side                                  = c.a == slot ? 1 : -1;
+        const vec3 *at                                    = c.a == slot ? c.local_a : c.local_b;
+        bool        taken[geometric::manifold_point_room] = {};
+        c.asleep_force                                    = r.force;
+        c.impulse.twist                                   = r.twist;
+        c.impulse.friction                                = r.friction * side;
+        c.impulse.rolling                                 = r.rolling * side;
+        for( uint32 i = 0; i < c.m.count; ++i ) {
+          uint32 best   = r.count;
+          fp64   best_d = contact_margin * contact_margin;
+          for( uint32 k = 0; k < r.count; ++k ) {
+            const vec3 d = at[i] - r.point[k];
+            if( !taken[k] && dot( d, d ) < best_d ) {
+              best_d = dot( d, d );
+              best   = k;
+            }
+          }
+          if( best < r.count ) {
+            taken[best]         = true;
+            c.impulse.normal[i] = r.normal[best];
+          }
+        }
+      }
+
+      // Finds the contacts of a body that was just put in with what rests around it, and holds
+      // them. `theirs` are what the bytes know of them.
+      inline void put_contacts(
+        world &w, body_id id, const stored_contact *theirs, uint32 count, const body_id *ids,
+        const contact_options &o, mem::arena_ref scratch
+      ) {
+        const usize                 mark  = scratch.pos();
+        const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const body_pair p     = pairs.data[i];
+          const uint32    other = p.a == id.slot ? p.b : p.a;
+          const body     &b     = w.bodies[other];
+          if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
+            continue;
+          }
+          contact_pair c = contact_of( w, p, nullptr, o, scratch );
+          if( c.m.count == 0 ) {
+            continue;
+          }
+          c.asleep_middle = vec3( 0, 0, 0 );
+          for( uint32 k = 0; k < count; ++k ) {
+            const stored_contact &r = theirs[k];
+            const bool            same =
+              r.among ? ids[r.other].slot == other && ids[r.other].generation == b.generation :
+                        r.other == b.lasting_id;
+            if( same ) {
+              give_stored( c, id.slot, r );
+              break;
+            }
+          }
+          hold_contact( w, c );
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline saved_bodies save_bodies(
+      const world &w, const body_id *ids, uint32 count,
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+    ) {
+      const usize                    mark  = scratch.pos();
+      const geometric::hulls_by_data table = geometric::sort_by_data( hulls, scratch );
+      helpers::save_plan             p     = helpers::plan_save( w, ids, count, scratch );
+      saved_bodies                   r{ storing_ok, body_id{ 0, 0 }, { nullptr, 0 } };
+      if( p.split.generation != 0 ) {
+        scratch.pop( scratch.pos() - mark );
+        r.status = storing_joint_split;
+        r.at     = p.split;
+        return r;
+      }
+      const uint32 *ring = helpers::find_rings( w, p, scratch );
+      uint8        *data = static_cast<uint8 *>( memory.push_bytes( helpers::header_size, 1 ) );
+      const usize   from = memory.pos();
+      for( uint32 place = 0; place < p.count && r.status == storing_ok; ++place ) {
+        r.status = helpers::write_body( w, p, place, ring, table, memory );
+        r.at     = r.status == storing_ok ? r.at : id_of_body( w, p.slots[place] );
+      }
+      const usize size = helpers::header_size + memory.pos() - from;
+      if( r.status == storing_ok ) {
+        helpers::stored_header h{
+          helpers::stored_mark, size, 0, helpers::stored_version, p.count, p.joints, p.contacts
+        };
+        for( uint32 pass = 0; pass < 2; ++pass ) { // the sum is of the others
+          mem::byte_stream s = mem::write_stream( data, helpers::header_size );
+          helpers::pass_header( s, h );
+          h.sum = helpers::sum_of_stored( data, size );
+        }
+        r.bytes = col::slice<const uint8>{ data, size };
+      } else {
+        memory.pop( size );
+      }
+      scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
+    inline body_load start_load(
+      col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      mem::arena_ref memory
+    ) {
+      body_load l{ storing_damaged,   0, 0, 0, nullptr, bytes, helpers::header_size,
+                   { { nullptr, 0 } } };
+      if( bytes.count < helpers::header_size ) {
+        return l;
+      }
+      helpers::stored_header h;
+      mem::byte_stream       s = mem::read_stream( bytes.data, bytes.count );
+      helpers::pass_header( s, h );
+      if(
+        h.mark != helpers::stored_mark || h.version != helpers::stored_version ||
+        h.size != bytes.count || h.sum != helpers::sum_of_stored( bytes.data, bytes.count )
+      ) {
+        return l;
+      }
+      const usize mark = memory.pos();
+      l.status = helpers::check_stored( bytes, h, geometric::sort_by_name( hulls, memory ) );
+      memory.pop( memory.pos() - mark );
+      return l.status == storing_ok ? helpers::begin_load( bytes, hulls, memory ) : l;
+    }
+
+    inline bool load_some(
+      world &w, body_load &l, uint32 most, const contact_options &o, mem::arena_ref scratch
+    ) {
+      if( l.status != storing_ok ) {
+        return false;
+      }
+      helpers::drop_released( w ); // so that there is room for each slot once
+      mem::byte_stream s = mem::read_stream( l.bytes.data, l.bytes.count );
+      s.at               = l.at;
+      for( uint32 n = 0; n < most && l.loaded < l.bodies; ++n ) {
+        const usize          mark = scratch.pos();
+        helpers::stored_body r    = helpers::read_body( s, l.loaded );
+        r.b.core                  = geometric::read_core( s, l.hulls ).core;
+        const body_id id          = helpers::put_body( w, r, scratch );
+        l.ids[l.loaded]           = id;
+        if( r.kind == helpers::stored_asleep ) {
+          helpers::join_ring( w, id, l.ids[r.ring] );
+        }
+        for( uint32 k = 0; k < r.joints; ++k ) {
+          joint  j;
+          uint32 ends[2];
+          helpers::pass_joint( s, j, ends );
+          helpers::put_joint( w, j, l.ids[ends[0]], l.ids[ends[1]] );
+        }
+        helpers::stored_contact *theirs = scratch.push_array<helpers::stored_contact>( r.contacts );
+        for( uint32 k = 0; k < r.contacts; ++k ) {
+          helpers::pass_contact( s, theirs[k] );
+        }
+        helpers::put_contacts( w, id, theirs, r.contacts, l.ids, o, scratch );
+        ++l.loaded;
+        scratch.pop( scratch.pos() - mark );
+      }
+      l.at = s.at;
+      return l.loaded < l.bodies;
+    }
+
+    inline body_load load_bodies(
+      world &w, col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      const contact_options &o, mem::arena_ref memory, mem::arena_ref scratch
+    ) {
+      body_load l = start_load( bytes, hulls, memory );
+      load_some( w, l, l.bodies, o, scratch );
+      return l;
+    }
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    // A world of any size, of which the part round a focus, such as the player, is loaded: a square
+    // or a cube of N x N or N x N x N cells with the focus in the middle one. As the focus moves
+    // into another cell, those far behind it leave as bytes and those ahead come in, some bodies
+    // per step. Built on borders.h and storing.h, which a caller with another scheme can use alone.
+    //
+    //   cell_grid g = make_grid( options, grid_memory );
+    //   // before each step:
+    //   const grid_work now = move_grid( w, g, focus, hulls, o.contacts, out, scratch );
+    //   for each now.stored:  add its bytes at the end of what the store has for its place
+    //   for each now.wanted:  begin to read the place, and call give_place once it is read
+    //   for each now.done:    when loaded, delete the place from the store; let go of the bytes
+    //   out.reset();
+    //   step( w, state, dt, o, scratch );
+    //
+    // Files, threads and compression are the caller's. A place may take any number of steps to
+    // read: what isn't there yet is outside w.loaded, which move_grid keeps, and stands still.
+    //
+    // For the same distance from the focus to the edge, more and smaller cells load less of the
+    // world and less at a time, but more often. Cells should be larger than anything that moves,
+    // with all that it is joined to.
+
+    struct grid_options {
+      vec3 origin = vec3( 0, 0, 0 ); // a corner of cell 0, 0, 0
+      fp64 side   = 100;             // of a cell, m
+      // Cells loaded on each side of the one in the middle, so N = 2 * around + 1 is always odd:
+      // 1 for 3 x 3, 2 for 5 x 5
+      uint32 around = 1;
+      bool   cubes  = false; // cells above each other too; else each reaches up and down forever
+      // How far out of the middle cell the focus goes before the grid moves, in sides, so that one
+      // that wanders over a border and back doesn't move it each time
+      fp64 past = 0.1;
+      // Bodies saved, removed or loaded per call, in all. What is joined is saved together, however
+      // many they are.
+      uint32 bodies_per_step = 500;
+    };
+
+    // Where bodies are stored: inside a cell, or over the border between cells that lie next to
+    // each other, so that they come in with whichever of these is loaded first and are stored once.
+    // Along each axis cell k is 2 k and the border between k and k + 1 is 2 k + 1. The caller only
+    // needs to tell places apart.
+    struct place_id {
+      int32 x, y, z;
+    };
+    inline bool operator==( const place_id &a, const place_id &b ) {
+      return a.x == b.x && a.y == b.y && a.z == b.z;
+    }
+    inline bool operator!=( const place_id &a, const place_id &b ) { return !( a == b ); }
+
+    // The place of what reaches over more than one border along an axis, such as ground under the
+    // whole world. It is loaded first and doesn't leave until the grid closes.
+    constexpr place_id place_everywhere = { INT32_MIN, INT32_MIN, INT32_MIN };
+
+    enum place_state : uint8 {
+      place_absent = 0,
+      place_wanted = 1, // asked for
+      place_given  = 2, // its bytes are here
+      place_loaded = 3,
+    };
+    struct grid_place {
+      place_id                id;
+      place_state             state;
+      col::slice<const uint8> bytes;
+    };
+    struct grid_cell {
+      int32 at[3];
+    };
+
+    // The caller changes only `closing`, between calls. The rest is move_grid's.
+    struct cell_grid {
+      grid_options   options;
+      mem::arena_ref memory;
+      bool           closing; // everything is to leave, as when the game is saved
+      bool           open;    // it has a middle
+      bool           emptied; // it has closed, and what left was listed
+      grid_cell      middle;
+      bool           any_loaded;
+      grid_cell      lower, upper; // the first and last cell of w.loaded, if any
+      grid_place    *places;       // those of the cells round the middle; everywhere is the last
+      uint32         place_count;
+
+      // What is leaving: all of it is saved before any is removed, so that what the bodies gave
+      // each other is stored with both
+      body_id  *leaving;
+      uint32   *leaving_group; // where each one's joined bodies begin in the list
+      place_id *leaving_place;
+      uint32    leaving_count, saved, removed;
+
+      bool       loading;
+      grid_place now; // being loaded
+      usize      next_block;
+      bool       in_block;
+      body_load  block;
+      usize      mark;
+    };
+
+    // The memory, for as long as the grid is used, holds 32 bytes per place: ( 2 N + 1 )^2 of them,
+    // or ^3 for cubes. While bodies leave or come it also holds up to 24 bytes for each. Nothing
+    // else may use it.
+    cell_grid make_grid( const grid_options &o, mem::arena_ref memory );
+
+    struct stored_place {
+      place_id                place;
+      col::slice<const uint8> bytes;
+    };
+    enum place_result : uint32 {
+      place_came         = 0, // its bodies are in the world, and must not be in the store any more
+      place_dropped      = 1, // the focus went elsewhere before it was loaded: it stays stored
+      place_damaged      = 2, // refused, none of it is loaded: set it aside, and go on without
+      place_unnamed_hull = 3, // the same, for a hull that is not in the table
+    };
+    struct done_place {
+      place_id     place;
+      place_result result; // whichever it is, the bytes given for it are not needed any more
+    };
+
+    struct grid_work {
+      col::slice<stored_place> stored;
+      col::slice<place_id>     wanted;
+      col::slice<done_place>   done;
+      // From the focus to the closest border of w.loaded, below 0 outside it: slow down or show a
+      // loading screen when it gets small. Unbounded below 0 when nothing is loaded.
+      fp64 to_edge;
+      bool settled; // nothing leaves, is loaded or is waited for
+      bool full;    // loading waits, since the world has no room for the next place
+      // A body that can't be stored, or of generation 0: its hull is not in the table, or its
+      // position or speed is no number. It stays in the world with what it is joined to
+      body_id unstored;
+    };
+
+    // Call it between steps. It moves the grid when the focus has left the middle cell, saves and
+    // removes what leaves, loads what was given, and sets w.loaded.
+    //
+    // Give the bodies a lasting_id each (body in world.h), or piles that are stored in several
+    // parts lose what the parts gave each other.
+    //
+    // A body leaves when it, and all that it is joined to, lies wholly outside the cells: until
+    // then it stands still. Don't change bodies outside w.loaded while the grid isn't settled.
+    //
+    // A place that was never stored is asked for as well: give no bytes for it, or make its bodies
+    // then, with add_body, and give none.
+    //
+    // With `closing` all bodies leave, whatever the focus is, until `settled`; those the grid can't
+    // store are still in the world. Then the world is empty, and all that there is, is stored.
+    //
+    // What it returns lies in `out`, another arena, for the caller to give back before the next
+    // call. Scratch holds up to 72 bytes per body in the world when the grid moves.
+    grid_work move_grid(
+      world &w, cell_grid &g, const vec3 &focus, col::slice<const geometric::named_hull> hulls,
+      const contact_options &o, mem::arena_ref out, mem::arena_ref scratch
+    );
+
+    // The bytes of a place that was wanted: all that was stored there, one after another, or none.
+    // They must stay until the place is among those done. False when it isn't wanted any more:
+    // then it stays stored, and will be asked for again.
+    bool give_place( cell_grid &g, place_id place, col::slice<const uint8> bytes );
+  } // namespace physics
+} // namespace styx
+
+
+#include <cmath>
+
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      constexpr fp64 most_cell = 5e8; // so that places fit in an int32
+
+      inline uint32 places_across( const cell_grid &g ) { return 4 * g.options.around + 3; }
+
+      inline bool has_axis( const cell_grid &g, uint32 axis ) {
+        return axis != 1 || g.options.cubes;
+      }
+
+      inline fp64 cell_of( const cell_grid &g, fp64 at, uint32 axis ) {
+        const vec3 &o         = g.options.origin;
+        const fp64  origin[3] = { o.x, o.y, o.z };
+        return std::floor( ( at - origin[axis] ) / g.options.side );
+      }
+
+      inline fp64 border_of( const cell_grid &g, int32 cell, uint32 axis ) {
+        const vec3 &o         = g.options.origin;
+        const fp64  origin[3] = { o.x, o.y, o.z };
+        return origin[axis] + cell * g.options.side;
+      }
+
+      // Whether the place belongs to the cells round the middle.
+      inline bool is_round( const cell_grid &g, place_id p ) {
+        if( !g.open ) {
+          return false;
+        }
+        if( p == place_everywhere ) {
+          return true;
+        }
+        const int32 at[3] = { p.x, p.y, p.z }, reach = 2 * int32( g.options.around ) + 1;
+        bool        in = true;
+        for( uint32 k = 0; k < 3; ++k ) {
+          const int32 from = at[k] - 2 * g.middle.at[k];
+          in               = in && ( !has_axis( g, k ) || ( from >= -reach && from <= reach ) );
+        }
+        return in;
+      }
+
+      // Where a place of the cells is kept: at the same index while the grid moves.
+      inline grid_place &place_at( const cell_grid &g, place_id p ) {
+        if( p == place_everywhere ) {
+          return g.places[g.place_count - 1];
+        }
+        const int32 n     = int32( places_across( g ) );
+        const int32 at[3] = { p.x, p.y, p.z };
+        uint32      index = 0;
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( has_axis( g, k ) ) {
+            index = index * uint32( n ) + uint32( ( at[k] % n + n ) % n );
+          }
+        }
+        return g.places[index];
+      }
+
+      // The place of what fills a box, by the first and last cell that it reaches.
+      inline place_id place_of( const cell_grid &g, const axis_box &b ) {
+        int32 at[3] = { 0, 0, 0 };
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( !has_axis( g, k ) ) {
+            continue;
+          }
+          const fp64 first = cell_of( g, b.lower[k], k ), last = cell_of( g, b.upper[k], k );
+          if( !( first >= -most_cell && last <= most_cell && last - first <= 1 ) ) {
+            return place_everywhere; // or its position is no number
+          }
+          at[k] = int32( first ) + int32( last );
+        }
+        return place_id{ at[0], at[1], at[2] };
+      }
+
+      // One of the bodies that leave.
+      struct leaver {
+        place_id place;
+        uint32   root, slot; // the first body of those it is joined to, and its own
+      };
+      struct by_place {
+        bool before( const leaver &a, const leaver &b ) const {
+          return a.place.x != b.place.x ? a.place.x < b.place.x :
+                 a.place.y != b.place.y ? a.place.y < b.place.y :
+                 a.place.z != b.place.z ? a.place.z < b.place.z :
+                 a.root != b.root       ? a.root < b.root :
+                                          a.slot < b.slot;
+        }
+      };
+
+      inline void join_boxes( axis_box &a, const axis_box &b ) {
+        for( uint32 k = 0; k < 3; ++k ) {
+          a.lower[k] = b.lower[k] < a.lower[k] ? b.lower[k] : a.lower[k];
+          a.upper[k] = b.upper[k] > a.upper[k] ? b.upper[k] : a.upper[k];
+        }
+      }
+
+      // Lists the bodies whose place isn't among the cells any more, sorted by place, with what is
+      // joined side by side.
+      inline void list_leaving( const world &w, cell_grid &g, mem::arena_ref scratch ) {
+        const usize         mark   = scratch.pos();
+        algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          if( w.joints[i].used ) {
+            algo::join( joined, w.joints[i].a, w.joints[i].b );
+          }
+        }
+        algo::flatten( joined );
+        axis_box *box = scratch.push_array<axis_box>( w.body_count ); // of all that is joined
+        uint32    n   = 0;
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          const uint32 root  = joined.root[i]; // never above i
+          const bool   known = w.broad.options.enabled && w.broad.bodies[i].tree != 2;
+          if( !w.bodies[i].used ) {
+            continue;
+          }
+          const axis_box b = known ? w.broad.exact[i] : box_of( w.bodies[i], 0 );
+          if( root == i ) {
+            box[i] = b;
+          } else {
+            join_boxes( box[root], b );
+          }
+        }
+        leaver *list = scratch.push_array<leaver>( w.body_count );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          if( w.bodies[i].used ) {
+            const place_id p = place_of( g, box[joined.root[i]] );
+            if( !is_round( g, p ) ) {
+              list[n++] = leaver{ p, joined.root[i], i };
+            }
+          }
+        }
+        algo::quick_sort( list, n, by_place() );
+        g.mark          = g.memory.pos();
+        g.leaving       = g.memory.push_array<body_id>( n );
+        g.leaving_group = g.memory.push_array<uint32>( n );
+        g.leaving_place = g.memory.push_array<place_id>( n );
+        g.leaving_count = n;
+        g.saved = g.removed = 0;
+        for( uint32 i = 0; i < n; ++i ) {
+          const bool same    = i > 0 && list[i].root == list[i - 1].root;
+          g.leaving[i]       = id_of_body( w, list[i].slot );
+          g.leaving_group[i] = same ? g.leaving_group[i - 1] : i;
+          g.leaving_place[i] = list[i].place;
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Lists of what a call did, in scratch until it is done.
+      struct work_lists {
+        stored_place *stored;
+        done_place   *done;
+        uint32        stored_count, done_count;
+      };
+
+      // Saves the next of the bodies that leave: up to `most` of one place, or more when they are
+      // joined. How many.
+      inline uint32 save_next(
+        const world &w, cell_grid &g, uint32 most, col::slice<const geometric::named_hull> hulls,
+        work_lists &lists, body_id &unstored, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        const uint32 from = g.saved;
+        uint32       end  = from;
+        while( end < g.leaving_count && g.leaving_place[end] == g.leaving_place[from] ) {
+          uint32 next = end + 1;
+          while( next < g.leaving_count && g.leaving_group[next] == g.leaving_group[end] ) {
+            ++next;
+          }
+          if( end > from && next - from > most ) {
+            break;
+          }
+          end = next;
+        }
+        const saved_bodies s = save_bodies( w, g.leaving + from, end - from, hulls, out, scratch );
+        if( s.status == storing_ok ) {
+          lists.stored[lists.stored_count++] = stored_place{ g.leaving_place[from], s.bytes };
+          g.saved                            = end;
+          return end - from;
+        }
+        // take what is joined to the body that failed off the list, and try again
+        uint32 bad = from;
+        while( bad < end && g.leaving[bad].slot != s.at.slot ) {
+          ++bad;
+        }
+        unstored           = s.at;
+        const uint32 first = g.leaving_group[bad];
+        uint32       last  = bad + 1;
+        while( last < end && g.leaving_group[last] == first ) {
+          ++last;
+        }
+        const uint32 gone = last - first;
+        for( uint32 i = last; i < g.leaving_count; ++i ) {
+          g.leaving[i - gone]       = g.leaving[i];
+          g.leaving_group[i - gone] = g.leaving_group[i] - gone;
+          g.leaving_place[i - gone] = g.leaving_place[i];
+        }
+        g.leaving_count -= gone;
+        return gone;
+      }
+
+      // Saves and removes what leaves. How many bodies it still may handle.
+      inline uint32 go_on_leaving(
+        world &w, cell_grid &g, uint32 left, col::slice<const geometric::named_hull> hulls,
+        work_lists &lists, body_id &unstored, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        while( left > 0 && g.saved < g.leaving_count ) {
+          const uint32 n = save_next( w, g, left, hulls, lists, unstored, out, scratch );
+          left -= n < left ? n : left;
+        }
+        if( g.saved == g.leaving_count && left > 0 ) {
+          const uint32 rest = g.leaving_count - g.removed, n = rest < left ? rest : left;
+          if( n > 0 ) {
+            remove_listed( w, g.leaving + g.removed, n, false, scratch );
+          }
+          g.removed += n;
+          left -= n;
+          if( g.removed == g.leaving_count ) {
+            g.leaving_count = g.saved = g.removed = 0;
+            g.memory.pop( g.memory.pos() - g.mark );
+          }
+        }
+        return left;
+      }
+
+      // The next of the blocks that a place's bytes are, by the size it says it has. None when it
+      // isn't one.
+      inline col::slice<const uint8> block_at( col::slice<const uint8> bytes, usize at ) {
+        const usize left = bytes.count - at;
+        if( left < header_size ) {
+          return col::slice<const uint8>{ nullptr, 0 };
+        }
+        stored_header    h;
+        mem::byte_stream s = mem::read_stream( bytes.data + at, left );
+        pass_header( s, h );
+        if( h.size < header_size || h.size > left ) {
+          return col::slice<const uint8>{ nullptr, 0 };
+        }
+        return col::slice<const uint8>{ bytes.data + at, usize( h.size ) };
+      }
+
+      // What a place's blocks hold, after looking through them all: it comes whole or not at all.
+      struct blocks_seen {
+        storing_status status;
+        uint64         bodies, joints;
+      };
+      inline blocks_seen check_blocks(
+        col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+        mem::arena_ref scratch
+      ) {
+        blocks_seen seen{ storing_ok, 0, 0 };
+        for( usize at = 0; at < bytes.count && seen.status == storing_ok; ) {
+          const usize                   mark = scratch.pos();
+          const col::slice<const uint8> b    = block_at( bytes, at );
+          const body_load               l    = start_load( b, hulls, scratch );
+          seen.status                        = l.status;
+          seen.bodies += l.bodies;
+          seen.joints += l.joints;
+          at += b.count;
+          scratch.pop( scratch.pos() - mark );
+        }
+        return seen;
+      }
+
+      // The given place that is closest to the middle, with everywhere first, or nullptr.
+      inline grid_place *next_given( const cell_grid &g ) {
+        grid_place *best   = nullptr;
+        fp64        best_d = 0;
+        for( uint32 i = 0; i < g.place_count; ++i ) {
+          grid_place &p = g.places[i];
+          if( p.state != place_given ) {
+            continue;
+          }
+          if( p.id == place_everywhere ) {
+            return &p;
+          }
+          const fp64 x = p.id.x - 2.0 * g.middle.at[0], y = p.id.y - 2.0 * g.middle.at[1];
+          const fp64 z = p.id.z - 2.0 * g.middle.at[2], d = x * x + y * y + z * z;
+          if( best == nullptr || d < best_d ) {
+            best   = &p;
+            best_d = d;
+          }
+        }
+        return best;
+      }
+
+      inline void finish_place(
+        cell_grid &g, place_id place, storing_status status, work_lists &lists
+      ) {
+        const place_result r           = status == storing_ok      ? place_came :
+                                         status == storing_damaged ? place_damaged :
+                                                                     place_unnamed_hull;
+        lists.done[lists.done_count++] = done_place{ place, r };
+        place_at( g, place ).state     = place_loaded;
+      }
+
+      // Loads what was given. True when the world is too full for the next place.
+      inline bool go_on_loading(
+        world &w, cell_grid &g, uint32 left, col::slice<const geometric::named_hull> hulls,
+        const contact_options &o, work_lists &lists, mem::arena_ref scratch
+      ) {
+        for( uint32 i = 0; i < g.place_count && !g.loading; ++i ) { // most have nothing
+          if( g.places[i].state == place_given && g.places[i].bytes.count == 0 ) {
+            finish_place( g, g.places[i].id, storing_ok, lists );
+          }
+        }
+        while( left > 0 ) {
+          if( !g.loading ) {
+            const grid_place *p = next_given( g );
+            if( p == nullptr ) {
+              return false;
+            }
+            const blocks_seen seen = check_blocks( p->bytes, hulls, scratch );
+            if( seen.status != storing_ok ) {
+              finish_place( g, p->id, seen.status, lists );
+              continue;
+            }
+            if(
+              seen.bodies > w.body_capacity - w.body_count + w.free_body_count ||
+              seen.joints > w.joint_capacity - w.joint_count + w.free_joint_count
+            ) {
+              return true;
+            }
+            g.loading    = true;
+            g.in_block   = false;
+            g.now        = *p;
+            g.next_block = 0;
+          }
+          if( !g.in_block ) {
+            if( g.next_block == g.now.bytes.count ) {
+              g.loading = false;
+              finish_place( g, g.now.id, storing_ok, lists );
+              continue;
+            }
+            const col::slice<const uint8> b = block_at( g.now.bytes, g.next_block );
+            g.mark                          = g.memory.pos();
+            g.block                         = begin_load( b, hulls, g.memory );
+            g.in_block                      = true;
+            g.next_block += b.count;
+          }
+          const uint32 before = g.block.loaded;
+          const bool   more   = load_some( w, g.block, left, o, scratch );
+          left -= g.block.loaded - before;
+          if( !more ) {
+            g.in_block = false;
+            g.memory.pop( g.memory.pos() - g.mark );
+          }
+        }
+        return false;
+      }
+
+      // The middle cell for a focus: the one it is in, once it is far enough out of the last.
+      inline grid_cell middle_for( const cell_grid &g, const vec3 &focus ) {
+        const fp64 at[3] = { focus.x, focus.y, focus.z };
+        grid_cell  c     = g.middle;
+        for( uint32 k = 0; k < 3; ++k ) {
+          const fp64 past = g.options.past * g.options.side;
+          const bool in   = g.open && at[k] >= border_of( g, c.at[k], k ) - past &&
+                            at[k] <= border_of( g, c.at[k] + 1, k ) + past;
+          const fp64 cell = cell_of( g, at[k], k );
+          if( has_axis( g, k ) && !in && std::fabs( cell ) < most_cell - g.options.around - 1 ) {
+            c.at[k] = int32( cell );
+          }
+        }
+        return c;
+      }
+
+      // Puts the middle elsewhere, or closes the grid, and lists what then leaves.
+      inline void put_middle(
+        const world &w, cell_grid &g, const grid_cell &middle, bool open, work_lists &lists,
+        mem::arena_ref scratch
+      ) {
+        g.middle  = middle;
+        g.open    = open;
+        g.emptied = !open;
+        for( uint32 i = 0; i < g.place_count; ++i ) {
+          grid_place &p = g.places[i];
+          if( p.state != place_absent && !is_round( g, p.id ) ) {
+            if( p.state == place_given ) {
+              lists.done[lists.done_count++] = done_place{ p.id, place_dropped };
+            }
+            p.state = place_absent;
+          }
+        }
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( has_axis( g, k ) ) {
+            const int32 low = middle.at[k] - int32( g.options.around );
+            const int32 top = middle.at[k] + int32( g.options.around );
+            g.lower.at[k]   = g.lower.at[k] > low ? g.lower.at[k] : low;
+            g.upper.at[k]   = g.upper.at[k] < top ? g.upper.at[k] : top;
+            g.any_loaded    = g.any_loaded && g.lower.at[k] <= g.upper.at[k];
+          }
+        }
+        g.any_loaded = g.any_loaded && open;
+        list_leaving( w, g, scratch );
+      }
+
+      // Asks for the places that aren't here.
+      inline col::slice<place_id> want_places( cell_grid &g, mem::arena_ref out ) {
+        place_id   *wanted = out.push_array<place_id>( g.place_count );
+        usize       n      = 0;
+        const int32 reach = 2 * int32( g.options.around ) + 1, up = g.options.cubes ? reach : 0;
+        const int32 x = 2 * g.middle.at[0], y = 2 * g.middle.at[1], z = 2 * g.middle.at[2];
+        grid_place &all = place_at( g, place_everywhere );
+        if( all.state == place_absent ) {
+          all         = grid_place{ place_everywhere, place_wanted, { nullptr, 0 } };
+          wanted[n++] = place_everywhere;
+        }
+        for( int32 i = -reach; i <= reach; ++i ) {
+          for( int32 j = -up; j <= up; ++j ) {
+            for( int32 k = -reach; k <= reach; ++k ) {
+              const place_id id{ x + i, y + j, z + k };
+              grid_place    &p = place_at( g, id );
+              if( p.state == place_absent ) {
+                p           = grid_place{ id, place_wanted, { nullptr, 0 } };
+                wanted[n++] = id;
+              }
+            }
+          }
+        }
+        out.resize_last( wanted, g.place_count * sizeof( place_id ), n * sizeof( place_id ) );
+        return col::slice<place_id>{ wanted, n };
+      }
+
+      // Whether all of the cells from `a` to `b` are loaded, with the borders round them.
+      inline bool all_loaded( const cell_grid &g, const grid_cell &a, const grid_cell &b ) {
+        int32 from[3], to[3];
+        for( uint32 k = 0; k < 3; ++k ) {
+          from[k] = has_axis( g, k ) ? 2 * a.at[k] - 1 : 0;
+          to[k]   = has_axis( g, k ) ? 2 * b.at[k] + 1 : 0;
+        }
+        for( int32 x = from[0]; x <= to[0]; ++x ) {
+          for( int32 y = from[1]; y <= to[1]; ++y ) {
+            for( int32 z = from[2]; z <= to[2]; ++z ) {
+              if( place_at( g, place_id{ x, y, z } ).state != place_loaded ) {
+                return false;
+              }
+            }
+          }
+        }
+        return true;
+      }
+
+      // Makes the loaded box as large as the loaded cells allow, a side at a time, and sets
+      // w.loaded to it.
+      inline void grow_loaded( world &w, cell_grid &g ) {
+        const bool ready = g.open && place_at( g, place_everywhere ).state == place_loaded;
+        bool       in    = g.any_loaded; // the middle, where the focus is
+        for( uint32 k = 0; k < 3; ++k ) {
+          in = in && g.middle.at[k] >= g.lower.at[k] && g.middle.at[k] <= g.upper.at[k];
+        }
+        if( ready && !in && all_loaded( g, g.middle, g.middle ) ) {
+          g.any_loaded = true;
+          g.lower = g.upper = g.middle;
+        }
+        bool more = ready && g.any_loaded;
+        while( more ) {
+          more = false;
+          for( uint32 side = 0; side < 6; ++side ) {
+            const uint32 k = side >> 1;
+            const int32  s = ( side & 1 ) != 0 ? 1 : -1;
+            grid_cell    a = g.lower, b = g.upper; // the layer of cells beyond that side
+            a.at[k] = b.at[k] = ( s > 0 ? g.upper.at[k] : g.lower.at[k] ) + s;
+            const int32 off   = a.at[k] - g.middle.at[k];
+            if(
+              !has_axis( g, k ) || ( off < 0 ? -off : off ) > int32( g.options.around ) ||
+              !all_loaded( g, a, b )
+            ) {
+              continue;
+            }
+            ( s > 0 ? g.upper : g.lower ).at[k] += s;
+            more = true;
+          }
+        }
+        for( uint32 k = 0; k < 3; ++k ) {
+          const bool all    = g.any_loaded && !has_axis( g, k );
+          w.loaded.lower[k] = all          ? -unbounded :
+                              g.any_loaded ? border_of( g, g.lower.at[k], k ) :
+                                             unbounded; // nothing is inside
+          w.loaded.upper[k] = all          ? unbounded :
+                              g.any_loaded ? border_of( g, g.upper.at[k] + 1, k ) :
+                                             -unbounded;
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline cell_grid make_grid( const grid_options &o, mem::arena_ref memory ) {
+      cell_grid g{ o, memory }; // the rest is 0
+      g.now          = grid_place{ place_everywhere, place_absent, { nullptr, 0 } };
+      const uint32 n = helpers::places_across( g );
+      g.place_count  = n * n * ( o.cubes ? n : 1 ) + 1;
+      g.places       = memory.push_array<grid_place>( g.place_count );
+      for( uint32 i = 0; i < g.place_count; ++i ) {
+        g.places[i] = grid_place{ place_everywhere, place_absent, { nullptr, 0 } };
+      }
+      return g;
+    }
+
+    inline grid_work move_grid(
+      world &w, cell_grid &g, const vec3 &focus, col::slice<const geometric::named_hull> hulls,
+      const contact_options &o, mem::arena_ref out, mem::arena_ref scratch
+    ) {
+      const usize         mark = scratch.pos();
+      helpers::work_lists lists{ nullptr, nullptr, 0, 0 };
+      grid_work           r{ { nullptr, 0 }, { nullptr, 0 }, { nullptr, 0 }, 0,
+                             false,          false,          body_id{ 0, 0 } };
+      lists.done = scratch.push_array<done_place>( 2 * usize( g.place_count ) );
+
+      // The grid moves only between places and after what left the last time
+      if( g.leaving_count == 0 && !g.loading ) {
+        const grid_cell middle = helpers::middle_for( g, focus );
+        const bool      same   = middle.at[0] == g.middle.at[0] && middle.at[1] == g.middle.at[1] &&
+                                 middle.at[2] == g.middle.at[2];
+        if( g.closing ? !g.emptied : !g.open || !same ) {
+          helpers::put_middle( w, g, middle, !g.closing, lists, scratch );
+          if( g.leaving_count == 0 ) {
+            g.memory.pop( g.memory.pos() - g.mark );
+          }
+        }
+      }
+      const uint32 budget = g.options.bodies_per_step > 0 ? g.options.bodies_per_step : 1;
+      const uint32 rest   = g.leaving_count - g.saved;
+      lists.stored        = scratch.push_array<stored_place>( rest < budget ? rest : budget );
+      uint32 left         = budget;
+      if( g.leaving_count > 0 ) {
+        left = helpers::go_on_leaving( w, g, left, hulls, lists, r.unstored, out, scratch );
+      }
+      if( g.leaving_count == 0 && g.open ) {
+        r.full = helpers::go_on_loading( w, g, left, hulls, o, lists, scratch );
+      }
+      if( g.open ) {
+        r.wanted = helpers::want_places( g, out );
+      }
+      helpers::grow_loaded( w, g );
+
+      r.stored = col::slice<stored_place>{
+        out.push_array<stored_place>( lists.stored, lists.stored_count ), lists.stored_count
+      };
+      r.done = col::slice<done_place>{
+        out.push_array<done_place>( lists.done, lists.done_count ), lists.done_count
+      };
+      r.settled = g.leaving_count == 0 && ( g.closing ? g.emptied : g.open );
+      for( uint32 i = 0; i < g.place_count && g.open; ++i ) {
+        r.settled = r.settled && g.places[i].state == place_loaded;
+      }
+      const fp64 at[3] = { focus.x, focus.y, focus.z };
+      r.to_edge        = g.any_loaded ? unbounded : -unbounded;
+      for( uint32 k = 0; k < 3; ++k ) {
+        r.to_edge = std::fmin( r.to_edge, at[k] - w.loaded.lower[k] );
+        r.to_edge = std::fmin( r.to_edge, w.loaded.upper[k] - at[k] );
+      }
+      scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
+    inline bool give_place( cell_grid &g, place_id place, col::slice<const uint8> bytes ) {
+      if( !helpers::is_round( g, place ) ) {
+        return false;
+      }
+      grid_place &p = helpers::place_at( g, place );
+      if( p.id != place || p.state != place_wanted ) {
+        return false;
+      }
+      p.state = place_given;
+      p.bytes = bytes;
+      return true;
     }
   } // namespace physics
 } // namespace styx
@@ -58867,756 +60374,6 @@ namespace styx {
       }
       scratch.pop( scratch.pos() - mark );
       update_boxes( w, scratch );
-    }
-  } // namespace physics
-} // namespace styx
-
-
-namespace styx {
-  namespace physics {
-    // Bodies as bytes, to take a part of the world out and put it back later:
-    //
-    //   // out: the borders first, then what they leave outside
-    //   w.loaded                       = box;
-    //   const col::slice<body_id> gone = find_outside( w, box, memory, scratch );
-    //   const uint32 count             = uint32( gone.count );
-    //   const saved_bodies cell = save_bodies( w, gone.data, count, hulls, memory, scratch );
-    //   remove_bodies( w, gone.data, count, scratch );
-    //
-    //   // in, 500 bodies per step
-    //   body_load l = start_load( cell.bytes, hulls, memory );
-    //   while( load_some( w, l, 500, o.contacts, scratch ) ) {
-    //     step( w, state, dt, o, scratch );
-    //   }
-    //   w.loaded = larger_box;
-    //
-    // The bytes hold the bodies with all that belongs to them, their joints, and what the contacts
-    // of the sleeping ones gave. They hold no pointers and no slots, so they can go to a file and
-    // into another world. Files, compression and when to do it are the caller's.
-    //
-    // Hulls are not among them. A body borrows its hull, and the bytes hold the number that the
-    // caller's table gives it (geometric::named_hull, shape_bytes.h). An empty table does when
-    // there are none.
-
-    enum storing_status : uint32 {
-      storing_ok           = 0,
-      storing_joint_split  = 1, // a body is joined to one that is not among them
-      storing_unnamed_hull = 2, // a hull that is not in the table
-      storing_damaged      = 3, // the bytes are not what save_bodies made, or of another version
-    };
-
-    struct saved_bodies {
-      storing_status          status;
-      body_id                 at;    // when not ok: a body that it failed at
-      col::slice<const uint8> bytes; // none when not ok
-    };
-
-    // The bodies as they are now, for between steps; stale ids and those given twice are left out.
-    // The world stays as it is. Static bodies come first among the bytes, then the others in the
-    // order given.
-    //
-    // What two sleeping or frozen bodies gave each other is stored, so that a pile stands as it
-    // did. For a contact with a body that is not among them, such as a large piece of ground that
-    // stays, that needs a lasting_id in the other one.
-    //
-    // The bytes lie in `memory` for the caller to give back: about 320 for a box that sleeps, 155
-    // for one that is static, 390 per joint and 106 per contact with 4 points. Scratch, another
-    // arena, holds 4 bytes per body in the world, 16 per body saved, 4 per joint and per contact
-    // in the world and the table of hulls, and is given back.
-    saved_bodies save_bodies(
-      const world &w, const body_id *ids, uint32 count,
-      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
-    );
-
-    // A load on its way.
-    struct body_load {
-      storing_status status;
-      uint32         bodies, joints; // how many there are in all: the world needs room for them
-      uint32         loaded;         // the bodies that are in the world so far
-      body_id       *ids;            // theirs, in the order of the bytes
-      col::slice<const uint8>  bytes;
-      usize                    at; // where in them the next body is
-      geometric::hulls_by_name hulls;
-    };
-
-    // Looks through the bytes and changes nothing yet. Bytes that were damaged, cut short or made
-    // up are refused, whatever is in them, and so are those with a hull that the table lacks.
-    //
-    // The bytes must stay until the load is done, and lie anywhere. `memory` keeps 8 bytes per body
-    // and the table of hulls until then.
-    body_load start_load(
-      col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
-      mem::arena_ref memory
-    );
-
-    // Puts up to `most` more bodies in the world, with their joints to those already there. True
-    // while there are more.
-    //
-    // Sleeping bodies come back asleep, with their contacts, which are searched for as they come:
-    // `o` is the step's own. Others come frozen (borders.h), and go on with their speed from the
-    // next step on, once they are inside w.loaded. So load a part at a time only outside it, or
-    // what is there would move while the rest is missing; nothing outside does.
-    //
-    // It doesn't look whether a body is in the world already. A full world is reported through
-    // STYX_MEM_FAIL, then abort. Does nothing for a load that is not ok. Scratch is given back: as
-    // for find_contacts, with one pair's manifold at a time.
-    bool load_some(
-      world &w, body_load &l, uint32 most, const contact_options &o, mem::arena_ref scratch
-    );
-
-    // All at once.
-    body_load load_bodies(
-      world &w, col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
-      const contact_options &o, mem::arena_ref memory, mem::arena_ref scratch
-    );
-  } // namespace physics
-} // namespace styx
-
-
-
-#include <cmath>
-
-
-// The bytes of storing.h: a header, then the bodies one after another. Behind each body are its
-// joints and contacts with bodies before it, so they can be put in as they come.
-
-namespace styx {
-  namespace physics {
-    namespace helpers {
-      constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
-      constexpr uint32 stored_version = 1;                     // raise it with any change here
-      constexpr usize  header_size    = 40;
-      constexpr usize  record_room    = 1024; // more than any one record takes
-
-      struct stored_header {
-        uint64 mark, size, sum;
-        uint32 version, bodies, joints, contacts;
-      };
-
-      inline void pass_header( mem::byte_stream &s, stored_header &h ) {
-        mem::pass( s, h.mark );
-        mem::pass( s, h.version );
-        mem::pass( s, h.bodies );
-        mem::pass( s, h.joints );
-        mem::pass( s, h.contacts );
-        mem::pass( s, h.size );
-        mem::pass( s, h.sum ); // last: of all the others and what follows
-      }
-
-      // Differs for any two blocks that differ in one place, and all but surely for others.
-      inline uint64 sum_of( const uint8 *data, usize size, uint64 h ) {
-        for( usize at = 0; at < size; at += 8 ) {
-          uint64      word = 0;
-          const usize left = size - at;
-          std::memcpy( &word, data + at, left < 8 ? left : 8 );
-          h = ( h ^ word ) * 0x9e3779b97f4a7c15ull;
-          h ^= h >> 32;
-        }
-        return h;
-      }
-      inline uint64 sum_of_stored( const uint8 *data, usize size ) {
-        const uint64 h = sum_of( data, header_size - 8, stored_mark );
-        return sum_of( data + header_size, size - header_size, h );
-      }
-
-      enum stored_kind : uint8 {
-        stored_static = 0,
-        stored_asleep = 1,
-        stored_moving = 2, // or frozen
-      };
-
-      // What is stored of a body besides its shape's core.
-      struct stored_body {
-        body   b; // its mass and speed as when it is awake
-        uint8  kind;
-        uint32 ring; // the first body of those it sleeps with, or itself
-        uint32 joints, contacts;
-      };
-
-      inline void pass_body( mem::byte_stream &s, stored_body &r ) {
-        body &b = r.b;
-        mem::pass( s, r.kind );
-        mem::pass( s, r.joints );
-        mem::pass( s, r.contacts );
-        mem::pass( s, b.lasting_id );
-        geometric::pass( s, b.position );
-        geometric::pass( s, b.rotation );
-        mem::pass( s, b.friction );
-        mem::pass( s, b.restitution );
-        mem::pass( s, b.rolling );
-        mem::pass( s, b.group );
-        if( r.kind == stored_asleep ) {
-          mem::pass( s, b.sleep_time );
-          mem::pass( s, r.ring );
-        }
-        // static ones have neither mass nor speed, as a rule
-        const vec3 none( 0, 0, 0 );
-        bool       moves = !( b.velocity == none ) || !( b.angular_velocity == none );
-        bool       heavy = b.inverse_mass != 0 || !( b.inertia_local == mat3( 0.0 ) );
-        mem::pass_flag( s, moves );
-        mem::pass_flag( s, heavy );
-        if( moves ) {
-          geometric::pass( s, b.velocity );
-          geometric::pass( s, b.angular_velocity );
-        }
-        if( heavy ) {
-          mem::pass( s, b.inverse_mass );
-          geometric::pass( s, b.inertia_local );
-          geometric::pass( s, b.inverse_inertia_local );
-          mem::pass_flag( s, b.gyroscopic );
-        }
-      }
-
-      // `ends` are the places of the joint's bodies among the bytes.
-      inline void pass_joint( mem::byte_stream &s, joint &j, uint32 ends[2] ) {
-        mem::pass( s, ends[0] );
-        mem::pass( s, ends[1] );
-        geometric::pass( s, j.local_a );
-        geometric::pass( s, j.local_b );
-        mem::pass_flag( s, j.hinge );
-        geometric::pass( s, j.axis_a );
-        geometric::pass( s, j.axis_b );
-        geometric::pass( s, j.perp_a[0] );
-        geometric::pass( s, j.perp_a[1] );
-        geometric::pass( s, j.ref_a );
-        geometric::pass( s, j.ref_b );
-        mem::pass_flag( s, j.limit );
-        mem::pass( s, j.lower );
-        mem::pass( s, j.upper );
-        mem::pass_flag( s, j.tilt_limit );
-        mem::pass( s, j.most_tilt );
-        mem::pass( s, j.hertz );
-        mem::pass( s, j.damping_ratio );
-        mem::pass( s, j.friction );
-        mem::pass( s, j.motor_speed );
-        mem::pass( s, j.target_time );
-        mem::pass( s, j.target_angle );
-        geometric::pass( s, j.target_pose );
-        geometric::pass( s, j.impulse.force );
-        mem::pass( s, j.impulse.align[0] );
-        mem::pass( s, j.impulse.align[1] );
-        mem::pass( s, j.impulse.limit );
-        mem::pass( s, j.impulse.tilt );
-        geometric::pass( s, j.impulse.friction );
-      }
-
-      // What a contact gave the body that it is stored with, and where. The shapes are asked anew
-      // for the rest, so a fp32 is enough.
-      struct stored_contact {
-        bool   among; // the other body is among the bytes too
-        uint64 other; // its place there, else its lasting id
-        fp64   force; // contact_pair::asleep_force
-        fp64   twist; // about the normal: the same for both bodies
-        vec3   friction, rolling;
-        uint8  count;
-        fp64   normal[geometric::manifold_point_room];
-        vec3   point[geometric::manifold_point_room]; // in the body's frame
-      };
-
-      inline void pass_rounded( mem::byte_stream &s, vec3 &v ) {
-        fp64 at[3] = { v.x, v.y, v.z };
-        for( fp64 &x : at ) {
-          mem::pass_rounded( s, x );
-        }
-        v = vec3( at[0], at[1], at[2] );
-      }
-
-      inline void pass_contact( mem::byte_stream &s, stored_contact &c ) {
-        mem::pass_flag( s, c.among );
-        mem::pass( s, c.other );
-        mem::pass_rounded( s, c.force );
-        mem::pass_rounded( s, c.twist );
-        pass_rounded( s, c.friction );
-        pass_rounded( s, c.rolling );
-        mem::pass( s, c.count );
-        s.ended = s.ended || c.count > geometric::manifold_point_room;
-        for( uint32 k = 0; k < c.count && !s.ended; ++k ) {
-          mem::pass_rounded( s, c.normal[k] );
-          pass_rounded( s, c.point[k] );
-        }
-      }
-
-      // ---- Saving ----
-
-      // The bodies to save and, per body, lists of the joints and the latest contacts that go
-      // behind it.
-      struct save_plan {
-        uint32 *slots; // in the order of the bytes
-        uint32  count;
-        uint32 *place;                        // per slot, where it comes there, or no_body
-        uint32 *first_joint, *next_joint;     // per place, and per joint
-        uint32 *first_contact, *next_contact; // per place, and per contact of world::contacts
-        uint32  joints, contacts;             // written so far
-        body_id split;                        // a body with a joint that is split, or 0
-      };
-
-      inline save_plan plan_save(
-        const world &w, const body_id *ids, uint32 count, mem::arena_ref scratch
-      ) {
-        save_plan p;
-        p.place = scratch.push_array<uint32>( w.body_count );
-        p.slots = scratch.push_array<uint32>( count );
-        p.count = p.joints = p.contacts = 0;
-        p.split                         = body_id{ 0, 0 };
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          p.place[i] = no_body;
-        }
-        // static ones first: a contact is held in the list of the other body, which so comes later
-        for( uint32 pass = 0; pass < 2; ++pass ) {
-          for( uint32 i = 0; i < count; ++i ) {
-            const body  *b    = find_body( w, ids[i] );
-            const uint32 slot = ids[i].slot;
-            if( b != nullptr && p.place[slot] == no_body && is_static( *b ) == ( pass == 0 ) ) {
-              p.place[slot]      = p.count;
-              p.slots[p.count++] = slot;
-            }
-          }
-        }
-        p.first_joint   = scratch.push_array<uint32>( p.count );
-        p.first_contact = scratch.push_array<uint32>( p.count );
-        p.next_joint    = scratch.push_array<uint32>( w.joint_count );
-        p.next_contact  = scratch.push_array<uint32>( w.contacts.count );
-        for( uint32 i = 0; i < p.count; ++i ) {
-          p.first_joint[i] = p.first_contact[i] = no_contact;
-        }
-        for( uint32 i = w.joint_count; i-- > 0; ) { // backwards, so that the lists rise
-          const joint &j = w.joints[i];
-          if( !j.used || ( p.place[j.a] == no_body && p.place[j.b] == no_body ) ) {
-            continue;
-          }
-          const uint32 a = p.place[j.a], b = p.place[j.b];
-          if( a == no_body || b == no_body ) {
-            p.split = id_of_body( w, a == no_body ? j.b : j.a );
-            continue;
-          }
-          const uint32 later   = a > b ? a : b;
-          p.next_joint[i]      = p.first_joint[later];
-          p.first_joint[later] = i;
-        }
-        for( uint32 i = w.contacts.count; i-- > 0; ) {
-          const contact_pair &c = w.contacts.items[i];
-          const uint32        a = p.place[c.a], b = p.place[c.b];
-          if( a == no_body && b == no_body ) {
-            continue;
-          }
-          const uint32 later     = a == no_body ? b : b == no_body ? a : a > b ? a : b;
-          p.next_contact[i]      = p.first_contact[later];
-          p.first_contact[later] = i;
-        }
-        return p;
-      }
-
-      inline void write_record( mem::arena_ref memory, const uint8 *data, usize size ) {
-        std::memcpy( memory.push_bytes( size, 1 ), data, size );
-      }
-
-      // Writes a contact behind the body at `place`, if it belongs there. How many it wrote.
-      inline uint32 write_contact(
-        const world &w, const save_plan &p, uint32 place, const contact_pair &c,
-        mem::arena_ref memory
-      ) {
-        const uint32 slot = p.slots[place], other = c.a == slot ? c.b : c.a;
-        const body  &o = w.bodies[other];
-        const bool   here =
-          c.generation_a == w.bodies[c.a].generation && c.generation_b == w.bodies[c.b].generation;
-        const bool among = p.place[other] != no_body;
-        if( !here || ( among ? p.place[other] > place : o.lasting_id == 0 ) ) {
-          return 0;
-        }
-        const fp64     side = c.a == slot ? 1 : -1;
-        const vec3    *at   = c.a == slot ? c.local_a : c.local_b;
-        stored_contact r;
-        r.among    = among;
-        r.other    = among ? p.place[other] : o.lasting_id;
-        r.force    = c.asleep_force;
-        r.twist    = c.impulse.twist;
-        r.friction = c.impulse.friction * side;
-        r.rolling  = c.impulse.rolling * side;
-        r.count    = uint8( c.m.count );
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          r.normal[k] = c.impulse.normal[k];
-          r.point[k]  = at[k];
-        }
-        uint8            room[record_room];
-        mem::byte_stream s = mem::write_stream( room, sizeof room );
-        pass_contact( s, r );
-        write_record( memory, room, s.at );
-        return 1;
-      }
-
-      // Writes the body at `place` with its joints and contacts. False for a hull without a name.
-      // `ring` holds per place the first body of the same ring.
-      inline bool write_body(
-        const world &w, save_plan &p, uint32 place, const uint32 *ring,
-        const geometric::hulls_by_data &hulls, mem::arena_ref memory
-      ) {
-        const uint32 slot = p.slots[place];
-        stored_body  r;
-        r.b        = w.bodies[slot];
-        r.kind     = is_static( r.b )          ? stored_static :
-                     r.b.asleep && !r.b.frozen ? stored_asleep :
-                                                 stored_moving;
-        r.ring     = ring[place];
-        r.joints   = 0;
-        r.contacts = 0;
-        if( r.b.asleep ) {
-          r.b.inverse_mass          = r.b.awake_inverse_mass;
-          r.b.inverse_inertia_local = r.b.awake_inverse_inertia_local;
-        }
-        if( r.b.frozen ) {
-          r.b.velocity         = r.b.frozen_velocity;
-          r.b.angular_velocity = r.b.frozen_angular;
-        }
-        uint8            room[record_room];
-        mem::byte_stream s = mem::write_stream( room, sizeof room );
-        pass_body( s, r );
-        const bool  named = geometric::write_core( s, r.b.core, hulls );
-        uint8      *start = static_cast<uint8 *>( memory.push_bytes( s.at, 1 ) );
-        const usize size  = s.at;
-        std::memcpy( start, room, size );
-        for( uint32 i = p.first_joint[place]; i != no_contact; i = p.next_joint[i] ) {
-          joint  j       = w.joints[i];
-          uint32 ends[2] = { p.place[j.a], p.place[j.b] };
-          s              = mem::write_stream( room, sizeof room );
-          pass_joint( s, j, ends );
-          write_record( memory, room, s.at );
-          ++r.joints;
-        }
-        for( uint32 i = p.first_contact[place]; i != no_contact; i = p.next_contact[i] ) {
-          r.contacts += write_contact( w, p, place, w.contacts.items[i], memory );
-        }
-        for( uint32 at            = r.kind == stored_static ? no_contact : w.resting.first[slot];
-             at != no_contact; at = next_resting( w, at, slot ) ) {
-          r.contacts += write_contact( w, p, place, w.resting.items[at].contact, memory );
-        }
-        p.joints += r.joints;
-        p.contacts += r.contacts;
-        s = mem::write_stream( room, sizeof room ); // once more, now that the numbers are known
-        pass_body( s, r );
-        std::memcpy( start, room, s.at );
-        return named;
-      }
-
-      // Per place, the first body of the ring it sleeps in; itself when it has none.
-      inline const uint32 *find_rings(
-        const world &w, const save_plan &p, mem::arena_ref scratch
-      ) {
-        uint32 *ring = scratch.push_array<uint32>( p.count );
-        for( uint32 i = 0; i < p.count; ++i ) {
-          ring[i] = no_body;
-        }
-        for( uint32 i = 0; i < p.count; ++i ) {
-          if( ring[i] != no_body ) {
-            continue;
-          }
-          ring[i] = i;
-          for( uint32 at = w.bodies[p.slots[i]].next_asleep; at != no_island && at != p.slots[i];
-               at        = w.bodies[at].next_asleep ) {
-            if( p.place[at] != no_body ) {
-              ring[p.place[at]] = i;
-            }
-          }
-        }
-        return ring;
-      }
-
-      // ---- Loading ----
-
-      inline bool is_finite( const vec3 &v ) {
-        return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
-      }
-
-      // Whether a body that was read can be put in a world as the one at `place`.
-      inline bool is_sound( const stored_body &r, uint32 place ) {
-        const body &b = r.b;
-        const fp64  l = b.rotation.x * b.rotation.x + b.rotation.y * b.rotation.y +
-                        b.rotation.z * b.rotation.z + b.rotation.w * b.rotation.w;
-        return r.kind <= stored_moving && r.ring <= place && is_finite( b.position ) &&
-               std::fabs( l - 1 ) < 1e-3 && is_finite( b.velocity ) &&
-               is_finite( b.angular_velocity ) && std::isfinite( b.inverse_mass ) &&
-               ( b.inverse_mass != 0 ) == ( r.kind != stored_static ) && b.inverse_mass >= 0;
-      }
-
-      inline stored_body read_body( mem::byte_stream &s, uint32 place ) {
-        stored_body r;
-        r.b    = free_body( 1 );
-        r.kind = stored_static;
-        r.ring = place;
-        pass_body( s, r );
-        return r;
-      }
-
-      // Goes through all of the bytes behind the header as a load will, and says whether it can.
-      inline storing_status check_stored(
-        col::slice<const uint8> bytes, const stored_header &h, const geometric::hulls_by_name &hulls
-      ) {
-        mem::byte_stream s      = mem::read_stream( bytes.data, bytes.count );
-        storing_status   status = storing_ok;
-        uint64           joints = 0, contacts = 0;
-        s.at = header_size;
-        for( uint32 place = 0; place < h.bodies; ++place ) {
-          const stored_body              r    = read_body( s, place );
-          const geometric::read_core_res core = geometric::read_core( s, hulls );
-          if( s.ended || !is_sound( r, place ) || core.status == geometric::read_core_damaged ) {
-            return storing_damaged;
-          }
-          status = core.status == geometric::read_core_unknown ? storing_unnamed_hull : status;
-          for( uint32 k = 0; k < r.joints; ++k ) {
-            joint  j;
-            uint32 ends[2];
-            pass_joint( s, j, ends );
-            const uint32 later = ends[0] > ends[1] ? ends[0] : ends[1];
-            if( s.ended || later != place || ends[0] == ends[1] ) {
-              return storing_damaged;
-            }
-          }
-          for( uint32 k = 0; k < r.contacts; ++k ) {
-            stored_contact c;
-            pass_contact( s, c );
-            if( s.ended || ( c.among && c.other >= place ) ) {
-              return storing_damaged;
-            }
-          }
-          joints += r.joints;
-          contacts += r.contacts;
-        }
-        const bool whole = s.at == bytes.count && joints == h.joints && contacts == h.contacts;
-        return whole ? status : storing_damaged;
-      }
-
-      // Puts a body in the world that is asleep, frozen or static.
-      inline body_id put_body( world &w, const stored_body &r, mem::arena_ref scratch ) {
-        const body_id id              = take_body_slot( w );
-        body          b               = r.b;
-        b.generation                  = id.generation;
-        b.used                        = true;
-        b.bound                       = bound_of( b.core );
-        b.inverse_inertia             = world_inverse_inertia( b );
-        b.awake_inverse_mass          = b.inverse_mass;
-        b.awake_inverse_inertia_local = b.inverse_inertia_local;
-        if( r.kind != stored_static ) {
-          const vec3 v = b.velocity, turn = b.angular_velocity;
-          sleep_body( b );
-          b.frozen = r.kind == stored_moving;
-          if( b.frozen ) {
-            b.frozen_velocity                = v;
-            b.frozen_angular                 = turn;
-            w.frozen.slots[w.frozen.count++] = id.slot;
-          }
-        }
-        drop_contacts_of( w, id.slot );
-        w.bodies[id.slot] = b;
-        note_active( w, id.slot );
-        note_added( w, id.slot, scratch );
-        return id;
-      }
-
-      // Puts a body in the ring of one that still sleeps.
-      inline void join_ring( world &w, body_id id, body_id first ) {
-        body *b = find_body( w, first );
-        if( b == nullptr || !b->asleep || b->frozen || first.slot == id.slot ) {
-          return;
-        }
-        w.bodies[id.slot].next_asleep = b->next_asleep == no_island ? first.slot : b->next_asleep;
-        b->next_asleep                = id.slot;
-      }
-
-      inline void put_joint( world &w, joint j, body_id a, body_id b ) {
-        if( find_body( w, a ) == nullptr || find_body( w, b ) == nullptr ) {
-          return; // it was removed since the first part of the load
-        }
-        const joint_id id = take_joint_slot( w );
-        j.a               = a.slot;
-        j.b               = b.slot;
-        j.generation      = id.generation;
-        j.used            = true;
-        w.joints[id.slot] = j;
-        ++w.joined[pair_key( a.slot, b.slot )];
-      }
-
-      // Gives a contact that was found now what the body in `slot` got from it when it was stored,
-      // each point from the closest one then.
-      inline void give_stored( contact_pair &c, uint32 slot, const stored_contact &r ) {
-        const fp64  side                                  = c.a == slot ? 1 : -1;
-        const vec3 *at                                    = c.a == slot ? c.local_a : c.local_b;
-        bool        taken[geometric::manifold_point_room] = {};
-        c.asleep_force                                    = r.force;
-        c.impulse.twist                                   = r.twist;
-        c.impulse.friction                                = r.friction * side;
-        c.impulse.rolling                                 = r.rolling * side;
-        for( uint32 i = 0; i < c.m.count; ++i ) {
-          uint32 best   = r.count;
-          fp64   best_d = contact_margin * contact_margin;
-          for( uint32 k = 0; k < r.count; ++k ) {
-            const vec3 d = at[i] - r.point[k];
-            if( !taken[k] && dot( d, d ) < best_d ) {
-              best_d = dot( d, d );
-              best   = k;
-            }
-          }
-          if( best < r.count ) {
-            taken[best]         = true;
-            c.impulse.normal[i] = r.normal[best];
-          }
-        }
-      }
-
-      // Finds the contacts of a body that was just put in with what rests around it, and holds
-      // them. `theirs` are what the bytes know of them.
-      inline void put_contacts(
-        world &w, body_id id, const stored_contact *theirs, uint32 count, const body_id *ids,
-        const contact_options &o, mem::arena_ref scratch
-      ) {
-        const usize                 mark  = scratch.pos();
-        const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
-        for( usize i = 0; i < pairs.count; ++i ) {
-          const body_pair p     = pairs.data[i];
-          const uint32    other = p.a == id.slot ? p.b : p.a;
-          const body     &b     = w.bodies[other];
-          if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
-            continue;
-          }
-          contact_pair c = contact_of( w, p, nullptr, o, scratch );
-          if( c.m.count == 0 ) {
-            continue;
-          }
-          c.asleep_middle = vec3( 0, 0, 0 );
-          for( uint32 k = 0; k < count; ++k ) {
-            const stored_contact &r = theirs[k];
-            const bool            same =
-              r.among ? ids[r.other].slot == other && ids[r.other].generation == b.generation :
-                        r.other == b.lasting_id;
-            if( same ) {
-              give_stored( c, id.slot, r );
-              break;
-            }
-          }
-          hold_contact( w, c );
-        }
-        scratch.pop( scratch.pos() - mark );
-      }
-    } // namespace helpers
-  } // namespace physics
-} // namespace styx
-
-namespace styx {
-  namespace physics {
-    inline saved_bodies save_bodies(
-      const world &w, const body_id *ids, uint32 count,
-      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
-    ) {
-      const usize                    mark  = scratch.pos();
-      const geometric::hulls_by_data table = geometric::sort_by_data( hulls, scratch );
-      helpers::save_plan             p     = helpers::plan_save( w, ids, count, scratch );
-      saved_bodies                   r{ storing_ok, body_id{ 0, 0 }, { nullptr, 0 } };
-      if( p.split.generation != 0 ) {
-        scratch.pop( scratch.pos() - mark );
-        r.status = storing_joint_split;
-        r.at     = p.split;
-        return r;
-      }
-      const uint32 *ring = helpers::find_rings( w, p, scratch );
-      uint8        *data = static_cast<uint8 *>( memory.push_bytes( helpers::header_size, 1 ) );
-      const usize   from = memory.pos();
-      for( uint32 place = 0; place < p.count && r.status == storing_ok; ++place ) {
-        if( !helpers::write_body( w, p, place, ring, table, memory ) ) {
-          r.status = storing_unnamed_hull;
-          r.at     = id_of_body( w, p.slots[place] );
-        }
-      }
-      const usize size = helpers::header_size + memory.pos() - from;
-      if( r.status == storing_ok ) {
-        helpers::stored_header h{
-          helpers::stored_mark, size, 0, helpers::stored_version, p.count, p.joints, p.contacts
-        };
-        for( uint32 pass = 0; pass < 2; ++pass ) { // the sum is of the others
-          mem::byte_stream s = mem::write_stream( data, helpers::header_size );
-          helpers::pass_header( s, h );
-          h.sum = helpers::sum_of_stored( data, size );
-        }
-        r.bytes = col::slice<const uint8>{ data, size };
-      } else {
-        memory.pop( size );
-      }
-      scratch.pop( scratch.pos() - mark );
-      return r;
-    }
-
-    inline body_load start_load(
-      col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
-      mem::arena_ref memory
-    ) {
-      body_load l{ storing_damaged,   0, 0, 0, nullptr, bytes, helpers::header_size,
-                   { { nullptr, 0 } } };
-      if( bytes.count < helpers::header_size ) {
-        return l;
-      }
-      helpers::stored_header h;
-      mem::byte_stream       s = mem::read_stream( bytes.data, bytes.count );
-      helpers::pass_header( s, h );
-      if(
-        h.mark != helpers::stored_mark || h.version != helpers::stored_version ||
-        h.size != bytes.count || h.sum != helpers::sum_of_stored( bytes.data, bytes.count )
-      ) {
-        return l;
-      }
-      const usize mark = memory.pos();
-      l.hulls          = geometric::sort_by_name( hulls, memory );
-      l.status         = helpers::check_stored( bytes, h, l.hulls );
-      if( l.status != storing_ok ) {
-        memory.pop( memory.pos() - mark );
-        l.hulls.items = col::slice<geometric::named_hull>{ nullptr, 0 };
-        return l;
-      }
-      l.bodies = h.bodies;
-      l.joints = h.joints;
-      l.ids    = memory.push_array<body_id>( h.bodies );
-      return l;
-    }
-
-    inline bool load_some(
-      world &w, body_load &l, uint32 most, const contact_options &o, mem::arena_ref scratch
-    ) {
-      if( l.status != storing_ok ) {
-        return false;
-      }
-      helpers::drop_released( w ); // so that there is room for each slot once
-      mem::byte_stream s = mem::read_stream( l.bytes.data, l.bytes.count );
-      s.at               = l.at;
-      for( uint32 n = 0; n < most && l.loaded < l.bodies; ++n ) {
-        const usize          mark = scratch.pos();
-        helpers::stored_body r    = helpers::read_body( s, l.loaded );
-        r.b.core                  = geometric::read_core( s, l.hulls ).core;
-        const body_id id          = helpers::put_body( w, r, scratch );
-        l.ids[l.loaded]           = id;
-        if( r.kind == helpers::stored_asleep ) {
-          helpers::join_ring( w, id, l.ids[r.ring] );
-        }
-        for( uint32 k = 0; k < r.joints; ++k ) {
-          joint  j;
-          uint32 ends[2];
-          helpers::pass_joint( s, j, ends );
-          helpers::put_joint( w, j, l.ids[ends[0]], l.ids[ends[1]] );
-        }
-        helpers::stored_contact *theirs = scratch.push_array<helpers::stored_contact>( r.contacts );
-        for( uint32 k = 0; k < r.contacts; ++k ) {
-          helpers::pass_contact( s, theirs[k] );
-        }
-        helpers::put_contacts( w, id, theirs, r.contacts, l.ids, o, scratch );
-        ++l.loaded;
-        scratch.pop( scratch.pos() - mark );
-      }
-      l.at = s.at;
-      return l.loaded < l.bodies;
-    }
-
-    inline body_load load_bodies(
-      world &w, col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
-      const contact_options &o, mem::arena_ref memory, mem::arena_ref scratch
-    ) {
-      body_load l = start_load( bytes, hulls, memory );
-      load_some( w, l, l.bodies, o, scratch );
-      return l;
     }
   } // namespace physics
 } // namespace styx
