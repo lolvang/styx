@@ -38,6 +38,7 @@ namespace styx {
           CHECK( len( anchor_b( w, *all[i] ) - p ) < 1e-14 );
           CHECK( all[i]->hinge == ( i == 2 ) );
           CHECK_FALSE( all[i]->limit );
+          CHECK( all[i]->friction == 0 );
         }
         CHECK( ball.hertz == 0 );
         CHECK( spring.hertz == 2 );

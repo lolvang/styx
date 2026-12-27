@@ -87,6 +87,12 @@ namespace styx {
         m.lambda[4] = p.align[1] * per;
         m.lambda[5] = -std::fabs( p.limit ) * per;
         m.side      = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
+        m.friction  = p.friction * -per;
+        m.held      = quat::identity();
+        m.holds     = false;
+        for( int i = 0; i < 3; ++i ) {
+          m.friction_penalty[0][i] = m.friction_penalty[1][i] = 0; // the usual start
+        }
         for( int i = 0; i < 6; ++i ) {
           m.penalty[0][i] = m.penalty[1][i] = k;
         }
@@ -105,7 +111,8 @@ namespace styx {
 
       // Whether a joint gave nothing last step, as a new one.
       inline bool gave_nothing( const joint_impulse &p ) {
-        return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0;
+        return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0 &&
+               dot( p.friction, p.friction ) == 0;
       }
 
       inline void carry_joints( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
@@ -117,7 +124,10 @@ namespace styx {
           }
           const bool same = m.generation == j.generation;
           if( !same && gave_nothing( j.impulse ) ) {
-            m = avbd_joint_memory{};
+            m          = avbd_joint_memory{};
+            m.friction = vec3( 0, 0, 0 );
+            m.held     = quat::identity();
+
           } else if( !same || m.search + 1 < w.searches ) {
             m = joint_from( w, j, h, joint_keep( o ) );
           }

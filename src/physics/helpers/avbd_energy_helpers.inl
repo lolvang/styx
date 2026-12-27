@@ -15,7 +15,7 @@ namespace styx {
       }
 
       // The bodies that touch or are joined, straight or through others, as groups. A group that
-      // joints alone hold, with no contact, no limit and no spring, is free: nothing but gravity
+      // joints alone hold, with no contact, limit, spring or friction, is free: nothing but gravity
       // gives it energy or takes any.
       struct joint_groups {
         const uint32 *group;   // per body, named by its first body
@@ -52,7 +52,7 @@ namespace styx {
         }
         for( uint32 k = 0; k < js.count; ++k ) {
           const avbd_joint &j = js.items[k];
-          if( j.spring || j.side != 0 ) {
+          if( j.spring || j.side != 0 || j.rub_count > 0 ) {
             keeps[j.a] = keeps[j.b] = 0;
           }
           if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {

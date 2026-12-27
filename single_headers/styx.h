@@ -46528,11 +46528,12 @@ namespace styx {
       // upper
       fp64 align[2];
       fp64 limit;
+      vec3 friction; // a turn, a world vector
     };
 
     // Two bodies held together at a point: a ball joint, a hinge or a spring. Made by add_ball,
-    // add_hinge and add_spring (joints.h). The limit, the spring's constants and what else a
-    // caller wants to change may be written between steps.
+    // add_hinge and add_spring (joints.h). The limit, the friction, the spring's constants and what
+    // else a caller wants to change may be written between steps.
     struct joint {
       uint32 a, b;             // the bodies' slots; a joint is removed with either of them
       vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
@@ -46544,7 +46545,12 @@ namespace styx {
       fp64   lower, upper;     // radians, lower no more than upper, both within -pi .. pi
       // above 0 the anchors are joined by a spring of this frequency, Hz, and damping ratio, which
       // the bodies' weight can stretch, instead of held together
-      fp64          hertz, damping_ratio;
+      fp64 hertz, damping_ratio;
+      // N m: the most torque that the joint holds against turning with, a hinge about its axis and
+      // the others any way. A load that is less stays where it is, and a greater one is braked.
+      // Holding a mass m out level at r from the joint takes m g r. 0 turns freely. Wake the bodies
+      // after lowering it, as what it held up may sleep
+      fp64          friction;
       joint_impulse impulse;
       uint32        generation; // the slot's (joint_id)
       bool          used;       // false in a free slot
@@ -46669,7 +46675,7 @@ namespace styx {
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 13 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 538 per
+    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 570 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
@@ -48829,8 +48835,8 @@ namespace styx {
       // forces that the bodies haven't answered to yet, far past what the hit needs and back to
       // none, and friction with them.
       uint32 hit_passes = 3;
-      // The same two for joined bodies that touch nothing, and have no limit and no spring. They
-      // take at most `iterations` too, and 1 or more.
+      // The same two for joined bodies that touch nothing, and have no limit, spring or friction.
+      // They take at most `iterations` too, and 1 or more.
       uint32 free_iterations = 6;
       fp64   free_stop_at    = 5e-4;
       // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the
@@ -48870,9 +48876,15 @@ namespace styx {
       // axes' and its limit's
       fp64   lambda[6];
       fp64   penalty[2][6];
-      fp64   side;       // the limit that was held: 1 the lower, -1 the upper, 0 none
-      uint64 search;     // as the contact's
+      fp64   side;   // the limit that was held: 1 the lower, -1 the upper, 0 none
+      uint64 search; // as the contact's
+      // The friction's torque, a world vector, and its stiffnesses, a hinge's first about its axis;
+      // and while it holds, the rotation of B in A's frame that it holds.
+      vec3   friction;
+      quat   held;
+      fp64   friction_penalty[2][3];
       uint32 generation; // of the joint it was
+      bool   holds;
     };
 
     struct avbd_body_memory {
@@ -48904,7 +48916,7 @@ namespace styx {
     };
 
     // The memory for w, which must be the world it is used with. Takes sizeof( avbd_body_memory )
-    // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 168, from
+    // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 288, from
     // the first arena. The contacts lie in the next two by turns, sizeof( avbd_contact_memory )
     // each, about 0.5 KB, and those of sleeping bodies in the last: give them arenas of their own,
     // as make_world's.
@@ -48930,10 +48942,10 @@ namespace styx {
     //
     // The result depends only on the world, the state and the options, not on addresses or on what
     // scratch held. Meanwhile scratch holds about 320 bytes per body, 5 KB per contact of four
-    // points between two bodies that move, and 2 KB per joint. Bodies whose joints or contacts make
-    // loops take more: 1 KB per link in a ring, and up to the square of the bodies held together
-    // where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5 KB
-    // more per joint and per contact of joined bodies. It is given back.
+    // points between two bodies that move, and 2.5 KB per joint. Bodies whose joints or contacts
+    // make loops take more: 1 KB per link in a ring, and up to the square of the bodies held
+    // together where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5
+    // KB more per joint and per contact of joined bodies. It is given back.
     void avbd_step(
       world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
     );
@@ -48953,7 +48965,8 @@ namespace styx {
     // collide with each other, since they usually overlap at the joint; they do again when the
     // last joint between them is removed.
     //
-    // Adding or removing a joint wakes both bodies.
+    // Adding or removing a joint wakes both bodies. They turn against each other freely; to hold
+    // them back, as a worn hinge or a neck does, set the joint's friction, N m.
     //
     // A stale body id, or the same body twice, gives a zeroed id and changes nothing. A full world
     // is reported through STYX_MEM_FAIL, then abort.
@@ -49012,10 +49025,10 @@ namespace styx {
       j.axis_a = j.axis_b = j.perp_a[0] = j.perp_a[1] = j.ref_a = j.ref_b = none;
       j.limit                                                             = false;
       j.lower = j.upper = 0;
-      j.hertz = j.damping_ratio = 0;
-      j.impulse                 = joint_impulse{ none, { 0, 0 }, 0 };
-      j.generation              = generation;
-      j.used                    = true;
+      j.hertz = j.damping_ratio = j.friction = 0;
+      j.impulse                              = joint_impulse{ none, { 0, 0 }, 0, none };
+      j.generation                           = generation;
+      j.used                                 = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
@@ -49920,6 +49933,12 @@ namespace styx {
     avbd_line    pin[3];
     avbd_line    align[2];
     avbd_line    stop;
+    // The friction's lines, on how far A turns against B: about x, y and z, or for a hinge about
+    // its axis as the step begins. A bound holds their forces together.
+    uint32    rub_count; // 0 without friction
+    vec3      rub_axis[3];
+    avbd_line rub[3];
+    vec3      rub_force, rub_stiff; // at the latest evaluation, along the axes
     // the part of the errors at the step's start that is left for later steps
     vec3 pin_left;
     fp64 align_left[2], stop_left;
@@ -49988,6 +50007,62 @@ namespace styx {
     return hinge_gap( w, j ) - vec3( j.align_left[0], j.align_left[1], j.stop_left );
   }
 
+  // Where friction's stiffness starts, times the other lines': from theirs, bars held out on it
+  // sag 7 times as far before it holds, and it brakes less than its bound when it slips.
+  constexpr fp64 rub_start = 100;
+
+  // The friction's lines as the step begins.
+  inline void set_joint_friction(
+    avbd_joint &r, const world &w, const avbd_joint_memory &m, fp64 keep, const avbd_tuning &t
+  ) {
+    const joint &j = *r.source;
+    r.rub_count    = !( j.friction > 0 ) ? 0 : j.hinge ? 1 : 3;
+    // counted from the poses, as closing the joints' gaps before the step turns bodies too
+    const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
+    const vec3 off = m.holds ? rotation_delta( qa * m.held, qb ) : vec3( 0, 0, 0 );
+    for( uint32 i = 0; i < r.rub_count; ++i ) {
+      r.rub_axis[i] = j.hinge ? rotate( j.axis_a, qa ) : world_axis( i );
+      r.rub[i]      = line_of(
+        dot( off, r.rub_axis[i] ), dot( m.friction, r.rub_axis[i] ) * keep,
+        m.friction_penalty[0][i] * t.joint_kept, m.friction_penalty[1][i] * t.joint_kept
+      );
+    }
+  }
+
+  // How far the bodies have turned against each other along the friction's axes, with the share
+  // `corrected` of what was left when the step began.
+  inline vec3 rub_error( const avbd_joint &j, const avbd_start &st, fp64 corrected ) {
+    const vec3 turned = st.turned[j.a] - st.turned[j.b];
+    fp64       c[3]   = { 0, 0, 0 };
+    for( uint32 i = 0; i < j.rub_count; ++i ) {
+      c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned );
+    }
+    return vec3( c[0], c[1], c[2] );
+  }
+
+  // What a torque is scaled by to stay within the joint's friction.
+  inline fp64 rub_share( const avbd_joint &j, const vec3 &f ) {
+    const fp64 l2 = dot( f, f ), most = j.source->friction;
+    return l2 > most * most ? most / std::sqrt( l2 ) : 1;
+  }
+
+  // The friction's torque and stiffness for the body on `side`. A torque cut to the bound takes its
+  // stiffness with it: a stiff joint that slips would else hardly move in an iteration.
+  inline void evaluate_rub(
+    avbd_joint &j, const avbd_start &st, const avbd_tuning &t, int side, bool within
+  ) {
+    const vec3 c    = rub_error( j, st, 1 - t.joint_left );
+    fp64       k[3] = { 0, 0, 0 }, l[3] = { 0, 0, 0 };
+    for( uint32 i = 0; i < j.rub_count; ++i ) {
+      k[i] = stiffness_at( j.rub[i], side, within );
+      l[i] = j.rub[i].lambda;
+    }
+    const vec3 stiff( k[0], k[1], k[2] ), force = stiff * c + vec3( l[0], l[1], l[2] );
+    const fp64 share = rub_share( j, force );
+    j.rub_force      = force * share;
+    j.rub_stiff      = stiff * share;
+  }
+
   // The joint's lines as the step begins, with the share `keep` of last step's multipliers and
   // their stiffnesses faded. The limit's multiplier is dropped when the other limit is held now.
   inline void set_joint(
@@ -50015,6 +50090,7 @@ namespace styx {
         c[i], lambda * keep, m.penalty[0][i] * t.joint_kept, m.penalty[1][i] * t.joint_kept
       );
     }
+    set_joint_friction( r, w, m, keep, t );
   }
 
   // Sets a line's start, ramps and caps, and holds the stiffnesses it carried between start and
@@ -50088,6 +50164,14 @@ namespace styx {
       const vec3 jb = j.source->hinge ? j.turn[1][i] : none;
       set_line_stiffness( l, ba, bb, ja, jb, 0, t, h, share );
     }
+    for( uint32 i = 0; i < j.rub_count; ++i ) {
+      avbd_line &l = j.rub[i];
+      set_line_stiffness( l, ba, bb, j.rub_axis[i], -j.rub_axis[i], 0, t, h, share );
+      for( int side = 0; side < 2; ++side ) {
+        const fp64 start = rub_start * ( l.most[side] / t.most );
+        l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], start ), l.most[side] );
+      }
+    }
     const fp64 left = closed ? 1 : t.joint_left;
     j.pin_left      = vec3( j.pin[0].c0, j.pin[1].c0, j.pin[2].c0 ) * ( j.spring ? 0 : left );
     j.align_left[0] = left * j.align[0].c0;
@@ -50101,7 +50185,8 @@ namespace styx {
   // Adds the joint to the sum of the body on `side`. `within` when both its bodies are in the tree
   // being solved.
   inline void add_joint(
-    body_sum &sum, const world &w, avbd_joint &j, int side, bool within, uint32 pass
+    body_sum &sum, const world &w, avbd_joint &j, int side, bool within, const avbd_start &st,
+    const avbd_tuning &t, uint32 pass
   ) {
     if( j.built != pass ) {
       if( j.pin_seen != pass ) {
@@ -50113,9 +50198,15 @@ namespace styx {
       );
       j.force =
         j.stiff * j.pin_value + vec3( j.pin[0].lambda, j.pin[1].lambda, j.pin[2].lambda );
+      evaluate_rub( j, st, t, side, within );
       j.built = pass;
     }
     sum.add_pins( j.arm[side], j.stiff, side == 0 ? j.force : -j.force );
+    const fp64 rub_k[3] = { j.rub_stiff.x, j.rub_stiff.y, j.rub_stiff.z };
+    const fp64 rub_f[3] = { j.rub_force.x, j.rub_force.y, j.rub_force.z };
+    for( uint32 i = 0; i < j.rub_count; ++i ) {
+      sum.add_turn( side == 0 ? j.rub_axis[i] : -j.rub_axis[i], rub_k[i], rub_f[i] );
+    }
     if( !j.source->hinge ) {
       return;
     }
@@ -50135,9 +50226,30 @@ namespace styx {
     }
   }
 
+  // The dual pass on a joint's friction.
+  inline void update_rub( avbd_joint &j, const avbd_start &st, const avbd_tuning &t ) {
+    const vec3 v    = rub_error( j, st, 1 - t.joint_left );
+    const fp64 c[3] = { v.x, v.y, v.z };
+    fp64       f[3] = { 0, 0, 0 };
+    for( uint32 i = 0; i < j.rub_count; ++i ) {
+      const avbd_line &l = j.rub[i];
+      f[i]               = std::fmin( l.penalty[0], l.penalty[1] ) * c[i] + l.lambda;
+    }
+    const fp64 share = rub_share( j, vec3( f[0], f[1], f[2] ) );
+    for( uint32 i = 0; i < j.rub_count; ++i ) {
+      j.rub[i].lambda = f[i] * share;
+      if( share == 1 ) {
+        grow( j.rub[i], c[i] );
+      }
+    }
+  }
+
   // The dual pass on a joint, after the pass before `next`. The values stay for that one, as
   // joint trees go first in it. A spring has nothing to update.
-  inline void update_joint( const world &w, avbd_joint &j, uint32 next ) {
+  inline void update_joint(
+    const world &w, avbd_joint &j, const avbd_start &st, const avbd_tuning &t, uint32 next
+  ) {
+    update_rub( j, st, t );
     if( !j.spring ) {
       j.pin_value     = pin_error( w, j );
       j.pin_seen      = next;
@@ -50171,7 +50283,9 @@ namespace styx {
   }
 
   // Stores a joint for the next step, and in the world what it gave over h.
-  inline void store_joint( world &w, avbd_joint &j, avbd_joint_memory &m, fp64 h ) {
+  inline void store_joint(
+    world &w, avbd_joint &j, const avbd_start &st, avbd_joint_memory &m, fp64 h
+  ) {
     const avbd_line *lines[6] = { &j.pin[0],   &j.pin[1],   &j.pin[2],
                                   &j.align[0], &j.align[1], &j.stop };
     for( int i = 0; i < 6; ++i ) {
@@ -50180,6 +50294,20 @@ namespace styx {
       m.penalty[1][i] = lines[i]->penalty[1];
     }
     m.side     = j.side;
+    m.friction = vec3( 0, 0, 0 );
+    for( uint32 i = 0; i < j.rub_count; ++i ) {
+      m.friction               = m.friction + j.rub_axis[i] * j.rub[i].lambda;
+      m.friction_penalty[0][i] = j.rub[i].penalty[0];
+      m.friction_penalty[1][i] = j.rub[i].penalty[1];
+    }
+    // one that slipped holds on from where the step began
+    const fp64 bound = j.source->friction * below_bound;
+    const bool holds = j.rub_count > 0 && dot( m.friction, m.friction ) < bound * bound;
+    if( holds && !m.holds ) {
+      m.held = conj( st.rotation[j.a] ) * st.rotation[j.b];
+    }
+    m.holds = holds;
+
     vec3 force = vec3( j.pin[0].lambda, j.pin[1].lambda, j.pin[2].lambda );
     if( j.spring ) {
       // the multipliers are its damping alone
@@ -50189,6 +50317,7 @@ namespace styx {
     }
     joint_impulse &to = w.joints[j.index].impulse;
     to.force          = force * -h;
+    to.friction       = m.friction * -h;
     if( j.source->hinge ) {
       to.align[0] = j.align[0].lambda * h;
       to.align[1] = j.align[1].lambda * h;
@@ -50948,6 +51077,11 @@ namespace styx {
         if( j.side != 0 ) {
           out.line[out.count++] = coupled_of( j.stop, none, j.turn[0][2], j.turn[1][2] );
         }
+        const fp64 rub[3] = { j.rub_stiff.x, j.rub_stiff.y, j.rub_stiff.z };
+        for( uint32 i = 0; i < j.rub_count; ++i ) {
+          out.line[out.count++] = coupled_line{ none, { j.rub_axis[i], -j.rub_axis[i] }, rub[i] };
+        }
+
         return out;
       }
 
@@ -51153,8 +51287,8 @@ namespace styx {
         uint32 *tree;   // no_tree for a body in none
         uint32 *parent; // no_body for a root and for a body in none
         uint32 *place;  // in body
-        uint32 *pinned; // the joint to the parent, where that is one without a hinge and all that
-                        // couples the two, as its elimination is short; else no_joint
+        uint32 *pinned; // the joint to the parent, where that is a ball without friction and all
+                        // that couples the two, as its elimination is short; else no_joint
         // per place, the systems being solved
         mat6     *lhs, *over; // over: the block coupling the body to its parent
         vec6     *rhs, *move;
@@ -51233,7 +51367,9 @@ namespace styx {
             }
             if( pass == 0 ) {
               t.pinned[child] = k;
-            } else if( t.pinned[child] != k || js.items[k].source->hinge ) {
+            } else if(
+              t.pinned[child] != k || js.items[k].source->hinge || js.items[k].rub_count > 0
+            ) {
               t.pinned[child] = no_joint;
             }
           }
@@ -51293,7 +51429,7 @@ namespace styx {
         body_sum sum = touched_sum( w.bodies[i], i, s, st, t );
         for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
           avbd_joint &j = js.items[js.by_body.index[k]];
-          add_joint( sum, w, j, j.a == i ? 0 : 1, in_one_tree( s, j.a, j.b ), pass );
+          add_joint( sum, w, j, j.a == i ? 0 : 1, in_one_tree( s, j.a, j.b ), st, t, pass );
         }
         return sum;
       }
@@ -51457,7 +51593,7 @@ namespace styx {
       }
 
       // The bodies that touch or are joined, straight or through others, as groups. A group that
-      // joints alone hold, with no contact, no limit and no spring, is free: nothing but gravity
+      // joints alone hold, with no contact, limit, spring or friction, is free: nothing but gravity
       // gives it energy or takes any.
       struct joint_groups {
         const uint32 *group;   // per body, named by its first body
@@ -51494,7 +51630,7 @@ namespace styx {
         }
         for( uint32 k = 0; k < js.count; ++k ) {
           const avbd_joint &j = js.items[k];
-          if( j.spring || j.side != 0 ) {
+          if( j.spring || j.side != 0 || j.rub_count > 0 ) {
             keeps[j.a] = keeps[j.b] = 0;
           }
           if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
@@ -51799,7 +51935,7 @@ namespace styx {
       }
 
       // Per body, whether its joint tree is one AVBD doesn't solve as free: it has a contact with
-      // points, a limit or a spring.
+      // points, a limit, a spring or friction.
       inline uint8 *held_trees( const world &w, mem::arena_ref scratch ) {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
@@ -51818,7 +51954,7 @@ namespace styx {
           if( !holds_moving( w, j ) ) {
             continue;
           }
-          if( j.limit || j.hertz > 0 ) {
+          if( j.limit || j.hertz > 0 || j.friction > 0 ) {
             held[j.a] = held[j.b] = 1;
           }
           if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
@@ -52590,6 +52726,12 @@ namespace styx {
         m.lambda[4] = p.align[1] * per;
         m.lambda[5] = -std::fabs( p.limit ) * per;
         m.side      = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
+        m.friction  = p.friction * -per;
+        m.held      = quat::identity();
+        m.holds     = false;
+        for( int i = 0; i < 3; ++i ) {
+          m.friction_penalty[0][i] = m.friction_penalty[1][i] = 0; // the usual start
+        }
         for( int i = 0; i < 6; ++i ) {
           m.penalty[0][i] = m.penalty[1][i] = k;
         }
@@ -52608,7 +52750,8 @@ namespace styx {
 
       // Whether a joint gave nothing last step, as a new one.
       inline bool gave_nothing( const joint_impulse &p ) {
-        return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0;
+        return dot( p.force, p.force ) == 0 && p.align[0] == 0 && p.align[1] == 0 && p.limit == 0 &&
+               dot( p.friction, p.friction ) == 0;
       }
 
       inline void carry_joints( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
@@ -52620,7 +52763,10 @@ namespace styx {
           }
           const bool same = m.generation == j.generation;
           if( !same && gave_nothing( j.impulse ) ) {
-            m = avbd_joint_memory{};
+            m          = avbd_joint_memory{};
+            m.friction = vec3( 0, 0, 0 );
+            m.held     = quat::identity();
+
           } else if( !same || m.search + 1 < w.searches ) {
             m = joint_from( w, j, h, joint_keep( o ) );
           }
@@ -54337,7 +54483,7 @@ namespace styx {
             const bool over = ( done[j.a] && done[j.b] ) ||
                               ( ( is_free[j.a] || is_free[j.b] ) && it >= joints->free_iterations );
             if( !over ) {
-              update_joint( w, j, pass + 1 );
+              update_joint( w, j, st, o.tuning, pass + 1 );
             }
           }
           if( !stops ) {
@@ -54562,7 +54708,7 @@ namespace styx {
         }
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
           avbd_joint &j = with_joints.rows.items[i];
-          store_joint( w, j, state.joints[j.index], h );
+          store_joint( w, j, st, state.joints[j.index], h );
         }
         leave_velocities( w, state, h );
         scratch.pop( scratch.pos() - mark );
@@ -56517,7 +56663,7 @@ namespace styx {
 
 // The soft step's joints, solved one at a time in the order of their slots: Box3D's spherical and
 // revolute joints, the anchors held by three rows solved together, a hinge's axes by two more, and
-// its limits by one each.
+// its limits by one each. Friction goes first, so that what holds the joint gets the last word.
 
 namespace styx {
   namespace physics {
@@ -56554,7 +56700,17 @@ namespace styx {
         vec3         hinge_impulse;
         fp64         lower_impulse, upper_impulse;
         softness     spring; // a soft joint's, at its own frequency
+        // the friction's impulse, the most it may be, and the inverse of its effective mass now
+        vec3 friction;
+        fp64 most_friction;
+        sym3 turn_mass;
       };
+
+      // v, shortened to a length of most.
+      inline vec3 held_within( const vec3 &v, fp64 most ) {
+        const fp64 l2 = dot( v, v );
+        return l2 > most * most ? v * ( most / std::sqrt( l2 ) ) : v;
+      }
 
       inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
         a.velocity         = a.velocity - p * a.inverse_mass;
@@ -56565,6 +56721,12 @@ namespace styx {
 
       inline vec3 velocity_at( const body &b, const vec3 &r ) {
         return b.velocity + cross( b.angular_velocity, r );
+      }
+
+      // Turns B by the angular impulse p, and A against it.
+      inline void turn_pair( body &a, body &b, const vec3 &p ) {
+        a.angular_velocity = a.angular_velocity - a.inverse_inertia * p;
+        b.angular_velocity = b.angular_velocity + b.inverse_inertia * p;
       }
 
       // The joint's rows as the step begins, for substeps of h.
@@ -56584,7 +56746,10 @@ namespace styx {
         r.lower_impulse = j.limit ? std::fmax( -j.impulse.limit * share, 0.0 ) : 0;
         r.upper_impulse = j.limit ? std::fmax( j.impulse.limit * share, 0.0 ) : 0;
         r.spring        = make_soft( j.hertz, j.damping_ratio, h );
-        r.rows          = nullptr;
+        r.most_friction = j.friction * h;
+        r.friction      = held_within( j.impulse.friction * -share, r.most_friction );
+
+        r.rows = nullptr;
         return r;
       }
 
@@ -56674,9 +56839,11 @@ namespace styx {
         k.zz += dot( z, iz );
       }
 
+      // 0 for a singular one, as of two bodies that can't turn.
       inline sym3 inverse( const sym3 &k ) {
         const fp64 a = k.yy * k.zz - k.yz * k.yz, b = k.xz * k.yz - k.xy * k.zz;
-        const fp64 c = k.xy * k.yz - k.xz * k.yy, d = 1 / ( k.xx * a + k.xy * b + k.xz * c );
+        const fp64 c = k.xy * k.yz - k.xz * k.yy, det = k.xx * a + k.xy * b + k.xz * c;
+        const fp64 d = det > 0 ? 1 / det : 0;
         return sym3{
           a * d,
           b * d,
@@ -56709,6 +56876,14 @@ namespace styx {
         r.mass = inverse( k );
         if( r.rows != nullptr ) {
           *r.rows = hinge_rows_of( w, *r.source );
+        } else if( r.most_friction > 0 ) {
+          const mat3 &x = ba.inverse_inertia, &y = bb.inverse_inertia;
+          r.turn_mass = inverse(
+            sym3{
+              x( 0, 0 ) + y( 0, 0 ), x( 0, 1 ) + y( 0, 1 ), x( 0, 2 ) + y( 0, 2 ),
+              x( 1, 1 ) + y( 1, 1 ), x( 1, 2 ) + y( 1, 2 ), x( 2, 2 ) + y( 2, 2 )
+            }
+          );
         }
       }
 
@@ -56716,6 +56891,9 @@ namespace styx {
         body &ba = w.bodies[r.a];
         body &bb = w.bodies[r.b];
         apply_impulse( ba, bb, r.arm_a, r.arm_b, r.impulse );
+        if( r.most_friction > 0 ) {
+          turn_pair( ba, bb, r.friction );
+        }
         if( r.rows != nullptr ) {
           const hinge_rows &h = *r.rows;
           const fp64        l[3] =
@@ -56725,6 +56903,27 @@ namespace styx {
             bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * l[i];
           }
         }
+      }
+
+      // What stops the bodies from turning against each other, a hinge's about its axis, up to what
+      // the friction may give in a substep.
+      inline void solve_joint_friction( world &w, joint_row &r ) {
+        if( !( r.most_friction > 0 ) ) {
+          return;
+        }
+        body      &ba   = w.bodies[r.a];
+        body      &bb   = w.bodies[r.b];
+        const vec3 spin = bb.angular_velocity - ba.angular_velocity;
+        vec3       wanted;
+        if( r.rows != nullptr ) {
+          const vec3 &n = r.rows->normal;
+          wanted        = n * ( dot( r.friction, n ) - r.rows->mass[2] * dot( spin, n ) );
+        } else {
+          wanted = r.friction - mul( r.turn_mass, spin );
+        }
+        const vec3 held = held_within( wanted, r.most_friction );
+        turn_pair( ba, bb, held - r.friction );
+        r.friction = held;
       }
 
       // The anchors' row. A spring is soft at its own frequency and solved in the biased pass only:
@@ -56793,6 +56992,7 @@ namespace styx {
       inline void push_joints( world &w, soft_joints &joints, const softness &soft, fp64 inv_h ) {
         for( uint32 i = 0; i < joints.count; ++i ) {
           joint_row &r = joints.rows[i];
+          solve_joint_friction( w, r );
           solve_joint( w, r, soft, true );
           if( r.rows != nullptr ) {
             solve_hinge( w, r, soft, inv_h, true );
@@ -56807,6 +57007,7 @@ namespace styx {
         for( uint32 i = 0; i < joints.count; ++i ) {
           joint_row &r = joints.rows[i];
           update_joint( w, st, r );
+          solve_joint_friction( w, r );
           solve_joint( w, r, soft, false );
           if( r.rows != nullptr ) {
             solve_hinge( w, r, soft, inv_h, false );
@@ -56823,6 +57024,7 @@ namespace styx {
           to.align[0]         = r.hinge_impulse.x * -n;
           to.align[1]         = r.hinge_impulse.y * -n;
           to.limit            = ( r.upper_impulse - r.lower_impulse ) * n;
+          to.friction         = r.friction * -n;
         }
       }
 
@@ -57654,6 +57856,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, joint_impulse, force );
       STYX_LAYOUT_FIELD( h, joint_impulse, align );
       STYX_LAYOUT_FIELD( h, joint_impulse, limit );
+      STYX_LAYOUT_FIELD( h, joint_impulse, friction );
       STYX_LAYOUT_TYPE( h, body );
       STYX_LAYOUT_FIELD( h, body, position );
       STYX_LAYOUT_FIELD( h, body, rotation );
@@ -57694,6 +57897,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, joint, upper );
       STYX_LAYOUT_FIELD( h, joint, hertz );
       STYX_LAYOUT_FIELD( h, joint, damping_ratio );
+      STYX_LAYOUT_FIELD( h, joint, friction );
       STYX_LAYOUT_FIELD( h, joint, impulse );
       STYX_LAYOUT_FIELD( h, joint, generation );
       STYX_LAYOUT_FIELD( h, joint, used );

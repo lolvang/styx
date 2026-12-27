@@ -480,7 +480,7 @@ namespace styx {
             const bool over = ( done[j.a] && done[j.b] ) ||
                               ( ( is_free[j.a] || is_free[j.b] ) && it >= joints->free_iterations );
             if( !over ) {
-              update_joint( w, j, pass + 1 );
+              update_joint( w, j, st, o.tuning, pass + 1 );
             }
           }
           if( !stops ) {
@@ -705,7 +705,7 @@ namespace styx {
         }
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
           avbd_joint &j = with_joints.rows.items[i];
-          store_joint( w, j, state.joints[j.index], h );
+          store_joint( w, j, st, state.joints[j.index], h );
         }
         leave_velocities( w, state, h );
         scratch.pop( scratch.pos() - mark );

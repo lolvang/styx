@@ -1616,6 +1616,15 @@ The mass and the inertia come from the shape and the density. Besides `add_ball`
 `add_spring` and `add_hinge`, whose limits are fields of the joint. Two joined bodies don't collide,
 and neither do bodies of the same `group`.
 
+Joints turn freely unless they get friction, the most torque they hold against turning with:
+
+```cpp
+physics::find_joint( w, j )->friction = 2; // N m
+```
+
+It holds up a load that is lighter and brakes a heavier one. Without it a limp figure's joints keep
+swinging, and it never comes to rest.
+
 `step` moves the world, and everything that touched in it can be read afterwards:
 
 ```cpp
@@ -1785,9 +1794,9 @@ the bodies, and of those added and removed since. If you moved a body yourself, 
 before you search; `step` needs no such call.
 
 Bodies and joints take their memory once, in `make_world`: 1,425 bytes for each body there is room
-for, 580 of them the broad phase's, and at most 538 for each joint. Contacts take 2,336 bytes each,
+for, 580 of them the broad phase's, and at most 570 for each joint. Contacts take 2,336 bytes each,
 in two arenas by turns, and those of sleeping bodies 2,368 in the third, with no limit but the
-arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 168
+arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 288
 for each joint and 1,024 for each contact, the contacts' again in three arenas of their own. The
 scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 5 KB
 with AVBD. Each function's comment says what it takes.

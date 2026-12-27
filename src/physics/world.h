@@ -70,11 +70,12 @@ namespace styx {
       // upper
       fp64 align[2];
       fp64 limit;
+      vec3 friction; // a turn, a world vector
     };
 
     // Two bodies held together at a point: a ball joint, a hinge or a spring. Made by add_ball,
-    // add_hinge and add_spring (joints.h). The limit, the spring's constants and what else a
-    // caller wants to change may be written between steps.
+    // add_hinge and add_spring (joints.h). The limit, the friction, the spring's constants and what
+    // else a caller wants to change may be written between steps.
     struct joint {
       uint32 a, b;             // the bodies' slots; a joint is removed with either of them
       vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
@@ -86,7 +87,12 @@ namespace styx {
       fp64   lower, upper;     // radians, lower no more than upper, both within -pi .. pi
       // above 0 the anchors are joined by a spring of this frequency, Hz, and damping ratio, which
       // the bodies' weight can stretch, instead of held together
-      fp64          hertz, damping_ratio;
+      fp64 hertz, damping_ratio;
+      // N m: the most torque that the joint holds against turning with, a hinge about its axis and
+      // the others any way. A load that is less stays where it is, and a greater one is braked.
+      // Holding a mass m out level at r from the joint takes m g r. 0 turns freely. Wake the bodies
+      // after lowering it, as what it held up may sleep
+      fp64          friction;
       joint_impulse impulse;
       uint32        generation; // the slot's (joint_id)
       bool          used;       // false in a free slot
@@ -211,7 +217,7 @@ namespace styx {
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
     // sizeof( body ) + 13 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 538 per
+    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 570 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give

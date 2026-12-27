@@ -63,6 +63,11 @@ namespace styx {
         if( j.side != 0 ) {
           out.line[out.count++] = coupled_of( j.stop, none, j.turn[0][2], j.turn[1][2] );
         }
+        const fp64 rub[3] = { j.rub_stiff.x, j.rub_stiff.y, j.rub_stiff.z };
+        for( uint32 i = 0; i < j.rub_count; ++i ) {
+          out.line[out.count++] = coupled_line{ none, { j.rub_axis[i], -j.rub_axis[i] }, rub[i] };
+        }
+
         return out;
       }
 
@@ -268,8 +273,8 @@ namespace styx {
         uint32 *tree;   // no_tree for a body in none
         uint32 *parent; // no_body for a root and for a body in none
         uint32 *place;  // in body
-        uint32 *pinned; // the joint to the parent, where that is one without a hinge and all that
-                        // couples the two, as its elimination is short; else no_joint
+        uint32 *pinned; // the joint to the parent, where that is a ball without friction and all
+                        // that couples the two, as its elimination is short; else no_joint
         // per place, the systems being solved
         mat6     *lhs, *over; // over: the block coupling the body to its parent
         vec6     *rhs, *move;
@@ -348,7 +353,9 @@ namespace styx {
             }
             if( pass == 0 ) {
               t.pinned[child] = k;
-            } else if( t.pinned[child] != k || js.items[k].source->hinge ) {
+            } else if(
+              t.pinned[child] != k || js.items[k].source->hinge || js.items[k].rub_count > 0
+            ) {
               t.pinned[child] = no_joint;
             }
           }
@@ -408,7 +415,7 @@ namespace styx {
         body_sum sum = touched_sum( w.bodies[i], i, s, st, t );
         for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
           avbd_joint &j = js.items[js.by_body.index[k]];
-          add_joint( sum, w, j, j.a == i ? 0 : 1, in_one_tree( s, j.a, j.b ), pass );
+          add_joint( sum, w, j, j.a == i ? 0 : 1, in_one_tree( s, j.a, j.b ), st, t, pass );
         }
         return sum;
       }

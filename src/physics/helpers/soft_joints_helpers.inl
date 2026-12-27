@@ -5,7 +5,7 @@
 
 // The soft step's joints, solved one at a time in the order of their slots: Box3D's spherical and
 // revolute joints, the anchors held by three rows solved together, a hinge's axes by two more, and
-// its limits by one each.
+// its limits by one each. Friction goes first, so that what holds the joint gets the last word.
 
 namespace styx {
   namespace physics {
@@ -42,7 +42,17 @@ namespace styx {
         vec3         hinge_impulse;
         fp64         lower_impulse, upper_impulse;
         softness     spring; // a soft joint's, at its own frequency
+        // the friction's impulse, the most it may be, and the inverse of its effective mass now
+        vec3 friction;
+        fp64 most_friction;
+        sym3 turn_mass;
       };
+
+      // v, shortened to a length of most.
+      inline vec3 held_within( const vec3 &v, fp64 most ) {
+        const fp64 l2 = dot( v, v );
+        return l2 > most * most ? v * ( most / std::sqrt( l2 ) ) : v;
+      }
 
       inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
         a.velocity         = a.velocity - p * a.inverse_mass;
@@ -53,6 +63,12 @@ namespace styx {
 
       inline vec3 velocity_at( const body &b, const vec3 &r ) {
         return b.velocity + cross( b.angular_velocity, r );
+      }
+
+      // Turns B by the angular impulse p, and A against it.
+      inline void turn_pair( body &a, body &b, const vec3 &p ) {
+        a.angular_velocity = a.angular_velocity - a.inverse_inertia * p;
+        b.angular_velocity = b.angular_velocity + b.inverse_inertia * p;
       }
 
       // The joint's rows as the step begins, for substeps of h.
@@ -72,7 +88,10 @@ namespace styx {
         r.lower_impulse = j.limit ? std::fmax( -j.impulse.limit * share, 0.0 ) : 0;
         r.upper_impulse = j.limit ? std::fmax( j.impulse.limit * share, 0.0 ) : 0;
         r.spring        = make_soft( j.hertz, j.damping_ratio, h );
-        r.rows          = nullptr;
+        r.most_friction = j.friction * h;
+        r.friction      = held_within( j.impulse.friction * -share, r.most_friction );
+
+        r.rows = nullptr;
         return r;
       }
 
@@ -162,9 +181,11 @@ namespace styx {
         k.zz += dot( z, iz );
       }
 
+      // 0 for a singular one, as of two bodies that can't turn.
       inline sym3 inverse( const sym3 &k ) {
         const fp64 a = k.yy * k.zz - k.yz * k.yz, b = k.xz * k.yz - k.xy * k.zz;
-        const fp64 c = k.xy * k.yz - k.xz * k.yy, d = 1 / ( k.xx * a + k.xy * b + k.xz * c );
+        const fp64 c = k.xy * k.yz - k.xz * k.yy, det = k.xx * a + k.xy * b + k.xz * c;
+        const fp64 d = det > 0 ? 1 / det : 0;
         return sym3{
           a * d,
           b * d,
@@ -197,6 +218,14 @@ namespace styx {
         r.mass = inverse( k );
         if( r.rows != nullptr ) {
           *r.rows = hinge_rows_of( w, *r.source );
+        } else if( r.most_friction > 0 ) {
+          const mat3 &x = ba.inverse_inertia, &y = bb.inverse_inertia;
+          r.turn_mass = inverse(
+            sym3{
+              x( 0, 0 ) + y( 0, 0 ), x( 0, 1 ) + y( 0, 1 ), x( 0, 2 ) + y( 0, 2 ),
+              x( 1, 1 ) + y( 1, 1 ), x( 1, 2 ) + y( 1, 2 ), x( 2, 2 ) + y( 2, 2 )
+            }
+          );
         }
       }
 
@@ -204,6 +233,9 @@ namespace styx {
         body &ba = w.bodies[r.a];
         body &bb = w.bodies[r.b];
         apply_impulse( ba, bb, r.arm_a, r.arm_b, r.impulse );
+        if( r.most_friction > 0 ) {
+          turn_pair( ba, bb, r.friction );
+        }
         if( r.rows != nullptr ) {
           const hinge_rows &h = *r.rows;
           const fp64        l[3] =
@@ -213,6 +245,27 @@ namespace styx {
             bb.angular_velocity = bb.angular_velocity + h.spin_b[i] * l[i];
           }
         }
+      }
+
+      // What stops the bodies from turning against each other, a hinge's about its axis, up to what
+      // the friction may give in a substep.
+      inline void solve_joint_friction( world &w, joint_row &r ) {
+        if( !( r.most_friction > 0 ) ) {
+          return;
+        }
+        body      &ba   = w.bodies[r.a];
+        body      &bb   = w.bodies[r.b];
+        const vec3 spin = bb.angular_velocity - ba.angular_velocity;
+        vec3       wanted;
+        if( r.rows != nullptr ) {
+          const vec3 &n = r.rows->normal;
+          wanted        = n * ( dot( r.friction, n ) - r.rows->mass[2] * dot( spin, n ) );
+        } else {
+          wanted = r.friction - mul( r.turn_mass, spin );
+        }
+        const vec3 held = held_within( wanted, r.most_friction );
+        turn_pair( ba, bb, held - r.friction );
+        r.friction = held;
       }
 
       // The anchors' row. A spring is soft at its own frequency and solved in the biased pass only:
@@ -281,6 +334,7 @@ namespace styx {
       inline void push_joints( world &w, soft_joints &joints, const softness &soft, fp64 inv_h ) {
         for( uint32 i = 0; i < joints.count; ++i ) {
           joint_row &r = joints.rows[i];
+          solve_joint_friction( w, r );
           solve_joint( w, r, soft, true );
           if( r.rows != nullptr ) {
             solve_hinge( w, r, soft, inv_h, true );
@@ -295,6 +349,7 @@ namespace styx {
         for( uint32 i = 0; i < joints.count; ++i ) {
           joint_row &r = joints.rows[i];
           update_joint( w, st, r );
+          solve_joint_friction( w, r );
           solve_joint( w, r, soft, false );
           if( r.rows != nullptr ) {
             solve_hinge( w, r, soft, inv_h, false );
@@ -311,6 +366,7 @@ namespace styx {
           to.align[0]         = r.hinge_impulse.x * -n;
           to.align[1]         = r.hinge_impulse.y * -n;
           to.limit            = ( r.upper_impulse - r.lower_impulse ) * n;
+          to.friction         = r.friction * -n;
         }
       }
 

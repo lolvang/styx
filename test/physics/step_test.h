@@ -144,6 +144,107 @@ namespace styx {
       CHECK( apart < 2e-3 );
     }
 
+    // Friction in a joint holds a bar out level when it is enough for the weight, and else lets it
+    // sink, slower than without.
+    TEST_CASE( "physics_step_joint_friction_holds" ) {
+      for( uint32 i = 0; i < 12; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        const fp64     share = i / 4 == 0 ? 1.2 : i / 4 == 1 ? 0.5 : 0; // of what holds it
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled    = false;
+        const body_id post   = s.add_ball_at( vec3( 0, 0, 0 ), 0 );
+        const body_id bar =
+          s.add( geo::make_box( vec3( 1, 0, 0 ), quat::identity(), vec3( 0.5, 0.1, 0.1 ) ), 1000 );
+        const vec3     none( 0, 0, 0 );
+        const joint_id id    = i % 4 < 2 ? add_ball( s.w, post, bar, none ) :
+                                           add_hinge( s.w, post, bar, none, vec3( 0, 0, 1 ) );
+        const fp64     holds = 10 / s.at( bar ).inverse_mass;
+        joint         &j     = *find_joint( s.w, id );
+        j.friction           = share * holds;
+        const uint32 steps   = share > 1 ? 300 : 18;
+        for( uint32 k = 0; k < steps; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CAPTURE( i );
+        const fp64 sunk = -s.at( bar ).position.y, gave = len( j.impulse.friction ) / s.dt;
+        if( share > 1 ) {
+          CHECK( sunk < 1e-3 );
+          CHECK( gave == Approx( holds ).epsilon( 1e-2 ) );
+        } else {
+          // from rest and nearly level: half of the angular acceleration times the time squared
+          const fp64 turn =
+            ( 1 - share ) * holds / ( s.at( bar ).inertia_local( 2, 2 ) + holds / 10 ) * 0.5 * 0.09;
+          CHECK( std::asin( sunk ) == Approx( turn ).epsilon( 0.1 ) );
+          CHECK( gave == Approx( j.friction ).epsilon( 1e-9 ) );
+        }
+      }
+    }
+
+    // The same for bars joined to each other, also when the solvers take turns.
+    TEST_CASE( "physics_step_joint_friction_holds_chain" ) {
+      for( uint32 i = 0; i < 3; ++i ) {
+        step_scene     s( 4 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.sleep.enabled    = false;
+        body_id last         = s.add_ball_at( vec3( 0, 0, 0 ), 0 );
+        for( uint32 n = 0; n < 3; ++n ) {
+          const body_id bar = s.add(
+            geo::make_box( vec3( 0.5 + n, 0, 0 ), quat::identity(), vec3( 0.45, 0.1, 0.1 ) ), 1000
+          );
+          const vec3     at( n, 0, 0 );
+          const joint_id id = n == 1 ? add_hinge( s.w, last, bar, at, vec3( 0, 0, 1 ) ) :
+                                       add_ball( s.w, last, bar, at );
+          // 1.2 times what holds the bars from here on out
+          const fp64 out                  = 3 - n;
+          find_joint( s.w, id )->friction = 1.2 * 10 / s.at( bar ).inverse_mass * out * out / 2;
+          last                            = bar;
+        }
+        for( uint32 k = 0; k < 180; ++k ) {
+          s.o.solver = i == 0 || ( i == 2 && k / 20 % 2 == 0 ) ? solver_soft : solver_avbd;
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CAPTURE( i );
+        CHECK( -s.at( last ).position.y < 0.02 );
+      }
+    }
+
+    // Friction takes the spin that two joined bodies have against each other at an even pace, and
+    // leaves what they have together.
+    TEST_CASE( "physics_step_joint_friction_brakes" ) {
+      for( uint32 i = 0; i < 4; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.w.gravity          = vec3( 0, 0, 0 );
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled    = false;
+        const body_id  a     = s.add_ball_at( vec3( 0, 0, 0 ), 1000 );
+        const body_id  b     = s.add_ball_at( vec3( 0, 0, 0 ), 3000 );
+        const vec3     axis( 0, 1, 0 );
+        const joint_id id = i < 2 ? add_ball( s.w, a, b, vec3( 0, 0, 0 ) ) :
+                                    add_hinge( s.w, a, b, vec3( 0, 0, 0 ), axis );
+        joint         &j  = *find_joint( s.w, id );
+        const fp64     ia = s.at( a ).inertia_local( 0, 0 ), ib = 3 * ia;
+        s.at( a ).angular_velocity = axis * 8;
+        j.friction                 = 8 / ( 1 / ia + 1 / ib ); // stops them in a second
+        for( uint32 k = 0; k < 30; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        const vec3 half = s.at( a ).angular_velocity - s.at( b ).angular_velocity;
+        for( uint32 k = 0; k < 40; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        const vec3 wa = s.at( a ).angular_velocity, wb = s.at( b ).angular_velocity;
+        CAPTURE( i );
+        CHECK( len( half - axis * 4 ) < 0.1 );
+        CHECK( len( wa - wb ) < 1e-3 );
+        CHECK( len( wa * ia + wb * ib - axis * ( 8 * ia ) ) < 1e-3 * ia );
+      }
+    }
+
     TEST_CASE( "physics_step_joints_keep_momentum" ) {
       step_scene       s( 6 );
       split_mix::Rng64 rng( 9 );

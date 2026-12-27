@@ -26,10 +26,10 @@ namespace styx {
       j.axis_a = j.axis_b = j.perp_a[0] = j.perp_a[1] = j.ref_a = j.ref_b = none;
       j.limit                                                             = false;
       j.lower = j.upper = 0;
-      j.hertz = j.damping_ratio = 0;
-      j.impulse                 = joint_impulse{ none, { 0, 0 }, 0 };
-      j.generation              = generation;
-      j.used                    = true;
+      j.hertz = j.damping_ratio = j.friction = 0;
+      j.impulse                              = joint_impulse{ none, { 0, 0 }, 0, none };
+      j.generation                           = generation;
+      j.used                                 = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];

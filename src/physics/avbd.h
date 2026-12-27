@@ -91,8 +91,8 @@ namespace styx {
       // forces that the bodies haven't answered to yet, far past what the hit needs and back to
       // none, and friction with them.
       uint32 hit_passes = 3;
-      // The same two for joined bodies that touch nothing, and have no limit and no spring. They
-      // take at most `iterations` too, and 1 or more.
+      // The same two for joined bodies that touch nothing, and have no limit, spring or friction.
+      // They take at most `iterations` too, and 1 or more.
       uint32 free_iterations = 6;
       fp64   free_stop_at    = 5e-4;
       // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the
@@ -132,9 +132,15 @@ namespace styx {
       // axes' and its limit's
       fp64   lambda[6];
       fp64   penalty[2][6];
-      fp64   side;       // the limit that was held: 1 the lower, -1 the upper, 0 none
-      uint64 search;     // as the contact's
+      fp64   side;   // the limit that was held: 1 the lower, -1 the upper, 0 none
+      uint64 search; // as the contact's
+      // The friction's torque, a world vector, and its stiffnesses, a hinge's first about its axis;
+      // and while it holds, the rotation of B in A's frame that it holds.
+      vec3   friction;
+      quat   held;
+      fp64   friction_penalty[2][3];
       uint32 generation; // of the joint it was
+      bool   holds;
     };
 
     struct avbd_body_memory {
@@ -166,7 +172,7 @@ namespace styx {
     };
 
     // The memory for w, which must be the world it is used with. Takes sizeof( avbd_body_memory )
-    // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 168, from
+    // per body there is room for, 224 bytes, and sizeof( avbd_joint_memory ) per joint, 288, from
     // the first arena. The contacts lie in the next two by turns, sizeof( avbd_contact_memory )
     // each, about 0.5 KB, and those of sleeping bodies in the last: give them arenas of their own,
     // as make_world's.
@@ -192,10 +198,10 @@ namespace styx {
     //
     // The result depends only on the world, the state and the options, not on addresses or on what
     // scratch held. Meanwhile scratch holds about 320 bytes per body, 5 KB per contact of four
-    // points between two bodies that move, and 2 KB per joint. Bodies whose joints or contacts make
-    // loops take more: 1 KB per link in a ring, and up to the square of the bodies held together
-    // where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5 KB
-    // more per joint and per contact of joined bodies. It is given back.
+    // points between two bodies that move, and 2.5 KB per joint. Bodies whose joints or contacts
+    // make loops take more: 1 KB per link in a ring, and up to the square of the bodies held
+    // together where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5
+    // KB more per joint and per contact of joined bodies. It is given back.
     void avbd_step(
       world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
     );

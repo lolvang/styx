@@ -8,7 +8,8 @@ namespace styx {
     // collide with each other, since they usually overlap at the joint; they do again when the
     // last joint between them is removed.
     //
-    // Adding or removing a joint wakes both bodies.
+    // Adding or removing a joint wakes both bodies. They turn against each other freely; to hold
+    // them back, as a worn hinge or a neck does, set the joint's friction, N m.
     //
     // A stale body id, or the same body twice, gives a zeroed id and changes nothing. A full world
     // is reported through STYX_MEM_FAIL, then abort.

@@ -27,7 +27,7 @@ namespace styx {
       }
 
       // Per body, whether its joint tree is one AVBD doesn't solve as free: it has a contact with
-      // points, a limit or a spring.
+      // points, a limit, a spring or friction.
       inline uint8 *held_trees( const world &w, mem::arena_ref scratch ) {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
@@ -46,7 +46,7 @@ namespace styx {
           if( !holds_moving( w, j ) ) {
             continue;
           }
-          if( j.limit || j.hertz > 0 ) {
+          if( j.limit || j.hertz > 0 || j.friction > 0 ) {
             held[j.a] = held[j.b] = 1;
           }
           if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
