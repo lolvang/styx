@@ -1,66 +1,16 @@
 #pragma once
+#include "../geometric/box_tree_faults.h"
 
 namespace styx {
   namespace physics_test {
-    // Whether a tree is whole: every box holds what lies below it, everything knows its place,
-    // nodes hold two or more, and the counts and the sum of the areas are right.
-    struct tree_tally {
-      uint32 bodies, nodes, wrong, deepest;
-      fp64   area;
-    };
-    inline void tally_node(
-      const geometric::box_trees &p, uint32 node, uint32 depth, tree_tally &t
-    ) {
-      uint32 children = 0;
-      ++t.nodes;
-      t.deepest                      = depth > t.deepest ? depth : t.deepest;
-      const geometric::axis_boxf all = geometric::helpers::node_box( p, node );
-      t.area += geometric::area_of( all );
-      t.wrong += p.area[node] != geometric::area_of( all ) ? 1 : 0;
-      for( uint32 j = 0; j < 8; ++j ) {
-        const uint32 c = p.nodes[node].child[j], place = node << 3 | j;
-        if( c == geometric::no_box ) {
-          t.wrong +=
-            geometric::helpers::box_in( p, place ).lower[0] != geometric::helpers::beyond_all ? 1 :
-                                                                                                0;
-          continue;
-        }
-        ++children;
-        const geometric::axis_boxf b = geometric::helpers::box_in( p, place );
-        if( ( c & geometric::box_leaf ) != 0 ) {
-          const geometric::tree_item &k = p.items[c & ~geometric::box_leaf];
-          ++t.bodies;
-          t.wrong += k.place != place || std::memcmp( &b, &k.box, sizeof( b ) ) != 0 ? 1 : 0;
-        } else {
-          const geometric::axis_boxf below = geometric::helpers::node_box( p, c );
-          t.wrong += p.above[c] != place || std::memcmp( &b, &below, sizeof( b ) ) != 0 ? 1 : 0;
-          tally_node( p, c, depth + 1, t );
-        }
-      }
-      t.wrong += children < 2 && p.above[node] != geometric::no_box ? 1 : 0;
-    }
-
+    // What is wrong with the trees, and whether all bodies are in them.
     inline uint32 faults_of_trees( const world &w ) {
-      const geometric::box_trees &p     = w.broad.trees;
-      uint32                      wrong = 0, nodes = 0, bodies = 0, used = 0, spare = 0;
-      for( uint32 tree = 0; tree < 2; ++tree ) {
-        tree_tally t = {};
-        if( p.tree[tree].root != geometric::no_box ) {
-          wrong += p.above[p.tree[tree].root] != geometric::no_box ? 1 : 0;
-          tally_node( p, p.tree[tree].root, 1, t );
-        }
-        wrong += t.wrong + ( t.bodies != p.tree[tree].count ? 1 : 0 );
-        wrong += std::fabs( t.area - p.tree[tree].area ) > 1e-6 * ( 1 + t.area ) ? 1 : 0;
-        nodes += t.nodes;
-        bodies += t.bodies;
-      }
+      const geometric::box_trees &p    = w.broad.trees;
+      uint32                      used = 0;
       for( uint32 i = 0; i < w.body_count; ++i ) {
         used += w.bodies[i].used ? 1 : 0;
       }
-      for( uint32 n = p.spare_node; n != geometric::no_box; n = p.above[n] ) {
-        ++spare;
-      }
-      wrong += bodies != used || nodes + spare != p.node_count ? 1 : 0;
+      const uint32 wrong = box_tree_test::faults_of( p, used );
       return wrong + ( p.node_count > w.body_capacity ? 1 : 0 );
     }
 
@@ -225,8 +175,8 @@ namespace styx {
         const body_id id             = add_body( w, geo::make_sphere( at, 0.4 ), 1, scratch );
         find_body( w, id )->velocity = 100.0 * random_vec3( rng ) - 0.5 * at;
       }
-      tree_tally t = {};
-      tally_node( w.broad.trees, w.broad.trees.tree[1].root, 1, t );
+      box_tree_test::tree_tally t = {};
+      box_tree_test::tally_node( w.broad.trees, w.broad.trees.tree[1].root, 1, t );
       CHECK( t.deepest <= geometric::helpers::most_depth( count ) );
       uint32 wrong = 0, faults = 0, in_parts = 0;
       for( uint32 step = 0; step < 60; ++step ) {

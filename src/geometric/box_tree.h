@@ -57,6 +57,46 @@ namespace styx {
       uint32 *parts;
       uint32  part_count, next_part;
     };
+
+    // Empty trees with room for so many items, or for none. Takes 272 bytes for each.
+    box_trees make_box_trees(
+      uint32 room, fp64 rebuild_grown, uint32 rebuild_steps, mem::arena_ref memory
+    );
+
+    // Puts an item that is in no tree in one. A tree that is added to one by one is made anew now
+    // and then. Scratch holds up to 32 bytes per item in the tree and is given back, here and
+    // below, but for 36 in tend_trees.
+    void add_box(
+      box_trees &s, uint32 tree, uint32 slot, const axis_boxf &box, mem::arena_ref scratch
+    );
+    // Puts many in, all at once when that is better. Their boxes are in `items` already.
+    void add_boxes(
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+    );
+    // Takes an item out of its tree.
+    void take_out_box( box_trees &s, uint32 slot );
+    // For items of one tree whose boxes in `items` have changed.
+    void move_boxes(
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+    );
+    // Moves the boxes in the first `count` slots, which hold all that is in the trees.
+    void shift_trees( box_trees &s, uint32 count, const vec3 &by );
+
+    // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call. Call it
+    // now and then, such as once a step.
+    void tend_trees( box_trees &s, mem::arena_ref scratch );
+
+    // Slots found, the arena's last block, with room to grow.
+    struct slot_list {
+      uint32        *data;
+      usize          count, room;
+      mem::arena_ref arena;
+    };
+    slot_list no_slots( mem::arena_ref arena );
+    // Makes room for eight more, for a caller that adds some itself.
+    void make_room( slot_list &l );
+    // Adds the items of a tree whose boxes meet b, in no order.
+    void find_in_tree( const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out );
   } // namespace geometric
 } // namespace styx
 
@@ -64,4 +104,4 @@ namespace styx {
 #pragma warning( pop )
 #endif
 
-#include "helpers/box_tree_helpers.inl"
+#include "box_tree.inl"

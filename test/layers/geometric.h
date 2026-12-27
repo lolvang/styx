@@ -6,6 +6,7 @@
 // After gjk_test.h, whose helpers they use (a blank line keeps clang-format from sorting them
 // first).
 #include "../geometric/axis_box_test.h"
+#include "../geometric/box_tree_test.h"
 #include "../geometric/contact_test.h"
 
 #include "../geometric/manifold_test.h"

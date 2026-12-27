@@ -192,6 +192,35 @@ bool     in_box( const vec3 &p, const axis_box &b, fp64 gap ); // within gap of 
 `shape.h`, gives a radius about the core's origin that holds the whole shape instead, which stays
 right however the shape turns.
 
+## Trees of boxes
+
+`box_tree.h` finds which of many boxes meet a given one without comparing them all. The boxes lie
+in a tree with eight to a node, and a search compares all eight at once. The physics layer keeps
+its bodies in such trees.
+
+You know an item by its slot, a number below the room that the trees were made with. A `box_trees`
+holds two trees, for items that you want to search apart, such as those that stand still and those
+that move. An item is in one of them or in none.
+
+```cpp
+geometric::box_trees trees = geometric::make_box_trees( 10000, 1.5, 16, memory );
+
+add_box( trees, 1, slot, rounded_out( box_of( s ) ), scratch );
+
+geometric::slot_list found = geometric::no_slots( arena );
+find_in_tree( trees, 1, rounded_out( box_of( other ) ), found ); // found.data[0 .. found.count)
+```
+
+When items move, write their new boxes in `trees.items[slot].box` and give `move_boxes` the slots.
+`add_boxes` puts many in at once, and `take_out_box` takes one out. Moving a box costs more than
+comparing it, so give items that move a box with some room to spare, and move it only when the item
+has left it.
+
+As items move the boxes in a tree grow, and searches get slower. `tend_trees`, called once a step
+or so, makes a tree anew when its boxes have grown too much. For a large tree it does so a part at
+a time, so that no call takes long. The two numbers given to `make_box_trees` are how much is too
+much, here 1.5 times, and over how many calls the work is spread, here 16.
+
 ## Small helpers
 
 `geometric.h` also has three free functions that no shape is needed for.

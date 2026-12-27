@@ -123,7 +123,7 @@ namespace styx {
       };
 
       // The bodies whose larger boxes meet a box, by slot, as the arena's last block.
-      inline geometric::helpers::slot_list slots_near(
+      inline geometric::slot_list slots_near(
         const geometric::box_trees &s, const geometric::axis_box &box, body_kinds kinds,
         mem::arena_ref arena
       ) {
@@ -132,12 +132,12 @@ namespace styx {
           b.lower[k] = geometric::helpers::stepped_down( b.lower[k] );
           b.upper[k] = -geometric::helpers::stepped_down( -b.upper[k] );
         }
-        geometric::helpers::slot_list found = geometric::helpers::no_slots( arena );
+        geometric::slot_list found = geometric::no_slots( arena );
         if( ( kinds & body_kinds_static ) != 0 ) {
-          geometric::helpers::find_in_tree( s, 0, b, found );
+          find_in_tree( s, 0, b, found );
         }
         if( ( kinds & body_kinds_moving ) != 0 ) {
-          geometric::helpers::find_in_tree( s, 1, b, found );
+          find_in_tree( s, 1, b, found );
         }
         algo::quick_sort( found.data, found.count, by_slot() );
         return found;
@@ -149,7 +149,7 @@ namespace styx {
         const world &w, const search_shape &q, const body_filter &f, mem::arena_ref arena
       ) {
         if( w.broad.options.enabled ) {
-          const geometric::helpers::slot_list l =
+          const geometric::slot_list l =
             slots_near( w.broad.trees, grown( q.box, q.reach / 2 ), f.kinds, arena );
           usize count = 0;
           for( usize i = 0; i < l.count; ++i ) {

@@ -31436,12 +31436,55 @@ namespace styx {
       uint32 *parts;
       uint32  part_count, next_part;
     };
+
+    // Empty trees with room for so many items, or for none. Takes 272 bytes for each.
+    box_trees make_box_trees(
+      uint32 room, fp64 rebuild_grown, uint32 rebuild_steps, mem::arena_ref memory
+    );
+
+    // Puts an item that is in no tree in one. A tree that is added to one by one is made anew now
+    // and then. Scratch holds up to 32 bytes per item in the tree and is given back, here and
+    // below, but for 36 in tend_trees.
+    void add_box(
+      box_trees &s, uint32 tree, uint32 slot, const axis_boxf &box, mem::arena_ref scratch
+    );
+    // Puts many in, all at once when that is better. Their boxes are in `items` already.
+    void add_boxes(
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+    );
+    // Takes an item out of its tree.
+    void take_out_box( box_trees &s, uint32 slot );
+    // For items of one tree whose boxes in `items` have changed.
+    void move_boxes(
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+    );
+    // Moves the boxes in the first `count` slots, which hold all that is in the trees.
+    void shift_trees( box_trees &s, uint32 count, const vec3 &by );
+
+    // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call. Call it
+    // now and then, such as once a step.
+    void tend_trees( box_trees &s, mem::arena_ref scratch );
+
+    // Slots found, the arena's last block, with room to grow.
+    struct slot_list {
+      uint32        *data;
+      usize          count, room;
+      mem::arena_ref arena;
+    };
+    slot_list no_slots( mem::arena_ref arena );
+    // Makes room for eight more, for a caller that adds some itself.
+    void make_room( slot_list &l );
+    // Adds the items of a tree whose boxes meet b, in no order.
+    void find_in_tree( const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out );
   } // namespace geometric
 } // namespace styx
 
 #if defined( _MSC_VER )
 #pragma warning( pop )
 #endif
+
+#include <cmath>
+#include <cstring>
 
 #include <cmath>
 #include <cstring>
@@ -31553,34 +31596,6 @@ namespace styx {
 namespace styx {
   namespace geometric {
     namespace helpers {
-      // ---- The state ----
-
-      // Empty trees with room for so many items, or for none. Takes 272 bytes for each.
-      inline box_trees make_box_trees(
-        uint32 room, fp64 rebuild_grown, uint32 rebuild_steps, mem::arena_ref memory
-      ) {
-        box_trees s;
-        std::memset( &s, 0, sizeof( s ) );
-        s.tree[0].root = s.tree[1].root = no_box;
-        s.spare_node                    = no_box;
-        s.rebuilding                    = no_tree;
-        s.rebuild_grown                 = rebuild_grown;
-        s.rebuild_steps                 = rebuild_steps;
-        if( room == 0 ) {
-          return s;
-        }
-        s.nodes     = memory.push_array<box_node>( room );
-        s.items     = memory.push_array<tree_item>( room );
-        s.above     = memory.push_array<uint32>( room );
-        s.area      = memory.push_array<fp32>( room );
-        s.made_area = memory.push_array<fp32>( room );
-        s.parts     = memory.push_array<uint32>( room );
-        for( uint32 i = 0; i < room; ++i ) {
-          s.items[i].tree = uint8( no_tree );
-        }
-        return s;
-      }
-
       // ---- Nodes ----
 
       inline void set_box( box_trees &s, uint32 place, const axis_boxf &b ) {
@@ -32040,9 +32055,9 @@ namespace styx {
         return s.rebuild_steps > 1 && t.count > part_items / 4;
       }
 
-      // Adds one item, and makes a small tree anew when half of it came like this; tend_trees does
+      // Adds an item, and makes a small tree anew when half of it came like this; tend_trees does
       // for a large one.
-      inline void add_box( box_trees &s, uint32 tree, uint32 slot, mem::arena_ref scratch ) {
+      inline void add_one( box_trees &s, uint32 tree, uint32 slot, mem::arena_ref scratch ) {
         box_tree  &t      = s.tree[tree];
         const fp64 before = t.area;
         insert_shallow( s, tree, slot, scratch );
@@ -32051,15 +32066,6 @@ namespace styx {
         if( is_patched( t ) && !in_parts( s, t ) ) {
           remake_tree( s, tree, nullptr, 0, scratch );
         }
-      }
-
-      // Takes an item out of its tree for good.
-      inline void take_out_box( box_trees &s, uint32 slot ) {
-        box_tree  &t      = s.tree[s.items[slot].tree];
-        const fp64 before = t.area;
-        remove_box( s, slot );
-        const fp64 left = t.made_area - ( before - t.area );
-        t.made_area     = left > 0 ? left : 0;
       }
 
       // ---- Rebuilding a tree in parts ----
@@ -32194,27 +32200,6 @@ namespace styx {
         }
       }
 
-      // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call.
-      inline void tend_trees( box_trees &s, mem::arena_ref scratch ) {
-        for( uint32 tree = 0; tree < 2 && s.rebuilding == no_tree; ++tree ) {
-          const box_tree &t     = s.tree[tree];
-          const bool      grown = t.area > s.rebuild_grown * t.made_area;
-          if( t.count <= 8 || !( grown || is_patched( t ) ) ) {
-            continue;
-          }
-          if( in_parts( s, t ) ) {
-            begin_rebuild( s, tree, scratch );
-            return;
-          }
-          remake_tree( s, tree, nullptr, 0, scratch );
-        }
-        if( s.rebuilding != no_tree ) {
-          const fp64 count = s.tree[s.rebuilding].count + 1.0; // it may be empty by now
-          const fp64 part  = count < part_items ? count : part_items;
-          go_on_rebuilding( s, count * std::log2( part + 2 ) / s.rebuild_steps, scratch );
-        }
-      }
-
       // ---- Moving the origin ----
 
       // The boxes below a node, once those of the items are moved.
@@ -32234,44 +32219,7 @@ namespace styx {
         set_area( s, t, node, node_box( s, node ) );
       }
 
-      // The boxes in `count` slots, and those of the trees.
-      inline void shift_trees( box_trees &s, uint32 count, const vec3 &by ) {
-        for( uint32 i = 0; i < count; ++i ) {
-          shift_box( s.items[i].box, by );
-        }
-        for( box_tree &t : s.tree ) {
-          if( t.root != no_box ) {
-            shift_node( s, t, t.root, by );
-          }
-        }
-      }
-
       // ---- Searches ----
-
-      // Slots found, the arena's last block, with room to grow.
-      struct slot_list {
-        uint32        *data;
-        usize          count, room;
-        mem::arena_ref arena;
-      };
-      inline slot_list no_slots( mem::arena_ref arena ) {
-        void *place = arena.push_bytes( 0, alignof( uint32 ) );
-        return slot_list{ static_cast<uint32 *>( place ), 0, 0, arena };
-      }
-      // Makes room for eight more.
-      STYX_FORCE_INLINE void make_room( slot_list &l ) {
-        if( l.room >= l.count + 8 ) {
-          return;
-        }
-        const usize to = 2 * l.room + 64, had = l.room * sizeof( uint32 );
-        if( !l.arena.resize_last( l.data, had, to * sizeof( uint32 ) ) ) {
-          // no room to double: what is needed, or the full arena is reported
-          l.arena.push_bytes( ( l.count + 8 - l.room ) * sizeof( uint32 ), alignof( uint32 ) );
-          l.room = l.count + 8;
-          return;
-        }
-        l.room = to;
-      }
 
       // Adds the items below a node whose boxes meet b, in no order.
       inline void find_in_node(
@@ -32297,16 +32245,146 @@ namespace styx {
           }
         }
       }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
 
-      // Adds the items of one tree.
-      inline void find_in_tree(
-        const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out
-      ) {
-        if( s.tree[tree].root != no_box ) {
-          find_in_node( s, s.tree[tree].root, b, out );
+namespace styx {
+  namespace geometric {
+    inline box_trees make_box_trees(
+      uint32 room, fp64 rebuild_grown, uint32 rebuild_steps, mem::arena_ref memory
+    ) {
+      box_trees s;
+      std::memset( &s, 0, sizeof( s ) );
+      s.tree[0].root = s.tree[1].root = no_box;
+      s.spare_node                    = no_box;
+      s.rebuilding                    = no_tree;
+      s.rebuild_grown                 = rebuild_grown;
+      s.rebuild_steps                 = rebuild_steps;
+      if( room == 0 ) {
+        return s;
+      }
+      s.nodes     = memory.push_array<box_node>( room );
+      s.items     = memory.push_array<tree_item>( room );
+      s.above     = memory.push_array<uint32>( room );
+      s.area      = memory.push_array<fp32>( room );
+      s.made_area = memory.push_array<fp32>( room );
+      s.parts     = memory.push_array<uint32>( room );
+      for( uint32 i = 0; i < room; ++i ) {
+        s.items[i].tree = uint8( no_tree );
+      }
+      return s;
+    }
+
+    inline void add_box(
+      box_trees &s, uint32 tree, uint32 slot, const axis_boxf &box, mem::arena_ref scratch
+    ) {
+      s.items[slot].box = box;
+      helpers::add_one( s, tree, slot, scratch );
+    }
+
+    inline void add_boxes(
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+    ) {
+      if( count > s.tree[tree].count / 2 + 32 ) {
+        helpers::remake_tree( s, tree, slots, count, scratch );
+        return;
+      }
+      for( uint32 i = 0; i < count; ++i ) {
+        helpers::add_one( s, tree, slots[i], scratch );
+      }
+    }
+
+    inline void take_out_box( box_trees &s, uint32 slot ) {
+      box_tree  &t      = s.tree[s.items[slot].tree];
+      const fp64 before = t.area;
+      helpers::remove_box( s, slot );
+      const fp64 left = t.made_area - ( before - t.area );
+      t.made_area     = left > 0 ? left : 0;
+    }
+
+    inline void move_boxes(
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+    ) {
+      box_tree &t = s.tree[tree];
+      for( uint32 i = 0; i < count; ++i ) {
+        const tree_item &k = s.items[slots[i]];
+        helpers::set_box( s, k.place, k.box );
+      }
+      if( 8 * usize( count ) > t.count ) {
+        helpers::refit( s, t, t.root, false );
+      } else {
+        for( uint32 i = 0; i < count; ++i ) {
+          helpers::climb( s, t, s.items[slots[i]].place >> 3 );
         }
       }
-    } // namespace helpers
+      // one that stretched its node to twice what it was made with is put in anew
+      for( uint32 i = 0; i < count; ++i ) {
+        const uint32 slot = slots[i], node = s.items[slot].place >> 3;
+        if( s.area[node] > 2 * s.made_area[node] ) {
+          helpers::remove_box( s, slot );
+          helpers::insert_shallow( s, tree, slot, scratch );
+        }
+      }
+    }
+
+    inline void shift_trees( box_trees &s, uint32 count, const vec3 &by ) {
+      for( uint32 i = 0; i < count; ++i ) {
+        shift_box( s.items[i].box, by );
+      }
+      for( box_tree &t : s.tree ) {
+        if( t.root != no_box ) {
+          helpers::shift_node( s, t, t.root, by );
+        }
+      }
+    }
+
+    inline void tend_trees( box_trees &s, mem::arena_ref scratch ) {
+      for( uint32 tree = 0; tree < 2 && s.rebuilding == no_tree; ++tree ) {
+        const box_tree &t     = s.tree[tree];
+        const bool      grown = t.area > s.rebuild_grown * t.made_area;
+        if( t.count <= 8 || !( grown || helpers::is_patched( t ) ) ) {
+          continue;
+        }
+        if( helpers::in_parts( s, t ) ) {
+          helpers::begin_rebuild( s, tree, scratch );
+          return;
+        }
+        helpers::remake_tree( s, tree, nullptr, 0, scratch );
+      }
+      if( s.rebuilding != no_tree ) {
+        const fp64 count = s.tree[s.rebuilding].count + 1.0; // it may be empty by now
+        const fp64 part  = count < helpers::part_items ? count : helpers::part_items;
+        helpers::go_on_rebuilding( s, count * std::log2( part + 2 ) / s.rebuild_steps, scratch );
+      }
+    }
+
+    inline slot_list no_slots( mem::arena_ref arena ) {
+      void *place = arena.push_bytes( 0, alignof( uint32 ) );
+      return slot_list{ static_cast<uint32 *>( place ), 0, 0, arena };
+    }
+
+    STYX_FORCE_INLINE void make_room( slot_list &l ) {
+      if( l.room >= l.count + 8 ) {
+        return;
+      }
+      const usize to = 2 * l.room + 64, had = l.room * sizeof( uint32 );
+      if( !l.arena.resize_last( l.data, had, to * sizeof( uint32 ) ) ) {
+        // no room to double: what is needed, or the full arena is reported
+        l.arena.push_bytes( ( l.count + 8 - l.room ) * sizeof( uint32 ), alignof( uint32 ) );
+        l.room = l.count + 8;
+        return;
+      }
+      l.room = to;
+    }
+
+    inline void find_in_tree(
+      const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out
+    ) {
+      if( s.tree[tree].root != no_box ) {
+        helpers::find_in_node( s, s.tree[tree].root, b, out );
+      }
+    }
   } // namespace geometric
 } // namespace styx
 
@@ -48738,8 +48816,7 @@ namespace styx {
         p.options         = o;
         p.reach           = 0.02; // contact_options' own
         const uint32 room = o.enabled ? bodies : 0;
-        p.trees =
-          geometric::helpers::make_box_trees( room, o.rebuild_grown, o.rebuild_steps, memory );
+        p.trees = geometric::make_box_trees( room, o.rebuild_grown, o.rebuild_steps, memory );
         if( !o.enabled ) {
           return p;
         }
@@ -48784,7 +48861,7 @@ namespace styx {
           p.bodies[i].position += by;
           shift_box( p.exact[i], by );
         }
-        geometric::helpers::shift_trees( p.trees, count, by );
+        shift_trees( p.trees, count, by );
       }
 
       // The larger box, around the one `needed` now: a static body's leaves no more room.
@@ -48839,7 +48916,7 @@ namespace styx {
           }
           if( !b.used ) {
             if( k.tree != geometric::no_tree ) {
-              geometric::helpers::take_out_box( p.trees, i );
+              take_out_box( p.trees, i );
               mark_changed( p, i );
             }
             p.moves[i] = false;
@@ -48867,43 +48944,14 @@ namespace styx {
           mark_changed( p, i );
           tree_list &to = k.tree == tree ? moved[tree] : added[tree];
           if( k.tree != tree && k.tree != geometric::no_tree ) {
-            geometric::helpers::take_out_box( p.trees, i );
+            take_out_box( p.trees, i );
           }
           k.box                = larger_box( p, i, b, tree, needed );
           to.slots[to.count++] = i;
         }
         for( uint32 tree = 0; tree < 2; ++tree ) {
-          geometric::box_tree &t = p.trees.tree[tree];
-          for( uint32 i = 0; i < moved[tree].count; ++i ) {
-            const geometric::tree_item &k = p.trees.items[moved[tree].slots[i]];
-            geometric::helpers::set_box( p.trees, k.place, k.box );
-          }
-          if( 8 * usize( moved[tree].count ) > t.count ) {
-            geometric::helpers::refit( p.trees, t, t.root, false );
-          } else {
-            for( uint32 i = 0; i < moved[tree].count; ++i ) {
-              geometric::helpers::climb(
-                p.trees, t, p.trees.items[moved[tree].slots[i]].place >> 3
-              );
-            }
-          }
-          // one that stretched its node to twice what it was made with is put in anew
-          for( uint32 i = 0; i < moved[tree].count; ++i ) {
-            const uint32 slot = moved[tree].slots[i], node = p.trees.items[slot].place >> 3;
-            if( p.trees.area[node] > 2 * p.trees.made_area[node] ) {
-              geometric::helpers::remove_box( p.trees, slot );
-              geometric::helpers::insert_shallow( p.trees, tree, slot, scratch );
-            }
-          }
-          if( added[tree].count > t.count / 2 + 32 ) {
-            geometric::helpers::remake_tree(
-              p.trees, tree, added[tree].slots, added[tree].count, scratch
-            );
-          } else {
-            for( uint32 i = 0; i < added[tree].count; ++i ) {
-              geometric::helpers::add_box( p.trees, tree, added[tree].slots[i], scratch );
-            }
-          }
+          move_boxes( p.trees, tree, moved[tree].slots, moved[tree].count, scratch );
+          add_boxes( p.trees, tree, added[tree].slots, added[tree].count, scratch );
         }
         if( wider ) {
           drop_idle( w );
@@ -48923,10 +48971,10 @@ namespace styx {
         const uint32 tree = is_static( b ) ? 0 : 1;
         look_at( p, slot, b );
         p.moves[slot] = b.inverse_mass != 0;
-        p.trees.items[slot].box =
+        const geometric::axis_boxf box =
           larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
         mark_changed( p, slot );
-        geometric::helpers::add_box( p.trees, tree, slot, scratch );
+        add_box( p.trees, tree, slot, box, scratch );
       }
 
       // For remove_body and remove_bodies, last: the body is gone and its slot free.
@@ -48937,7 +48985,7 @@ namespace styx {
         w.bodies[slot]                     = free_body( next_generation( generation ) );
         w.free_bodies[w.free_body_count++] = slot;
         if( p.options.enabled && p.trees.items[slot].tree != geometric::no_tree ) {
-          geometric::helpers::take_out_box( p.trees, slot );
+          take_out_box( p.trees, slot );
           mark_changed( p, slot );
         }
       }
@@ -48952,18 +49000,18 @@ namespace styx {
       // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
       // it.
       inline col::slice<body_pair> changed_pairs( const broad_phase &p, mem::arena_ref scratch ) {
-        usize                        *ends  = scratch.push_array<usize>( p.changed_count );
-        geometric::helpers::slot_list found = geometric::helpers::no_slots( scratch );
+        usize               *ends  = scratch.push_array<usize>( p.changed_count );
+        geometric::slot_list found = geometric::no_slots( scratch );
         for( uint32 i = 0; i < p.changed_count; ++i ) {
           const uint32                slot  = p.changed_slots[i];
           const geometric::tree_item &k     = p.trees.items[slot];
           const bool                  moves = p.moves[slot];
           const usize                 from  = found.count;
           if( k.tree != geometric::no_tree ) {
-            geometric::helpers::find_in_tree( p.trees, 1, k.box, found );
+            find_in_tree( p.trees, 1, k.box, found );
           }
           if( moves ) {
-            geometric::helpers::find_in_tree( p.trees, 0, k.box, found );
+            find_in_tree( p.trees, 0, k.box, found );
           }
           // without itself, and those that find it too
           usize kept = from;
@@ -56305,7 +56353,7 @@ namespace styx {
         world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
       ) {
         update_trees( w, reach, ahead, scratch );
-        geometric::helpers::tend_trees( w.broad.trees, scratch );
+        tend_trees( w.broad.trees, scratch );
         const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
         body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
         usize                       count = 0;
@@ -56329,21 +56377,17 @@ namespace styx {
         const world &w, const uint8 *up, col::slice<const uint32> raised, fp64 reach,
         mem::arena_ref scratch
       ) {
-        usize                        *ends  = scratch.push_array<usize>( raised.count );
-        geometric::helpers::slot_list found = geometric::helpers::no_slots( scratch );
-        const bool                    trees = w.broad.options.enabled;
+        usize               *ends  = scratch.push_array<usize>( raised.count );
+        geometric::slot_list found = geometric::no_slots( scratch );
+        const bool           trees = w.broad.options.enabled;
         for( usize i = 0; i < raised.count; ++i ) {
           const uint32              slot = raised.data[i];
           const body               &b    = w.bodies[slot];
           const usize               from = found.count;
           const geometric::axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
           if( trees ) {
-            geometric::helpers::find_in_tree(
-              w.broad.trees, 0, w.broad.trees.items[slot].box, found
-            );
-            geometric::helpers::find_in_tree(
-              w.broad.trees, 1, w.broad.trees.items[slot].box, found
-            );
+            find_in_tree( w.broad.trees, 0, w.broad.trees.items[slot].box, found );
+            find_in_tree( w.broad.trees, 1, w.broad.trees.items[slot].box, found );
           }
           usize       kept = from;
           const usize most = trees ? found.count - from : w.body_count;
@@ -57082,7 +57126,7 @@ namespace styx {
       };
 
       // The bodies whose larger boxes meet a box, by slot, as the arena's last block.
-      inline geometric::helpers::slot_list slots_near(
+      inline geometric::slot_list slots_near(
         const geometric::box_trees &s, const geometric::axis_box &box, body_kinds kinds,
         mem::arena_ref arena
       ) {
@@ -57091,12 +57135,12 @@ namespace styx {
           b.lower[k] = geometric::helpers::stepped_down( b.lower[k] );
           b.upper[k] = -geometric::helpers::stepped_down( -b.upper[k] );
         }
-        geometric::helpers::slot_list found = geometric::helpers::no_slots( arena );
+        geometric::slot_list found = geometric::no_slots( arena );
         if( ( kinds & body_kinds_static ) != 0 ) {
-          geometric::helpers::find_in_tree( s, 0, b, found );
+          find_in_tree( s, 0, b, found );
         }
         if( ( kinds & body_kinds_moving ) != 0 ) {
-          geometric::helpers::find_in_tree( s, 1, b, found );
+          find_in_tree( s, 1, b, found );
         }
         algo::quick_sort( found.data, found.count, by_slot() );
         return found;
@@ -57108,7 +57152,7 @@ namespace styx {
         const world &w, const search_shape &q, const body_filter &f, mem::arena_ref arena
       ) {
         if( w.broad.options.enabled ) {
-          const geometric::helpers::slot_list l =
+          const geometric::slot_list l =
             slots_near( w.broad.trees, grown( q.box, q.reach / 2 ), f.kinds, arena );
           usize count = 0;
           for( usize i = 0; i < l.count; ++i ) {

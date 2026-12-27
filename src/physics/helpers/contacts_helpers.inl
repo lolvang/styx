@@ -195,7 +195,7 @@ namespace styx {
         world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
       ) {
         update_trees( w, reach, ahead, scratch );
-        geometric::helpers::tend_trees( w.broad.trees, scratch );
+        tend_trees( w.broad.trees, scratch );
         const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
         body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
         usize                       count = 0;
@@ -219,21 +219,17 @@ namespace styx {
         const world &w, const uint8 *up, col::slice<const uint32> raised, fp64 reach,
         mem::arena_ref scratch
       ) {
-        usize                        *ends  = scratch.push_array<usize>( raised.count );
-        geometric::helpers::slot_list found = geometric::helpers::no_slots( scratch );
-        const bool                    trees = w.broad.options.enabled;
+        usize               *ends  = scratch.push_array<usize>( raised.count );
+        geometric::slot_list found = geometric::no_slots( scratch );
+        const bool           trees = w.broad.options.enabled;
         for( usize i = 0; i < raised.count; ++i ) {
           const uint32              slot = raised.data[i];
           const body               &b    = w.bodies[slot];
           const usize               from = found.count;
           const geometric::axis_box box  = trees ? w.broad.exact[slot] : box_of( b, 0 );
           if( trees ) {
-            geometric::helpers::find_in_tree(
-              w.broad.trees, 0, w.broad.trees.items[slot].box, found
-            );
-            geometric::helpers::find_in_tree(
-              w.broad.trees, 1, w.broad.trees.items[slot].box, found
-            );
+            find_in_tree( w.broad.trees, 0, w.broad.trees.items[slot].box, found );
+            find_in_tree( w.broad.trees, 1, w.broad.trees.items[slot].box, found );
           }
           usize       kept = from;
           const usize most = trees ? found.count - from : w.body_count;

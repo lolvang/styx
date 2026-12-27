@@ -1,0 +1,108 @@
+#pragma once
+#include "box_tree_faults.h"
+
+namespace styx {
+  namespace box_tree_test {
+    inline axis_boxf random_box( xor_shift::Rng32 &rng, fp64 spread ) {
+      const vec3 at = gjk_test::random_point( rng, spread );
+      const fp64 r  = rng.drand( 0.1, 1.0 );
+      return rounded_out( axis_box{ { at.x - r, at.y - r, at.z - r }, { at.x + r, at.y, at.z } } );
+    }
+
+    // Searches that find something else than comparing with every item does.
+    inline uint32 wrong_searches(
+      const box_trees &s, uint32 room, xor_shift::Rng32 &rng, fp64 spread, mem::arena_ref scratch
+    ) {
+      uint32 wrong = 0;
+      for( uint32 i = 0; i < 20; ++i ) {
+        const axis_boxf b    = random_box( rng, spread );
+        const uint32    tree = i % 2;
+        const usize     mark = scratch.pos();
+        uint32         *hits = scratch.push_array<uint32>( room );
+        std::memset( hits, 0, room * sizeof( uint32 ) );
+        slot_list found = no_slots( scratch );
+        find_in_tree( s, tree, b, found );
+        for( usize j = 0; j < found.count; ++j ) {
+          ++hits[found.data[j]];
+        }
+        for( uint32 slot = 0; slot < room; ++slot ) {
+          const tree_item &k    = s.items[slot];
+          bool             meet = k.tree == tree;
+          for( uint32 a = 0; meet && a < 3; ++a ) {
+            meet = k.box.lower[a] <= b.upper[a] && b.lower[a] <= k.box.upper[a];
+          }
+          wrong += hits[slot] != ( meet ? 1u : 0u ) ? 1 : 0;
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+      return wrong;
+    }
+
+    // Items come, go and move in random numbers, and the trees stay whole and find what they
+    // should. Enough of them that a tree is rebuilt in parts, or all at once in the second pass.
+    TEST_CASE( "box_tree_random_changes" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      const uint32       room = 3000;
+      for( uint32 pass = 0; pass < 2; ++pass ) {
+        xor_shift::Rng32 rng( 17 + pass );
+        box_trees        s        = make_box_trees( room, 1.2, pass == 0 ? 8 : 1, memory );
+        uint32          *list     = memory.push_array<uint32>( room );
+        uint32           in_trees = 0, wrong = 0, in_parts = 0;
+        fp64             spread = 10;
+        for( uint32 step = 0; step < 60; ++step ) {
+          const uint32 tree = step % 5 == 0 ? 0 : 1, one_in = 1 + rng.next() % 40;
+          uint32       count = 0;
+          spread             = step % 20 == 10 ? 30 : spread * 0.97; // they crowd together
+          if( step % 3 == 0 ) {                                      // some come
+            for( uint32 slot = 0; slot < room; ++slot ) {
+              if( s.items[slot].tree == no_tree && rng.next() % one_in == 0 ) {
+                s.items[slot].box = random_box( rng, spread );
+                list[count++]     = slot;
+              }
+            }
+            add_boxes( s, tree, list, count, scratch );
+            in_trees += count;
+          } else if( step % 3 == 1 ) { // some move
+            for( uint32 slot = 0; slot < room; ++slot ) {
+              if( s.items[slot].tree == tree && rng.next() % one_in == 0 ) {
+                s.items[slot].box = random_box( rng, spread );
+                list[count++]     = slot;
+              }
+            }
+            move_boxes( s, tree, list, count, scratch );
+          } else { // a few go, and come one by one
+            for( uint32 i = 0; i < 200; ++i ) {
+              const uint32 slot = rng.next() % room;
+              if( s.items[slot].tree != no_tree ) {
+                take_out_box( s, slot );
+                --in_trees;
+              } else if( i % 2 == 0 ) {
+                add_box( s, tree, slot, random_box( rng, spread ), scratch );
+                ++in_trees;
+              }
+            }
+          }
+          tend_trees( s, scratch );
+          in_parts += s.rebuilding != no_tree ? 1 : 0;
+          if( step % 10 == 9 ) {
+            shift_trees( s, room, vec3( 1, -2, 3 ) );
+          }
+          wrong += faults_of( s, in_trees );
+          wrong += wrong_searches( s, room, rng, spread, scratch );
+          wrong += scratch.pos() != 0 ? 1 : 0;
+        }
+        CHECK( wrong == 0 );
+        CHECK( in_trees > room / 2 );
+        CHECK( ( in_parts > 5 ) == ( pass == 0 ) );
+        // and empty again
+        for( uint32 slot = 0; slot < room; ++slot ) {
+          if( s.items[slot].tree != no_tree ) {
+            take_out_box( s, slot );
+          }
+        }
+        CHECK( faults_of( s, 0 ) == 0 );
+        CHECK( wrong_searches( s, room, rng, spread, scratch ) == 0 );
+      }
+    }
+  } // namespace box_tree_test
+} // namespace styx
