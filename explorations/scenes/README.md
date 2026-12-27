@@ -38,8 +38,9 @@ and the scene's count.
 | `mixer` | 242 | a column of blocks and rocks falls on a cross that spins above an open floor |
 | `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
 
-The library has no motors and no gravity between bodies. The scenes do both between the steps, by
-changing velocities. In `rubble` every body pulls every other, summed directly.
+The trucks' wheels and the mixer's cross are driven by motors on their hinges. The library has no
+gravity between bodies, so in `rubble` the scene does that between the steps, by changing
+velocities: every body pulls every other, summed directly.
 
 In `dance` only seven points of each figure are scripted (`dance.h`): the ends of the hips, the head,
 the hands and the feet. A spring pulls each of them after its point, and the joints find where the

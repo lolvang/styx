@@ -48,6 +48,29 @@ namespace styx {
       }
       constexpr fp64 leaning_share = 0.05;
 
+      // Starts the wait for sleep over for the bodies of motors that have torque left. One that
+      // turns them more slowly than what counts as slow would else stop.
+      inline void keep_driven_awake( world &w, const uint32 *island, fp64 dt, fp64 *least ) {
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j    = w.joints[i];
+          const fp64   most = j.friction * dt * ( 1 - 1e-6 );
+          if(
+            !j.used || !is_motor( j ) ||
+            dot( j.impulse.friction, j.impulse.friction ) >= most * most
+          ) {
+            continue;
+          }
+          const uint32 ends[2] = { j.a, j.b };
+          for( uint32 slot : ends ) {
+            body &b = w.bodies[slot];
+            if( !b.asleep && b.inverse_mass > 0 ) {
+              b.sleep_time        = 0;
+              least[island[slot]] = 0;
+            }
+          }
+        }
+      }
+
       // After the solver: wakes the sleeping bodies that something awake pushes harder than when
       // they fell asleep, and those that leaned on something awake that has gone or gone elsewhere.
       // The next search then wakes their islands. Scratch holds 5 bytes per last contact and 8 per

@@ -30,6 +30,7 @@ namespace styx {
         b.slept_at         = 0;
         least[island[i]]   = std::fmin( least[island[i]], b.sleep_time );
       }
+      helpers::keep_driven_awake( w, island, dt, least );
       helpers::sleepers now = helpers::find_sleepers( w, island, least, o, scratch );
       for( uint32 at = 0; at < w.active.count; ++at ) {
         const uint32 i = w.active.slots[at];

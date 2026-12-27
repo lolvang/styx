@@ -1625,6 +1625,15 @@ physics::find_joint( w, j )->friction = 2; // N m
 It holds up a load that is lighter and brakes a heavier one. Without it a limp figure's joints keep
 swinging, and it never comes to rest.
 
+On a hinge it can drive instead of hold. Give it a speed, and the hinge is a motor with the friction
+as the most torque it has, such as a wheel's:
+
+```cpp
+physics::joint &m = *physics::find_joint( w, axle );
+m.friction        = 500; // N m
+m.motor_speed     = 12;  // rad/s, B against A about the hinge's axis
+```
+
 A ball joint can also be held to the reach of a neck, a shoulder or a hip. Give it the axis along the
 limb and the middle of the cone that the axis is to stay in, then set how far it may tilt from there
 and how far it may twist about itself:

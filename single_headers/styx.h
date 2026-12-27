@@ -46529,7 +46529,7 @@ namespace styx {
       fp64 align[2];
       fp64 limit;    // a ball's twist limit too, about its axis
       fp64 tilt;     // a ball's tilt limit's, 0 or more, back towards the middle of the cone
-      vec3 friction; // a turn, a world vector
+      vec3 friction; // a turn, a world vector; a motor's too
     };
 
     // Two bodies held together at a point: a ball joint, a hinge or a spring. Made by add_ball,
@@ -46555,7 +46555,11 @@ namespace styx {
       // the others any way. A load that is less stays where it is, and a greater one is braked.
       // Holding a mass m out level at r from the joint takes m g r. 0 turns freely. Wake the bodies
       // after lowering it, as what it held up may sleep
-      fp64          friction;
+      fp64 friction;
+      // rad/s: how fast the friction turns a hinge instead of holding it still, B against A about
+      // the axis: a motor, and the friction the most torque it has. It keeps its bodies awake for
+      // as long as it has torque left; wake them after changing it
+      fp64          motor_speed;
       joint_impulse impulse;
       uint32        generation; // the slot's (joint_id)
       bool          used;       // false in a free slot
@@ -46984,6 +46988,11 @@ namespace styx {
 
       // Whether a joint has rows that hold turns, besides friction.
       inline bool holds_turns( const joint &j ) { return j.hinge || j.limit || j.tilt_limit; }
+
+      // Whether the joint's friction turns it instead of holding it still.
+      inline bool is_motor( const joint &j ) {
+        return j.hinge && j.friction > 0 && j.motor_speed != 0;
+      }
 
       // Takes the joint out of its slot, which must be in use.
       inline void free_joint( world &w, uint32 slot ) {
@@ -49003,7 +49012,8 @@ namespace styx {
     // last joint between them is removed.
     //
     // Adding or removing a joint wakes both bodies. They turn against each other freely; to hold
-    // them back, as a worn hinge or a neck does, set the joint's friction, N m.
+    // them back, as a worn hinge or a neck does, set the joint's friction, N m. To drive a hinge,
+    // set its motor_speed too.
     //
     // A stale body id, or the same body twice, gives a zeroed id and changes nothing. A full world
     // is reported through STYX_MEM_FAIL, then abort.
@@ -49084,10 +49094,10 @@ namespace styx {
       j.lower = j.upper = 0;
       j.tilt_limit      = false;
       j.most_tilt       = 0;
-      j.hertz = j.damping_ratio = j.friction = 0;
-      j.impulse                              = joint_impulse{ none, { 0, 0 }, 0, 0, none };
-      j.generation                           = generation;
-      j.used                                 = true;
+      j.hertz = j.damping_ratio = j.friction = j.motor_speed = 0;
+      j.impulse    = joint_impulse{ none, { 0, 0 }, 0, 0, none };
+      j.generation = generation;
+      j.used       = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
@@ -50030,6 +50040,7 @@ namespace styx {
         // The friction's lines, on how far A turns against B: about x, y and z, or for a hinge
         // about its axis as the step begins. A bound holds their forces together.
         uint32    rub_count; // 0 without friction
+        fp64      driven;    // how far a motor is to turn B against A in the step
         vec3      rub_axis[3];
         avbd_line rub[3];
         vec3      rub_force, rub_stiff; // at the latest evaluation, along the axes
@@ -50134,9 +50145,11 @@ namespace styx {
       ) {
         const joint &j = *r.source;
         r.rub_count    = !( j.friction > 0 ) ? 0 : j.hinge ? 1 : 3;
+        r.driven       = 0; // until prepare_joint, which has the step
         // counted from the poses, as closing the joints' gaps before the step turns bodies too
         const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
-        const vec3 off = m.holds ? rotation_delta( qa * m.held, qb ) : vec3( 0, 0, 0 );
+        const vec3 off =
+          m.holds && !is_motor( j ) ? rotation_delta( qa * m.held, qb ) : vec3( 0, 0, 0 );
         for( uint32 i = 0; i < r.rub_count; ++i ) {
           r.rub_axis[i] = j.hinge ? rotate( j.axis_a, qa ) : world_axis( i );
           r.rub[i]      = line_of(
@@ -50152,7 +50165,7 @@ namespace styx {
         const vec3 turned = st.turned[j.a] - st.turned[j.b];
         fp64       c[3]   = { 0, 0, 0 };
         for( uint32 i = 0; i < j.rub_count; ++i ) {
-          c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned );
+          c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned ) + j.driven;
         }
         return vec3( c[0], c[1], c[2] );
       }
@@ -50265,10 +50278,27 @@ namespace styx {
         }
       }
 
+      // How far a motor turns B against A in a step to end it at its speed. By BDF2 the speed is
+      // that of the last move too, as in set_spring.
+      inline fp64 driven_by( const avbd_joint &j, fp64 h, const avbd_body_memory *last ) {
+        if( !is_motor( *j.source ) ) {
+          return 0;
+        }
+        const bool by_a = last != nullptr && last[j.a].has_last;
+        const bool by_b = last != nullptr && last[j.b].has_last;
+        if( !by_a && !by_b ) {
+          return j.source->motor_speed * h * 3 / 2; // the first step is implicit Euler's
+        }
+        const fp64 a = by_a ? dot( j.rub_axis[0], last[j.a].last_turned ) : 0;
+        const fp64 b = by_b ? dot( j.rub_axis[0], last[j.b].last_turned ) : 0;
+        return j.source->motor_speed * h + ( b - a ) / 3;
+      }
+
       // The joint's stiffnesses for a step of h, and what of its errors the step leaves: all, where
       // they were `closed` before it (avbd_joint_overlap_helpers.inl), as closing them in the solve
-      // turns into speed, which piles of links on hinges fed on. A spring's stretch is its force,
-      // not an error, and a gap to a limit is kept whole.
+      // turns into speed, which piles of links on hinges fed on. A spring isn't closed: its stretch
+      // is its force, not an error, and the solve takes some of what a sprung hinge's axes are off
+      // each other. A gap to a limit is kept whole.
       inline void prepare_joint(
         avbd_joint &j, const world &w, const avbd_tuning &t, fp64 h, const fp64 *share, bool closed,
         const avbd_body_memory *last
@@ -50293,7 +50323,8 @@ namespace styx {
             l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], start ), l.most[side] );
           }
         }
-        const fp64 left = closed ? 1 : t.joint_left;
+        j.driven        = driven_by( j, h, last );
+        const fp64 left = closed && !j.spring ? 1 : t.joint_left;
         j.pin_left      = vec3( j.pin[0].c0, j.pin[1].c0, j.pin[2].c0 ) * ( j.spring ? 0 : left );
         j.align_left[0] = left * j.align[0].c0;
         j.align_left[1] = left * j.align[1].c0;
@@ -50430,9 +50461,10 @@ namespace styx {
           m.friction_penalty[0][i] = j.rub[i].penalty[0];
           m.friction_penalty[1][i] = j.rub[i].penalty[1];
         }
-        // one that slipped holds on from where the step began
+        // one that slipped holds on from where the step began, and a motor holds no place
         const fp64 bound = j.source->friction * below_bound;
-        const bool holds = j.rub_count > 0 && dot( m.friction, m.friction ) < bound * bound;
+        const bool holds = j.rub_count > 0 && !is_motor( *j.source ) &&
+                           dot( m.friction, m.friction ) < bound * bound;
         if( holds && !m.holds ) {
           m.held = conj( st.rotation[j.a] ) * st.rotation[j.b];
         }
@@ -56354,8 +56386,11 @@ namespace styx {
     // did as it fell asleep, or when it leaned on one that has gone or gone elsewhere: otherwise it
     // would hang in the air.
     //
-    // Nothing else wakes it. Wake the bodies yourself after changing gravity, or after moving a
-    // static body away from under them.
+    // A motor that has torque left keeps its bodies awake, however slowly it turns them. One that
+    // is stuck may sleep.
+    //
+    // Nothing else wakes a sleeper. Wake the bodies yourself after changing gravity, or after
+    // moving a static body away from under them.
     struct sleep_options {
       // Off, nothing falls asleep, and step wakes what is asleep.
       bool enabled = true;
@@ -56440,6 +56475,29 @@ namespace styx {
         return len( w.gravity ) / b.awake_inverse_mass;
       }
       constexpr fp64 leaning_share = 0.05;
+
+      // Starts the wait for sleep over for the bodies of motors that have torque left. One that
+      // turns them more slowly than what counts as slow would else stop.
+      inline void keep_driven_awake( world &w, const uint32 *island, fp64 dt, fp64 *least ) {
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j    = w.joints[i];
+          const fp64   most = j.friction * dt * ( 1 - 1e-6 );
+          if(
+            !j.used || !is_motor( j ) ||
+            dot( j.impulse.friction, j.impulse.friction ) >= most * most
+          ) {
+            continue;
+          }
+          const uint32 ends[2] = { j.a, j.b };
+          for( uint32 slot : ends ) {
+            body &b = w.bodies[slot];
+            if( !b.asleep && b.inverse_mass > 0 ) {
+              b.sleep_time        = 0;
+              least[island[slot]] = 0;
+            }
+          }
+        }
+      }
 
       // After the solver: wakes the sleeping bodies that something awake pushes harder than when
       // they fell asleep, and those that leaned on something awake that has gone or gone elsewhere.
@@ -56668,6 +56726,7 @@ namespace styx {
         b.slept_at         = 0;
         least[island[i]]   = std::fmin( least[island[i]], b.sleep_time );
       }
+      helpers::keep_driven_awake( w, island, dt, least );
       helpers::sleepers now = helpers::find_sleepers( w, island, least, o, scratch );
       for( uint32 at = 0; at < w.active.count; ++at ) {
         const uint32 i = w.active.slots[at];
@@ -57112,7 +57171,7 @@ namespace styx {
       }
 
       // What stops the bodies from turning against each other, a hinge's about its axis, up to what
-      // the friction may give in a substep.
+      // the friction may give in a substep. A motor brings them to its speed instead.
       inline void solve_joint_friction( world &w, joint_row &r ) {
         if( !( r.most_friction > 0 ) ) {
           return;
@@ -57122,8 +57181,9 @@ namespace styx {
         const vec3 spin = bb.angular_velocity - ba.angular_velocity;
         vec3       wanted;
         if( r.source->hinge ) {
-          const vec3 &n = r.turns->turn.axis;
-          wanted        = n * ( dot( r.friction, n ) - r.turns->turn.mass * dot( spin, n ) );
+          const vec3 &n   = r.turns->turn.axis;
+          const fp64  off = dot( spin, n ) - r.source->motor_speed;
+          wanted          = n * ( dot( r.friction, n ) - r.turns->turn.mass * off );
         } else {
           wanted = r.friction - mul( r.turn_mass, spin );
         }
@@ -58108,6 +58168,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, joint, hertz );
       STYX_LAYOUT_FIELD( h, joint, damping_ratio );
       STYX_LAYOUT_FIELD( h, joint, friction );
+      STYX_LAYOUT_FIELD( h, joint, motor_speed );
       STYX_LAYOUT_FIELD( h, joint, impulse );
       STYX_LAYOUT_FIELD( h, joint, generation );
       STYX_LAYOUT_FIELD( h, joint, used );

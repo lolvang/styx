@@ -20,8 +20,11 @@ namespace styx {
     // did as it fell asleep, or when it leaned on one that has gone or gone elsewhere: otherwise it
     // would hang in the air.
     //
-    // Nothing else wakes it. Wake the bodies yourself after changing gravity, or after moving a
-    // static body away from under them.
+    // A motor that has torque left keeps its bodies awake, however slowly it turns them. One that
+    // is stuck may sleep.
+    //
+    // Nothing else wakes a sleeper. Wake the bodies yourself after changing gravity, or after
+    // moving a static body away from under them.
     struct sleep_options {
       // Off, nothing falls asleep, and step wakes what is asleep.
       bool enabled = true;

@@ -278,7 +278,7 @@ namespace styx {
       }
 
       // What stops the bodies from turning against each other, a hinge's about its axis, up to what
-      // the friction may give in a substep.
+      // the friction may give in a substep. A motor brings them to its speed instead.
       inline void solve_joint_friction( world &w, joint_row &r ) {
         if( !( r.most_friction > 0 ) ) {
           return;
@@ -288,8 +288,9 @@ namespace styx {
         const vec3 spin = bb.angular_velocity - ba.angular_velocity;
         vec3       wanted;
         if( r.source->hinge ) {
-          const vec3 &n = r.turns->turn.axis;
-          wanted        = n * ( dot( r.friction, n ) - r.turns->turn.mass * dot( spin, n ) );
+          const vec3 &n   = r.turns->turn.axis;
+          const fp64  off = dot( spin, n ) - r.source->motor_speed;
+          wanted          = n * ( dot( r.friction, n ) - r.turns->turn.mass * off );
         } else {
           wanted = r.friction - mul( r.turn_mass, spin );
         }

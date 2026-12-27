@@ -34,6 +34,7 @@ namespace styx {
         // The friction's lines, on how far A turns against B: about x, y and z, or for a hinge
         // about its axis as the step begins. A bound holds their forces together.
         uint32    rub_count; // 0 without friction
+        fp64      driven;    // how far a motor is to turn B against A in the step
         vec3      rub_axis[3];
         avbd_line rub[3];
         vec3      rub_force, rub_stiff; // at the latest evaluation, along the axes
@@ -138,9 +139,11 @@ namespace styx {
       ) {
         const joint &j = *r.source;
         r.rub_count    = !( j.friction > 0 ) ? 0 : j.hinge ? 1 : 3;
+        r.driven       = 0; // until prepare_joint, which has the step
         // counted from the poses, as closing the joints' gaps before the step turns bodies too
         const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
-        const vec3 off = m.holds ? rotation_delta( qa * m.held, qb ) : vec3( 0, 0, 0 );
+        const vec3 off =
+          m.holds && !is_motor( j ) ? rotation_delta( qa * m.held, qb ) : vec3( 0, 0, 0 );
         for( uint32 i = 0; i < r.rub_count; ++i ) {
           r.rub_axis[i] = j.hinge ? rotate( j.axis_a, qa ) : world_axis( i );
           r.rub[i]      = line_of(
@@ -156,7 +159,7 @@ namespace styx {
         const vec3 turned = st.turned[j.a] - st.turned[j.b];
         fp64       c[3]   = { 0, 0, 0 };
         for( uint32 i = 0; i < j.rub_count; ++i ) {
-          c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned );
+          c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned ) + j.driven;
         }
         return vec3( c[0], c[1], c[2] );
       }
@@ -269,10 +272,27 @@ namespace styx {
         }
       }
 
+      // How far a motor turns B against A in a step to end it at its speed. By BDF2 the speed is
+      // that of the last move too, as in set_spring.
+      inline fp64 driven_by( const avbd_joint &j, fp64 h, const avbd_body_memory *last ) {
+        if( !is_motor( *j.source ) ) {
+          return 0;
+        }
+        const bool by_a = last != nullptr && last[j.a].has_last;
+        const bool by_b = last != nullptr && last[j.b].has_last;
+        if( !by_a && !by_b ) {
+          return j.source->motor_speed * h * 3 / 2; // the first step is implicit Euler's
+        }
+        const fp64 a = by_a ? dot( j.rub_axis[0], last[j.a].last_turned ) : 0;
+        const fp64 b = by_b ? dot( j.rub_axis[0], last[j.b].last_turned ) : 0;
+        return j.source->motor_speed * h + ( b - a ) / 3;
+      }
+
       // The joint's stiffnesses for a step of h, and what of its errors the step leaves: all, where
       // they were `closed` before it (avbd_joint_overlap_helpers.inl), as closing them in the solve
-      // turns into speed, which piles of links on hinges fed on. A spring's stretch is its force,
-      // not an error, and a gap to a limit is kept whole.
+      // turns into speed, which piles of links on hinges fed on. A spring isn't closed: its stretch
+      // is its force, not an error, and the solve takes some of what a sprung hinge's axes are off
+      // each other. A gap to a limit is kept whole.
       inline void prepare_joint(
         avbd_joint &j, const world &w, const avbd_tuning &t, fp64 h, const fp64 *share, bool closed,
         const avbd_body_memory *last
@@ -297,7 +317,8 @@ namespace styx {
             l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], start ), l.most[side] );
           }
         }
-        const fp64 left = closed ? 1 : t.joint_left;
+        j.driven        = driven_by( j, h, last );
+        const fp64 left = closed && !j.spring ? 1 : t.joint_left;
         j.pin_left      = vec3( j.pin[0].c0, j.pin[1].c0, j.pin[2].c0 ) * ( j.spring ? 0 : left );
         j.align_left[0] = left * j.align[0].c0;
         j.align_left[1] = left * j.align[1].c0;
@@ -434,9 +455,10 @@ namespace styx {
           m.friction_penalty[0][i] = j.rub[i].penalty[0];
           m.friction_penalty[1][i] = j.rub[i].penalty[1];
         }
-        // one that slipped holds on from where the step began
+        // one that slipped holds on from where the step began, and a motor holds no place
         const fp64 bound = j.source->friction * below_bound;
-        const bool holds = j.rub_count > 0 && dot( m.friction, m.friction ) < bound * bound;
+        const bool holds = j.rub_count > 0 && !is_motor( *j.source ) &&
+                           dot( m.friction, m.friction ) < bound * bound;
         if( holds && !m.holds ) {
           m.held = conj( st.rotation[j.a] ) * st.rotation[j.b];
         }

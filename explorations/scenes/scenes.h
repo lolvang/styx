@@ -10,14 +10,6 @@ namespace scenes {
 
   constexpr fp64 pi = 3.14159265358979323846;
 
-  // Turns a wheel or a rotor against what it is hinged to, about the hinge.
-  struct motor {
-    uint32 wheel, frame; // slots
-    vec3   axis;         // in the frame's own coordinates
-    fp64   speed;        // rad/s
-    fp64   most;         // rad/s^2
-  };
-
   // Where the page looks from at first: at a point, from a distance (m), turned (radians) about the
   // vertical and up from level.
   struct camera {
@@ -38,8 +30,6 @@ namespace scenes {
     split_mix::Rng64            rng;
     fp64                        seconds; // how long it runs, with time to fall asleep
     camera                      view;
-    motor                       motors[16];
-    uint32                      motor_count;
     uint32                      gate; // a static body's slot, removed at gate_time; or no_body
     fp64                        gate_time;
     fp64                        attraction; // above 0, m^3/(kg s^2): every body pulls every other
@@ -62,8 +52,8 @@ namespace scenes {
     )
     : arena( memory ), scratch( temporary ),
       w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b, resting ) ), rng( 12345 ),
-      seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, motor_count( 0 ), gate( physics::no_body ),
-      gate_time( 0 ), attraction( 0 ), string_count( 0 ), holds{}, clock( 0 ), sleep( true ),
+      seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, gate( physics::no_body ), gate_time( 0 ),
+      attraction( 0 ), string_count( 0 ), holds{}, clock( 0 ), sleep( true ),
       done{ nullptr, nullptr }, start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
       colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
       for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
@@ -127,11 +117,12 @@ namespace scenes {
       j.most_tilt            = tilt;
       j.friction             = friction;
     }
-    void turn(
-      physics::body_id wheel, physics::body_id frame, fp64 speed, fp64 most,
-      const vec3 &axis = vec3( 0, 0, 1 )
-    ) {
-      motors[motor_count++] = motor{ wheel.slot, frame.slot, axis, speed, most };
+    // A motor on a hinge: to a speed, rad/s, with the torque that brings its second body alone
+    // there at `most` rad/s^2.
+    void turn( physics::joint_id hinge, fp64 speed, fp64 most ) {
+      physics::joint &j = *physics::find_joint( w, hinge );
+      j.motor_speed     = speed;
+      j.friction        = most * dot( j.axis_b, w.bodies[j.b].inertia_local * j.axis_b );
     }
   };
 
@@ -224,24 +215,6 @@ namespace scenes {
 
   // ---- What goes on besides the physics, before each step ----
 
-  inline void run_motors( stage &s, fp64 dt ) {
-    for( uint32 i = 0; i < s.motor_count; ++i ) {
-      const motor   &m = s.motors[i];
-      physics::body &a = s.w.bodies[m.wheel], &b = s.w.bodies[m.frame];
-      const vec3     axis = rotate( m.axis, b.rotation );
-      const fp64     want = m.speed - dot( a.angular_velocity - b.angular_velocity, axis );
-      const fp64     turn = want > m.most * dt  ? m.most * dt :
-                            want < -m.most * dt ? -m.most * dt :
-                                                  want;
-      physics::wake( s.w, physics::id_of_body( s.w, m.wheel ) );
-      a.angular_velocity += axis * turn;
-      // what it takes from the frame: the wheel is about as heavy to turn about any axis
-      const fp64 inertia = 1 / dot( axis, axis * physics::helpers::world_inverse_inertia( a ) );
-      b.angular_velocity -=
-        axis * ( turn * inertia ) * physics::helpers::world_inverse_inertia( b );
-    }
-  }
-
   // Newton's attraction, each body with each other. The world knows one gravity for all, so this
   // changes the velocities, as any force of a caller's does.
   inline void attract( stage &s, fp64 dt ) {
@@ -316,7 +289,6 @@ namespace scenes {
 
   // Returns true when it removed the gate.
   inline bool act( stage &s, fp64 time, fp64 dt ) {
-    run_motors( s, dt );
     if( s.attraction > 0 ) {
       attract( s, dt );
     }
@@ -468,12 +440,21 @@ namespace scenes {
       s.at( lever ).group = s.at( wheel ).group = group;
       s.at( wheel ).friction                    = 1.2;
       s.hinge( chassis, lever, pivot, vec3( 0, 0, 1 ), -0.4, 0.4 );
-      // Soft and well damped, as a stiff one tips the truck over on a bank. It pulls from below the
-      // arm's end, so that the truck sinks only about 0.12 m and has way left before the stops.
-      const physics::joint_id spring = physics::add_spring( s.w, chassis, lever, end, 4.5, 2 );
-      physics::find_joint( s.w, spring )->local_a.y -= 0.275;
-      physics::add_hinge( s.w, lever, wheel, hub, vec3( 0, 0, 1 ) );
-      s.turn( wheel, chassis, -speed / 0.5, strength );
+      physics::add_ball( s.w, lever, wheel, hub );
+      // The spring and the drive in one. The motor turns the wheel against the chassis, as one
+      // there does through a shaft: one in the wheel would turn the arm, and tip the truck more
+      // often.
+      //
+      // The spring is soft and well damped, as a stiff one tips the truck over on a bank. It pulls
+      // from below the hub, so that the truck sinks only about 0.12 m and has way left before the
+      // stops.
+      const physics::joint_id drive =
+        physics::add_hinge( s.w, chassis, wheel, hub, vec3( 0, 0, 1 ) );
+      physics::joint &spring = *physics::find_joint( s.w, drive );
+      spring.hertz           = 2.4;
+      spring.damping_ratio   = 1.07;
+      spring.local_a.y -= 0.275;
+      s.turn( drive, -speed / 0.5, strength );
     }
     for( uint32 i = 0; i < crates; ++i ) {
       const vec3 p( -1.7 + 0.72 * ( i % 4 ), 0.46 + 0.6 * ( i / 8 ), ( i / 4 % 2 ) * 0.7 - 0.35 );
@@ -722,9 +703,8 @@ namespace scenes {
     const physics::body_id bar    = s.box( hub, vec3( 2.6, 0.35, 0.2 ), 1500, 3 );
     const physics::body_id across = s.box( hub, vec3( 0.2, 0.35, 2.6 ), 1500, 3 );
     s.at( post ).group = s.at( bar ).group = s.at( across ).group = 1;
-    physics::add_hinge( s.w, post, bar, hub, vec3( 0, 1, 0 ) );
+    s.turn( physics::add_hinge( s.w, post, bar, hub, vec3( 0, 1, 0 ) ), 3, 60 );
     s.weld( bar, across, hub );
-    s.turn( bar, post, 3, 60, vec3( 0, 1, 0 ) );
     for( uint32 i = 0; i < 240; ++i ) {
       const vec3   p( -1.2 + 0.8 * ( i % 4 ), 1.8 + 0.8 * ( i / 16 ), -1.2 + 0.8 * ( i / 4 % 4 ) );
       const uint32 layer = i / 80;

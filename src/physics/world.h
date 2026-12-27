@@ -71,7 +71,7 @@ namespace styx {
       fp64 align[2];
       fp64 limit;    // a ball's twist limit too, about its axis
       fp64 tilt;     // a ball's tilt limit's, 0 or more, back towards the middle of the cone
-      vec3 friction; // a turn, a world vector
+      vec3 friction; // a turn, a world vector; a motor's too
     };
 
     // Two bodies held together at a point: a ball joint, a hinge or a spring. Made by add_ball,
@@ -97,7 +97,11 @@ namespace styx {
       // the others any way. A load that is less stays where it is, and a greater one is braked.
       // Holding a mass m out level at r from the joint takes m g r. 0 turns freely. Wake the bodies
       // after lowering it, as what it held up may sleep
-      fp64          friction;
+      fp64 friction;
+      // rad/s: how fast the friction turns a hinge instead of holding it still, B against A about
+      // the axis: a motor, and the friction the most torque it has. It keeps its bodies awake for
+      // as long as it has torque left; wake them after changing it
+      fp64          motor_speed;
       joint_impulse impulse;
       uint32        generation; // the slot's (joint_id)
       bool          used;       // false in a free slot

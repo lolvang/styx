@@ -229,6 +229,11 @@ namespace styx {
       // Whether a joint has rows that hold turns, besides friction.
       inline bool holds_turns( const joint &j ) { return j.hinge || j.limit || j.tilt_limit; }
 
+      // Whether the joint's friction turns it instead of holding it still.
+      inline bool is_motor( const joint &j ) {
+        return j.hinge && j.friction > 0 && j.motor_speed != 0;
+      }
+
       // Takes the joint out of its slot, which must be in use.
       inline void free_joint( world &w, uint32 slot ) {
         joint &j = w.joints[slot];

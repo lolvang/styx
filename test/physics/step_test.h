@@ -245,6 +245,109 @@ namespace styx {
       }
     }
 
+    // A motor brings two bodies to its speed against each other at the pace of its torque, and
+    // holds it with a load that swings about the axis. It gives them no spin together.
+    TEST_CASE( "physics_step_motor_turns" ) {
+      for( uint32 i = 0; i < 4; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state  = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        const bool     loaded = i >= 2;
+        s.o.solver            = i % 2 == 0 ? solver_soft : solver_avbd;
+        const vec3    axis( 0, 0, 1 ), none( 0, 0, 0 );
+        const body_id a = s.add_ball_at( none, loaded ? 0 : 1000 );
+        const body_id b = s.add(
+          geo::make_box( vec3( loaded ? 1 : 0, 0, 0 ), quat::identity(), vec3( 0.5 ) ), 1000
+        );
+        if( !loaded ) {
+          s.w.gravity = none;
+        }
+        joint     &j    = *find_joint( s.w, add_hinge( s.w, a, b, none, axis ) );
+        const fp64 ia   = 1 / s.at( a ).inertia_local( 0, 0 );
+        const fp64 ib   = s.at( b ).inertia_local( 2, 2 );
+        const fp64 load = 10 / s.at( b ).inverse_mass; // the most that the weight turns it by
+        j.motor_speed   = 4;
+        j.friction      = loaded ? 3 * load : 4 / ( ia + 1 / ib ); // gets there in a second
+        fp64 off = 0, top = 0;
+        CAPTURE( i );
+        for( uint32 k = 0; k < 240; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          const fp64 speed = s.at( b ).angular_velocity.z - s.at( a ).angular_velocity.z;
+          if( k == 29 && !loaded ) {
+            CHECK( speed == Approx( 2 ).epsilon( 0.03 ) );
+          }
+          top = std::fmax( top, speed );
+          off = k >= 70 ? std::fmax( off, std::fabs( speed - 4 ) ) : 0;
+        }
+        CAPTURE( off );
+        CAPTURE( top );
+        CHECK( off < 1e-3 );
+        CHECK( top < 4.02 ); // it does not overshoot
+        if( !loaded ) {
+          const vec3 both = s.at( a ).angular_velocity * s.at( a ).inertia_local( 0, 0 ) +
+                            s.at( b ).angular_velocity * ib;
+          CHECK( len( both ) < 1e-6 * ib );
+        }
+      }
+    }
+
+    // A hinge whose anchors a spring joins, as a driven wheel's on a car, still keeps its axes
+    // along each other: what a blow leaves them off is taken away.
+    TEST_CASE( "physics_step_sprung_hinge_keeps_axis" ) {
+      for( uint32 i = 0; i < 2; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled    = false;
+        s.w.gravity          = vec3( 0, 0, 0 );
+        const vec3    axis( 0, 0, 1 ), none( 0, 0, 0 );
+        const body_id a = s.add_ball_at( none, 0 ), b = s.add_ball_at( none, 1000 );
+        joint        &j = *find_joint( s.w, add_hinge( s.w, a, b, none, axis ) );
+        j.hertz         = 2;
+        j.damping_ratio = 1;
+        // as it stands after a blow
+        s.at( b ).rotation = quat::rotation( vec3( 1, 0, 0 ), 0.05 );
+        for( uint32 k = 0; k < 120; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CAPTURE( i );
+        CHECK( len( cross( rotate( axis, s.at( b ).rotation ), axis ) ) < 1e-3 );
+      }
+    }
+
+    // A motor slower than what counts as slow turns on, and sleeps once something stops it.
+    TEST_CASE( "physics_step_slow_motor_stays_awake" ) {
+      for( uint32 i = 0; i < 2; ++i ) {
+        step_scene     s( 2 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i == 0 ? solver_soft : solver_avbd;
+        const vec3    none( 0, 0, 0 );
+        const body_id post = s.add_ball_at( none, 0 );
+        const body_id hand = s.add(
+          geo::make_box( vec3( 0.5, 0, 0 ), quat::identity(), vec3( 0.5, 0.1, 0.1 ) ), 1000
+        );
+        joint &j      = *find_joint( s.w, add_hinge( s.w, post, hand, none, vec3( 0, 0, 1 ) ) );
+        j.motor_speed = 0.02;
+        j.friction    = 2 * 10 * 0.5 / s.at( hand ).inverse_mass;
+        j.limit       = true;
+        j.lower       = -1;
+        j.upper       = 0.06;
+        for( uint32 k = 0; k < 120; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CAPTURE( i );
+        CHECK_FALSE( s.at( hand ).asleep );
+        CHECK( hinge_angle( s.w, j ) == Approx( 0.04 ).epsilon( 0.03 ) );
+        for( uint32 k = 0; k < 180; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+        }
+        CHECK( s.at( hand ).asleep );
+        CHECK( hinge_angle( s.w, j ) == Approx( 0.06 ).epsilon( 0.03 ) );
+      }
+    }
+
     // A ball joint's axis stays within its cone and its twist within the limits, whatever turns it:
     // the bar falls or is spun until it comes to rest against one.
     TEST_CASE( "physics_step_ball_limits" ) {
