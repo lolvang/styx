@@ -3,10 +3,10 @@
 // A box against a node's eight without SIMD (helpers/box_tree_helpers.inl).
 
 namespace styx {
-  namespace physics {
+  namespace geometric {
     namespace helpers {
       // Which of the node's boxes meet b, as bits. Never those of empty places.
-      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const geometric::axis_boxf &b ) {
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
         uint32 bits = 0;
         for( uint32 i = 0; i < 8; ++i ) {
           bool meet = true;
@@ -18,5 +18,5 @@ namespace styx {
         return bits;
       }
     } // namespace helpers
-  } // namespace physics
+  } // namespace geometric
 } // namespace styx

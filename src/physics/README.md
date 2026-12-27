@@ -470,5 +470,5 @@ its shapes, so one in a `mem::region` can be dumped and restored if the hulls ar
 | `layout.h` | `layout_fingerprint`, for a world in a region |
 | `*.inl` | the headers' implementations |
 | `helpers/` | the internals, namespace `styx::physics::helpers` |
-| `avx/`, `sse/`, `neon/`, `scalar/` | lanes of four doubles and the boxes of the broad phase |
+| `avx/`, `sse/`, `neon/`, `scalar/` | lanes of four doubles |
 | `avx512/` | lanes of eight doubles |

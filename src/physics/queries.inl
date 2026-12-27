@@ -41,7 +41,7 @@ namespace styx {
         for( uint32 tree = 0; tree < 2; ++tree ) {
           const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
           const uint32 root = w.broad.trees.tree[tree].root;
-          if( ( f.kinds & kind ) != 0 && root != no_box ) {
+          if( ( f.kinds & kind ) != 0 && root != geometric::no_box ) {
             helpers::find_closest_in_node( w, root, reach, f, at, q, best );
           }
         }

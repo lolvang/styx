@@ -2,7 +2,7 @@
 #include <cmath>
 #include <cstring>
 
-// Trees of boxes (namespace styx::physics::helpers, not part of the API).
+// Trees of boxes (namespace styx::geometric::helpers, not part of the API).
 
 #if defined( VECMATH_HAS_AVX )
 #include "../avx/box_node_avx.inl"
@@ -19,7 +19,7 @@
 #endif
 
 namespace styx {
-  namespace physics {
+  namespace geometric {
     namespace helpers {
       // ---- The state ----
 
@@ -51,7 +51,7 @@ namespace styx {
 
       // ---- Nodes ----
 
-      inline void set_box( box_trees &s, uint32 place, const geometric::axis_boxf &b ) {
+      inline void set_box( box_trees &s, uint32 place, const axis_boxf &b ) {
         box_node &n = s.nodes[place >> 3];
         for( uint32 k = 0; k < 3; ++k ) {
           n.lower[k][place & 7] = b.lower[k];
@@ -59,9 +59,9 @@ namespace styx {
         }
       }
 
-      inline geometric::axis_boxf box_in( const box_trees &s, uint32 place ) {
-        const box_node      &n = s.nodes[place >> 3];
-        geometric::axis_boxf b;
+      inline axis_boxf box_in( const box_trees &s, uint32 place ) {
+        const box_node &n = s.nodes[place >> 3];
+        axis_boxf       b;
         for( uint32 k = 0; k < 3; ++k ) {
           b.lower[k] = n.lower[k][place & 7];
           b.upper[k] = n.upper[k][place & 7];
@@ -70,9 +70,9 @@ namespace styx {
       }
 
       // The box of all that a node holds.
-      inline geometric::axis_boxf node_box( const box_trees &s, uint32 node ) {
-        const box_node      &n = s.nodes[node];
-        geometric::axis_boxf b;
+      inline axis_boxf node_box( const box_trees &s, uint32 node ) {
+        const box_node &n = s.nodes[node];
+        axis_boxf       b;
         for( uint32 k = 0; k < 3; ++k ) {
           fp32 lower = n.lower[k][0], upper = n.upper[k][0];
           for( uint32 j = 1; j < 8; ++j ) {
@@ -115,7 +115,7 @@ namespace styx {
         const uint32 n = take_node( s );
         for( uint32 j = 0; j < 8; ++j ) {
           s.nodes[n].child[j] = no_box;
-          set_box( s, n << 3 | j, geometric::empty_box() );
+          set_box( s, n << 3 | j, empty_box() );
         }
         return n;
       }
@@ -128,9 +128,7 @@ namespace styx {
       }
 
       // Brings a node's area up to date, given its box.
-      inline void set_area(
-        box_trees &s, box_tree &t, uint32 node, const geometric::axis_boxf &b
-      ) {
+      inline void set_area( box_trees &s, box_tree &t, uint32 node, const axis_boxf &b ) {
         const fp32 now = area_of( b );
         t.area += fp64( now ) - s.area[node];
         s.area[node] = now;
@@ -139,14 +137,14 @@ namespace styx {
       // The boxes above a node, after some in it changed.
       inline void climb( box_trees &s, box_tree &t, uint32 node ) {
         for( ;; ) {
-          const geometric::axis_boxf now = node_box( s, node );
+          const axis_boxf now = node_box( s, node );
           set_area( s, t, node, now );
           const uint32 place = s.above[node];
           if( place == no_box ) {
             return;
           }
-          const geometric::axis_boxf old = box_in( s, place );
-          if( std::memcmp( &now, &old, sizeof( geometric::axis_boxf ) ) == 0 ) {
+          const axis_boxf old = box_in( s, place );
+          if( std::memcmp( &now, &old, sizeof( axis_boxf ) ) == 0 ) {
             return;
           }
           set_box( s, place, now );
@@ -159,9 +157,9 @@ namespace styx {
       // Puts an item in a tree by its box, below the nodes that grow the least. Returns how
       // many nodes lie above it.
       inline uint32 insert_box( box_trees &s, uint32 tree, uint32 slot ) {
-        box_tree                   &t = s.tree[tree];
-        const geometric::axis_boxf &b = s.items[slot].box;
-        s.items[slot].tree            = uint8( tree );
+        box_tree        &t = s.tree[tree];
+        const axis_boxf &b = s.items[slot].box;
+        s.items[slot].tree = uint8( tree );
         ++t.count;
         if( t.root == no_box ) {
           t.root          = empty_node( s );
@@ -176,8 +174,8 @@ namespace styx {
               open = j;
               continue;
             }
-            const geometric::axis_boxf c      = box_in( s, node << 3 | j );
-            const fp32                 growth = area_of( joined( c, b ) ) - area_of( c );
+            const axis_boxf c      = box_in( s, node << 3 | j );
+            const fp32      growth = area_of( joined( c, b ) ) - area_of( c );
             if( best == 8 || growth < least ) {
               least = growth;
               best  = j;
@@ -215,7 +213,7 @@ namespace styx {
         uint32       node  = place >> 3;
         s.items[slot].tree = uint8( no_tree );
         --t.count;
-        set_box( s, place, geometric::empty_box() );
+        set_box( s, place, empty_box() );
         s.nodes[node].child[place & 7] = no_box;
         uint32 left = 0, last = 0;
         for( uint32 j = 0; j < 8; ++j ) {
@@ -245,11 +243,11 @@ namespace styx {
       // Splits items[0 .. n) in two where the parts' areas times their numbers are least, of 15
       // planes across each axis, or in the middle where all lie in one point. Returns how many
       // are in the first part.
-      inline uint32 split_boxes( uint32 *items, uint32 n, const geometric::axis_boxf *box ) {
-        constexpr uint32     bins    = 16;
-        geometric::axis_boxf centres = geometric::empty_box(); // of twice the centres
+      inline uint32 split_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
+        constexpr uint32 bins    = 16;
+        axis_boxf        centres = empty_box(); // of twice the centres
         for( uint32 i = 0; i < n; ++i ) {
-          const geometric::axis_boxf &b = box[items[i]];
+          const axis_boxf &b = box[items[i]];
           for( uint32 k = 0; k < 3; ++k ) {
             const fp32 c     = b.lower[k] + b.upper[k];
             centres.lower[k] = c < centres.lower[k] ? c : centres.lower[k];
@@ -264,27 +262,27 @@ namespace styx {
           if( !( wide > 1e-20f ) ) {
             continue;
           }
-          const fp32           scale = 15.999f / wide;
-          geometric::axis_boxf bin[bins];
-          uint32               in[bins] = {};
+          const fp32 scale = 15.999f / wide;
+          axis_boxf  bin[bins];
+          uint32     in[bins] = {};
           for( uint32 j = 0; j < bins; ++j ) {
-            bin[j] = geometric::empty_box();
+            bin[j] = empty_box();
           }
           for( uint32 i = 0; i < n; ++i ) {
-            const geometric::axis_boxf &b = box[items[i]];
-            const uint32 j = uint32( ( b.lower[k] + b.upper[k] - centres.lower[k] ) * scale );
-            bin[j]         = joined( bin[j], b );
+            const axis_boxf &b = box[items[i]];
+            const uint32     j = uint32( ( b.lower[k] + b.upper[k] - centres.lower[k] ) * scale );
+            bin[j]             = joined( bin[j], b );
             ++in[j];
           }
-          fp64                 after[bins];
-          geometric::axis_boxf all   = geometric::empty_box();
-          uint32               count = 0;
+          fp64      after[bins];
+          axis_boxf all   = empty_box();
+          uint32    count = 0;
           for( uint32 j = bins - 1; j > 0; --j ) {
             all = joined( all, bin[j] );
             count += in[j];
             after[j] = fp64( area_of( all ) ) * count;
           }
-          all   = geometric::empty_box();
+          all   = empty_box();
           count = 0;
           for( uint32 j = 0; j + 1 < bins; ++j ) {
             all = joined( all, bin[j] );
@@ -304,7 +302,7 @@ namespace styx {
         const fp32 from  = centres.lower[axis];
         uint32     first = 0;
         for( uint32 i = 0; i < n; ++i ) {
-          const geometric::axis_boxf &b = box[items[i]];
+          const axis_boxf &b = box[items[i]];
           if( uint32( ( b.lower[axis] + b.upper[axis] - from ) * best_scale ) <= cut ) {
             const uint32 t = items[i];
             items[i]       = items[first];
@@ -317,7 +315,7 @@ namespace styx {
       // Makes the node hold items[0 .. n), two or more, with new nodes below it. An item i becomes
       // the child box_leaf | i. Sets children only: no boxes, and no places.
       inline void make_node(
-        box_trees &s, uint32 node, uint32 *items, uint32 n, const geometric::axis_boxf *box
+        box_trees &s, uint32 node, uint32 *items, uint32 n, const axis_boxf *box
       ) {
         uint32 start[9] = { 0, n }, count = 1;
         while( count < 8 && count < n ) {
@@ -350,19 +348,19 @@ namespace styx {
 
       // The boxes in a node and all below it, from the items' up. When the nodes are `fresh` from
       // make_node, the items' own too, the places, and the areas to grow from.
-      inline geometric::axis_boxf refit( box_trees &s, box_tree &t, uint32 node, bool fresh ) {
+      inline axis_boxf refit( box_trees &s, box_tree &t, uint32 node, bool fresh ) {
         for( uint32 j = 0; j < 8; ++j ) {
           const uint32 c = s.nodes[node].child[j], place = node << 3 | j;
           if( c != no_box && ( c & box_leaf ) == 0 ) {
             set_box( s, place, refit( s, t, c, fresh ) );
           } else if( fresh ) {
-            set_box( s, place, c == no_box ? geometric::empty_box() : s.items[c & ~box_leaf].box );
+            set_box( s, place, c == no_box ? empty_box() : s.items[c & ~box_leaf].box );
           }
           if( fresh ) {
             hang( s, place, c );
           }
         }
-        const geometric::axis_boxf all = node_box( s, node );
+        const axis_boxf all = node_box( s, node );
         set_area( s, t, node, all );
         if( fresh ) {
           s.made_area[node] = s.area[node];
@@ -418,8 +416,8 @@ namespace styx {
         for( uint32 i = 0; i < more_count; ++i ) {
           slots[count++] = more[i];
         }
-        geometric::axis_boxf *box   = scratch.push_array<geometric::axis_boxf>( count );
-        uint32               *items = scratch.push_array<uint32>( count );
+        axis_boxf *box   = scratch.push_array<axis_boxf>( count );
+        uint32    *items = scratch.push_array<uint32>( count );
         for( uint32 i = 0; i < count; ++i ) {
           box[i]   = s.items[slots[i]].box;
           items[i] = i;
@@ -554,9 +552,9 @@ namespace styx {
 
       // The groups under a new top: nodes and items, with their boxes.
       struct box_groups {
-        uint32               *child;
-        geometric::axis_boxf *box;
-        uint32                count;
+        uint32    *child;
+        axis_boxf *box;
+        uint32     count;
       };
 
       inline void take_groups(
@@ -577,13 +575,11 @@ namespace styx {
         }
       }
 
-      inline geometric::axis_boxf hang_groups(
-        box_trees &s, box_tree &t, uint32 node, const box_groups &g
-      ) {
+      inline axis_boxf hang_groups( box_trees &s, box_tree &t, uint32 node, const box_groups &g ) {
         for( uint32 j = 0; j < 8; ++j ) {
           const uint32 c = s.nodes[node].child[j], place = node << 3 | j;
           if( c == no_box ) {
-            set_box( s, place, geometric::empty_box() );
+            set_box( s, place, empty_box() );
           } else if( ( c & box_leaf ) != 0 ) {
             set_box( s, place, g.box[c & ~box_leaf] );
             hang( s, place, g.child[c & ~box_leaf] );
@@ -592,7 +588,7 @@ namespace styx {
             hang( s, place, c );
           }
         }
-        const geometric::axis_boxf all = node_box( s, node );
+        const axis_boxf all = node_box( s, node );
         set_area( s, t, node, all );
         s.made_area[node] = s.area[node];
         return all;
@@ -624,7 +620,7 @@ namespace styx {
         if( count_items( s, t.root, held ) > group_items ) {
           box_groups g;
           g.child = scratch.push_array<uint32>( t.count );
-          g.box   = scratch.push_array<geometric::axis_boxf>( t.count );
+          g.box   = scratch.push_array<axis_boxf>( t.count );
           g.count = 0;
           take_groups( s, t, t.root, held, g );
           uint32 *items = scratch.push_array<uint32>( g.count );
@@ -747,7 +743,7 @@ namespace styx {
 
       // Adds the items below a node whose boxes meet b, in no order.
       inline void find_in_node(
-        const box_trees &s, uint32 node, const geometric::axis_boxf &b, slot_list &out
+        const box_trees &s, uint32 node, const axis_boxf &b, slot_list &out
       ) {
         uint32 stack[256], top = 0;
         stack[top++] = node;
@@ -772,12 +768,12 @@ namespace styx {
 
       // Adds the items of one tree.
       inline void find_in_tree(
-        const box_trees &s, uint32 tree, const geometric::axis_boxf &b, slot_list &out
+        const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out
       ) {
         if( s.tree[tree].root != no_box ) {
           find_in_node( s, s.tree[tree].root, b, out );
         }
       }
     } // namespace helpers
-  } // namespace physics
+  } // namespace geometric
 } // namespace styx

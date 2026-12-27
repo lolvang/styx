@@ -185,8 +185,8 @@ namespace styx {
         world w = make_world( 100, joints[k], memory, contacts.a, contacts.b, contacts.resting );
         const usize n = joints[k];
         CHECK( w.body_capacity == 100 );
-        const usize broad  = sizeof( box_node ) + sizeof( tree_item ) + sizeof( broad_body ) +
-                             sizeof( geometric::axis_box ) + 150;
+        const usize broad  = sizeof( geometric::box_node ) + sizeof( geometric::tree_item ) +
+                             sizeof( broad_body ) + sizeof( geometric::axis_box ) + 150;
         const usize bodies = 100 * ( sizeof( body ) + 17 + broad );
         const usize each   = sizeof( joint ) + 4;
         CHECK( memory.pos() >= bodies + n * each + n * 20 * 4 / 3 );

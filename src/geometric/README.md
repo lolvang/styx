@@ -252,6 +252,7 @@ layer's `layout_fingerprint()`.
 | `geometric.h` | includes the layer; `barycentric`, `maxsupport`, `line_triangle_test` |
 | `shape.h` | the shapes, the hulls' structs, support functions, volume, mass properties |
 | `axis_box.h` | boxes along the world's axes: a shape's box, and what is done with boxes |
+| `box_tree.h` | trees of boxes, eight to a node, which the physics layer searches |
 | `hull.h` | the hull builders ([hulls.md](hulls.md)) |
 | `gjk.h` | distance and intersection with GJK |
 | `contact.h` | `contact` and `gjk_epa_contact` |
@@ -263,3 +264,4 @@ layer's `layout_fingerprint()`.
 | `layout.h` | the layer's layout fingerprint |
 | `*.inl` | the headers' implementations |
 | `helpers/` | the shapes' internals, namespace `styx::geometric::helpers` |
+| `avx/`, `sse/`, `neon/`, `scalar/` | a box against a tree node's eight |

@@ -3,10 +3,10 @@
 // A box against a node's eight on ARM64 (helpers/box_tree_helpers.inl).
 
 namespace styx {
-  namespace physics {
+  namespace geometric {
     namespace helpers {
       // Which of the node's boxes meet b, as bits. Never those of empty places.
-      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const geometric::axis_boxf &b ) {
+      STYX_FORCE_INLINE uint32 boxes_met( const box_node &n, const axis_boxf &b ) {
         const uint32     lane_bits[4] = { 1, 2, 4, 8 };
         const uint32x4_t each         = vld1q_u32( lane_bits );
         uint32           bits         = 0;
@@ -25,5 +25,5 @@ namespace styx {
         return bits;
       }
     } // namespace helpers
-  } // namespace physics
+  } // namespace geometric
 } // namespace styx

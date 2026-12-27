@@ -3,7 +3,6 @@
 #include <cstring>
 
 #include "active_helpers.inl"
-#include "box_tree_helpers.inl"
 #include "world_helpers.inl"
 
 // What the broad phase does with a world's bodies (namespace styx::physics::helpers, not part of
@@ -53,7 +52,8 @@ namespace styx {
         p.options         = o;
         p.reach           = 0.02; // contact_options' own
         const uint32 room = o.enabled ? bodies : 0;
-        p.trees           = make_box_trees( room, o.rebuild_grown, o.rebuild_steps, memory );
+        p.trees =
+          geometric::helpers::make_box_trees( room, o.rebuild_grown, o.rebuild_steps, memory );
         if( !o.enabled ) {
           return p;
         }
@@ -98,7 +98,7 @@ namespace styx {
           p.bodies[i].position += by;
           shift_box( p.exact[i], by );
         }
-        shift_trees( p.trees, count, by );
+        geometric::helpers::shift_trees( p.trees, count, by );
       }
 
       // The larger box, around the one `needed` now: a static body's leaves no more room.
@@ -140,9 +140,9 @@ namespace styx {
         const uint32 looked = wider ? w.body_count : w.active.count;
         uint32       kept   = 0;
         for( uint32 at = 0; at < looked; ++at ) {
-          const uint32 i = wider ? at : w.active.slots[at];
-          const body  &b = w.bodies[i];
-          tree_item   &k = p.trees.items[i];
+          const uint32          i = wider ? at : w.active.slots[at];
+          const body           &b = w.bodies[i];
+          geometric::tree_item &k = p.trees.items[i];
           if( !wider ) {
             // as drop_idle, while the body is at hand
             if( stays_active( w, i ) ) {
@@ -152,8 +152,8 @@ namespace styx {
             }
           }
           if( !b.used ) {
-            if( k.tree != no_tree ) {
-              take_out_box( p.trees, i );
+            if( k.tree != geometric::no_tree ) {
+              geometric::helpers::take_out_box( p.trees, i );
               mark_changed( p, i );
             }
             p.moves[i] = false;
@@ -164,7 +164,7 @@ namespace styx {
             mark_changed( p, i );
           }
           const uint32 tree  = is_static( b ) ? 0 : 1;
-          const bool   still = k.tree != no_tree && lies_still( p.bodies[i], b );
+          const bool   still = k.tree != geometric::no_tree && lies_still( p.bodies[i], b );
           const travel t     = travel_of( b, ahead );
           const bool   stays = dot( t.along, t.along ) == 0 && t.turned == 0;
           if( still && stays && k.tree == tree && !wider ) {
@@ -180,38 +180,42 @@ namespace styx {
           }
           mark_changed( p, i );
           tree_list &to = k.tree == tree ? moved[tree] : added[tree];
-          if( k.tree != tree && k.tree != no_tree ) {
-            take_out_box( p.trees, i );
+          if( k.tree != tree && k.tree != geometric::no_tree ) {
+            geometric::helpers::take_out_box( p.trees, i );
           }
           k.box                = larger_box( p, i, b, tree, needed );
           to.slots[to.count++] = i;
         }
         for( uint32 tree = 0; tree < 2; ++tree ) {
-          box_tree &t = p.trees.tree[tree];
+          geometric::box_tree &t = p.trees.tree[tree];
           for( uint32 i = 0; i < moved[tree].count; ++i ) {
-            const tree_item &k = p.trees.items[moved[tree].slots[i]];
-            set_box( p.trees, k.place, k.box );
+            const geometric::tree_item &k = p.trees.items[moved[tree].slots[i]];
+            geometric::helpers::set_box( p.trees, k.place, k.box );
           }
           if( 8 * usize( moved[tree].count ) > t.count ) {
-            refit( p.trees, t, t.root, false );
+            geometric::helpers::refit( p.trees, t, t.root, false );
           } else {
             for( uint32 i = 0; i < moved[tree].count; ++i ) {
-              climb( p.trees, t, p.trees.items[moved[tree].slots[i]].place >> 3 );
+              geometric::helpers::climb(
+                p.trees, t, p.trees.items[moved[tree].slots[i]].place >> 3
+              );
             }
           }
           // one that stretched its node to twice what it was made with is put in anew
           for( uint32 i = 0; i < moved[tree].count; ++i ) {
             const uint32 slot = moved[tree].slots[i], node = p.trees.items[slot].place >> 3;
             if( p.trees.area[node] > 2 * p.trees.made_area[node] ) {
-              remove_box( p.trees, slot );
-              insert_shallow( p.trees, tree, slot, scratch );
+              geometric::helpers::remove_box( p.trees, slot );
+              geometric::helpers::insert_shallow( p.trees, tree, slot, scratch );
             }
           }
           if( added[tree].count > t.count / 2 + 32 ) {
-            remake_tree( p.trees, tree, added[tree].slots, added[tree].count, scratch );
+            geometric::helpers::remake_tree(
+              p.trees, tree, added[tree].slots, added[tree].count, scratch
+            );
           } else {
             for( uint32 i = 0; i < added[tree].count; ++i ) {
-              add_box( p.trees, tree, added[tree].slots[i], scratch );
+              geometric::helpers::add_box( p.trees, tree, added[tree].slots[i], scratch );
             }
           }
         }
@@ -236,7 +240,7 @@ namespace styx {
         p.trees.items[slot].box =
           larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
         mark_changed( p, slot );
-        add_box( p.trees, tree, slot, scratch );
+        geometric::helpers::add_box( p.trees, tree, slot, scratch );
       }
 
       // For remove_body and remove_bodies, last: the body is gone and its slot free.
@@ -246,8 +250,8 @@ namespace styx {
         note_active( w, slot );
         w.bodies[slot]                     = free_body( next_generation( generation ) );
         w.free_bodies[w.free_body_count++] = slot;
-        if( p.options.enabled && p.trees.items[slot].tree != no_tree ) {
-          take_out_box( p.trees, slot );
+        if( p.options.enabled && p.trees.items[slot].tree != geometric::no_tree ) {
+          geometric::helpers::take_out_box( p.trees, slot );
           mark_changed( p, slot );
         }
       }
@@ -262,18 +266,18 @@ namespace styx {
       // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
       // it.
       inline col::slice<body_pair> changed_pairs( const broad_phase &p, mem::arena_ref scratch ) {
-        usize    *ends  = scratch.push_array<usize>( p.changed_count );
-        slot_list found = no_slots( scratch );
+        usize                        *ends  = scratch.push_array<usize>( p.changed_count );
+        geometric::helpers::slot_list found = geometric::helpers::no_slots( scratch );
         for( uint32 i = 0; i < p.changed_count; ++i ) {
-          const uint32     slot  = p.changed_slots[i];
-          const tree_item &k     = p.trees.items[slot];
-          const bool       moves = p.moves[slot];
-          const usize      from  = found.count;
-          if( k.tree != no_tree ) {
-            find_in_tree( p.trees, 1, k.box, found );
+          const uint32                slot  = p.changed_slots[i];
+          const geometric::tree_item &k     = p.trees.items[slot];
+          const bool                  moves = p.moves[slot];
+          const usize                 from  = found.count;
+          if( k.tree != geometric::no_tree ) {
+            geometric::helpers::find_in_tree( p.trees, 1, k.box, found );
           }
           if( moves ) {
-            find_in_tree( p.trees, 0, k.box, found );
+            geometric::helpers::find_in_tree( p.trees, 0, k.box, found );
           }
           // without itself, and those that find it too
           usize kept = from;
