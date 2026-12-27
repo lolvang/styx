@@ -45,10 +45,10 @@ namespace scenes {
   constexpr dance_part dance_parts[] = {
     { move_stand, 0, 0 }, { move_waltz, 2, 2 },     { move_spin, 30, 1 },  { move_waltz, 42, 2 },
     { move_jump, 54, 0 }, { move_lift, 66, 1.5 },   { move_pivot, 81, 1 }, { move_apart, 96, 1.5 },
-    { move_leap, 99, 0 }, { move_waltz, 105, 1.5 }, { move_dip, 109, 0 },
+    { move_leap, 99, 0 }, { move_waltz, 106, 1.5 }, { move_dip, 110, 0 },
   };
   constexpr uint32 dance_part_count = sizeof( dance_parts ) / sizeof( dance_parts[0] );
-  constexpr fp64   dance_beats      = 120;
+  constexpr fp64   dance_beats      = 121;
 
   inline bool is_jump( dance_move move ) { return move == move_jump || move == move_leap; }
 
@@ -111,8 +111,8 @@ namespace scenes {
   // go faster than they can: sinking takes its time, as only gravity pulls a body down. What a body
   // has as it leaves the floor it keeps in the air, its spin and its speed but for gravity, and the
   // floor gives both in the push and takes them back after the landing.
-  constexpr fp64 sinks  = 0.8;  // beats
-  constexpr fp64 leaves = 1.25; // when, beats
+  constexpr fp64 sinks  = 0.9;  // beats
+  constexpr fp64 leaves = 1.3;  // when, beats
   constexpr fp64 gives  = 0.45; // beats from landing until the knees stop bending
 
   // The two jump higher together than alone, and take longer over it.
@@ -122,9 +122,10 @@ namespace scenes {
     uint32 count;
     fp64   height; // m
     fp64   legs;   // N m, the most that a hip or a knee can do
+    fp64   crouch; // m, how high the hips are where the push begins
   };
-  constexpr jump_plan pair_jumps = { 54, 4, 3, 0.75, 900 };
-  constexpr jump_plan lone_jumps = { 99, 3, 2, 0.45, 600 };
+  constexpr jump_plan pair_jumps = { 54, 4, 3, 0.75, 900, 0.57 };
+  constexpr jump_plan lone_jumps = { 99, 3.5, 2, 0.55, 750, 0.62 };
 
   struct flight {
     fp64 in;       // beats into its jump; 0 before the first and a whole bar after the last
@@ -133,12 +134,13 @@ namespace scenes {
     fp64 airborne; // beats
     fp64 bar;      // beats
     bool last;
-    fp64 legs; // N m
+    fp64 legs;   // N m
+    fp64 crouch; // m
   };
   inline flight flight_at( fp64 t, const jump_plan &p ) {
     const fp64 bar = std::fmin( std::floor( ( t - p.from ) / p.bar ), fp64( p.count ) );
     flight     f   = { 0,     0,     p.height, 2 * std::sqrt( 2 * p.height / 10 ) / jump_beat,
-                       p.bar, false, p.legs };
+                       p.bar, false, p.legs,   p.crouch };
     if( bar >= p.count ) {
       f.in   = p.bar;
       f.jump = p.count - 1.0;
@@ -159,12 +161,29 @@ namespace scenes {
     const fp64 u = ( f.in - leaves ) / f.airborne;
     return u > 0 && u < 1 ? f.height * 4 * u * ( 1 - u ) : 0;
   }
+  // How far the legs are drawn up, 0 to 1: they leave the floor straight, and are
+  // stretched again to meet it.
+  inline fp64 tuck( const flight &f ) {
+    const fp64 u = ( f.in - leaves ) / f.airborne;
+    return ease( u, 0.15, 0.5 ) - ease( u, 0.5, 0.85 );
+  }
+  // Where an arm points in a leap, from its shoulder: down and back as the legs fold, forwards and
+  // up with the push, close to the head as the body spins, and out to the sides to land.
+  inline vec3 arm_swing( const flight &f, fp64 side ) {
+    constexpr fp64 back = 0.4, top = 1.4;                        // beats into the jump
+    const fp64     angle = -0.6 + 3.3 * ease( f.in, back, top ); // radians from straight down
+    const fp64     fall  = 0.35 + 1.25 * ease( f.in, 1.7, 2.7 ); // radians from straight up
+    const vec3     swung( std::sin( angle ), -std::cos( angle ), 0.3 * side );
+    const vec3     out( 0.25, 0, side ), fallen( 0.25, std::cos( fall ), std::sin( fall ) * side );
+    const vec3     rising = mixed( norm( out ), norm( swung ), ease( f.in, 0, back ) );
+    return norm( mixed( rising, norm( fallen ), ease( f.in, top - 0.2, top + 0.2 ) ) );
+  }
   inline fp64 hips_up( const flight &f ) {
-    constexpr fp64 low = -0.22, stretched = 0;
+    constexpr fp64 low = -0.25, stretched = 0;
     // m per beat. The hips aim for more in the push, as the legs have to come along and lag behind
     const fp64 speed = 4 * f.height / f.airborne, landed = f.in - leaves - f.airborne;
     if( f.in < sinks ) { // the first from standing, the others out of the last landing
-      const fp64 crouched = f.bar - leaves - f.airborne - gives,
+      const fp64 crouched = std::fmax( f.bar - leaves - f.airborne - gives, 0.01 ),
                  x        = ( f.in + crouched ) / ( sinks + crouched );
       return f.jump == 0 ? course( f.in / sinks, 0, 0, low, 0 ) :
                            low + 0.05 * ( 0.5 - 0.5 * std::cos( circle * x ) );
@@ -245,7 +264,7 @@ namespace scenes {
     p.middle  = vec3( std::sin( lap ), 0, -std::cos( lap ) );
     p.heading = circle * ( 4 * glide( t, 6, 30 ) + 0.5 * glide( t, 30, 42 ) +
                            2 * glide( t, 42, 54 ) + turned + 2 * glide( t, 68, 80 ) +
-                           5 * glide( t, 81, 97 ) + way + 0.25 * glide( t, 105, 110 ) );
+                           5 * glide( t, 81, 97 ) + way + 0.25 * glide( t, 106, 111 ) );
     p.turn[0] = circle * spun;
     p.turn[1] = circle * ( 3 * glide( t, 31.5, 41 ) - spun );
     p.gap     = gap_of( move_stand );
@@ -281,8 +300,8 @@ namespace scenes {
     const dance_move move  = part.move;
     const bool       she   = dancer == 1;
     const fp64       swing = std::sin( circle * t / 3 ); // once a bar
-    fp64             high  = 0.83 + 0.025 * swing;       // of the hips
-    vec3             lean( 0.02, 0.85, 0 );              // the head over the hips
+    fp64             high  = 0.9;           // of the hips, or as high as the legs reach
+    vec3             lean( 0.02, 0.85, 0 ); // the head over the hips
     pose             p;
     p.hips    = vec3( 0, high, 0 );
     p.foot[0] = vec3( 0, 0.06, -0.12 );
@@ -290,9 +309,10 @@ namespace scenes {
     // the close hold: his left hand and her right out to the side, his right on her ribs and her
     // left on his shoulder
     const fp64 half     = gap_of( move ) / 2;
-    p.hand[she ? 1 : 0] = between( move, dancer, vec3( 0, 1.32, -0.56 ) );
-    p.hand[she ? 0 : 1] =
-      between( move, dancer, she ? vec3( 0.09 - half, 1.47, 0.2 ) : vec3( half - 0.03, 1.2, 0.2 ) );
+    p.hand[she ? 1 : 0] = between( move, dancer, vec3( 0, 1.38, -0.56 ) );
+    p.hand[she ? 0 : 1] = between(
+      move, dancer, she ? vec3( 0.09 - half, 1.53, 0.2 ) : vec3( half - 0.03, 1.26, 0.2 )
+    );
     switch( move ) {
       case move_stand: { // as they are built
         p.hips = vec3( 0, 0.9, 0 );
@@ -308,12 +328,14 @@ namespace scenes {
         lean.z = ( she ? -0.06 : 0.06 ) * swing;
       } break;
       case move_spin: {
-        if( she ) { // arms up, then drawn in as she turns
-          const fp64 in = 0.5 - 0.5 * std::cos( circle * ( t - 31.5 ) / 9.5 );
+        if( she ) { // arms all but straight up, falling out to the sides as she comes out of it
+          const fp64 fall = 0.2 + 1.6 * ease( t, 36.5, 41.5 ); // radians from straight up
           for( uint32 i = 0; i < 2; ++i ) {
             const fp64 z = i == 0 ? -1 : 1;
-            p.hand[i] =
-              mixed( vec3( 0.12, high + 0.58, 0.68 * z ), vec3( 0.2, high + 0.9, 0.2 * z ), in );
+            // on a circle around the shoulder, and a little forwards, as far as that lets them
+            p.hand[i] = vec3(
+              0.14, high + 0.55 + 0.49 * std::cos( fall ), ( 0.22 + 0.49 * std::sin( fall ) ) * z
+            );
           }
         } else {
           p.hand[0] = vec3( 0.4, high + 0.72, -0.2 );
@@ -322,13 +344,13 @@ namespace scenes {
       } break;
       case move_jump: {
         const flight f = flight_at( t, pair_jumps );
-        p.hips.y       = 0.85 + hips_up( f );
+        p.hips.y       = 0.9 + hips_up( f );
         for( uint32 i = 0; i < 2; ++i ) {
           const fp64 z = i == 0 ? -1 : 1, way = she ? -z : z;
           p.hand[i] = between(
             move, dancer, vec3( 0, p.hips.y + 0.17, 0.3 * way )
           ); // level with their middles, or the pull tips them
-          const fp64 up = feet_up( f ) / f.height; // the knees drawn up
+          const fp64 up = tuck( f );
           p.foot[i]     = vec3( -0.12 * up, 0.06 + feet_up( f ) + 0.2 * up, 0.13 * z );
         }
       } break;
@@ -344,7 +366,6 @@ namespace scenes {
               vec3( 0, 0.06 + up, 0.1 * z ) + vec3( -0.42, i == 0 ? 0.2 : 0.1, 0 ) * ( up / 0.6 );
           }
         } else { // at her hips
-          p.hips.y -= 0.03;
           for( uint32 i = 0; i < 2; ++i ) {
             const fp64 z = i == 0 ? -1 : 1;
             p.hand[i] = between( move, dancer, vec3( half - 0.02, high + up, 0.25 * z - aside ) );
@@ -361,14 +382,11 @@ namespace scenes {
       } break;
       case move_leap: {
         const flight f  = flight_at( t, lone_jumps );
-        const fp64   up = feet_up( f ) / f.height;
-        p.hips.y        = 0.85 + hips_up( f );
-        for( uint32 i = 0; i < 2; ++i ) { // one leg forwards, one back, and the arms up
+        const fp64   up = tuck( f );
+        p.hips.y        = 0.9 + hips_up( f );
+        for( uint32 i = 0; i < 2; ++i ) { // one leg forwards, one back
           const fp64 z = i == 0 ? -1 : 1;
-          p.hand[i]    = vec3(
-            0.22, p.hips.y + 0.5,
-            ( 0.66 - 0.42 * ( ease( f.in, 1.1, 1.6 ) - ease( f.in, 2.2, 2.7 ) ) ) * z
-          );
+          p.hand[i]    = vec3( 0, p.hips.y + 0.55, 0.22 * z ) + arm_swing( f, z ) * 0.49;
           p.foot[i] =
             vec3( ( i == 0 ? 0.32 : -0.22 ) * up, 0.06 + feet_up( f ) + 0.18 * up, 0.13 * z );
         }
@@ -379,16 +397,16 @@ namespace scenes {
           p.hips    = vec3( 0.1 * down, high - 0.2 * down, 0 );
           lean      = mixed( lean, vec3( -0.6, 0.55, 0 ), down );
           p.foot[0] = mixed( p.foot[0], vec3( 0.36, 0.42, -0.42 ), down );
-          p.hand[0] = mixed( p.hand[0], vec3( 0.12, 1.12, -0.24 ), down );
+          p.hand[0] = mixed( p.hand[0], vec3( 0.12, 1.18, -0.24 ), down );
         } else {
           p.hips    = vec3( 0.05 * down, high - 0.12 * down, 0 );
           lean      = mixed( lean, vec3( 0.45, 0.68, 0 ), down );
           p.foot[0] = mixed( p.foot[0], vec3( 0.16, 0.06, -0.24 ), down );
           p.foot[1] = mixed( p.foot[1], vec3( -0.28, 0.06, 0.16 ), down );
-          p.hand[1] = mixed( p.hand[1], vec3( 0.72, 0.98, 0.12 ), down );
+          p.hand[1] = mixed( p.hand[1], vec3( 0.72, 1.04, 0.12 ), down );
         }
         p.hand[she ? 1 : 0] =
-          mixed( p.hand[she ? 1 : 0], between( move, dancer, vec3( 0.14, 1.12, -0.5 ) ), down );
+          mixed( p.hand[she ? 1 : 0], between( move, dancer, vec3( 0.14, 1.18, -0.5 ) ), down );
       } break;
     }
     p.head = p.hips + lean;
@@ -434,6 +452,10 @@ namespace scenes {
       out.p[i] = placed( at, dancer, own[i] );
     }
     const bool carried = part.move == move_lift && dancer == 1;
+    // A leg that carries is all but straight, so the feet on the floor say how high the hips are.
+    // The two legs' heights blend where the weight goes from one to the other.
+    constexpr fp64 straight = 0.765, blend = 0.006; // m
+    fp64           sum = std::exp( -out.p[point_hip].y / blend );
     for( uint32 i = 0; i < 2; ++i ) {
       vec3 &foot = out.p[point_foot + i];
       if( part.step == 0 || carried ) {
@@ -442,6 +464,18 @@ namespace scenes {
         const footing f = footing_at( t, i, part.step );
         foot            = placed( place_at( f.at, true ), dancer, p.foot[i] );
         foot.y += f.lift;
+      }
+      const vec3 joint = placed( at, dancer, p.hips + vec3( 0, -0.08, i == 0 ? -0.11 : 0.11 ) );
+      const fp64 x = foot.x - joint.x, z = foot.z - joint.z;
+      const fp64 tall = std::sqrt( std::fmax( straight * straight - x * x - z * z, 0.25 ) );
+      // a lifted foot carries nothing
+      const fp64 off = foot.y - 0.06;
+      sum += std::exp( -( 0.06 + tall + 0.08 + 4 * off ) / blend );
+    }
+    if( part.move != move_stand && !is_jump( part.move ) && !carried ) {
+      const fp64 down = -blend * std::log( sum ) - out.p[point_hip].y;
+      for( uint32 i = 0; i < point_foot; ++i ) {
+        out.p[i].y += down;
       }
     }
     return out;

@@ -28,8 +28,9 @@ namespace scenes {
   enum jump_phase : uint8 { phase_floor, phase_push, phase_air, phase_landing };
   struct jumper {
     jump_phase phase;
-    fp64       last;         // the jump it pushed off for last, -1 before the first
-    fp64       height, rise; // m and m/s: where the hips are led on the floor
+    fp64       last;   // the jump it pushed off for last, -1 before the first
+    fp64       height; // m: where the hips are led on the floor, or how low a landing takes them
+    fp64       rise;   // m/s: how fast they are led, or m/s^2: how hard a landing brakes
   };
 
   struct stage;
@@ -377,14 +378,16 @@ namespace scenes {
     m.velocity = m.velocity / m.mass;
     return m;
   }
-  inline bool stands( stage &s, uint32 dancer ) {
-    bool on_floor = false;
+  // How high the lowest foot's end is over where it stands, m.
+  inline fp64 feet_over( stage &s, uint32 dancer ) {
+    fp64 low = 9;
     for( uint32 i = 0; i < 2; ++i ) {
       const physics::body &b = s.at( s.dancers[dancer].shin[i] );
-      on_floor |= ( b.position + rotate( vec3( 0, -0.16, 0 ), b.rotation ) ).y < 0.075;
+      low = std::fmin( low, ( b.position + rotate( vec3( 0, -0.16, 0 ), b.rotation ) ).y - 0.06 );
     }
-    return on_floor;
+    return low;
   }
+  inline bool stands( stage &s, uint32 dancer ) { return feet_over( s, dancer ) < 0.015; }
 
   // v, shortened to a length of most.
   inline vec3 held_to( const vec3 &v, fp64 most ) {
@@ -450,8 +453,8 @@ namespace scenes {
     if( !stands( s, dancer ) ) {
       return;
     }
-    constexpr fp64      w = 2 * pi * 1.5, tilt_w = 2 * pi * 2.5; // critically damped
-    constexpr fp64      most_push = 10, most_turn = 40;          // m/s^2 and rad/s^2
+    constexpr fp64      w = 2 * pi * 1.5, tilt_w = 2 * pi * 2.5;          // critically damped
+    constexpr fp64      most_push = 10, most_turn = 40, most_brake = 100; // m/s^2, rad/s^2
     const figure_parts &f    = s.dancers[dancer];
     const mass_point    m    = middle_of( s, dancer );
     const whole_spin    spin = spin_of( s, dancer, m );
@@ -462,9 +465,14 @@ namespace scenes {
     const vec3 trunk = s.at( f.head ).position - s.at( f.pelvis ).position;
     vec3 turn = cross( norm( trunk ), norm( to.p[point_head] - here ) ) * ( tilt_w * tilt_w ) -
                 spin.momentum * ( 2 * tilt_w / spin.level );
+    turn.y    = 0;
+    turn      = held_to( turn, most_turn );
     // planted feet stop what spin a landing has left
-    turn.y = s.jumpers[dancer].phase == phase_push ? 0 : -spin.momentum.y / spin.upright * 25;
-    nudge( s, dancer, m, held_to( push, most_push ) * dt, held_to( turn, most_turn ) * dt );
+    if( s.jumpers[dancer].phase != phase_push ) {
+      turn.y =
+        std::fmax( -most_brake, std::fmin( -spin.momentum.y / spin.upright * 25, most_brake ) );
+    }
+    nudge( s, dancer, m, held_to( push, most_push ) * dt, turn * dt );
   }
 
   // As its feet leave the floor a dancer gives itself what it can't get in the air: no tumbling,
@@ -478,14 +486,14 @@ namespace scenes {
     const fp64       lands = time + ( leaves + f.airborne - f.in ) * jump_beat;
     const mass_point m     = middle_of( s, dancer );
     const whole_spin spin  = spin_of( s, dancer, m );
-    // until it is a little lower than now, its knees bent some more
+    // until it is a little lower than now, as the knees give when it lands
     const fp64 rise   = std::fmax( m.velocity.y, 0.5 );
-    const fp64 aloft  = ( rise + std::sqrt( rise * rise + 2 * 10 * 0.1 ) ) / 10;
+    const fp64 aloft  = ( rise + std::sqrt( rise * rise + 2 * 10 * 0.03 ) ) / 10;
     const fp64 behind = std::remainder(
       facing_of( hips_of( targets_at( time, dancer ) ) ) - pelvis_facing( s, dancer ), 2 * pi
     );
-    // the limbs drawn in make a leap's spin faster, and a pair loses a little to its arms
-    const fp64 give  = alone ? 0.85 : 1.1;
+    // arms that fall out slow a leap's spin, and a pair loses a little to its hold
+    const fp64 give  = alone ? 1.05 : 1.1;
     const fp64 left  = scripted_turn( dancer, time, lands ) + behind; // radians
     const vec3 there = hips_at( targets_at( lands, dancer ) );
     vec3       push  = ( there - m.at ) / aloft - m.velocity;
@@ -494,32 +502,54 @@ namespace scenes {
       const vec3 out = m.at - place_at( t ).middle;
       push           = cross( vec3( 0, left / aloft * give, 0 ), out ) - m.velocity;
     }
-    push.y    = 0;
-    vec3 turn = spin.momentum * ( -1 / spin.level );
-    turn.y    = left / aloft * give - spin.momentum.y / spin.upright;
-    nudge( s, dancer, m, push, turn );
+    push.y = 0;
+    nudge( s, dancer, m, push, vec3( 0, left / aloft * give - spin.momentum.y / spin.upright, 0 ) );
+    // A body with a knee drawn up isn't even around the vertical, so the spin alone makes it
+    // tumble. Stop that, but for what brings a leaning trunk upright on the way.
+    const figure_parts &parts = s.dancers[dancer];
+    const vec3          trunk = norm( s.at( parts.head ).position - s.at( parts.pelvis ).position );
+    const vec3          right = cross( trunk, vec3( 0, 1, 0 ) ) * ( 1 / aloft );
+    for( uint32 round = 0; round < 2; ++round ) {
+      const mass_point now       = middle_of( s, dancer );
+      const whole_spin left_over = spin_of( s, dancer, now );
+      vec3             turn      = right - left_over.momentum / left_over.level;
+      turn.y                     = 0;
+      nudge( s, dancer, now, vec3( 0, 0, 0 ), turn );
+    }
   }
 
   // One dancer's jump. The clock says when to push off, and the rest is up to what the body does:
   // the legs drive the hips over the feet where those stand, and reach for the floor in the air by
   // how it flies, however high that is.
   inline void leap_off( stage &s, uint32 dancer, fp64 time, fp64 dt ) {
-    constexpr fp64   crouch = 0.63, standing = 0.8, off = 0.86, landing = 0.68; // m, of the hips
-    jumper          &j          = s.jumpers[dancer];
-    const fp64       t          = beats_at( time );
-    const flight     f          = flight_in( dance_parts[part_at( t )].move, t );
-    const fp64       speed      = std::sqrt( 2 * 10 * f.height ); // m/s, to leave with
-    const mass_point m          = middle_of( s, dancer );
+    constexpr fp64       standing = 0.885, off = 0.91; // m, of the hips
+    jumper              &j      = s.jumpers[dancer];
+    const fp64           t      = beats_at( time );
+    const flight         f      = flight_in( dance_parts[part_at( t )].move, t );
+    const fp64           speed  = std::sqrt( 2 * 10 * f.height ); // m/s, to leave with
+    const mass_point     m      = middle_of( s, dancer );
     const physics::body &pelvis = s.at( s.dancers[dancer].pelvis );
     const bool           floor  = stands( s, dancer );
     const fp64           high   = pelvis.position.y;
     if( !s.jumping ) {
       j = jumper{ phase_floor, -1, high, 0 };
     }
-    if( j.phase == phase_air && floor && m.velocity.y < 0 ) {
+    // The legs are all but straight as the feet touch, and give from there on. A step may already
+    // have thrown the body up again, so go by how fast it fell before.
+    const fp64 fall = j.phase == phase_air ? std::fmin( j.rise, m.velocity.y ) : 0;
+    if( j.phase == phase_air ) {
+      j.rise = fall;
+    }
+    if( fall < -0.5 && feet_over( s, dancer ) < 0.015 - 0.017 * fall ) {
       j.phase = phase_landing;
-    } else if( j.phase == phase_push && ( high > off || !floor ) ) {
+      // The legs brake the fall evenly, so they fold the more the faster it is: a hand's breadth or
+      // two after these jumps, and all but wholly after a fall from 2.5 m.
+      constexpr fp64 brakes = 25, folded = 0.4; // m/s^2, and m of the hips
+      j.height = std::fmax( std::fmin( high, standing ) - fall * fall / ( 2 * brakes ), folded );
+      j.rise   = std::fmax( fall * fall / ( 2 * std::fmax( high - j.height, 0.01 ) ), brakes );
+    } else if( j.phase == phase_push && m.velocity.y > speed / 2 && ( high > off || !floor ) ) {
       j.phase       = phase_air;
+      j.rise        = 0;
       jumper &other = s.jumpers[1 - dancer];
       if( dance_parts[part_at( t )].move == move_jump && other.phase == phase_push ) {
         // hand in hand they leave the floor together, as fast as the two are on average
@@ -529,6 +559,7 @@ namespace scenes {
         nudge( s, dancer, m, even, none );
         nudge( s, partner, his, even * -1.0, none );
         other.phase = phase_air;
+        other.rise  = 0;
         toe_off( s, partner, time );
       }
       toe_off( s, dancer, time );
@@ -538,7 +569,7 @@ namespace scenes {
     ) {
       j.phase = phase_push;
       j.last  = f.jump;
-    } else if( j.phase == phase_landing && ( high < landing + 0.02 || pelvis.velocity.y > 0 ) ) {
+    } else if( j.phase == phase_landing && ( high < j.height + 0.02 || pelvis.velocity.y > 0 ) ) {
       j.phase  = phase_floor;
       j.height = high;
       j.rise   = 0;
@@ -572,17 +603,24 @@ namespace scenes {
 
     fp64 lift = 0; // m/s, of the hips
     if( j.phase == phase_push ) {
-      const fp64 share = std::fmax( 0.06, ( high - crouch ) / ( off - crouch ) );
-      lift = 1.45 * speed * std::sqrt( share ); // more than it leaves with, as the legs lag
+      // hand in hand the two push as one, and the lower one catches up
+      const bool pair  = dance_parts[part_at( t )].move == move_jump;
+      const fp64 other = pair ? s.at( s.dancers[1 - dancer].pelvis ).position.y : high;
+      const fp64 even  = ( high + other ) / 2;
+      const fp64 share = std::fmax( 0.06, ( even - f.crouch ) / ( off - f.crouch ) );
+      // more than it leaves with, as the legs lag, until the whole body is as fast as it needs to
+      // be
+      const fp64 more = m.velocity.y < speed ? 1.15 + 0.4 * share : 1;
+      lift            = speed * std::sqrt( share ) * more + 15 * ( even - high );
     } else if( j.phase == phase_landing ) {
-      lift = -std::sqrt( 2 * 16 * std::fmax( high - landing, 0.0 ) );
+      lift = -std::sqrt( 2 * j.rise * std::fmax( high - j.height, 0.0 ) );
     } else {
       // up between the jumps, and down in time for the next, no faster than a body falls
       const fp64 left = ( f.in < sinks ? sinks - f.in :
                           f.last       ? 9 :
                                          f.bar + sinks - f.in ) *
                         jump_beat;
-      const fp64 goal = left > 0.36 ? standing : crouch, w = 2 * pi * 1.8;
+      const fp64 goal = left > 0.45 ? standing : f.crouch, w = 2 * pi * 2;
       const fp64 pull = ( goal - j.height ) * w * w - 2 * w * j.rise;
       j.rise += std::fmax( -8.0, std::fmin( pull, 8.0 ) ) * dt;
       j.height += j.rise * dt;

@@ -34,7 +34,7 @@ and the scene's count.
 | `bridge` | 80 | two trucks with plows cross a hanging bridge of planks with crates on it |
 | `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
 | `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
-| `dance` | 36 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
+| `dance` | 37 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
 | `mixer` | 242 | a column of blocks and rocks falls on a cross that spins above an open floor |
 | `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
 
@@ -54,9 +54,14 @@ The strings' other ends are moved between the steps. A spring's damping doesn't 
 so the points go 40 ms ahead to make up for it. They must also stay within reach: an arm that is
 pulled further locks straight and then swings through.
 
+A leg that carries is all but straight, as it is in people, so the hips go as high as the feet on
+the floor let them. In a jump the legs push from a crouch until they are straight, and are nearly
+straight again as they touch the floor. From there they fold to brake the fall, the more the faster
+it is. In the leaps the arms swing along: back in the crouch, up with the push, and out to land.
+
 In the jumps and leaps the strings let go. Motors in the figures' joints then drive them to the pose
 that the script's points ask for (`limbs.h`), and the dancers push off from the floor with their
-hips and knees, up to 600 N m each alone and 900 together. How high they get is up to the legs, the
+hips and knees, up to 750 N m each alone and 900 together. How high they get is up to the legs, the
 solver and gravity. Together they jump higher and swing half around each other, held only by their
 hands.
 
