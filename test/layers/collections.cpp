@@ -1,4 +1,4 @@
-// The tests of the collections layer alone: python zig.py test collections
+// The tests of the collections layer alone: python build.py test collections
 #include "../setup.h"
 
 #include "collections.h"

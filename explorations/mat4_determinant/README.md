@@ -36,11 +36,11 @@ for exact results, and 100 000 singular integer matrices for exactly 0.
 ## Running
 
 ```sh
-python zig.py explore mat4-determinant-accuracy
+python build.py explore mat4-determinant-accuracy
 ```
 
 ```bat
-python msvc.py explore mat4-determinant-accuracy
+python build.py explore mat4-determinant-accuracy -Dcompiler=msvc
 ```
 
 The program always uses the sse2 and avx paths (the old avx version needs their `vec3` / `vec4`).

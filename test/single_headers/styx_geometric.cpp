@@ -1,5 +1,5 @@
 // Includes styx_geometric.h alone, and uses one function of each layer it holds, so a layer
-// left out fails to compile (python zig.py test-headers / python msvc.py test-headers).
+// left out fails to compile (python build.py test-headers / python build.py test-headers). -Dcompiler=msvc
 #include "../../single_headers/styx_geometric.h"
 
 #include <cstdio>

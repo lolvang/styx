@@ -1,4 +1,4 @@
-// The tests of the vecmath layer alone: python zig.py test vecmath
+// The tests of the vecmath layer alone: python build.py test vecmath
 #include "../setup.h"
 
 #include "vecmath.h"

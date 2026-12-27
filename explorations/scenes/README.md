@@ -17,8 +17,8 @@ four to six minutes. `--only hills,bridge` records just those and keeps the rest
 times again, and `--page` writes the page from the last recording.
 
 ```
-python zig.py explore scenes
-python zig.py explore scenes wrecking mixer
+python build.py explore scenes
+python build.py explore scenes wrecking mixer
 ```
 
 This prints a table instead: what each part of a step took, the widest joint gap, the deepest overlap

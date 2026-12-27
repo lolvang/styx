@@ -11,11 +11,11 @@ It prints two tables, the scratch per point and the build time. It is meant to b
 ## Running
 
 ```
-python zig.py explore hull-memory
+python build.py explore hull-memory
 ```
 
 ```
-python msvc.py explore hull-memory
+python build.py explore hull-memory -Dcompiler=msvc
 ```
 
 ## Results

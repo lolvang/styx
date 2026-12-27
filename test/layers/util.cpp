@@ -1,4 +1,4 @@
-// The tests of the util layer alone: python zig.py test util
+// The tests of the util layer alone: python build.py test util
 #include "../setup.h"
 
 #include "util.h"

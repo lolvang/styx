@@ -37,11 +37,11 @@ What open-addressing hash maps whose memory comes from a styx arena cost against
 ## Running
 
 ```sh
-python zig.py explore arena-map-speed
+python build.py explore arena-map-speed
 ```
 
 ```bat
-python msvc.py explore arena-map-speed
+python build.py explore arena-map-speed -Dcompiler=msvc
 ```
 
 Both build it in release and run it.

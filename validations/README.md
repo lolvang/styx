@@ -5,11 +5,11 @@ as the grid hull against Quickhull on 3,000 points or every pair of collision sh
 The tests (`test/`) stay quick checks of everything; a validation runs only when named.
 
 ```sh
-python zig.py validate -l
-python zig.py validate hull-grid
-python zig.py validate hull-grid,mem-copy
-python zig.py validate collision
-python msvc.py validate all
+python build.py validate -l
+python build.py validate hull-grid
+python build.py validate hull-grid,mem-copy
+python build.py validate collision
+python build.py validate all -Dcompiler=msvc
 ```
 
 A name can be one validation, a group (`hull`, `collision`, `shape`, `memory`, `physics`,

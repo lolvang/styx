@@ -28,22 +28,22 @@ The first version of `main.cpp` had its own split, compared pieces of up to 4 an
 ## Running
 
 ```
-python zig.py explore hull-split quick
+python build.py explore hull-split quick
 ```
 
 ```
-python zig.py explore hull-split phases
+python build.py explore hull-split phases
 ```
 
 ```
-python zig.py explore hull-split trace
-python zig.py explore hull-split supports
-python zig.py explore hull-split stored
-python zig.py explore hull-split counts
-python zig.py explore hull-split profile across
-python zig.py explore hull-split float-build
-python zig.py explore hull-split rounded-copy
-python zig.py explore hull-split off-centre
+python build.py explore hull-split trace
+python build.py explore hull-split supports
+python build.py explore hull-split stored
+python build.py explore hull-split counts
+python build.py explore hull-split profile across
+python build.py explore hull-split float-build
+python build.py explore hull-split rounded-copy
+python build.py explore hull-split off-centre
 ```
 
 trace runs the quick tables on copies of the hulls without their corners across (the plain climb, as before the check) and describes each split float hull's worst short direction above 2e-7: where the climb stopped, the furthest vertex, and the faces round the stop. supports times one support, plain against the library's climb, for random directions and directions near the cap. stored adds the check with each corner across looked up in the neighbour's list instead of stored. counts reports the climb's steps and reads per support. profile spends 4 seconds on supports near the cap of a split float 1024-prism, for a hardware-counter recording; `plain` instead of `across` drops the check. float-build times make_hull_dataf on vec3f points against the double build alone, with each one's scratch peak. rounded-copy times hull_rounded_copy against the build it copies (the table in "A rounded copy" below). off-centre slides a small box over a split prism's top cap and counts the manifold's points (the table in "A small box off the centre quad" below).

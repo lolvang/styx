@@ -59,8 +59,8 @@ programs help little beyond 1920: with 3840 the gap between program sets fell on
 
 ## Running
 
-- zig: `python zig.py bench-mixed` (also part of `python zig.py bench`, after `bench-simd-paths`).
-- MSVC: `python msvc.py bench-mixed`, with the same options (also part of `python msvc.py bench`).
+- zig: `python build.py bench-mixed` (also part of `python build.py bench`, after `bench-simd-paths`).
+- MSVC: `python build.py bench-mixed -Dcompiler=msvc`, with the same options (also part of `python build.py bench -Dcompiler=msvc`).
   Output goes to `build\msvc\bench-mixed`; `-Dbench-asm` also writes each program's asm listing,
   gzipped (70-100 MB each unzipped, about 6 s more build time per program).
 - `generate <file> [<programs> [<seed> [<min ops> <max ops>]]]` writes another program set, e.g.

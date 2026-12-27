@@ -44,13 +44,13 @@ share and isn't part of this.
 Both need a CPU with AVX-512 and build for this machine's CPU.
 
 ```sh
-python zig.py explore mat4-inverse-zmm-exact
-python zig.py explore mat4-inverse-zmm-speed
+python build.py explore mat4-inverse-zmm-exact
+python build.py explore mat4-inverse-zmm-speed
 ```
 
 ```bat
-python msvc.py explore mat4-inverse-zmm-exact
-python msvc.py explore mat4-inverse-zmm-speed
+python build.py explore mat4-inverse-zmm-exact -Dcompiler=msvc
+python build.py explore mat4-inverse-zmm-speed -Dcompiler=msvc
 ```
 
 ## What it showed (2026-12-06, Ryzen 9 9950X3D, Zen 5)

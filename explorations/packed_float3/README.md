@@ -24,8 +24,8 @@ packed 16   one unaligned 16-byte load (reading the next point's x, masked off) 
 From the repo root:
 
 ```sh
-python zig.py explore packed-float3
-python msvc.py explore packed-float3
+python build.py explore packed-float3
+python build.py explore packed-float3 -Dcompiler=msvc
 ```
 
 ---

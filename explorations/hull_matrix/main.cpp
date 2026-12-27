@@ -38,7 +38,7 @@
 // The full hull has no shape type yet, so it has no query rows. The cap manifold's quality
 // measures (explorations/manifold_cap) join when the cap manifold is in the library.
 //
-// All storage is arenas. Arguments (python zig.py explore hull-matrix ...): "small" for a quick
+// All storage is arenas. Arguments (python build.py explore hull-matrix ...): "small" for a quick
 // smoke run (fewer sets and repetitions), "manifold" for the manifold tables alone, "polytopes"
 // for the build tables on simple shapes without noise, as a program builds them at run time:
 // exact polytopes of 8 to 48 corners, and distorted ones of 6 to 20 corners and about 5 to 20

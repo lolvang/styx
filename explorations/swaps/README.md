@@ -4,8 +4,8 @@ What does it cost to take a part of a world out of memory and put another in? Th
 library's own code (`storing.h`, `grid.h`), and is where the numbers in styx's README come from.
 
 ```
-python zig.py explore swaps
-python zig.py explore swaps grid
+python build.py explore swaps
+python build.py explore swaps grid
 ```
 
 The parts are `hand`, `grid` and `origin`; without a name all run, in about 45 seconds.

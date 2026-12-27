@@ -37,8 +37,8 @@ flat face       4,096 points on a square face, z within 1e-7 of 1, directions wi
 From the repo root; each builds once per level (v4, v3, avx, v2, v1, scalar) for the level's oldest CPU:
 
 ```sh
-python zig.py explore mixed-precision
-python msvc.py explore mixed-precision
+python build.py explore mixed-precision
+python build.py explore mixed-precision -Dcompiler=msvc
 ```
 
 ## What it showed

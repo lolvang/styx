@@ -27,11 +27,11 @@ and that z and w are +0.
 ## Running
 
 ```sh
-python zig.py explore mat2-mul-vec-exact
+python build.py explore mat2-mul-vec-exact
 ```
 
 ```bat
-python msvc.py explore mat2-mul-vec-exact
+python build.py explore mat2-mul-vec-exact -Dcompiler=msvc
 ```
 
 ## What it showed (2026-12-04)

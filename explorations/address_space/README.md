@@ -9,8 +9,8 @@ Which parts of the 128 TiB user address space are in use when a program starts, 
 From the repo root:
 
 ```sh
-python zig.py explore address-space
-python msvc.py explore address-space
+python build.py explore address-space
+python build.py explore address-space -Dcompiler=msvc
 python tools/linux/linux.py explore -Dnames=address-space
 ```
 

@@ -43,11 +43,11 @@ turned a -0 `p2` into +0, so a dot of -0 products gave +0 where the scalar code 
 ## Running
 
 ```sh
-python zig.py explore sse4-dot-exact
+python build.py explore sse4-dot-exact
 ```
 
 ```bat
-python msvc.py explore sse4-dot-exact
+python build.py explore sse4-dot-exact -Dcompiler=msvc
 ```
 
 ## What it showed (2026-12-04)

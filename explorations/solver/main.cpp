@@ -18,7 +18,7 @@
 //   record.h     the recordings playback.py turns into a page
 //   measures.h   drift, jitter, joint gaps, depth, energy, time per step
 //
-// Arguments (python zig.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
+// Arguments (python build.py explore solver ...): a scene's name, basics, stack, pyramid, chain,
 // ratio, slope, slide, whirl, roll, hinge, spring, piles, overlap, bounce, hulls (hull stacks) or
 // rows (hulls on the ground), runs it alone; none runs them all. "quick" shortens the runs and the
 // pyramid (for a smoke test); "soft" or "avbd" runs one solver core only. The other options are

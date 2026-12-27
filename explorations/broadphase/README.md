@@ -4,8 +4,8 @@ Which structure should find the pairs of bodies whose boxes meet, before contact
 physics layer compares every pair today, which takes about 2 seconds a step at 100,000 bodies.
 
 ```
-python zig.py explore broadphase
-python zig.py explore broadphase gas stirred
+python build.py explore broadphase
+python build.py explore broadphase gas stirred
 ```
 
 The scenes are `tiles`, `block`, `gas`, `sizes`, `asleep`, `waking`, `stirred`, `flying` and `wear`;

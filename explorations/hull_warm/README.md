@@ -33,11 +33,11 @@ All storage is arenas: the trace in one, the hulls and the replay's arrays in ot
 ## Running
 
 ```
-python zig.py explore hull-warm
+python build.py explore hull-warm
 ```
 
 ```
-python msvc.py explore hull-warm
+python build.py explore hull-warm -Dcompiler=msvc
 ```
 
 To smoke-run it, which takes about a second, build it and pass "small".

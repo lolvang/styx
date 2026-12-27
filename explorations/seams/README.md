@@ -10,8 +10,8 @@ in on its piece, so 6 mm already stops a body, not only 10. When more than two c
 other in a ring, one is kept. Sleeping bodies aren't asked about again.
 
 ```
-python zig.py explore seams
-python zig.py explore seams slide real
+python build.py explore seams
+python build.py explore seams slide real
 ```
 
 The scenes are `slide`, `uneven`, `real`, `piles`, `hills` and `cost`; without a name all run, in

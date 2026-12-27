@@ -56,11 +56,11 @@ The full hull has no shape type yet, so it has no support or manifold rows. The 
 ## Running
 
 ```
-python zig.py explore hull-matrix
+python build.py explore hull-matrix
 ```
 
 ```
-python msvc.py explore hull-matrix
+python build.py explore hull-matrix -Dcompiler=msvc
 ```
 
 `-Dpargs=small` runs four point sets with fewer repetitions, as a smoke test, `-Dpargs=manifold` only the manifold tables (about a second), and `-Dpargs=polytopes` only the build tables on 26 simple shapes without noise (about 140 s). For timings, build with `-Drun=false` and run `build/clang/hull-matrix/hull-matrix.exe` pinned to one CCD.

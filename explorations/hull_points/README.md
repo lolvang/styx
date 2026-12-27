@@ -21,11 +21,11 @@ A points-only hull is a hull_data with only the vertex arrays filled and no face
 ## Running
 
 ```
-python zig.py explore hull-points
+python build.py explore hull-points
 ```
 
 ```
-python msvc.py explore hull-points
+python build.py explore hull-points -Dcompiler=msvc
 ```
 
 To smoke-run it, which takes well under a second, build it and pass "small".

@@ -34,11 +34,11 @@ The kinds include the hard inputs for a builder without merging: a box with poin
 ## Running
 
 ```
-python zig.py explore hull-lean
+python build.py explore hull-lean
 ```
 
 ```
-python msvc.py explore hull-lean
+python build.py explore hull-lean -Dcompiler=msvc
 ```
 
 To smoke-run it, which takes about a second, build it and pass "small". Compiling with -DPHASES prints the build's time per phase.

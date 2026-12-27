@@ -37,11 +37,11 @@ The cut at the margin also needs room: the slab's floor lies exactly at the marg
 ## Running
 
 ```
-python zig.py explore manifold-cap -Doptimize=ReleaseFast
+python build.py explore manifold-cap
 ```
 
 ```
-python msvc.py explore manifold-cap
+python build.py explore manifold-cap -Dcompiler=msvc
 ```
 
 Arguments go through `-Dpargs=` (`noprune` clips by every pair of planes, for comparison): `small` for a smoke run, `profile` for the caps' sizes per call, `debug` and `pairs` for traces of single cases, `warm` for the reduction given the frame before's points, `cores` (with `small` after it for a smoke run) for the other core shapes, `cores cost` for their cost table alone, `matrix` (with `small` after it for a smoke run) for the option matrix, `cores pmc [kind]` for a sampling profiler (about 10 seconds of the cap manifold alone, all kinds or one, such as `cylinder` or `pairs`). `scene [file]` writes a scene file (styx's scene_file.h) of four hull kinds resting on the ground, a frame per manifold and hull (the face manifold's four first), each a titled close-up from above with its own camera and the hull see-through, so the contacts under it show; for a renderer such as charon (`charon manifold_cap.scene cap.png --sheet=4 --size=600x450` puts the face manifold's row over the cap's).

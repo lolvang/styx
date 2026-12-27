@@ -38,11 +38,11 @@ A sample is enough fills to push at least 8 MiB, the time is the fastest of the 
 ## Running
 
 ```sh
-python zig.py explore arena-array-speed
+python build.py explore arena-array-speed
 ```
 
 ```bat
-python msvc.py explore arena-array-speed
+python build.py explore arena-array-speed -Dcompiler=msvc
 ```
 
 Both build it in release and run it. The largest size needs about 1.5 GB of memory.

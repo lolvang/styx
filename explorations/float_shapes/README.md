@@ -32,8 +32,8 @@ Doing some of the computations themselves in fp32, where they are not sensitive,
 From the repo root:
 
 ```sh
-python zig.py explore float-shapes
-python msvc.py explore float-shapes
+python build.py explore float-shapes
+python build.py explore float-shapes -Dcompiler=msvc
 ```
 
 ---

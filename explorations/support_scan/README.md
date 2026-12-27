@@ -9,12 +9,12 @@ The bundled hull finds the manifold's face with the library's SIMD scan, `batch:
 ## Running
 
 ```sh
-python zig.py explore support-scan
-python zig.py explore support-scan small
+python build.py explore support-scan
+python build.py explore support-scan small
 ```
 
 ```bat
-python msvc.py explore support-scan
+python build.py explore support-scan -Dcompiler=msvc
 ```
 
 It builds v1, v2, avx, v3 and v4, each for its oldest CPU.

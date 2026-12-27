@@ -27,8 +27,8 @@ runs the queries twice, compares both hashes with the one in the scene, and trie
 arena past what was committed when the region was dumped.
 
 ```
-python zig.py explore region-dump
-python msvc.py explore region-dump
+python build.py explore region-dump
+python build.py explore region-dump -Dcompiler=msvc
 python tools/linux/linux.py explore -Dnames=region-dump
 ```
 

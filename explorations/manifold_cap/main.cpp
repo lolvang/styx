@@ -22,7 +22,7 @@
 //             the exact gap, and whether swapping the shapes gives the same points.
 //   cost      ns per manifold on resting poses.
 //
-// All storage is arenas. Arguments (python zig.py explore manifold-cap ...): "small" for a quick
+// All storage is arenas. Arguments (python build.py explore manifold-cap ...): "small" for a quick
 // smoke run; "profile" for the caps' sizes per call; "debug" traces one tilted scanned box;
 // "pairs" traces the first pair whose cap area is under half the face manifold's; "warm" runs
 // the stable scene with the frame before's points given to the reduction; "cores cost" for the

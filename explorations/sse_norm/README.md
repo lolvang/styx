@@ -37,13 +37,13 @@ With FMA (v3, v4; since 2026-12-04) the norm's sum is fused as the scalar formul
 ## Running
 
 ```sh
-python zig.py explore sse-norm-exact
-python zig.py explore sse-norm-speed
+python build.py explore sse-norm-exact
+python build.py explore sse-norm-speed
 ```
 
 ```bat
-python msvc.py explore sse-norm-exact
-python msvc.py explore sse-norm-speed
+python build.py explore sse-norm-exact -Dcompiler=msvc
+python build.py explore sse-norm-speed -Dcompiler=msvc
 ```
 
 ## What it showed (2026-12-04)

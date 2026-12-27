@@ -28,13 +28,13 @@ This exploration measured the first. The library took the second.
 ## Running
 
 ```
-python zig.py explore mat4-avx-paired-exact
-python zig.py explore mat4-avx-paired-speed
+python build.py explore mat4-avx-paired-exact
+python build.py explore mat4-avx-paired-speed
 ```
 
 ```
-python msvc.py explore mat4-avx-paired-exact
-python msvc.py explore mat4-avx-paired-speed
+python build.py explore mat4-avx-paired-exact -Dcompiler=msvc
+python build.py explore mat4-avx-paired-speed -Dcompiler=msvc
 ```
 
 Both build the avx, v3 and v4 levels, each for its oldest CPU.

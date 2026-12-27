@@ -29,11 +29,11 @@ that all die together (a frame's particles, one step of an algorithm).
 ## Running
 
 ```sh
-python zig.py explore arena-push-speed
+python build.py explore arena-push-speed
 ```
 
 ```bat
-python msvc.py explore arena-push-speed
+python build.py explore arena-push-speed -Dcompiler=msvc
 ```
 
 Both build it in release, like every program.

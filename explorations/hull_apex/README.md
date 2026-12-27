@@ -34,11 +34,11 @@ The program runs at v3 and v1 (programs.json): the checks give the same answers 
 ## Running
 
 ```
-python zig.py explore hull-apex quick
+python build.py explore hull-apex quick
 ```
 
 ```
-python zig.py explore hull-apex
+python build.py explore hull-apex
 ```
 
 The first is 128 queries per kind and takes about 12 minutes; the full run is 2,048.

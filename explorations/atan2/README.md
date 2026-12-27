@@ -9,8 +9,8 @@ How much `styx::atan2` (in `src/vecmath/atan2.inl`) costs against the C library'
 From the repo root:
 
 ```sh
-python zig.py explore atan2-bench
-python msvc.py explore atan2-bench
+python build.py explore atan2-bench
+python build.py explore atan2-bench -Dcompiler=msvc
 ```
 
 ---

@@ -23,11 +23,11 @@ programs.json runs it at every level, each built for its oldest CPU.
 ## Running
 
 ```
-python zig.py explore hull-climb
+python build.py explore hull-climb
 ```
 
 ```
-python msvc.py explore hull-climb
+python build.py explore hull-climb -Dcompiler=msvc
 ```
 
 To smoke-run it, which takes a few seconds, build it and pass "small".

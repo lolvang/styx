@@ -25,11 +25,11 @@ The debug mesh is built from A, B, C (one walk over every directed edge), D (eac
 ## Running
 
 ```
-python zig.py explore hull-faces
+python build.py explore hull-faces
 ```
 
 ```
-python msvc.py explore hull-faces
+python build.py explore hull-faces -Dcompiler=msvc
 ```
 
 To smoke-run it, which takes about a second, build it and pass "small".

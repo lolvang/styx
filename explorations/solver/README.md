@@ -10,18 +10,18 @@ Speed is not the aim here; the code tests the ideas, and its timings only say ho
 compare.
 
 ```
-python zig.py explore solver
-python zig.py explore solver quick
-python zig.py explore solver stack pyramid
-python zig.py explore solver pyramid avbd iterations=20
-python zig.py explore solver params sweep
-python zig.py explore solver fair budget=0.1
-python zig.py explore solver hulls rows jolt
-python zig.py explore solver trace cap 240 2
-python zig.py explore solver truth branch
-python zig.py explore solver touch tip
-python msvc.py explore solver
-python zig.py explore solver mixed
+python build.py explore solver
+python build.py explore solver quick
+python build.py explore solver stack pyramid
+python build.py explore solver pyramid avbd iterations=20
+python build.py explore solver params sweep
+python build.py explore solver fair budget=0.1
+python build.py explore solver hulls rows jolt
+python build.py explore solver trace cap 240 2
+python build.py explore solver truth branch
+python build.py explore solver touch tip
+python build.py explore solver -Dcompiler=msvc
+python build.py explore solver mixed
 python explorations/solver/playback.py
 ```
 

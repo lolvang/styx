@@ -39,11 +39,11 @@ The program also counts support calls per query, unconverged queries, and EPA's 
 ## Running
 
 ```
-python zig.py explore fp32-support
+python build.py explore fp32-support
 ```
 
 ```
-python msvc.py explore fp32-support
+python build.py explore fp32-support -Dcompiler=msvc
 ```
 
 programs.json runs it at every level, each built for its oldest CPU.

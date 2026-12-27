@@ -49,11 +49,11 @@ Every arena variant resets its arena at the start of each operation, so the aren
 ## Running
 
 ```sh
-python zig.py explore arena-string-speed
+python build.py explore arena-string-speed
 ```
 
 ```bat
-python msvc.py explore arena-string-speed
+python build.py explore arena-string-speed -Dcompiler=msvc
 ```
 
 Both build it in release. It runs in about 4 seconds.

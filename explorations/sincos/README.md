@@ -20,16 +20,16 @@ accuracy. It predates the library's API rules, so it still uses out-parameters.
 Zig (clang), from the repo root:
 
 ```sh
-python zig.py explore sincos-bench
-python zig.py explore sincos-accuracy
-python zig.py explore sincos-accuracy -Dcpu=x86_64   # SSE2 only: the branches without FMA/AVX
+python build.py explore sincos-bench
+python build.py explore sincos-accuracy
+python build.py explore sincos-accuracy -Dcpu=x86_64   # SSE2 only: the branches without FMA/AVX
 ```
 
 MSVC (the same steps and options; `sincos-bench` needs AVX2, its `min_level` is v3):
 
 ```bat
-python msvc.py explore sincos-bench
-python msvc.py explore sincos-accuracy
+python build.py explore sincos-bench -Dcompiler=msvc
+python build.py explore sincos-accuracy -Dcompiler=msvc
 ```
 
 ## What it showed

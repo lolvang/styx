@@ -24,11 +24,11 @@ A query finds its cell from the signs (the octant), then the better of 6, then o
 ## Running
 
 ```
-python zig.py explore hull-cells
+python build.py explore hull-cells
 ```
 
 ```
-python msvc.py explore hull-cells
+python build.py explore hull-cells -Dcompiler=msvc
 ```
 
 To smoke-run it, which takes well under a second, build it and pass "small".

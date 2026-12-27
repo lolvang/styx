@@ -35,11 +35,11 @@ A weighted p, each direction weighted by a third of the spherical area of its tr
 ## Running
 
 ```
-python zig.py explore hull-centre
+python build.py explore hull-centre
 ```
 
 ```
-python msvc.py explore hull-centre
+python build.py explore hull-centre -Dcompiler=msvc
 ```
 
 ## Results

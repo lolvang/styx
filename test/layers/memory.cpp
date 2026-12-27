@@ -1,4 +1,4 @@
-// The tests of the memory layer alone: python zig.py test memory
+// The tests of the memory layer alone: python build.py test memory
 #include "../setup.h"
 
 #include "memory.h"

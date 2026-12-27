@@ -5,9 +5,9 @@ body so that it can come back without harm? A stored contact takes 2.3 KB with w
 of it, several times the body itself, so the question is mostly whether contacts can be left out.
 
 ```
-python zig.py explore streaming
-python zig.py explore streaming sleeping heap
-python zig.py explore streaming moving
+python build.py explore streaming
+python build.py explore streaming sleeping heap
+python build.py explore streaming moving
 ```
 
 It runs in about ten seconds on 16 threads.

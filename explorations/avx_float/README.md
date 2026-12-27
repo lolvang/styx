@@ -29,10 +29,10 @@ vec3f v * s, sgn   v4 only: a write mask instead of an and, one ternary-logic op
 ## Running it
 
 ```
-python zig.py explore avx-float-exact
-python zig.py explore avx-float-speed
-python msvc.py explore avx-float-exact
-python msvc.py explore avx-float-speed
+python build.py explore avx-float-exact
+python build.py explore avx-float-speed
+python build.py explore avx-float-exact -Dcompiler=msvc
+python build.py explore avx-float-speed -Dcompiler=msvc
 ```
 
 Each level is built for its oldest CPU, so the compiler has only the level's instructions. The

@@ -41,11 +41,11 @@ climbs at           the levels at which the hull climbs: from 256 vertices at av
 ## Running
 
 ```
-python zig.py explore exception-lists
+python build.py explore exception-lists
 ```
 
 ```
-python msvc.py explore exception-lists
+python build.py explore exception-lists -Dcompiler=msvc
 ```
 
 The table is the same at every level apart from the "climbs at" column, so the program runs only at the default level. MSVC's hulls differ by a few vertices on the random sets, because its sin, cos and sqrt round differently; the picture is the same.

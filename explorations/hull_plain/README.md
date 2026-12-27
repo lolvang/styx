@@ -20,11 +20,11 @@ filter     Quickhull's filter (qh_filter) drops points surely inside before the 
 ## Running
 
 ```
-python zig.py explore hull-plain
+python build.py explore hull-plain
 ```
 
 ```
-python msvc.py explore hull-plain
+python build.py explore hull-plain -Dcompiler=msvc
 ```
 
 With the argument `check` it prints only the checks. For timings, build with `-Drun=false` and run `build/clang/hull-plain/hull-plain.exe` pinned to one CCD (about three minutes). With three arguments, `hull-plain <shape> <builder> <seconds>`, it runs one build in a loop for the profiler.

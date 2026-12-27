@@ -25,10 +25,10 @@ The checked climb and the exception faces, measured below, were removed from mai
 ## Running
 
 ```
-python zig.py explore float-builds          every level, clang
-python msvc.py explore float-builds         every level, MSVC
-python zig.py explore float-builds quick    128 queries instead of 2,048
-python zig.py explore float-builds epa      EPA's scale on today's float hulls (add quick for 128)
+python build.py explore float-builds                    every level, clang
+python build.py explore float-builds -Dcompiler=msvc    every level, MSVC
+python build.py explore float-builds quick              128 queries instead of 2,048
+python build.py explore float-builds epa                EPA's scale on today's float hulls (add quick for 128)
 ```
 
 The main run measures the hulls as built before the face split (it turns helpers::temp_split_faces off). The epa run uses the hulls as the library builds them today. EPA's allowance hooks (temp_shortfall_of, temp_epa_allow, temp_epa_conv_allow) have left the library, so the main run's last table now shows only the climb bound against the measured shortfall, and the epa run compares the double hull with the library's float hull; the tables below with EPA's allowance or other scales are the record of the runs made while the hooks existed.

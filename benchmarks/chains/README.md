@@ -133,8 +133,8 @@ the throughputs.
 
 ## Running
 
-- zig: `python zig.py bench-chains` (also part of `python zig.py bench`, after `bench-mixed`).
-- MSVC: `python msvc.py bench-chains`, with the same options. Output goes to
+- zig: `python build.py bench-chains` (also part of `python build.py bench`, after `bench-mixed`).
+- MSVC: `python build.py bench-chains -Dcompiler=msvc`, with the same options. Output goes to
   `build\msvc\bench-chains`.
 
 From empty caches, compiling included, it takes about 30 s with zig and 55 s with MSVC (mixed: 60 s and 95 s). The pairs of builds are those of `simd_paths`: each

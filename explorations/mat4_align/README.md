@@ -17,11 +17,11 @@ stores, two rows each, and those cross a cache line whenever a matrix starts 32 
 ## Running
 
 ```sh
-python zig.py explore mat4-align
+python build.py explore mat4-align
 ```
 
 ```bat
-python msvc.py explore mat4-align
+python build.py explore mat4-align -Dcompiler=msvc
 ```
 
 zig runs v4 and v3, leaving out the levels this machine lacks.
