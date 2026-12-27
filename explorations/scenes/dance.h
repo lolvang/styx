@@ -9,7 +9,7 @@ namespace scenes {
 
   // Three beats to a bar. The jumps have a slower beat, as gravity says how long a body is in the
   // air: at the dance's own they would be low hops.
-  constexpr fp64 beat      = 0.4 / 1.3; // s
+  constexpr fp64 beat      = 0.4 / 1.5; // s
   constexpr fp64 jump_beat = 0.4;       // s
   constexpr fp64 circle    = 2 * 3.14159265358979323846;
 
