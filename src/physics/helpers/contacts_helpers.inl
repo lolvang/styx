@@ -2,6 +2,8 @@
 #include <cmath>
 #include <new>
 
+#include "motion_helpers.inl"
+
 // Internals of contacts.inl (namespace styx::physics::helpers, not part of the API).
 
 namespace styx {

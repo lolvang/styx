@@ -5,8 +5,7 @@ version for Windows and one for POSIX. All of styx's OS-specific code lives here
 [memory arenas](../memory/README.md) and the [timer](../util/README.md#timer) are written against
 these functions, and your code may call them too.
 
-Include `single_headers/styx_os.h`. From `src/`, include `src/types/types.h` before
-`src/os/os.h`, which does not include it itself. The layer builds on
+Include `src/os/os.h`, or the single header `single_headers/styx_os.h`. The layer builds on
 [types](../README.md#types) only.
 
 ```cpp

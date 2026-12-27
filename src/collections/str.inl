@@ -3,6 +3,9 @@
 #include <cstring>
 #include <system_error>
 
+#include "../memory/compare.h"
+#include "../memory/copy.h"
+#include "../memory/equal.h"
 #include "helpers/str_helpers.inl"
 
 namespace styx {

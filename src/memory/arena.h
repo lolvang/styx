@@ -2,6 +2,9 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "../os/memory.h"
+#include "../types/types.h"
+
 namespace styx {
   namespace mem {
     class memory_tracker;

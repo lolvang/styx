@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../geometric/shape_bytes.h"
+#include "../geometric/geometric.h"
 #include "contacts.h"
 
 namespace styx {

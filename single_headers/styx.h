@@ -631,6 +631,7 @@ namespace styx {
 
 #include <cstdint>
 
+
 namespace styx {
   namespace os {
     // The OS's high-resolution monotonic clock, raw: a tick count and the length of one tick.
@@ -750,6 +751,7 @@ namespace styx {
 #endif
 #include <cstddef>
 #include <cstdint>
+
 
 namespace styx {
   // The OS page calls styx::mem's arenas are built on: reserve address space, then commit
@@ -947,6 +949,7 @@ namespace styx {
 #include <cstddef>
 #include <cstdint>
 
+
 namespace styx {
   namespace mem {
     class memory_tracker;
@@ -1000,6 +1003,7 @@ namespace styx {
 } // namespace styx
 
 #include <cstddef>
+
 
 // Included by arena.h after arena_state: memory_tracker needs only a pointer to it.
 
@@ -4185,6 +4189,7 @@ namespace styx {
 
 #include <cstddef>
 #include <cstdio>
+
 
 // The arrays' shared code (namespace styx::col::helpers, not part of the API): their failure
 // reports and the block array's directory, kept out of the templates.
@@ -55912,6 +55917,7 @@ namespace styx {
 
 #include <cmath>
 #include <new>
+
 
 // Internals of contacts.inl (namespace styx::physics::helpers, not part of the API).
 

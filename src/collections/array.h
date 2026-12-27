@@ -3,6 +3,7 @@
 #include <new>
 #include <type_traits>
 
+#include "../memory/typed_arena.h"
 #include "helpers/array_helpers.inl"
 #include "slice.h"
 

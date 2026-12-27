@@ -2,7 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "../geometric/layout.h"
+#include "../geometric/geometric.h"
 
 #include "avbd.h"
 #include "world.h"

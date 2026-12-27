@@ -3,6 +3,8 @@
 #include <cstdio>
 
 #include "../../helpers/compiler.inl"
+#include "../../memory/arena.h"
+#include "../../types/types.h"
 
 // The collections' shared checks (namespace styx::col::helpers, not part of the API). They
 // report through the arenas' failure hook, STYX_MEM_FAIL, then abort, and compile to nothing

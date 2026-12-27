@@ -49,6 +49,7 @@ namespace styx {
 
 #include <cstdint>
 
+
 namespace styx {
   namespace os {
     // The OS's high-resolution monotonic clock, raw: a tick count and the length of one tick.
@@ -168,6 +169,7 @@ namespace styx {
 #endif
 #include <cstddef>
 #include <cstdint>
+
 
 namespace styx {
   // The OS page calls styx::mem's arenas are built on: reserve address space, then commit

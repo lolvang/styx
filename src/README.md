@@ -24,6 +24,10 @@ Include `styx.h` for everything, or one layer's header, such as `vecmath/vecmath
 `single_headers/` holds the same code with one file for everything (`styx.h`) and one per part
 (`styx_<layer>.h`, with the layers it needs). types and base have none of their own.
 
+A header smaller than a layer's, such as `memory/arena.h`, can be included alone too, but not those
+of vecmath and geometric: their layer's header sets how the compiler treats floating point for all
+of them, so include `vecmath/vecmath.h` or `geometric/geometric.h`.
+
 ## Public files and helpers
 
 The files at the top of a layer's folder are its public API. A `helpers/` folder holds internals,

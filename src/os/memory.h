@@ -2,6 +2,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "../types/types.h"
+
 namespace styx {
   // The OS page calls styx::mem's arenas are built on: reserve address space, then commit
   // pages of it as they are needed. A new platform gets its own branch of these five functions

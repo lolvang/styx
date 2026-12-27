@@ -2,6 +2,7 @@
 #include <cstddef>
 
 #include "../helpers/compiler.inl"
+#include "../types/types.h"
 #include "../vecmath/level.h"
 
 // styx::mem::copy: a copy in pieces whose width the caller controls, of a size known at compile

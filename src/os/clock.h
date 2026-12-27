@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+#include "../types/types.h"
+
 namespace styx {
   namespace os {
     // The OS's high-resolution monotonic clock, raw: a tick count and the length of one tick.

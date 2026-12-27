@@ -1,6 +1,8 @@
 #pragma once
 #include <cstddef>
 
+#include "../types/types.h"
+
 // Included by arena.h after arena_state: memory_tracker needs only a pointer to it.
 
 namespace styx {

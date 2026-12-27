@@ -2,6 +2,9 @@
 #include <cstddef>
 #include <cstdio>
 
+#include "../../memory/arena.h"
+#include "../../types/types.h"
+
 // The arrays' shared code (namespace styx::col::helpers, not part of the API): their failure
 // reports and the block array's directory, kept out of the templates.
 
