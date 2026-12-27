@@ -4031,6 +4031,8 @@ namespace styx {
       }
       const arena_state *s = states();
       for( uint32 i = 0; i < h_->arena_count; ++i ) {
+        // `write` reads all of it, also the bytes a push skipped to align what it handed out
+        helpers::unpoison( s[i].data, s[i].pos );
         if( s[i].pos != 0 && !write( context, s[i].data, s[i].pos ) ) {
           return false;
         }
@@ -4134,12 +4136,14 @@ namespace styx {
         if( s[i].end != 0 && !os::commit( s[i].data, helpers::round_up( s[i].end, page ) ) ) {
           helpers::fail( "styx: region: restore: the OS refused to commit an arena" );
         }
-        helpers::poison_new( s[i].data, s[i].end );
         if( s[i].pos != 0 && !read( context, s[i].data, s[i].pos ) ) {
           return restore_failed( base, bytes, region_read_failed, dumped, tracker );
         }
       }
+      // Only now that nothing can fail: restore_failed gives the memory back as it is, and memory
+      // released while poisoned would stay poisoned for whoever gets its address next.
       for( uint32 i = 0; i < h->arena_count; ++i ) {
+        helpers::poison_new( s[i].data + s[i].pos, s[i].end - s[i].pos );
         helpers::tracker_list::link( s[i], tracker );
       }
       return restored_region{ region( h, tracker ), region_restored, dumped };

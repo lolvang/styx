@@ -228,6 +228,15 @@ namespace styx {
       return ok && m->count == 2000 && *m->find( 1999 ) == 1999 * 3;
     }
 
+#if defined( STYX_MEM_ASAN )
+    // Whether the first free byte of the region's arena 1 is poisoned.
+    inline bool free_part_poisoned( const region &r ) {
+      const arena_state &s =
+        mem::helpers::region_states( reinterpret_cast<region_header *>( r.base() ) )[1];
+      return s.pos < s.end && __asan_address_is_poisoned( s.data + s.pos ) != 0;
+    }
+#endif
+
     // Dumped, released and restored in the same process, the region is back at its address with
     // its arenas, roots and contents, and the collections in it keep working.
     TEST_CASE( "region_dump_restore" ) {
@@ -243,6 +252,9 @@ namespace styx {
         d.cap   = usize( 64 ) << 20;
         d.bytes = buffer.push_array( d.cap );
         REQUIRE( r.dump( write_memory, &d, k_layout ) );
+#if defined( STYX_MEM_ASAN )
+        CHECK( free_part_poisoned( r ) );
+#endif
         // The dump holds the used bytes only, not each arena's committed or reserved space.
         CHECK( d.size < sizeof( region_dump_header ) + r.arena( 0 ).pos() + pos1 + ( 64 << 10 ) );
       }
@@ -261,6 +273,9 @@ namespace styx {
       CHECK( back.r.arena( 2 ).pos() == 0 );
       CHECK( d.read_pos == d.size );
       CHECK( tracker.update().arenas == 3 );
+#if defined( STYX_MEM_ASAN )
+      CHECK( free_part_poisoned( back.r ) );
+#endif
       CHECK( scene_intact( back.r ) );
     }
 
@@ -301,6 +316,9 @@ namespace styx {
       d.limit    = d.size - 100;
       CHECK( region::restore( read_memory, &d, k_layout ).status == region_read_failed );
       CHECK( page_state( address ) == page::free );
+#if defined( STYX_MEM_ASAN )
+      CHECK( __asan_region_is_poisoned( address, k_region ) == nullptr ); // nor poison left behind
+#endif
       d.limit = SIZE_MAX;
 
       // Arena 1's position past its committed end: the head doesn't add up.
