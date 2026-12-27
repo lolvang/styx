@@ -172,6 +172,16 @@ namespace styx {
         }
       }
 
+      inline body_sum empty_sum() {
+        const vec3 none( 0, 0, 0 );
+        body_sum   sum;
+        for( uint32 q = 0; q < 3; ++q ) {
+          sum.ll[q] = sum.al[q] = sum.aa[q] = none;
+        }
+        sum.push = sum.twist = none;
+        return sum;
+      }
+
       // A body's sum without its joints: its mass term and the pairs touching it.
       inline body_sum touched_sum(
         const body &b, uint32 i, const step_rows &s, const avbd_start &st, const avbd_tuning &t

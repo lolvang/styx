@@ -50052,6 +50052,16 @@ namespace styx {
         }
       }
 
+      inline body_sum empty_sum() {
+        const vec3 none( 0, 0, 0 );
+        body_sum   sum;
+        for( uint32 q = 0; q < 3; ++q ) {
+          sum.ll[q] = sum.al[q] = sum.aa[q] = none;
+        }
+        sum.push = sum.twist = none;
+        return sum;
+      }
+
       // A body's sum without its joints: its mass term and the pairs touching it.
       inline body_sum touched_sum(
         const body &b, uint32 i, const step_rows &s, const avbd_start &st, const avbd_tuning &t
@@ -52062,7 +52072,7 @@ namespace styx {
           const uint32        at   = s.pair_index[k];
           const avbd_contact &c    = s.pairs[at];
           const int           side = c.a == i ? 0 : 1;
-          body_sum            sum  = {};
+          body_sum            sum  = empty_sum();
           add_pair( sum, c, side, s, st, t );
           s.forces[at].push[side]  = sum.push;
           s.forces[at].twist[side] = sum.twist;

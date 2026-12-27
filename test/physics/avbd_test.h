@@ -214,6 +214,34 @@ namespace styx {
       CHECK( len( s.w.bodies[3].velocity ) > 0.5 );
     }
 
+    // A pile of boxes, some joined to the next, that balls hit: nothing is flung away. After a step
+    // with a hit the joined ones' forces are added up once more, from none.
+    TEST_CASE( "physics_avbd_joined_hit" ) {
+      avbd_scene s( 40 );
+      s.o.solver  = solver_avbd;
+      s.w.gravity = vec3( 0, -10, 0 );
+      s.add( geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 30, 1, 30 ) ), 0 );
+      for( uint32 i = 0; i < 24; ++i ) {
+        const vec3 at( i % 4 * 1.05 - 1.6, 0.5 + i / 8 * 1.02, i / 4 % 2 * 1.05 - 0.5 );
+        s.add( geo::make_box( at, quat::identity(), vec3( 0.5 ) ), 1000 );
+        if( i % 4 == 3 ) {
+          add_ball( s.w, id_of_body( s.w, i ), id_of_body( s.w, i + 1 ), at - vec3( 0.525, 0, 0 ) );
+        }
+      }
+      fp64 fastest = 0;
+      for( uint32 i = 0; i < 240; ++i ) {
+        if( i % 40 == 10 ) {
+          const fp64 to                                                     = i / 40 * 0.6 - 1.5;
+          s.add( geo::make_sphere( vec3( to, 5, 0 ), 0.3 ), 1000 ).velocity = vec3( to, -5, 1 );
+        }
+        s.run( 1 );
+        for( uint32 j = 0; j < s.w.body_count; ++j ) {
+          fastest = std::fmax( fastest, len( s.w.bodies[j].velocity ) );
+        }
+      }
+      CHECK( fastest < 12 );
+    }
+
     // Plates that land flat on the ground while they slide, one or a stack, lose the speed that
     // friction can take: its share of what they weigh and of the speed they land with. Forces
     // raised too often in the landing would pass what it needs, fall back to none, and leave the

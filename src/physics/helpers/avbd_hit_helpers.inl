@@ -19,7 +19,7 @@ namespace styx {
           const uint32        at   = s.pair_index[k];
           const avbd_contact &c    = s.pairs[at];
           const int           side = c.a == i ? 0 : 1;
-          body_sum            sum  = {};
+          body_sum            sum  = empty_sum();
           add_pair( sum, c, side, s, st, t );
           s.forces[at].push[side]  = sum.push;
           s.forces[at].twist[side] = sum.twist;
