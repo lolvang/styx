@@ -64,6 +64,17 @@ namespace styx {
         sleep_body( b );
       }
 
+      // Takes those out of the list that are frozen no longer, or gone.
+      inline void drop_released( world &w ) {
+        uint32 kept = 0;
+        for( uint32 at = 0; at < w.frozen.count; ++at ) {
+          if( w.bodies[w.frozen.slots[at]].frozen ) {
+            w.frozen.slots[kept++] = w.frozen.slots[at];
+          }
+        }
+        w.frozen.count = kept;
+      }
+
       inline void release_body( world &w, uint32 slot ) {
         body &b  = w.bodies[slot];
         b.frozen = false;

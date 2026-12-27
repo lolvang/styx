@@ -52,22 +52,14 @@ namespace styx {
     inline body_id add_body(
       world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
     ) {
-      uint32 slot, generation = 1;
-      if( w.free_body_count > 0 ) {
-        slot       = w.free_bodies[--w.free_body_count];
-        generation = w.bodies[slot].generation;
-      } else if( w.body_count < w.body_capacity ) {
-        slot = w.body_count++;
-      } else {
-        helpers::world_full( "bodies", w.body_capacity );
-      }
-      body b     = helpers::free_body( generation );
-      b.used     = true;
-      b.position = s.position;
-      b.rotation = s.rotation;
-      b.core     = s.core;
-      b.friction = 0.6;
-      b.bound    = helpers::bound_of( s.core );
+      const body_id id = helpers::take_body_slot( w );
+      body          b  = helpers::free_body( id.generation );
+      b.used           = true;
+      b.position       = s.position;
+      b.rotation       = s.rotation;
+      b.core           = s.core;
+      b.friction       = 0.6;
+      b.bound          = helpers::bound_of( s.core );
       if( density > 0 ) {
         const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
         if( m.volume > 0 ) {
@@ -80,10 +72,10 @@ namespace styx {
       }
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;
-      w.bodies[slot]                = b;
-      helpers::note_active( w, slot );
-      helpers::note_added( w, slot, scratch );
-      return body_id{ slot, generation };
+      w.bodies[id.slot]             = b;
+      helpers::note_active( w, id.slot );
+      helpers::note_added( w, id.slot, scratch );
+      return id;
     }
 
     inline bool remove_body( world &w, body_id id ) {

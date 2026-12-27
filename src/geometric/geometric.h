@@ -21,6 +21,7 @@
 #include "mpr.h"
 #include "scene_file.h"
 #include "shape.h"
+#include "shape_bytes.h"
 
 namespace styx {
   namespace geometric {

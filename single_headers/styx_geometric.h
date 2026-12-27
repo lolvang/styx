@@ -2558,6 +2558,74 @@ namespace styx {
     }
   } // namespace mem
 } // namespace styx
+#include <cstring>
+
+
+namespace styx {
+  namespace mem {
+    // Numbers packed one after another into bytes, without padding, or read back from them. One
+    // function that passes a record's fields in turn does both, so the two can't drift apart:
+    //
+    //   void pass_ball( mem::byte_stream &s, ball &b ) {
+    //     mem::pass( s, b.radius );
+    //     mem::pass( s, b.colour );
+    //   }
+    //
+    // The bytes are the machine's own, little-endian on all that styx supports.
+    struct byte_stream {
+      uint8       *to;   // where to write, or nullptr when reading
+      const uint8 *from; // where to read, or nullptr when writing
+      usize        size, at;
+      bool         ended; // there was no room for something passed: that is 0 where it was read
+    };
+
+    inline byte_stream write_stream( uint8 *to, usize size ) {
+      return byte_stream{ to, nullptr, size, 0, false };
+    }
+    inline byte_stream read_stream( const uint8 *from, usize size ) {
+      return byte_stream{ nullptr, from, size, 0, false };
+    }
+
+    inline void pass_bytes( byte_stream &s, void *data, usize count ) {
+      if( s.ended || s.size - s.at < count ) {
+        s.ended = true;
+        if( s.to == nullptr ) {
+          std::memset( data, 0, count );
+        }
+        return;
+      }
+      if( s.to != nullptr ) {
+        std::memcpy( s.to + s.at, data, count );
+      } else {
+        std::memcpy( data, s.from + s.at, count );
+      }
+      s.at += count;
+    }
+
+    inline void pass( byte_stream &s, uint8 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, uint32 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, uint64 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, fp64 &v ) { pass_bytes( s, &v, sizeof v ); }
+
+    // Rounded to a fp32 on the way.
+    inline void pass_rounded( byte_stream &s, fp64 &v ) {
+      fp32 f = s.to != nullptr ? fp32( v ) : 0;
+      pass_bytes( s, &f, sizeof f );
+      if( s.to == nullptr ) {
+        v = f;
+      }
+    }
+
+    // A flag as one byte.
+    inline void pass_flag( byte_stream &s, bool &v ) {
+      uint8 b = s.to != nullptr && v ? 1 : 0; // what is read into may be unset
+      pass( s, b );
+      if( s.to == nullptr ) {
+        v = b != 0;
+      }
+    }
+  } // namespace mem
+} // namespace styx
 #include <cstddef>
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h> // _BitScanForward64
@@ -46253,6 +46321,218 @@ namespace styx {
       }
       scratch.pop( scratch.pos() - before );
       return res;
+    }
+  } // namespace geometric
+} // namespace styx
+
+
+namespace styx {
+  namespace geometric {
+    // Shape cores as bytes, for a caller who stores them (physics/storing.h does).
+    //
+    // A hull is not among the bytes, only a number that stands for it: a shape borrows its hull,
+    // and the one who owns the hulls has them in memory again before the shapes are read. So one
+    // rock that is used by a thousand shapes is there once. The caller gives a table of the hulls
+    // and their numbers, both ways; nothing keeps it after the call.
+    struct named_hull {
+      uint64     name; // the caller's own, always the same for this hull
+      shape_core core; // of any shape that uses the hull; its radius isn't read
+    };
+
+    // The table's hulls in the order that write_core needs, and in read_core's. They lie in the
+    // arena, sizeof( named_hull ) each.
+    struct hulls_by_data {
+      col::slice<named_hull> items;
+    };
+    struct hulls_by_name {
+      col::slice<named_hull> items;
+    };
+    hulls_by_data sort_by_data( col::slice<const named_hull> hulls, mem::arena_ref arena );
+    hulls_by_name sort_by_name( col::slice<const named_hull> hulls, mem::arena_ref arena );
+
+    // At most 52 bytes. False when its hull is not in the table: then it is written as a point.
+    bool write_core( mem::byte_stream &s, const shape_core &core, const hulls_by_data &hulls );
+
+    enum read_core_status : uint32 {
+      read_core_ok      = 0,
+      read_core_damaged = 1, // the stream ended, or no core has such numbers
+      read_core_unknown = 2, // its hull is not in the table
+    };
+    struct read_core_res {
+      read_core_status status;
+      shape_core       core; // a point unless it went well
+    };
+    read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls );
+
+    // Vectors in a stream (memory/byte_stream.h), without the padding they have in memory.
+    void pass( mem::byte_stream &s, vec3 &v );
+    void pass( mem::byte_stream &s, quat &q );
+    void pass( mem::byte_stream &s, mat3 &m );
+  } // namespace geometric
+} // namespace styx
+
+#include <cmath>
+
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      inline bool has_hull( shape_type type ) {
+        return type == shape_hull || type == shape_polygon_hull || type == shape_hullf ||
+               type == shape_polygon_hullf;
+      }
+
+      // Where a hull core's data lies: every kind of hull is one pointer.
+      inline uint64 hull_address( const shape_core &core ) {
+        const void *data = nullptr;
+        std::memcpy( &data, &core.params, sizeof data );
+        return uint64( reinterpret_cast<std::uintptr_t>( data ) );
+      }
+
+      struct by_hull_data {
+        bool before( const named_hull &a, const named_hull &b ) const {
+          return hull_address( a.core ) < hull_address( b.core );
+        }
+      };
+      struct by_hull_name {
+        bool before( const named_hull &a, const named_hull &b ) const { return a.name < b.name; }
+      };
+
+      inline col::slice<named_hull> copy_hulls(
+        col::slice<const named_hull> hulls, mem::arena_ref arena
+      ) {
+        const col::slice<named_hull> r{ arena.push_array<named_hull>( hulls.count ), hulls.count };
+        for( usize i = 0; i < hulls.count; ++i ) {
+          r.data[i] = hulls.data[i];
+        }
+        return r;
+      }
+    } // namespace helpers
+
+    inline hulls_by_data sort_by_data( col::slice<const named_hull> hulls, mem::arena_ref arena ) {
+      const col::slice<named_hull> r = helpers::copy_hulls( hulls, arena );
+      algo::quick_sort( r.data, r.count, helpers::by_hull_data() );
+      return hulls_by_data{ r };
+    }
+
+    inline hulls_by_name sort_by_name( col::slice<const named_hull> hulls, mem::arena_ref arena ) {
+      const col::slice<named_hull> r = helpers::copy_hulls( hulls, arena );
+      algo::quick_sort( r.data, r.count, helpers::by_hull_name() );
+      return hulls_by_name{ r };
+    }
+
+    inline bool write_core(
+      mem::byte_stream &s, const shape_core &core, const hulls_by_data &hulls
+    ) {
+      uint32 type   = core.type;
+      fp64   radius = core.radius;
+      if( !helpers::has_hull( core.type ) ) {
+        mem::pass( s, type );
+        mem::pass( s, radius );
+        for( fp64 v : core.params.values ) {
+          mem::pass( s, v );
+        }
+        return true;
+      }
+      const uint64 data = helpers::hull_address( core );
+      usize        low = 0, high = hulls.items.count; // the first that isn't before it
+      while( low < high ) {
+        const usize middle = low + ( high - low ) / 2;
+        if( helpers::hull_address( hulls.items.data[middle].core ) < data ) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      const bool found =
+        low < hulls.items.count && helpers::hull_address( hulls.items.data[low].core ) == data;
+      if( !found ) {
+        write_core( s, make_point( vec3( 0, 0, 0 ) ).core, hulls );
+        return false;
+      }
+      uint64 name = hulls.items.data[low].name;
+      mem::pass( s, type );
+      mem::pass( s, radius );
+      mem::pass( s, name );
+      return true;
+    }
+
+    inline read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls ) {
+      read_core_res r{ read_core_damaged, make_point( vec3( 0, 0, 0 ) ).core };
+      uint32        type   = 0;
+      fp64          radius = 0;
+      mem::pass( s, type );
+      mem::pass( s, radius );
+      if( s.ended || type > shape_polygon_hullf || !std::isfinite( radius ) || radius < 0 ) {
+        return r;
+      }
+      shape_core core;
+      core.type   = shape_type( type );
+      core.radius = radius;
+      core.params = shape_params{};
+      if( !helpers::has_hull( core.type ) ) {
+        bool sound = true;
+        for( fp64 &v : core.params.values ) {
+          mem::pass( s, v );
+          sound = sound && std::isfinite( v );
+        }
+        if( !s.ended && sound ) {
+          r = read_core_res{ read_core_ok, core };
+        }
+        return r;
+      }
+      uint64 name = 0;
+      mem::pass( s, name );
+      if( s.ended ) {
+        return r;
+      }
+      usize low = 0, high = hulls.items.count;
+      while( low < high ) {
+        const usize middle = low + ( high - low ) / 2;
+        if( hulls.items.data[middle].name < name ) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      r.status = read_core_unknown;
+      if( low < hulls.items.count && hulls.items.data[low].name == name ) {
+        const shape_core &known = hulls.items.data[low].core;
+        if( known.type == core.type ) {
+          core.params = known.params;
+          r           = read_core_res{ read_core_ok, core };
+        }
+      }
+      return r;
+    }
+
+    inline void pass( mem::byte_stream &s, vec3 &v ) {
+      fp64 at[3] = { v.x, v.y, v.z };
+      for( fp64 &x : at ) {
+        mem::pass( s, x );
+      }
+      v = vec3( at[0], at[1], at[2] );
+    }
+
+    inline void pass( mem::byte_stream &s, quat &q ) {
+      fp64 at[4] = { q.x, q.y, q.z, q.w };
+      for( fp64 &x : at ) {
+        mem::pass( s, x );
+      }
+      q = quat( at[0], at[1], at[2], at[3] );
+    }
+
+    inline void pass( mem::byte_stream &s, mat3 &m ) {
+      fp64 at[3][3];
+      for( uint32 r = 0; r < 3; ++r ) {
+        for( uint32 c = 0; c < 3; ++c ) {
+          at[r][c] = m( r, c );
+          mem::pass( s, at[r][c] );
+        }
+      }
+      m = mat3(
+        at[0][0], at[0][1], at[0][2], at[1][0], at[1][1], at[1][2], at[2][0], at[2][1], at[2][2]
+      );
     }
   } // namespace geometric
 } // namespace styx

@@ -7,22 +7,14 @@ namespace styx {
       if( ba == nullptr || bb == nullptr || ba == bb ) {
         return joint_id{ 0, 0 };
       }
-      uint32 slot, generation = 1;
-      if( w.free_joint_count > 0 ) {
-        slot       = w.free_joints[--w.free_joint_count];
-        generation = w.joints[slot].generation;
-      } else if( w.joint_count < w.joint_capacity ) {
-        slot = w.joint_count++;
-      } else {
-        helpers::world_full( "joints", w.joint_capacity );
-      }
-      const vec3 none( 0, 0, 0 );
-      joint     &j = w.joints[slot];
-      j.a          = a.slot;
-      j.b          = b.slot;
-      j.local_a    = rotate( point - ba->position, conj( ba->rotation ) );
-      j.local_b    = rotate( point - bb->position, conj( bb->rotation ) );
-      j.hinge      = false;
+      const joint_id id = helpers::take_joint_slot( w );
+      const vec3     none( 0, 0, 0 );
+      joint         &j = w.joints[id.slot];
+      j.a              = a.slot;
+      j.b              = b.slot;
+      j.local_a        = rotate( point - ba->position, conj( ba->rotation ) );
+      j.local_b        = rotate( point - bb->position, conj( bb->rotation ) );
+      j.hinge          = false;
       j.axis_a = j.axis_b = j.perp_a[0] = j.perp_a[1] = j.ref_a = j.ref_b = none;
       j.limit                                                             = false;
       j.lower = j.upper = 0;
@@ -32,12 +24,12 @@ namespace styx {
       j.target_time = j.target_angle = 0;
       j.target_pose                  = conj( ba->rotation ) * bb->rotation;
       j.impulse                      = joint_impulse{ none, { 0, 0 }, 0, 0, none };
-      j.generation                   = generation;
+      j.generation                   = id.generation;
       j.used                         = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
-      return joint_id{ slot, generation };
+      return id;
     }
 
     inline joint_id add_ball(

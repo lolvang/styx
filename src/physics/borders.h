@@ -22,6 +22,17 @@ namespace styx {
     // borders. Otherwise it looks at the bodies that are awake or frozen, and at all joints while
     // any body reaches outside. Scratch holds 1 byte per body in the world and is given back.
     void freeze_outside( world &w, mem::arena_ref scratch );
+
+    // The bodies that can go when only `box` is loaded any longer: those that lie wholly outside
+    // it, static ones too. What is joined, also through others and static ones, stays for as long
+    // as any of it is inside, so no joint is split. For save_bodies (storing.h) and remove_bodies.
+    //
+    // Reads where the last step left the bodies: call update_boxes (world.h) first if you moved
+    // any. The ids lie in the arena, by slot, 8 bytes each, for the caller to give back; scratch,
+    // another arena, holds 5 bytes per body in the world.
+    col::slice<body_id> find_outside(
+      const world &w, const axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
+    );
   } // namespace physics
 } // namespace styx
 

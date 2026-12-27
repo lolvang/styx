@@ -8,6 +8,8 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      constexpr uint64 no_search = ~uint64( 0 ); // of a contact that came with its bodies
+
       // Per slot, whether its body moves in the step that the search is for: 1 if it is awake, and
       // from when the search finds that it wakes until its pairs are searched 2, or 3 if it was
       // hit, then 1.
@@ -25,11 +27,10 @@ namespace styx {
         return !up[a] && !up[b] && ( w.bodies[a].asleep || w.bodies[b].asleep );
       }
 
-      // The contact at `place` of the last search's.
-      inline void set_aside( world &w, uint32 place ) {
-        const contact_pair &c  = w.last_contacts.items[place];
-        resting_set        &r  = w.resting;
-        uint32              at = r.spare;
+      // Holds a contact of bodies that rest, which no search has set aside yet. Its place.
+      inline uint32 hold_contact( world &w, const contact_pair &c ) {
+        resting_set &r  = w.resting;
+        uint32       at = r.spare;
         if( at != no_contact ) {
           r.spare = r.items[at].next[0];
         } else {
@@ -44,10 +45,9 @@ namespace styx {
         const uint32     ends[2] = { c.a, c.b };
         to.contact               = c;
         to.held                  = true;
-        to.search                = w.searches;
-        to.place                 = place;
-        to.later                 = r.latest;
-        r.latest                 = at;
+        to.search                = no_search;
+        to.place                 = no_contact;
+        to.later                 = no_contact;
         ++r.held;
         for( uint32 side = 0; side < 2; ++side ) {
           to.next[side] = no_contact;
@@ -57,6 +57,17 @@ namespace styx {
             r.first[ends[side]] = at;
           }
         }
+        return at;
+      }
+
+      // The contact at `place` of the last search's.
+      inline void set_aside( world &w, uint32 place ) {
+        const uint32     at = hold_contact( w, w.last_contacts.items[place] );
+        resting_contact &to = w.resting.items[at];
+        to.search           = w.searches;
+        to.place            = place;
+        to.later            = w.resting.latest;
+        w.resting.latest    = at;
       }
 
       // The last search's contacts of bodies that rest now.
@@ -182,6 +193,23 @@ namespace styx {
         }
         if( *link == at ) {
           *link = next_resting( w, at, slot );
+        }
+      }
+
+      // Gives back what the slot's last body, which is gone, still has set aside: the search that
+      // would do so doesn't look at one that sleeps.
+      inline void drop_contacts_of( world &w, uint32 slot ) {
+        resting_set &r = w.resting;
+        while( r.first[slot] != no_contact ) {
+          const uint32     at    = r.first[slot];
+          resting_contact &c     = r.items[at];
+          const uint32     other = c.contact.a == slot ? c.contact.b : c.contact.a;
+          r.first[slot]          = next_resting( w, at, slot );
+          unlink_resting( w, at, other );
+          c.held    = false;
+          c.next[0] = r.spare;
+          r.spare   = at;
+          --r.held;
         }
       }
 

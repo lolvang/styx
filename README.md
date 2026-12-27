@@ -1728,6 +1728,48 @@ on with the speed it had. Put the borders far from where anyone looks, since thi
 against what is frozen. A thousand moving bodies take about 4 us more per step, and a world without
 borders none.
 
+Bodies leave the world as bytes and come back from them, with their joints, their speeds and what
+the contacts of the sleeping ones gave, so a pile stands as it did:
+
+```cpp
+// out: all that lies wholly outside the borders
+const col::slice<physics::body_id> out = physics::find_outside( w, w.loaded, arena, scratch );
+const physics::saved_bodies cell =
+  physics::save_bodies( w, out.data, uint32( out.count ), hulls, arena, scratch );
+if( cell.status == physics::storing_ok ) {
+  physics::remove_bodies( w, out.data, uint32( out.count ), scratch );
+}
+
+// in: 500 bodies per step, so that no step takes long
+physics::body_load load = physics::start_load( cell.bytes, hulls, arena );
+while( physics::load_some( w, load, 500, o.contacts, scratch ) ) {
+  physics::step( w, nullptr, 1.0 / 60, o, scratch );
+}
+```
+
+Move the borders in before the bodies go, and out after they came. `load_bodies` loads them all at
+once. Bytes that are damaged or cut short are refused (`load.status`), and the world is then left as
+it was. Files, compression and what is loaded when are up to you.
+
+Ids change when a body comes back. Give it a number of your own in `lasting_id`, which stays. Ground
+that isn't among the bytes needs one too, so that a pile finds what it stood on.
+
+Hulls are yours, so they are not among the bytes either. `hulls` is a table with a number for each
+that you use, and must be there when the bodies are loaded. It is empty when there are none:
+
+```cpp
+const geometric::named_hull                  table[] = { { 1, rock.core } }; // a shape with it
+const col::slice<const geometric::named_hull> hulls{ table, 1 };
+```
+
+ms per 1,000 sleeping boxes on their ground, in a world of 100,000; lower is better:
+
+| Find | Save | Remove | Check | Load |
+|-----:|-----:|-------:|------:|-----:|
+| 0.03 | 0.65 |   0.15 |  0.26 |  2.2 |
+
+They take 372 bytes per body, with their contacts.
+
 **Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
 high. `o.seams.step` sets that height, and `o.seams.enabled = false` turns it off. Higher edges and
@@ -2316,17 +2358,18 @@ src/
                       shape.h the shapes and their support functions; hull.h convex hulls;
                       debug_mesh.h meshes for drawing them; gjk.h distance and intersection;
                       contact.h contact; manifold.h contact manifolds; mpr.h MPR and
-                      intersect; scene_file.h scenes as text, for a renderer)
+                      intersect; scene_file.h scenes as text, for a renderer;
+                      shape_bytes.h shapes as bytes, to store them)
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
                       joints.h, contacts.h, queries.h, seams.h, soft_step.h, avbd.h, sleep.h,
-                      borders.h, step.h, layout.h; physics.h includes them all)
+                      borders.h, storing.h, step.h, layout.h; physics.h includes them all)
     helpers/          its internals, namespace styx::physics::helpers; the solvers' lanes of four
                       doubles are in avx, sse, neon and scalar, those of eight in avx512
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem
-                      (arena.h, typed_arena.h, memory_tracker.h, copy.h, equal.h, compare.h;
-                      memory.h includes them all; vecmath.h includes copy.h too, for the types'
-                      own copies)
+                      (arena.h, typed_arena.h, byte_stream.h, memory_tracker.h, copy.h, equal.h,
+                      compare.h; memory.h includes them all; vecmath.h includes copy.h too, for
+                      the types' own copies)
     helpers/          the arenas' shared internals, namespace styx::mem::helpers
   collections/        views, arrays, the hash maps, text and the string builder on the arenas,
                       namespace styx::col (slice.h, array.h, heap.h, map.h,

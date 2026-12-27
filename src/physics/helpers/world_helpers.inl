@@ -129,6 +129,7 @@ namespace styx {
         b.velocity                    = vec3( 0, 0, 0 );
         b.angular_velocity            = vec3( 0, 0, 0 );
         b.inverse_mass                = 0;
+        b.lasting_id                  = 0;
         b.inertia_local               = mat3( 0.0 );
         b.inverse_inertia_local       = mat3( 0.0 );
         b.inverse_inertia             = mat3( 0.0 );
@@ -151,6 +152,29 @@ namespace styx {
         b.frozen_velocity             = vec3( 0, 0, 0 );
         b.frozen_angular              = vec3( 0, 0, 0 );
         return b;
+      }
+
+      // A free slot and its generation: the one that was freed last, or a new one.
+      inline body_id take_body_slot( world &w ) {
+        if( w.free_body_count > 0 ) {
+          const uint32 slot = w.free_bodies[--w.free_body_count];
+          return body_id{ slot, w.bodies[slot].generation };
+        }
+        if( w.body_count == w.body_capacity ) {
+          world_full( "bodies", w.body_capacity );
+        }
+        return body_id{ w.body_count++, 1 };
+      }
+
+      inline joint_id take_joint_slot( world &w ) {
+        if( w.free_joint_count > 0 ) {
+          const uint32 slot = w.free_joints[--w.free_joint_count];
+          return joint_id{ slot, w.joints[slot].generation };
+        }
+        if( w.joint_count == w.joint_capacity ) {
+          world_full( "joints", w.joint_capacity );
+        }
+        return joint_id{ w.joint_count++, 1 };
       }
 
       // Has the next step look at the slot.

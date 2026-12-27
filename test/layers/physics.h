@@ -16,5 +16,6 @@
 #include "../physics/queries_test.h"
 #include "../physics/readme_test.h"
 #include "../physics/seams_test.h"
+#include "../physics/storing_test.h"
 #include "../physics/turns_test.h"
 #include "../physics/wide_test.h"

@@ -64,6 +64,24 @@ namespace styx {
       const fp64 endless = physics::unbounded;
       w.loaded           = physics::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
 
+      const geometric::shape rock =
+        geometric::make_box( vec3( 900, 0, 0 ), quat::identity(), vec3( 1, 1, 1 ) );
+      const geometric::named_hull table[] = { { 1, rock.core } }; // a shape with it
+      const col::slice<const geometric::named_hull> hulls{ table, 1 };
+      physics::add_body( w, rock, 1000, scratch );
+      const col::slice<physics::body_id> out = physics::find_outside( w, w.loaded, arena, scratch );
+      CHECK( out.count == 1 );
+      const physics::saved_bodies cell =
+        physics::save_bodies( w, out.data, uint32( out.count ), hulls, arena, scratch );
+      if( cell.status == physics::storing_ok ) {
+        physics::remove_bodies( w, out.data, uint32( out.count ), scratch );
+      }
+      physics::body_load load = physics::start_load( cell.bytes, hulls, arena );
+      while( physics::load_some( w, load, 500, o.contacts, scratch ) ) {
+        physics::step( w, nullptr, 1.0 / 60, o, scratch );
+      }
+      CHECK( load.loaded == 1 );
+
       physics::avbd_state state =
         physics::make_avbd_state( w, arena, avbd_a, avbd_b, avbd_resting );
       o.solver = physics::solver_avbd;

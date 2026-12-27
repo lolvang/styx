@@ -2558,6 +2558,74 @@ namespace styx {
     }
   } // namespace mem
 } // namespace styx
+#include <cstring>
+
+
+namespace styx {
+  namespace mem {
+    // Numbers packed one after another into bytes, without padding, or read back from them. One
+    // function that passes a record's fields in turn does both, so the two can't drift apart:
+    //
+    //   void pass_ball( mem::byte_stream &s, ball &b ) {
+    //     mem::pass( s, b.radius );
+    //     mem::pass( s, b.colour );
+    //   }
+    //
+    // The bytes are the machine's own, little-endian on all that styx supports.
+    struct byte_stream {
+      uint8       *to;   // where to write, or nullptr when reading
+      const uint8 *from; // where to read, or nullptr when writing
+      usize        size, at;
+      bool         ended; // there was no room for something passed: that is 0 where it was read
+    };
+
+    inline byte_stream write_stream( uint8 *to, usize size ) {
+      return byte_stream{ to, nullptr, size, 0, false };
+    }
+    inline byte_stream read_stream( const uint8 *from, usize size ) {
+      return byte_stream{ nullptr, from, size, 0, false };
+    }
+
+    inline void pass_bytes( byte_stream &s, void *data, usize count ) {
+      if( s.ended || s.size - s.at < count ) {
+        s.ended = true;
+        if( s.to == nullptr ) {
+          std::memset( data, 0, count );
+        }
+        return;
+      }
+      if( s.to != nullptr ) {
+        std::memcpy( s.to + s.at, data, count );
+      } else {
+        std::memcpy( data, s.from + s.at, count );
+      }
+      s.at += count;
+    }
+
+    inline void pass( byte_stream &s, uint8 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, uint32 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, uint64 &v ) { pass_bytes( s, &v, sizeof v ); }
+    inline void pass( byte_stream &s, fp64 &v ) { pass_bytes( s, &v, sizeof v ); }
+
+    // Rounded to a fp32 on the way.
+    inline void pass_rounded( byte_stream &s, fp64 &v ) {
+      fp32 f = s.to != nullptr ? fp32( v ) : 0;
+      pass_bytes( s, &f, sizeof f );
+      if( s.to == nullptr ) {
+        v = f;
+      }
+    }
+
+    // A flag as one byte.
+    inline void pass_flag( byte_stream &s, bool &v ) {
+      uint8 b = s.to != nullptr && v ? 1 : 0; // what is read into may be unset
+      pass( s, b );
+      if( s.to == nullptr ) {
+        v = b != 0;
+      }
+    }
+  } // namespace mem
+} // namespace styx
 #include <cstddef>
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h> // _BitScanForward64
@@ -46257,6 +46325,218 @@ namespace styx {
   } // namespace geometric
 } // namespace styx
 
+
+namespace styx {
+  namespace geometric {
+    // Shape cores as bytes, for a caller who stores them (physics/storing.h does).
+    //
+    // A hull is not among the bytes, only a number that stands for it: a shape borrows its hull,
+    // and the one who owns the hulls has them in memory again before the shapes are read. So one
+    // rock that is used by a thousand shapes is there once. The caller gives a table of the hulls
+    // and their numbers, both ways; nothing keeps it after the call.
+    struct named_hull {
+      uint64     name; // the caller's own, always the same for this hull
+      shape_core core; // of any shape that uses the hull; its radius isn't read
+    };
+
+    // The table's hulls in the order that write_core needs, and in read_core's. They lie in the
+    // arena, sizeof( named_hull ) each.
+    struct hulls_by_data {
+      col::slice<named_hull> items;
+    };
+    struct hulls_by_name {
+      col::slice<named_hull> items;
+    };
+    hulls_by_data sort_by_data( col::slice<const named_hull> hulls, mem::arena_ref arena );
+    hulls_by_name sort_by_name( col::slice<const named_hull> hulls, mem::arena_ref arena );
+
+    // At most 52 bytes. False when its hull is not in the table: then it is written as a point.
+    bool write_core( mem::byte_stream &s, const shape_core &core, const hulls_by_data &hulls );
+
+    enum read_core_status : uint32 {
+      read_core_ok      = 0,
+      read_core_damaged = 1, // the stream ended, or no core has such numbers
+      read_core_unknown = 2, // its hull is not in the table
+    };
+    struct read_core_res {
+      read_core_status status;
+      shape_core       core; // a point unless it went well
+    };
+    read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls );
+
+    // Vectors in a stream (memory/byte_stream.h), without the padding they have in memory.
+    void pass( mem::byte_stream &s, vec3 &v );
+    void pass( mem::byte_stream &s, quat &q );
+    void pass( mem::byte_stream &s, mat3 &m );
+  } // namespace geometric
+} // namespace styx
+
+#include <cmath>
+
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      inline bool has_hull( shape_type type ) {
+        return type == shape_hull || type == shape_polygon_hull || type == shape_hullf ||
+               type == shape_polygon_hullf;
+      }
+
+      // Where a hull core's data lies: every kind of hull is one pointer.
+      inline uint64 hull_address( const shape_core &core ) {
+        const void *data = nullptr;
+        std::memcpy( &data, &core.params, sizeof data );
+        return uint64( reinterpret_cast<std::uintptr_t>( data ) );
+      }
+
+      struct by_hull_data {
+        bool before( const named_hull &a, const named_hull &b ) const {
+          return hull_address( a.core ) < hull_address( b.core );
+        }
+      };
+      struct by_hull_name {
+        bool before( const named_hull &a, const named_hull &b ) const { return a.name < b.name; }
+      };
+
+      inline col::slice<named_hull> copy_hulls(
+        col::slice<const named_hull> hulls, mem::arena_ref arena
+      ) {
+        const col::slice<named_hull> r{ arena.push_array<named_hull>( hulls.count ), hulls.count };
+        for( usize i = 0; i < hulls.count; ++i ) {
+          r.data[i] = hulls.data[i];
+        }
+        return r;
+      }
+    } // namespace helpers
+
+    inline hulls_by_data sort_by_data( col::slice<const named_hull> hulls, mem::arena_ref arena ) {
+      const col::slice<named_hull> r = helpers::copy_hulls( hulls, arena );
+      algo::quick_sort( r.data, r.count, helpers::by_hull_data() );
+      return hulls_by_data{ r };
+    }
+
+    inline hulls_by_name sort_by_name( col::slice<const named_hull> hulls, mem::arena_ref arena ) {
+      const col::slice<named_hull> r = helpers::copy_hulls( hulls, arena );
+      algo::quick_sort( r.data, r.count, helpers::by_hull_name() );
+      return hulls_by_name{ r };
+    }
+
+    inline bool write_core(
+      mem::byte_stream &s, const shape_core &core, const hulls_by_data &hulls
+    ) {
+      uint32 type   = core.type;
+      fp64   radius = core.radius;
+      if( !helpers::has_hull( core.type ) ) {
+        mem::pass( s, type );
+        mem::pass( s, radius );
+        for( fp64 v : core.params.values ) {
+          mem::pass( s, v );
+        }
+        return true;
+      }
+      const uint64 data = helpers::hull_address( core );
+      usize        low = 0, high = hulls.items.count; // the first that isn't before it
+      while( low < high ) {
+        const usize middle = low + ( high - low ) / 2;
+        if( helpers::hull_address( hulls.items.data[middle].core ) < data ) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      const bool found =
+        low < hulls.items.count && helpers::hull_address( hulls.items.data[low].core ) == data;
+      if( !found ) {
+        write_core( s, make_point( vec3( 0, 0, 0 ) ).core, hulls );
+        return false;
+      }
+      uint64 name = hulls.items.data[low].name;
+      mem::pass( s, type );
+      mem::pass( s, radius );
+      mem::pass( s, name );
+      return true;
+    }
+
+    inline read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls ) {
+      read_core_res r{ read_core_damaged, make_point( vec3( 0, 0, 0 ) ).core };
+      uint32        type   = 0;
+      fp64          radius = 0;
+      mem::pass( s, type );
+      mem::pass( s, radius );
+      if( s.ended || type > shape_polygon_hullf || !std::isfinite( radius ) || radius < 0 ) {
+        return r;
+      }
+      shape_core core;
+      core.type   = shape_type( type );
+      core.radius = radius;
+      core.params = shape_params{};
+      if( !helpers::has_hull( core.type ) ) {
+        bool sound = true;
+        for( fp64 &v : core.params.values ) {
+          mem::pass( s, v );
+          sound = sound && std::isfinite( v );
+        }
+        if( !s.ended && sound ) {
+          r = read_core_res{ read_core_ok, core };
+        }
+        return r;
+      }
+      uint64 name = 0;
+      mem::pass( s, name );
+      if( s.ended ) {
+        return r;
+      }
+      usize low = 0, high = hulls.items.count;
+      while( low < high ) {
+        const usize middle = low + ( high - low ) / 2;
+        if( hulls.items.data[middle].name < name ) {
+          low = middle + 1;
+        } else {
+          high = middle;
+        }
+      }
+      r.status = read_core_unknown;
+      if( low < hulls.items.count && hulls.items.data[low].name == name ) {
+        const shape_core &known = hulls.items.data[low].core;
+        if( known.type == core.type ) {
+          core.params = known.params;
+          r           = read_core_res{ read_core_ok, core };
+        }
+      }
+      return r;
+    }
+
+    inline void pass( mem::byte_stream &s, vec3 &v ) {
+      fp64 at[3] = { v.x, v.y, v.z };
+      for( fp64 &x : at ) {
+        mem::pass( s, x );
+      }
+      v = vec3( at[0], at[1], at[2] );
+    }
+
+    inline void pass( mem::byte_stream &s, quat &q ) {
+      fp64 at[4] = { q.x, q.y, q.z, q.w };
+      for( fp64 &x : at ) {
+        mem::pass( s, x );
+      }
+      q = quat( at[0], at[1], at[2], at[3] );
+    }
+
+    inline void pass( mem::byte_stream &s, mat3 &m ) {
+      fp64 at[3][3];
+      for( uint32 r = 0; r < 3; ++r ) {
+        for( uint32 c = 0; c < 3; ++c ) {
+          at[r][c] = m( r, c );
+          mem::pass( s, at[r][c] );
+        }
+      }
+      m = mat3(
+        at[0][0], at[0][1], at[0][2], at[1][0], at[1][1], at[1][2], at[2][0], at[2][1], at[2][2]
+      );
+    }
+  } // namespace geometric
+} // namespace styx
+
 namespace styx {
   namespace geometric {
 
@@ -46494,10 +46774,13 @@ namespace styx {
       quat rotation; // of length 1
       vec3 velocity;
       vec3 angular_velocity;
-      fp64 inverse_mass;          // 0 for a static body, and while asleep
-      mat3 inertia_local;         // about the centre of mass, in the body's frame
-      mat3 inverse_inertia_local; // 0 for a static body, and while asleep
-      mat3 inverse_inertia;       // in the world; each step sets it from the rotation
+      fp64 inverse_mass; // 0 for a static body, and while asleep
+      // The caller's own number for the body, 0 at first, which nothing here reads: it goes along
+      // when the body is stored and comes back with it (storing.h), as an id can't
+      uint64 lasting_id;
+      mat3   inertia_local;         // about the centre of mass, in the body's frame
+      mat3   inverse_inertia_local; // 0 for a static body, and while asleep
+      mat3   inverse_inertia;       // in the world; each step sets it from the rotation
       // the body's shape without its placement (shape_of gives the whole); a hull is borrowed and
       // must outlive the body
       geometric::shape_core core;
@@ -46925,6 +47208,7 @@ namespace styx {
         b.velocity                    = vec3( 0, 0, 0 );
         b.angular_velocity            = vec3( 0, 0, 0 );
         b.inverse_mass                = 0;
+        b.lasting_id                  = 0;
         b.inertia_local               = mat3( 0.0 );
         b.inverse_inertia_local       = mat3( 0.0 );
         b.inverse_inertia             = mat3( 0.0 );
@@ -46947,6 +47231,29 @@ namespace styx {
         b.frozen_velocity             = vec3( 0, 0, 0 );
         b.frozen_angular              = vec3( 0, 0, 0 );
         return b;
+      }
+
+      // A free slot and its generation: the one that was freed last, or a new one.
+      inline body_id take_body_slot( world &w ) {
+        if( w.free_body_count > 0 ) {
+          const uint32 slot = w.free_bodies[--w.free_body_count];
+          return body_id{ slot, w.bodies[slot].generation };
+        }
+        if( w.body_count == w.body_capacity ) {
+          world_full( "bodies", w.body_capacity );
+        }
+        return body_id{ w.body_count++, 1 };
+      }
+
+      inline joint_id take_joint_slot( world &w ) {
+        if( w.free_joint_count > 0 ) {
+          const uint32 slot = w.free_joints[--w.free_joint_count];
+          return joint_id{ slot, w.joints[slot].generation };
+        }
+        if( w.joint_count == w.joint_capacity ) {
+          world_full( "joints", w.joint_capacity );
+        }
+        return joint_id{ w.joint_count++, 1 };
       }
 
       // Has the next step look at the slot.
@@ -48479,6 +48786,8 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
+      constexpr uint64 no_search = ~uint64( 0 ); // of a contact that came with its bodies
+
       // Per slot, whether its body moves in the step that the search is for: 1 if it is awake, and
       // from when the search finds that it wakes until its pairs are searched 2, or 3 if it was
       // hit, then 1.
@@ -48496,11 +48805,10 @@ namespace styx {
         return !up[a] && !up[b] && ( w.bodies[a].asleep || w.bodies[b].asleep );
       }
 
-      // The contact at `place` of the last search's.
-      inline void set_aside( world &w, uint32 place ) {
-        const contact_pair &c  = w.last_contacts.items[place];
-        resting_set        &r  = w.resting;
-        uint32              at = r.spare;
+      // Holds a contact of bodies that rest, which no search has set aside yet. Its place.
+      inline uint32 hold_contact( world &w, const contact_pair &c ) {
+        resting_set &r  = w.resting;
+        uint32       at = r.spare;
         if( at != no_contact ) {
           r.spare = r.items[at].next[0];
         } else {
@@ -48515,10 +48823,9 @@ namespace styx {
         const uint32     ends[2] = { c.a, c.b };
         to.contact               = c;
         to.held                  = true;
-        to.search                = w.searches;
-        to.place                 = place;
-        to.later                 = r.latest;
-        r.latest                 = at;
+        to.search                = no_search;
+        to.place                 = no_contact;
+        to.later                 = no_contact;
         ++r.held;
         for( uint32 side = 0; side < 2; ++side ) {
           to.next[side] = no_contact;
@@ -48528,6 +48835,17 @@ namespace styx {
             r.first[ends[side]] = at;
           }
         }
+        return at;
+      }
+
+      // The contact at `place` of the last search's.
+      inline void set_aside( world &w, uint32 place ) {
+        const uint32     at = hold_contact( w, w.last_contacts.items[place] );
+        resting_contact &to = w.resting.items[at];
+        to.search           = w.searches;
+        to.place            = place;
+        to.later            = w.resting.latest;
+        w.resting.latest    = at;
       }
 
       // The last search's contacts of bodies that rest now.
@@ -48656,6 +48974,23 @@ namespace styx {
         }
       }
 
+      // Gives back what the slot's last body, which is gone, still has set aside: the search that
+      // would do so doesn't look at one that sleeps.
+      inline void drop_contacts_of( world &w, uint32 slot ) {
+        resting_set &r = w.resting;
+        while( r.first[slot] != no_contact ) {
+          const uint32     at    = r.first[slot];
+          resting_contact &c     = r.items[at];
+          const uint32     other = c.contact.a == slot ? c.contact.b : c.contact.a;
+          r.first[slot]          = next_resting( w, at, slot );
+          unlink_resting( w, at, other );
+          c.held    = false;
+          c.next[0] = r.spare;
+          r.spare   = at;
+          --r.held;
+        }
+      }
+
       // Gives back the contacts of the bodies that sleep no longer, or are gone. Scratch holds 4
       // bytes for each.
       inline void release_resting( world &w, const raised_bodies &raised, mem::arena_ref scratch ) {
@@ -48774,22 +49109,14 @@ namespace styx {
     inline body_id add_body(
       world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
     ) {
-      uint32 slot, generation = 1;
-      if( w.free_body_count > 0 ) {
-        slot       = w.free_bodies[--w.free_body_count];
-        generation = w.bodies[slot].generation;
-      } else if( w.body_count < w.body_capacity ) {
-        slot = w.body_count++;
-      } else {
-        helpers::world_full( "bodies", w.body_capacity );
-      }
-      body b     = helpers::free_body( generation );
-      b.used     = true;
-      b.position = s.position;
-      b.rotation = s.rotation;
-      b.core     = s.core;
-      b.friction = 0.6;
-      b.bound    = helpers::bound_of( s.core );
+      const body_id id = helpers::take_body_slot( w );
+      body          b  = helpers::free_body( id.generation );
+      b.used           = true;
+      b.position       = s.position;
+      b.rotation       = s.rotation;
+      b.core           = s.core;
+      b.friction       = 0.6;
+      b.bound          = helpers::bound_of( s.core );
       if( density > 0 ) {
         const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
         if( m.volume > 0 ) {
@@ -48802,10 +49129,10 @@ namespace styx {
       }
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;
-      w.bodies[slot]                = b;
-      helpers::note_active( w, slot );
-      helpers::note_added( w, slot, scratch );
-      return body_id{ slot, generation };
+      w.bodies[id.slot]             = b;
+      helpers::note_active( w, id.slot );
+      helpers::note_added( w, id.slot, scratch );
+      return id;
     }
 
     inline bool remove_body( world &w, body_id id ) {
@@ -49207,22 +49534,14 @@ namespace styx {
       if( ba == nullptr || bb == nullptr || ba == bb ) {
         return joint_id{ 0, 0 };
       }
-      uint32 slot, generation = 1;
-      if( w.free_joint_count > 0 ) {
-        slot       = w.free_joints[--w.free_joint_count];
-        generation = w.joints[slot].generation;
-      } else if( w.joint_count < w.joint_capacity ) {
-        slot = w.joint_count++;
-      } else {
-        helpers::world_full( "joints", w.joint_capacity );
-      }
-      const vec3 none( 0, 0, 0 );
-      joint     &j = w.joints[slot];
-      j.a          = a.slot;
-      j.b          = b.slot;
-      j.local_a    = rotate( point - ba->position, conj( ba->rotation ) );
-      j.local_b    = rotate( point - bb->position, conj( bb->rotation ) );
-      j.hinge      = false;
+      const joint_id id = helpers::take_joint_slot( w );
+      const vec3     none( 0, 0, 0 );
+      joint         &j = w.joints[id.slot];
+      j.a              = a.slot;
+      j.b              = b.slot;
+      j.local_a        = rotate( point - ba->position, conj( ba->rotation ) );
+      j.local_b        = rotate( point - bb->position, conj( bb->rotation ) );
+      j.hinge          = false;
       j.axis_a = j.axis_b = j.perp_a[0] = j.perp_a[1] = j.ref_a = j.ref_b = none;
       j.limit                                                             = false;
       j.lower = j.upper = 0;
@@ -49232,12 +49551,12 @@ namespace styx {
       j.target_time = j.target_angle = 0;
       j.target_pose                  = conj( ba->rotation ) * bb->rotation;
       j.impulse                      = joint_impulse{ none, { 0, 0 }, 0, 0, none };
-      j.generation                   = generation;
+      j.generation                   = id.generation;
       j.used                         = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
       ++w.joined[helpers::pair_key( a.slot, b.slot )];
-      return joint_id{ slot, generation };
+      return id;
     }
 
     inline joint_id add_ball(
@@ -55219,6 +55538,17 @@ namespace styx {
     // borders. Otherwise it looks at the bodies that are awake or frozen, and at all joints while
     // any body reaches outside. Scratch holds 1 byte per body in the world and is given back.
     void freeze_outside( world &w, mem::arena_ref scratch );
+
+    // The bodies that can go when only `box` is loaded any longer: those that lie wholly outside
+    // it, static ones too. What is joined, also through others and static ones, stays for as long
+    // as any of it is inside, so no joint is split. For save_bodies (storing.h) and remove_bodies.
+    //
+    // Reads where the last step left the bodies: call update_boxes (world.h) first if you moved
+    // any. The ids lie in the arena, by slot, 8 bytes each, for the caller to give back; scratch,
+    // another arena, holds 5 bytes per body in the world.
+    col::slice<body_id> find_outside(
+      const world &w, const axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
+    );
   } // namespace physics
 } // namespace styx
 
@@ -55286,6 +55616,17 @@ namespace styx {
         sleep_body( b );
       }
 
+      // Takes those out of the list that are frozen no longer, or gone.
+      inline void drop_released( world &w ) {
+        uint32 kept = 0;
+        for( uint32 at = 0; at < w.frozen.count; ++at ) {
+          if( w.bodies[w.frozen.slots[at]].frozen ) {
+            w.frozen.slots[kept++] = w.frozen.slots[at];
+          }
+        }
+        w.frozen.count = kept;
+      }
+
       inline void release_body( world &w, uint32 slot ) {
         body &b  = w.bodies[slot];
         b.frozen = false;
@@ -55345,6 +55686,39 @@ namespace styx {
         }
       }
       scratch.pop( scratch.pos() - mark );
+    }
+
+    inline col::slice<body_id> find_outside(
+      const world &w, const axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
+    ) {
+      const usize         mark   = scratch.pos();
+      uint8              *stays  = scratch.push_array_zeroed<uint8>( w.body_count );
+      algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
+      for( uint32 i = 0; i < w.joint_count; ++i ) {
+        if( w.joints[i].used ) {
+          algo::join( joined, w.joints[i].a, w.joints[i].b );
+        }
+      }
+      algo::flatten( joined );
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if( w.broad.options.enabled && w.broad.bodies[i].tree != 2 ) {
+          stays[joined.root[i]] |= helpers::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
+        } else if( b.used ) {
+          stays[joined.root[i]] |= helpers::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
+        }
+      }
+      col::slice<body_id> found{ nullptr, 0 };
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        if( !stays[joined.root[i]] && w.bodies[i].used ) {
+          body_id *place = arena.push_array<body_id>( 1 );
+          *place         = id_of_body( w, i );
+          found.data     = found.count == 0 ? place : found.data;
+          ++found.count;
+        }
+      }
+      scratch.pop( scratch.pos() - mark );
+      return found;
     }
   } // namespace physics
 } // namespace styx
@@ -58497,6 +58871,756 @@ namespace styx {
   } // namespace physics
 } // namespace styx
 
+
+namespace styx {
+  namespace physics {
+    // Bodies as bytes, to take a part of the world out and put it back later:
+    //
+    //   // out: the borders first, then what they leave outside
+    //   w.loaded                       = box;
+    //   const col::slice<body_id> gone = find_outside( w, box, memory, scratch );
+    //   const uint32 count             = uint32( gone.count );
+    //   const saved_bodies cell = save_bodies( w, gone.data, count, hulls, memory, scratch );
+    //   remove_bodies( w, gone.data, count, scratch );
+    //
+    //   // in, 500 bodies per step
+    //   body_load l = start_load( cell.bytes, hulls, memory );
+    //   while( load_some( w, l, 500, o.contacts, scratch ) ) {
+    //     step( w, state, dt, o, scratch );
+    //   }
+    //   w.loaded = larger_box;
+    //
+    // The bytes hold the bodies with all that belongs to them, their joints, and what the contacts
+    // of the sleeping ones gave. They hold no pointers and no slots, so they can go to a file and
+    // into another world. Files, compression and when to do it are the caller's.
+    //
+    // Hulls are not among them. A body borrows its hull, and the bytes hold the number that the
+    // caller's table gives it (geometric::named_hull, shape_bytes.h). An empty table does when
+    // there are none.
+
+    enum storing_status : uint32 {
+      storing_ok           = 0,
+      storing_joint_split  = 1, // a body is joined to one that is not among them
+      storing_unnamed_hull = 2, // a hull that is not in the table
+      storing_damaged      = 3, // the bytes are not what save_bodies made, or of another version
+    };
+
+    struct saved_bodies {
+      storing_status          status;
+      body_id                 at;    // when not ok: a body that it failed at
+      col::slice<const uint8> bytes; // none when not ok
+    };
+
+    // The bodies as they are now, for between steps; stale ids and those given twice are left out.
+    // The world stays as it is. Static bodies come first among the bytes, then the others in the
+    // order given.
+    //
+    // What two sleeping or frozen bodies gave each other is stored, so that a pile stands as it
+    // did. For a contact with a body that is not among them, such as a large piece of ground that
+    // stays, that needs a lasting_id in the other one.
+    //
+    // The bytes lie in `memory` for the caller to give back: about 320 for a box that sleeps, 155
+    // for one that is static, 390 per joint and 106 per contact with 4 points. Scratch, another
+    // arena, holds 4 bytes per body in the world, 16 per body saved, 4 per joint and per contact
+    // in the world and the table of hulls, and is given back.
+    saved_bodies save_bodies(
+      const world &w, const body_id *ids, uint32 count,
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+    );
+
+    // A load on its way.
+    struct body_load {
+      storing_status status;
+      uint32         bodies, joints; // how many there are in all: the world needs room for them
+      uint32         loaded;         // the bodies that are in the world so far
+      body_id       *ids;            // theirs, in the order of the bytes
+      col::slice<const uint8>  bytes;
+      usize                    at; // where in them the next body is
+      geometric::hulls_by_name hulls;
+    };
+
+    // Looks through the bytes and changes nothing yet. Bytes that were damaged, cut short or made
+    // up are refused, whatever is in them, and so are those with a hull that the table lacks.
+    //
+    // The bytes must stay until the load is done, and lie anywhere. `memory` keeps 8 bytes per body
+    // and the table of hulls until then.
+    body_load start_load(
+      col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      mem::arena_ref memory
+    );
+
+    // Puts up to `most` more bodies in the world, with their joints to those already there. True
+    // while there are more.
+    //
+    // Sleeping bodies come back asleep, with their contacts, which are searched for as they come:
+    // `o` is the step's own. Others come frozen (borders.h), and go on with their speed from the
+    // next step on, once they are inside w.loaded. So load a part at a time only outside it, or
+    // what is there would move while the rest is missing; nothing outside does.
+    //
+    // It doesn't look whether a body is in the world already. A full world is reported through
+    // STYX_MEM_FAIL, then abort. Does nothing for a load that is not ok. Scratch is given back: as
+    // for find_contacts, with one pair's manifold at a time.
+    bool load_some(
+      world &w, body_load &l, uint32 most, const contact_options &o, mem::arena_ref scratch
+    );
+
+    // All at once.
+    body_load load_bodies(
+      world &w, col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      const contact_options &o, mem::arena_ref memory, mem::arena_ref scratch
+    );
+  } // namespace physics
+} // namespace styx
+
+
+
+#include <cmath>
+
+
+// The bytes of storing.h: a header, then the bodies one after another. Behind each body are its
+// joints and contacts with bodies before it, so they can be put in as they come.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
+      constexpr uint32 stored_version = 1;                     // raise it with any change here
+      constexpr usize  header_size    = 40;
+      constexpr usize  record_room    = 1024; // more than any one record takes
+
+      struct stored_header {
+        uint64 mark, size, sum;
+        uint32 version, bodies, joints, contacts;
+      };
+
+      inline void pass_header( mem::byte_stream &s, stored_header &h ) {
+        mem::pass( s, h.mark );
+        mem::pass( s, h.version );
+        mem::pass( s, h.bodies );
+        mem::pass( s, h.joints );
+        mem::pass( s, h.contacts );
+        mem::pass( s, h.size );
+        mem::pass( s, h.sum ); // last: of all the others and what follows
+      }
+
+      // Differs for any two blocks that differ in one place, and all but surely for others.
+      inline uint64 sum_of( const uint8 *data, usize size, uint64 h ) {
+        for( usize at = 0; at < size; at += 8 ) {
+          uint64      word = 0;
+          const usize left = size - at;
+          std::memcpy( &word, data + at, left < 8 ? left : 8 );
+          h = ( h ^ word ) * 0x9e3779b97f4a7c15ull;
+          h ^= h >> 32;
+        }
+        return h;
+      }
+      inline uint64 sum_of_stored( const uint8 *data, usize size ) {
+        const uint64 h = sum_of( data, header_size - 8, stored_mark );
+        return sum_of( data + header_size, size - header_size, h );
+      }
+
+      enum stored_kind : uint8 {
+        stored_static = 0,
+        stored_asleep = 1,
+        stored_moving = 2, // or frozen
+      };
+
+      // What is stored of a body besides its shape's core.
+      struct stored_body {
+        body   b; // its mass and speed as when it is awake
+        uint8  kind;
+        uint32 ring; // the first body of those it sleeps with, or itself
+        uint32 joints, contacts;
+      };
+
+      inline void pass_body( mem::byte_stream &s, stored_body &r ) {
+        body &b = r.b;
+        mem::pass( s, r.kind );
+        mem::pass( s, r.joints );
+        mem::pass( s, r.contacts );
+        mem::pass( s, b.lasting_id );
+        geometric::pass( s, b.position );
+        geometric::pass( s, b.rotation );
+        mem::pass( s, b.friction );
+        mem::pass( s, b.restitution );
+        mem::pass( s, b.rolling );
+        mem::pass( s, b.group );
+        if( r.kind == stored_asleep ) {
+          mem::pass( s, b.sleep_time );
+          mem::pass( s, r.ring );
+        }
+        // static ones have neither mass nor speed, as a rule
+        const vec3 none( 0, 0, 0 );
+        bool       moves = !( b.velocity == none ) || !( b.angular_velocity == none );
+        bool       heavy = b.inverse_mass != 0 || !( b.inertia_local == mat3( 0.0 ) );
+        mem::pass_flag( s, moves );
+        mem::pass_flag( s, heavy );
+        if( moves ) {
+          geometric::pass( s, b.velocity );
+          geometric::pass( s, b.angular_velocity );
+        }
+        if( heavy ) {
+          mem::pass( s, b.inverse_mass );
+          geometric::pass( s, b.inertia_local );
+          geometric::pass( s, b.inverse_inertia_local );
+          mem::pass_flag( s, b.gyroscopic );
+        }
+      }
+
+      // `ends` are the places of the joint's bodies among the bytes.
+      inline void pass_joint( mem::byte_stream &s, joint &j, uint32 ends[2] ) {
+        mem::pass( s, ends[0] );
+        mem::pass( s, ends[1] );
+        geometric::pass( s, j.local_a );
+        geometric::pass( s, j.local_b );
+        mem::pass_flag( s, j.hinge );
+        geometric::pass( s, j.axis_a );
+        geometric::pass( s, j.axis_b );
+        geometric::pass( s, j.perp_a[0] );
+        geometric::pass( s, j.perp_a[1] );
+        geometric::pass( s, j.ref_a );
+        geometric::pass( s, j.ref_b );
+        mem::pass_flag( s, j.limit );
+        mem::pass( s, j.lower );
+        mem::pass( s, j.upper );
+        mem::pass_flag( s, j.tilt_limit );
+        mem::pass( s, j.most_tilt );
+        mem::pass( s, j.hertz );
+        mem::pass( s, j.damping_ratio );
+        mem::pass( s, j.friction );
+        mem::pass( s, j.motor_speed );
+        mem::pass( s, j.target_time );
+        mem::pass( s, j.target_angle );
+        geometric::pass( s, j.target_pose );
+        geometric::pass( s, j.impulse.force );
+        mem::pass( s, j.impulse.align[0] );
+        mem::pass( s, j.impulse.align[1] );
+        mem::pass( s, j.impulse.limit );
+        mem::pass( s, j.impulse.tilt );
+        geometric::pass( s, j.impulse.friction );
+      }
+
+      // What a contact gave the body that it is stored with, and where. The shapes are asked anew
+      // for the rest, so a fp32 is enough.
+      struct stored_contact {
+        bool   among; // the other body is among the bytes too
+        uint64 other; // its place there, else its lasting id
+        fp64   force; // contact_pair::asleep_force
+        fp64   twist; // about the normal: the same for both bodies
+        vec3   friction, rolling;
+        uint8  count;
+        fp64   normal[geometric::manifold_point_room];
+        vec3   point[geometric::manifold_point_room]; // in the body's frame
+      };
+
+      inline void pass_rounded( mem::byte_stream &s, vec3 &v ) {
+        fp64 at[3] = { v.x, v.y, v.z };
+        for( fp64 &x : at ) {
+          mem::pass_rounded( s, x );
+        }
+        v = vec3( at[0], at[1], at[2] );
+      }
+
+      inline void pass_contact( mem::byte_stream &s, stored_contact &c ) {
+        mem::pass_flag( s, c.among );
+        mem::pass( s, c.other );
+        mem::pass_rounded( s, c.force );
+        mem::pass_rounded( s, c.twist );
+        pass_rounded( s, c.friction );
+        pass_rounded( s, c.rolling );
+        mem::pass( s, c.count );
+        s.ended = s.ended || c.count > geometric::manifold_point_room;
+        for( uint32 k = 0; k < c.count && !s.ended; ++k ) {
+          mem::pass_rounded( s, c.normal[k] );
+          pass_rounded( s, c.point[k] );
+        }
+      }
+
+      // ---- Saving ----
+
+      // The bodies to save and, per body, lists of the joints and the latest contacts that go
+      // behind it.
+      struct save_plan {
+        uint32 *slots; // in the order of the bytes
+        uint32  count;
+        uint32 *place;                        // per slot, where it comes there, or no_body
+        uint32 *first_joint, *next_joint;     // per place, and per joint
+        uint32 *first_contact, *next_contact; // per place, and per contact of world::contacts
+        uint32  joints, contacts;             // written so far
+        body_id split;                        // a body with a joint that is split, or 0
+      };
+
+      inline save_plan plan_save(
+        const world &w, const body_id *ids, uint32 count, mem::arena_ref scratch
+      ) {
+        save_plan p;
+        p.place = scratch.push_array<uint32>( w.body_count );
+        p.slots = scratch.push_array<uint32>( count );
+        p.count = p.joints = p.contacts = 0;
+        p.split                         = body_id{ 0, 0 };
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          p.place[i] = no_body;
+        }
+        // static ones first: a contact is held in the list of the other body, which so comes later
+        for( uint32 pass = 0; pass < 2; ++pass ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            const body  *b    = find_body( w, ids[i] );
+            const uint32 slot = ids[i].slot;
+            if( b != nullptr && p.place[slot] == no_body && is_static( *b ) == ( pass == 0 ) ) {
+              p.place[slot]      = p.count;
+              p.slots[p.count++] = slot;
+            }
+          }
+        }
+        p.first_joint   = scratch.push_array<uint32>( p.count );
+        p.first_contact = scratch.push_array<uint32>( p.count );
+        p.next_joint    = scratch.push_array<uint32>( w.joint_count );
+        p.next_contact  = scratch.push_array<uint32>( w.contacts.count );
+        for( uint32 i = 0; i < p.count; ++i ) {
+          p.first_joint[i] = p.first_contact[i] = no_contact;
+        }
+        for( uint32 i = w.joint_count; i-- > 0; ) { // backwards, so that the lists rise
+          const joint &j = w.joints[i];
+          if( !j.used || ( p.place[j.a] == no_body && p.place[j.b] == no_body ) ) {
+            continue;
+          }
+          const uint32 a = p.place[j.a], b = p.place[j.b];
+          if( a == no_body || b == no_body ) {
+            p.split = id_of_body( w, a == no_body ? j.b : j.a );
+            continue;
+          }
+          const uint32 later   = a > b ? a : b;
+          p.next_joint[i]      = p.first_joint[later];
+          p.first_joint[later] = i;
+        }
+        for( uint32 i = w.contacts.count; i-- > 0; ) {
+          const contact_pair &c = w.contacts.items[i];
+          const uint32        a = p.place[c.a], b = p.place[c.b];
+          if( a == no_body && b == no_body ) {
+            continue;
+          }
+          const uint32 later     = a == no_body ? b : b == no_body ? a : a > b ? a : b;
+          p.next_contact[i]      = p.first_contact[later];
+          p.first_contact[later] = i;
+        }
+        return p;
+      }
+
+      inline void write_record( mem::arena_ref memory, const uint8 *data, usize size ) {
+        std::memcpy( memory.push_bytes( size, 1 ), data, size );
+      }
+
+      // Writes a contact behind the body at `place`, if it belongs there. How many it wrote.
+      inline uint32 write_contact(
+        const world &w, const save_plan &p, uint32 place, const contact_pair &c,
+        mem::arena_ref memory
+      ) {
+        const uint32 slot = p.slots[place], other = c.a == slot ? c.b : c.a;
+        const body  &o = w.bodies[other];
+        const bool   here =
+          c.generation_a == w.bodies[c.a].generation && c.generation_b == w.bodies[c.b].generation;
+        const bool among = p.place[other] != no_body;
+        if( !here || ( among ? p.place[other] > place : o.lasting_id == 0 ) ) {
+          return 0;
+        }
+        const fp64     side = c.a == slot ? 1 : -1;
+        const vec3    *at   = c.a == slot ? c.local_a : c.local_b;
+        stored_contact r;
+        r.among    = among;
+        r.other    = among ? p.place[other] : o.lasting_id;
+        r.force    = c.asleep_force;
+        r.twist    = c.impulse.twist;
+        r.friction = c.impulse.friction * side;
+        r.rolling  = c.impulse.rolling * side;
+        r.count    = uint8( c.m.count );
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          r.normal[k] = c.impulse.normal[k];
+          r.point[k]  = at[k];
+        }
+        uint8            room[record_room];
+        mem::byte_stream s = mem::write_stream( room, sizeof room );
+        pass_contact( s, r );
+        write_record( memory, room, s.at );
+        return 1;
+      }
+
+      // Writes the body at `place` with its joints and contacts. False for a hull without a name.
+      // `ring` holds per place the first body of the same ring.
+      inline bool write_body(
+        const world &w, save_plan &p, uint32 place, const uint32 *ring,
+        const geometric::hulls_by_data &hulls, mem::arena_ref memory
+      ) {
+        const uint32 slot = p.slots[place];
+        stored_body  r;
+        r.b        = w.bodies[slot];
+        r.kind     = is_static( r.b )          ? stored_static :
+                     r.b.asleep && !r.b.frozen ? stored_asleep :
+                                                 stored_moving;
+        r.ring     = ring[place];
+        r.joints   = 0;
+        r.contacts = 0;
+        if( r.b.asleep ) {
+          r.b.inverse_mass          = r.b.awake_inverse_mass;
+          r.b.inverse_inertia_local = r.b.awake_inverse_inertia_local;
+        }
+        if( r.b.frozen ) {
+          r.b.velocity         = r.b.frozen_velocity;
+          r.b.angular_velocity = r.b.frozen_angular;
+        }
+        uint8            room[record_room];
+        mem::byte_stream s = mem::write_stream( room, sizeof room );
+        pass_body( s, r );
+        const bool  named = geometric::write_core( s, r.b.core, hulls );
+        uint8      *start = static_cast<uint8 *>( memory.push_bytes( s.at, 1 ) );
+        const usize size  = s.at;
+        std::memcpy( start, room, size );
+        for( uint32 i = p.first_joint[place]; i != no_contact; i = p.next_joint[i] ) {
+          joint  j       = w.joints[i];
+          uint32 ends[2] = { p.place[j.a], p.place[j.b] };
+          s              = mem::write_stream( room, sizeof room );
+          pass_joint( s, j, ends );
+          write_record( memory, room, s.at );
+          ++r.joints;
+        }
+        for( uint32 i = p.first_contact[place]; i != no_contact; i = p.next_contact[i] ) {
+          r.contacts += write_contact( w, p, place, w.contacts.items[i], memory );
+        }
+        for( uint32 at            = r.kind == stored_static ? no_contact : w.resting.first[slot];
+             at != no_contact; at = next_resting( w, at, slot ) ) {
+          r.contacts += write_contact( w, p, place, w.resting.items[at].contact, memory );
+        }
+        p.joints += r.joints;
+        p.contacts += r.contacts;
+        s = mem::write_stream( room, sizeof room ); // once more, now that the numbers are known
+        pass_body( s, r );
+        std::memcpy( start, room, s.at );
+        return named;
+      }
+
+      // Per place, the first body of the ring it sleeps in; itself when it has none.
+      inline const uint32 *find_rings(
+        const world &w, const save_plan &p, mem::arena_ref scratch
+      ) {
+        uint32 *ring = scratch.push_array<uint32>( p.count );
+        for( uint32 i = 0; i < p.count; ++i ) {
+          ring[i] = no_body;
+        }
+        for( uint32 i = 0; i < p.count; ++i ) {
+          if( ring[i] != no_body ) {
+            continue;
+          }
+          ring[i] = i;
+          for( uint32 at = w.bodies[p.slots[i]].next_asleep; at != no_island && at != p.slots[i];
+               at        = w.bodies[at].next_asleep ) {
+            if( p.place[at] != no_body ) {
+              ring[p.place[at]] = i;
+            }
+          }
+        }
+        return ring;
+      }
+
+      // ---- Loading ----
+
+      inline bool is_finite( const vec3 &v ) {
+        return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+      }
+
+      // Whether a body that was read can be put in a world as the one at `place`.
+      inline bool is_sound( const stored_body &r, uint32 place ) {
+        const body &b = r.b;
+        const fp64  l = b.rotation.x * b.rotation.x + b.rotation.y * b.rotation.y +
+                        b.rotation.z * b.rotation.z + b.rotation.w * b.rotation.w;
+        return r.kind <= stored_moving && r.ring <= place && is_finite( b.position ) &&
+               std::fabs( l - 1 ) < 1e-3 && is_finite( b.velocity ) &&
+               is_finite( b.angular_velocity ) && std::isfinite( b.inverse_mass ) &&
+               ( b.inverse_mass != 0 ) == ( r.kind != stored_static ) && b.inverse_mass >= 0;
+      }
+
+      inline stored_body read_body( mem::byte_stream &s, uint32 place ) {
+        stored_body r;
+        r.b    = free_body( 1 );
+        r.kind = stored_static;
+        r.ring = place;
+        pass_body( s, r );
+        return r;
+      }
+
+      // Goes through all of the bytes behind the header as a load will, and says whether it can.
+      inline storing_status check_stored(
+        col::slice<const uint8> bytes, const stored_header &h, const geometric::hulls_by_name &hulls
+      ) {
+        mem::byte_stream s      = mem::read_stream( bytes.data, bytes.count );
+        storing_status   status = storing_ok;
+        uint64           joints = 0, contacts = 0;
+        s.at = header_size;
+        for( uint32 place = 0; place < h.bodies; ++place ) {
+          const stored_body              r    = read_body( s, place );
+          const geometric::read_core_res core = geometric::read_core( s, hulls );
+          if( s.ended || !is_sound( r, place ) || core.status == geometric::read_core_damaged ) {
+            return storing_damaged;
+          }
+          status = core.status == geometric::read_core_unknown ? storing_unnamed_hull : status;
+          for( uint32 k = 0; k < r.joints; ++k ) {
+            joint  j;
+            uint32 ends[2];
+            pass_joint( s, j, ends );
+            const uint32 later = ends[0] > ends[1] ? ends[0] : ends[1];
+            if( s.ended || later != place || ends[0] == ends[1] ) {
+              return storing_damaged;
+            }
+          }
+          for( uint32 k = 0; k < r.contacts; ++k ) {
+            stored_contact c;
+            pass_contact( s, c );
+            if( s.ended || ( c.among && c.other >= place ) ) {
+              return storing_damaged;
+            }
+          }
+          joints += r.joints;
+          contacts += r.contacts;
+        }
+        const bool whole = s.at == bytes.count && joints == h.joints && contacts == h.contacts;
+        return whole ? status : storing_damaged;
+      }
+
+      // Puts a body in the world that is asleep, frozen or static.
+      inline body_id put_body( world &w, const stored_body &r, mem::arena_ref scratch ) {
+        const body_id id              = take_body_slot( w );
+        body          b               = r.b;
+        b.generation                  = id.generation;
+        b.used                        = true;
+        b.bound                       = bound_of( b.core );
+        b.inverse_inertia             = world_inverse_inertia( b );
+        b.awake_inverse_mass          = b.inverse_mass;
+        b.awake_inverse_inertia_local = b.inverse_inertia_local;
+        if( r.kind != stored_static ) {
+          const vec3 v = b.velocity, turn = b.angular_velocity;
+          sleep_body( b );
+          b.frozen = r.kind == stored_moving;
+          if( b.frozen ) {
+            b.frozen_velocity                = v;
+            b.frozen_angular                 = turn;
+            w.frozen.slots[w.frozen.count++] = id.slot;
+          }
+        }
+        drop_contacts_of( w, id.slot );
+        w.bodies[id.slot] = b;
+        note_active( w, id.slot );
+        note_added( w, id.slot, scratch );
+        return id;
+      }
+
+      // Puts a body in the ring of one that still sleeps.
+      inline void join_ring( world &w, body_id id, body_id first ) {
+        body *b = find_body( w, first );
+        if( b == nullptr || !b->asleep || b->frozen || first.slot == id.slot ) {
+          return;
+        }
+        w.bodies[id.slot].next_asleep = b->next_asleep == no_island ? first.slot : b->next_asleep;
+        b->next_asleep                = id.slot;
+      }
+
+      inline void put_joint( world &w, joint j, body_id a, body_id b ) {
+        if( find_body( w, a ) == nullptr || find_body( w, b ) == nullptr ) {
+          return; // it was removed since the first part of the load
+        }
+        const joint_id id = take_joint_slot( w );
+        j.a               = a.slot;
+        j.b               = b.slot;
+        j.generation      = id.generation;
+        j.used            = true;
+        w.joints[id.slot] = j;
+        ++w.joined[pair_key( a.slot, b.slot )];
+      }
+
+      // Gives a contact that was found now what the body in `slot` got from it when it was stored,
+      // each point from the closest one then.
+      inline void give_stored( contact_pair &c, uint32 slot, const stored_contact &r ) {
+        const fp64  side                                  = c.a == slot ? 1 : -1;
+        const vec3 *at                                    = c.a == slot ? c.local_a : c.local_b;
+        bool        taken[geometric::manifold_point_room] = {};
+        c.asleep_force                                    = r.force;
+        c.impulse.twist                                   = r.twist;
+        c.impulse.friction                                = r.friction * side;
+        c.impulse.rolling                                 = r.rolling * side;
+        for( uint32 i = 0; i < c.m.count; ++i ) {
+          uint32 best   = r.count;
+          fp64   best_d = contact_margin * contact_margin;
+          for( uint32 k = 0; k < r.count; ++k ) {
+            const vec3 d = at[i] - r.point[k];
+            if( !taken[k] && dot( d, d ) < best_d ) {
+              best_d = dot( d, d );
+              best   = k;
+            }
+          }
+          if( best < r.count ) {
+            taken[best]         = true;
+            c.impulse.normal[i] = r.normal[best];
+          }
+        }
+      }
+
+      // Finds the contacts of a body that was just put in with what rests around it, and holds
+      // them. `theirs` are what the bytes know of them.
+      inline void put_contacts(
+        world &w, body_id id, const stored_contact *theirs, uint32 count, const body_id *ids,
+        const contact_options &o, mem::arena_ref scratch
+      ) {
+        const usize                 mark  = scratch.pos();
+        const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const body_pair p     = pairs.data[i];
+          const uint32    other = p.a == id.slot ? p.b : p.a;
+          const body     &b     = w.bodies[other];
+          if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
+            continue;
+          }
+          contact_pair c = contact_of( w, p, nullptr, o, scratch );
+          if( c.m.count == 0 ) {
+            continue;
+          }
+          c.asleep_middle = vec3( 0, 0, 0 );
+          for( uint32 k = 0; k < count; ++k ) {
+            const stored_contact &r = theirs[k];
+            const bool            same =
+              r.among ? ids[r.other].slot == other && ids[r.other].generation == b.generation :
+                        r.other == b.lasting_id;
+            if( same ) {
+              give_stored( c, id.slot, r );
+              break;
+            }
+          }
+          hold_contact( w, c );
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline saved_bodies save_bodies(
+      const world &w, const body_id *ids, uint32 count,
+      col::slice<const geometric::named_hull> hulls, mem::arena_ref memory, mem::arena_ref scratch
+    ) {
+      const usize                    mark  = scratch.pos();
+      const geometric::hulls_by_data table = geometric::sort_by_data( hulls, scratch );
+      helpers::save_plan             p     = helpers::plan_save( w, ids, count, scratch );
+      saved_bodies                   r{ storing_ok, body_id{ 0, 0 }, { nullptr, 0 } };
+      if( p.split.generation != 0 ) {
+        scratch.pop( scratch.pos() - mark );
+        r.status = storing_joint_split;
+        r.at     = p.split;
+        return r;
+      }
+      const uint32 *ring = helpers::find_rings( w, p, scratch );
+      uint8        *data = static_cast<uint8 *>( memory.push_bytes( helpers::header_size, 1 ) );
+      const usize   from = memory.pos();
+      for( uint32 place = 0; place < p.count && r.status == storing_ok; ++place ) {
+        if( !helpers::write_body( w, p, place, ring, table, memory ) ) {
+          r.status = storing_unnamed_hull;
+          r.at     = id_of_body( w, p.slots[place] );
+        }
+      }
+      const usize size = helpers::header_size + memory.pos() - from;
+      if( r.status == storing_ok ) {
+        helpers::stored_header h{
+          helpers::stored_mark, size, 0, helpers::stored_version, p.count, p.joints, p.contacts
+        };
+        for( uint32 pass = 0; pass < 2; ++pass ) { // the sum is of the others
+          mem::byte_stream s = mem::write_stream( data, helpers::header_size );
+          helpers::pass_header( s, h );
+          h.sum = helpers::sum_of_stored( data, size );
+        }
+        r.bytes = col::slice<const uint8>{ data, size };
+      } else {
+        memory.pop( size );
+      }
+      scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
+    inline body_load start_load(
+      col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      mem::arena_ref memory
+    ) {
+      body_load l{ storing_damaged,   0, 0, 0, nullptr, bytes, helpers::header_size,
+                   { { nullptr, 0 } } };
+      if( bytes.count < helpers::header_size ) {
+        return l;
+      }
+      helpers::stored_header h;
+      mem::byte_stream       s = mem::read_stream( bytes.data, bytes.count );
+      helpers::pass_header( s, h );
+      if(
+        h.mark != helpers::stored_mark || h.version != helpers::stored_version ||
+        h.size != bytes.count || h.sum != helpers::sum_of_stored( bytes.data, bytes.count )
+      ) {
+        return l;
+      }
+      const usize mark = memory.pos();
+      l.hulls          = geometric::sort_by_name( hulls, memory );
+      l.status         = helpers::check_stored( bytes, h, l.hulls );
+      if( l.status != storing_ok ) {
+        memory.pop( memory.pos() - mark );
+        l.hulls.items = col::slice<geometric::named_hull>{ nullptr, 0 };
+        return l;
+      }
+      l.bodies = h.bodies;
+      l.joints = h.joints;
+      l.ids    = memory.push_array<body_id>( h.bodies );
+      return l;
+    }
+
+    inline bool load_some(
+      world &w, body_load &l, uint32 most, const contact_options &o, mem::arena_ref scratch
+    ) {
+      if( l.status != storing_ok ) {
+        return false;
+      }
+      helpers::drop_released( w ); // so that there is room for each slot once
+      mem::byte_stream s = mem::read_stream( l.bytes.data, l.bytes.count );
+      s.at               = l.at;
+      for( uint32 n = 0; n < most && l.loaded < l.bodies; ++n ) {
+        const usize          mark = scratch.pos();
+        helpers::stored_body r    = helpers::read_body( s, l.loaded );
+        r.b.core                  = geometric::read_core( s, l.hulls ).core;
+        const body_id id          = helpers::put_body( w, r, scratch );
+        l.ids[l.loaded]           = id;
+        if( r.kind == helpers::stored_asleep ) {
+          helpers::join_ring( w, id, l.ids[r.ring] );
+        }
+        for( uint32 k = 0; k < r.joints; ++k ) {
+          joint  j;
+          uint32 ends[2];
+          helpers::pass_joint( s, j, ends );
+          helpers::put_joint( w, j, l.ids[ends[0]], l.ids[ends[1]] );
+        }
+        helpers::stored_contact *theirs = scratch.push_array<helpers::stored_contact>( r.contacts );
+        for( uint32 k = 0; k < r.contacts; ++k ) {
+          helpers::pass_contact( s, theirs[k] );
+        }
+        helpers::put_contacts( w, id, theirs, r.contacts, l.ids, o, scratch );
+        ++l.loaded;
+        scratch.pop( scratch.pos() - mark );
+      }
+      l.at = s.at;
+      return l.loaded < l.bodies;
+    }
+
+    inline body_load load_bodies(
+      world &w, col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
+      const contact_options &o, mem::arena_ref memory, mem::arena_ref scratch
+    ) {
+      body_load l = start_load( bytes, hulls, memory );
+      load_some( w, l, l.bodies, o, scratch );
+      return l;
+    }
+  } // namespace physics
+} // namespace styx
+
 #include <cstddef>
 #include <cstdint>
 
@@ -58527,6 +59651,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, velocity );
       STYX_LAYOUT_FIELD( h, body, angular_velocity );
       STYX_LAYOUT_FIELD( h, body, inverse_mass );
+      STYX_LAYOUT_FIELD( h, body, lasting_id );
       STYX_LAYOUT_FIELD( h, body, inertia_local );
       STYX_LAYOUT_FIELD( h, body, inverse_inertia_local );
       STYX_LAYOUT_FIELD( h, body, inverse_inertia );

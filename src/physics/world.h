@@ -35,10 +35,13 @@ namespace styx {
       quat rotation; // of length 1
       vec3 velocity;
       vec3 angular_velocity;
-      fp64 inverse_mass;          // 0 for a static body, and while asleep
-      mat3 inertia_local;         // about the centre of mass, in the body's frame
-      mat3 inverse_inertia_local; // 0 for a static body, and while asleep
-      mat3 inverse_inertia;       // in the world; each step sets it from the rotation
+      fp64 inverse_mass; // 0 for a static body, and while asleep
+      // The caller's own number for the body, 0 at first, which nothing here reads: it goes along
+      // when the body is stored and comes back with it (storing.h), as an id can't
+      uint64 lasting_id;
+      mat3   inertia_local;         // about the centre of mass, in the body's frame
+      mat3   inverse_inertia_local; // 0 for a static body, and while asleep
+      mat3   inverse_inertia;       // in the world; each step sets it from the rotation
       // the body's shape without its placement (shape_of gives the whole); a hull is borrowed and
       // must outlive the body
       geometric::shape_core core;

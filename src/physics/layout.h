@@ -32,6 +32,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, velocity );
       STYX_LAYOUT_FIELD( h, body, angular_velocity );
       STYX_LAYOUT_FIELD( h, body, inverse_mass );
+      STYX_LAYOUT_FIELD( h, body, lasting_id );
       STYX_LAYOUT_FIELD( h, body, inertia_local );
       STYX_LAYOUT_FIELD( h, body, inverse_inertia_local );
       STYX_LAYOUT_FIELD( h, body, inverse_inertia );
