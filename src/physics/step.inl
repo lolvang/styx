@@ -34,6 +34,7 @@ namespace styx {
           helpers::wake_island( w, i );
         }
       }
+      freeze_outside( w, scratch );
       const usize                 mark  = scratch.pos();
       const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
       const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );

@@ -147,6 +147,9 @@ namespace styx {
         b.sleep_time                  = 0;
         b.awake_inverse_mass          = 0;
         b.awake_inverse_inertia_local = mat3( 0.0 );
+        b.frozen                      = false;
+        b.frozen_velocity             = vec3( 0, 0, 0 );
+        b.frozen_angular              = vec3( 0, 0, 0 );
         return b;
       }
 
@@ -164,7 +167,7 @@ namespace styx {
         body &b = w.bodies[slot];
         note_active( w, slot );
         b.sleep_time = 0;
-        if( b.asleep ) {
+        if( b.asleep && !b.frozen ) {
           b.asleep                = false;
           b.inverse_mass          = b.awake_inverse_mass;
           b.inverse_inertia_local = b.awake_inverse_inertia_local;

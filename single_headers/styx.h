@@ -46333,8 +46333,9 @@ namespace styx {
 //
 // A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
 // parts can be called on their own: the contact search (contacts.h), the pass that keeps bodies
-// from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), and waking
-// and sleeping (sleep.h). Searches from one body or shape are in queries.h. Which bodies are close
+// from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), waking and
+// sleeping (sleep.h), and what happens at the borders of a world of which only a part is loaded
+// (borders.h). Searches from one body or shape are in queries.h. Which bodies are close
 // enough to look at is kept in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
@@ -46462,6 +46463,8 @@ namespace styx {
 #pragma warning( pop )
 #endif
 
+#include <limits>
+
 #if defined( _MSC_VER )
 // MSVC warns of the padding that the alignment of mat3 and vec3 gives body and world.
 #pragma warning( push )
@@ -46512,12 +46515,17 @@ namespace styx {
       bool   used;       // false in a free slot, which then counts as static
       bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
-      bool   asleep;
+      bool asleep;
+      // it reaches outside world::loaded, or is joined to something that does: asleep, and nothing
+      // wakes it (borders.h)
+      bool   frozen;
       uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
       fp64   sleep_time;  // how long it has been slow, s
       uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
       fp64   awake_inverse_mass;
       mat3   awake_inverse_inertia_local;
+      vec3   frozen_velocity; // the speed a frozen body goes on with: change it here meanwhile
+      vec3   frozen_angular;
     };
 
     // What a joint gave body A over the last step, in N s and N m s; B got the opposite.
@@ -46658,6 +46666,14 @@ namespace styx {
       uint8  *listed; // per slot, whether it is among them
     };
 
+    constexpr fp64 unbounded = std::numeric_limits<fp64>::infinity();
+
+    // The bodies that are frozen (borders.h), and for a while some that were removed.
+    struct frozen_slots {
+      uint32 *slots;
+      uint32  count;
+    };
+
     // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
     // struct: to go through all bodies, look at bodies[0 .. body_count) and skip those not used.
     //
@@ -46690,12 +46706,16 @@ namespace styx {
       col::fixed_unstable_map<uint64, uint32> joined;
       fp64        gentle_speed; // sleep_options', as the latest step had it: 0 until then
       broad_phase broad;        // kept by the functions here (broad_phase.h)
+      // The part of the world that is loaded, to be changed between steps: what reaches outside is
+      // frozen (borders.h). From -unbounded to unbounded at first, which freezes nothing.
+      axis_box     loaded;
+      frozen_slots frozen; // kept by freeze_outside
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
-    // sizeof( body ) + 13 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
+    // sizeof( body ) + 17 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 570 per
+    // pairs_per_body: 1,493 bytes per body, or 913 without a broad phase, and at most 570 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
@@ -46742,8 +46762,8 @@ namespace styx {
     //
     // A sleeping body wakes, and at the next step those that it fell asleep with or is joined to
     // (sleep.h), and others that lie against it once that changes. One that is awake stays so for a
-    // while yet. What rests on a static body sleeps on: wake that too when you move the ground
-    // away. False for a stale id.
+    // while yet. A frozen one stays as it is (borders.h). What rests on a static body sleeps on:
+    // wake that too when you move the ground away. False for a stale id.
     bool wake( world &w, body_id id );
 
     // For debugging: the first slot whose body was changed while it slept or was static without a
@@ -46923,6 +46943,9 @@ namespace styx {
         b.sleep_time                  = 0;
         b.awake_inverse_mass          = 0;
         b.awake_inverse_inertia_local = mat3( 0.0 );
+        b.frozen                      = false;
+        b.frozen_velocity             = vec3( 0, 0, 0 );
+        b.frozen_angular              = vec3( 0, 0, 0 );
         return b;
       }
 
@@ -46940,7 +46963,7 @@ namespace styx {
         body &b = w.bodies[slot];
         note_active( w, slot );
         b.sleep_time = 0;
-        if( b.asleep ) {
+        if( b.asleep && !b.frozen ) {
           b.asleep                = false;
           b.inverse_mass          = b.awake_inverse_mass;
           b.inverse_inertia_local = b.awake_inverse_inertia_local;
@@ -48542,6 +48565,9 @@ namespace styx {
       // Raises a body that sleeps and all that it fell asleep with. With `hit` also what those have
       // contacts set aside with (raise_neighbours), as the blow goes on to them.
       inline void raise_island( world &w, raised_bodies &r, uint32 slot, bool hit ) {
+        if( w.bodies[slot].frozen ) {
+          return;
+        }
         const fp64 time = hit ? 0 : w.bodies[slot].sleep_time;
         uint32     at   = slot;
         do {
@@ -48708,6 +48734,7 @@ namespace styx {
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
       uint32 *free_joints = memory.push_array<uint32>( joints );
+      uint32 *frozen      = memory.push_array<uint32>( bodies );
       return world{
         body_slots,
         0,
@@ -48728,7 +48755,9 @@ namespace styx {
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         0,
-        helpers::make_broad_phase( bodies, o, memory )
+        helpers::make_broad_phase( bodies, o, memory ),
+        axis_box{ { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded } },
+        frozen_slots{ frozen, 0 }
       };
     }
 
@@ -55161,6 +55190,156 @@ namespace styx {
 #endif
 
 
+// A world that is larger than what is loaded: beyond world::loaded time stands still.
+
+namespace styx {
+  namespace physics {
+    // Freezes the awake bodies that reach outside w.loaded, and those joined to them, and releases
+    // the frozen ones that no longer do. step does this first.
+    //
+    // A frozen body counts as asleep (body::frozen), and nothing wakes it: what hits it bounces off
+    // and what lies on it lies still, as on something static. Once it is released it goes on with
+    // the speed it had. Everything that is joined, also through others, but not through something
+    // static, freezes and is released together.
+    //
+    // Sleeping bodies sleep on wherever they are. One outside that something wakes is frozen at the
+    // next step, and may move for the step in between.
+    //
+    // Set w.loaded between steps, as a part of the world comes or goes. Costs nothing without
+    // borders. Otherwise it looks at the bodies that are awake or frozen, and at all joints while
+    // any body reaches outside. Scratch holds 1 byte per body in the world and is given back.
+    void freeze_outside( world &w, mem::arena_ref scratch );
+  } // namespace physics
+} // namespace styx
+
+
+
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      inline bool has_borders( const axis_box &b ) {
+        bool any = false;
+        for( uint32 k = 0; k < 3; ++k ) {
+          any = any || b.lower[k] != -unbounded || b.upper[k] != unbounded;
+        }
+        return any;
+      }
+
+      // Whether any of the body's shape is outside what is loaded.
+      inline bool reaches_out( const world &w, const body &b ) {
+        const axis_box &in    = w.loaded;
+        const fp64      at[3] = { b.position.x, b.position.y, b.position.z };
+        bool            well  = true; // the ball round it is inside, which most are
+        for( uint32 k = 0; k < 3; ++k ) {
+          well = well && at[k] - b.bound >= in.lower[k] && at[k] + b.bound <= in.upper[k];
+        }
+        if( well ) {
+          return false;
+        }
+        const axis_box box = box_of( b.position, b.rotation, b.core );
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( box.lower[k] < in.lower[k] || box.upper[k] > in.upper[k] ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      // Marks all that is joined to something marked, of the bodies that move or are frozen.
+      inline void spread_over_joints( const world &w, uint8 *marked ) {
+        bool more = true;
+        while( more ) {
+          more = false;
+          for( uint32 i = 0; i < w.joint_count; ++i ) {
+            const joint &j = w.joints[i];
+            if( !j.used || marked[j.a] == marked[j.b] ) {
+              continue;
+            }
+            const uint32 other = marked[j.a] ? j.b : j.a;
+            const body  &b     = w.bodies[other];
+            if( b.inverse_mass != 0 || b.frozen ) {
+              marked[other] = 1;
+              more          = true;
+            }
+          }
+        }
+      }
+
+      inline void freeze_body( world &w, uint32 slot ) {
+        body &b = w.bodies[slot];
+        leave_island( w, slot ); // it may have woken alone, and what it slept with sleeps on
+        b.frozen          = true;
+        b.frozen_velocity = b.velocity;
+        b.frozen_angular  = b.angular_velocity;
+        b.slept_at        = 0; // AVBD must not take it to have come to rest
+        sleep_body( b );
+      }
+
+      inline void release_body( world &w, uint32 slot ) {
+        body &b  = w.bodies[slot];
+        b.frozen = false;
+        wake_body( w, slot );
+        b.velocity         = b.frozen_velocity;
+        b.angular_velocity = b.frozen_angular;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    inline void freeze_outside( world &w, mem::arena_ref scratch ) {
+      frozen_slots &f = w.frozen;
+      if( f.count == 0 && !helpers::has_borders( w.loaded ) ) {
+        return;
+      }
+      const usize mark = scratch.pos();
+      uint8      *out  = scratch.push_array_zeroed<uint8>( w.body_count );
+      bool        any  = false;
+      uint32      kept = 0;
+      for( uint32 at = 0; at < f.count; ++at ) {
+        const uint32 i = f.slots[at];
+        if( w.bodies[i].frozen ) { // else it was removed
+          f.slots[kept++] = i;
+          out[i]          = helpers::reaches_out( w, w.bodies[i] ) ? 1 : 0;
+          any             = any || out[i] != 0;
+        }
+      }
+      f.count = kept;
+      for( uint32 at = 0; at < w.active.count; ++at ) {
+        const uint32 i = w.active.slots[at];
+        if( w.bodies[i].inverse_mass != 0 && helpers::reaches_out( w, w.bodies[i] ) ) {
+          out[i] = 1;
+          any    = true;
+        }
+      }
+      if( any ) {
+        helpers::spread_over_joints( w, out );
+      }
+      kept = 0;
+      for( uint32 at = 0; at < f.count; ++at ) {
+        const uint32 i = f.slots[at];
+        if( out[i] ) {
+          f.slots[kept++] = i;
+        } else {
+          helpers::release_body( w, i );
+        }
+      }
+      f.count = kept;
+      for( uint32 at = 0; at < w.active.count && any; ++at ) {
+        const uint32 i = w.active.slots[at];
+        if( w.bodies[i].inverse_mass != 0 && out[i] ) {
+          helpers::freeze_body( w, i );
+          f.slots[f.count++] = i;
+        }
+      }
+      scratch.pop( scratch.pos() - mark );
+    }
+  } // namespace physics
+} // namespace styx
+
+
 namespace styx {
   namespace physics {
     // Half a centimetre, for lengths in m: how far a contact point may move over a body in a step
@@ -56759,7 +56938,8 @@ namespace styx {
       // Wakes the island of the one that sleeps if the other is awake.
       inline bool wake_other( world &w, uint32 a, uint32 b ) {
         const uint32 slot = w.bodies[a].asleep ? a : b, other = slot == a ? b : a;
-        if( !w.bodies[slot].asleep || w.bodies[other].inverse_mass == 0 ) {
+        const body  &sleeper = w.bodies[slot];
+        if( !sleeper.asleep || sleeper.frozen || w.bodies[other].inverse_mass == 0 ) {
           return false;
         }
         wake_island( w, slot );
@@ -58223,6 +58403,7 @@ namespace styx {
     // in `state`, made for this world (make_avbd_state); nullptr will do where only the soft step
     // is used. AVBD without one is reported through STYX_MEM_FAIL, then abort. It is
     //
+    //   freeze_outside( w, scratch ); // only for a world with borders
     //   const fp64 ahead = o.contacts.look_ahead ? dt : 0;
     //   const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
     //   find_contacts( w, pairs, o.contacts, ahead, scratch );
@@ -58285,6 +58466,7 @@ namespace styx {
           helpers::wake_island( w, i );
         }
       }
+      freeze_outside( w, scratch );
       const usize                 mark  = scratch.pos();
       const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
       const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
@@ -58348,11 +58530,14 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, used );
       STYX_LAYOUT_FIELD( h, body, gyroscopic );
       STYX_LAYOUT_FIELD( h, body, asleep );
+      STYX_LAYOUT_FIELD( h, body, frozen );
       STYX_LAYOUT_FIELD( h, body, next_asleep );
       STYX_LAYOUT_FIELD( h, body, sleep_time );
       STYX_LAYOUT_FIELD( h, body, slept_at );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
+      STYX_LAYOUT_FIELD( h, body, frozen_velocity );
+      STYX_LAYOUT_FIELD( h, body, frozen_angular );
       STYX_LAYOUT_TYPE( h, joint );
       STYX_LAYOUT_FIELD( h, joint, a );
       STYX_LAYOUT_FIELD( h, joint, b );
@@ -58505,6 +58690,9 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_phase, pair_count );
       STYX_LAYOUT_FIELD( h, broad_phase, pair_room );
       STYX_LAYOUT_FIELD( h, broad_phase, pairs_known );
+      STYX_LAYOUT_TYPE( h, frozen_slots );
+      STYX_LAYOUT_FIELD( h, frozen_slots, slots );
+      STYX_LAYOUT_FIELD( h, frozen_slots, count );
       STYX_LAYOUT_TYPE( h, active_slots );
       STYX_LAYOUT_FIELD( h, active_slots, slots );
       STYX_LAYOUT_FIELD( h, active_slots, count );
@@ -58531,6 +58719,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, searches );
       STYX_LAYOUT_FIELD( h, world, joined );
       STYX_LAYOUT_FIELD( h, world, broad );
+      STYX_LAYOUT_FIELD( h, world, loaded );
+      STYX_LAYOUT_FIELD( h, world, frozen );
       STYX_LAYOUT_TYPE( h, avbd_point_memory );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, lambda_n );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, push );

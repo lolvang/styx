@@ -1713,6 +1713,21 @@ Steps don't look at such bodies by themselves, so without the call others would 
 it was. `find_unreported( w )` finds a forgotten call, for debugging. Wake the bodies that rest on it
 too when you move a static body away, and all of them after changing gravity.
 
+**A world larger than what is loaded.** Say which part of it is there, and time stands still for all
+that reaches outside:
+
+```cpp
+const fp64 endless = physics::unbounded;
+w.loaded = physics::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
+```
+
+A body that reaches over the border is frozen where it is, `frozen` in the body, and so is
+everything joined to it. What hits it bounces off, and what lies on it lies still. Move the borders
+between steps as more is loaded: once all of a body and of what it is joined to is inside, it goes
+on with the speed it had. Put the borders far from where anyone looks, since things may pile up
+against what is frozen. A thousand moving bodies take about 4 us more per step, and a world without
+borders none.
+
 **Ground in pieces.** Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
 high. `o.seams.step` sets that height, and `o.seams.enabled = false` turns it off. Higher edges and
@@ -1841,7 +1856,7 @@ each goes through all bodies, 25 to 60 us at 10,000. The broad phase knows where
 the bodies, and of those added and removed since. If you moved a body yourself, call `update_boxes`
 before you search; `step` needs no such call.
 
-Bodies and joints take their memory once, in `make_world`: 1,425 bytes for each body there is room
+Bodies and joints take their memory once, in `make_world`: 1,493 bytes for each body there is room
 for, 580 of them the broad phase's, and at most 570 for each joint. Contacts take 2,336 bytes each,
 in two arenas by turns, and those of sleeping bodies 2,368 in the third, with no limit but the
 arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 320
@@ -2305,7 +2320,7 @@ src/
     helpers/          the shapes' internals, namespace styx::geometric::helpers
   physics/            a world of rigid bodies and joints, namespace styx::physics (world.h,
                       joints.h, contacts.h, queries.h, seams.h, soft_step.h, avbd.h, sleep.h,
-                      step.h, layout.h; physics.h includes them all)
+                      borders.h, step.h, layout.h; physics.h includes them all)
     helpers/          its internals, namespace styx::physics::helpers; the solvers' lanes of four
                       doubles are in avx, sse, neon and scalar, those of eight in avx512
   memory/             the arenas, memory_tracker, copy, equal and compare, namespace styx::mem

@@ -22,6 +22,7 @@ namespace styx {
       joint  *joint_slots = memory.push_array<joint>( joints );
       uint32 *free_bodies = memory.push_array<uint32>( bodies );
       uint32 *free_joints = memory.push_array<uint32>( joints );
+      uint32 *frozen      = memory.push_array<uint32>( bodies );
       return world{
         body_slots,
         0,
@@ -42,7 +43,9 @@ namespace styx {
         0,
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
         0,
-        helpers::make_broad_phase( bodies, o, memory )
+        helpers::make_broad_phase( bodies, o, memory ),
+        axis_box{ { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded } },
+        frozen_slots{ frozen, 0 }
       };
     }
 

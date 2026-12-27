@@ -61,6 +61,9 @@ namespace styx {
 
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
 
+      const fp64 endless = physics::unbounded;
+      w.loaded           = physics::axis_box{ { -500, -endless, -500 }, { 500, endless, 500 } };
+
       physics::avbd_state state =
         physics::make_avbd_state( w, arena, avbd_a, avbd_b, avbd_resting );
       o.solver = physics::solver_avbd;

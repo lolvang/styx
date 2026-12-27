@@ -1,6 +1,7 @@
 #pragma once
 
 #include "avbd.h"
+#include "borders.h"
 #include "contacts.h"
 #include "seams.h"
 #include "sleep.h"
@@ -26,6 +27,7 @@ namespace styx {
     // in `state`, made for this world (make_avbd_state); nullptr will do where only the soft step
     // is used. AVBD without one is reported through STYX_MEM_FAIL, then abort. It is
     //
+    //   freeze_outside( w, scratch ); // only for a world with borders
     //   const fp64 ahead = o.contacts.look_ahead ? dt : 0;
     //   const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
     //   find_contacts( w, pairs, o.contacts, ahead, scratch );

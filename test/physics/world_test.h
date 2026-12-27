@@ -186,7 +186,7 @@ namespace styx {
         const usize n = joints[k];
         CHECK( w.body_capacity == 100 );
         const usize broad  = sizeof( box_node ) + sizeof( broad_body ) + sizeof( axis_box ) + 148;
-        const usize bodies = 100 * ( sizeof( body ) + 13 + broad );
+        const usize bodies = 100 * ( sizeof( body ) + 17 + broad );
         const usize each   = sizeof( joint ) + 4;
         CHECK( memory.pos() >= bodies + n * each + n * 20 * 4 / 3 );
         CHECK( memory.pos() <= bodies + n * each + n * 20 * 8 / 3 + 300 );
@@ -195,7 +195,7 @@ namespace styx {
       broad_phase_options o;
       o.enabled = false;
       make_world( 100, 0, memory, contacts.a, contacts.b, contacts.resting, o );
-      CHECK( memory.pos() <= 100 * ( sizeof( body ) + 13 ) + 200 );
+      CHECK( memory.pos() <= 100 * ( sizeof( body ) + 17 ) + 200 );
     }
 
     // A world in a region, with a hull in it too, is dumped and restored whole: ids still find

@@ -4,6 +4,8 @@
 
 #include "broad_phase.h"
 
+#include <limits>
+
 #if defined( _MSC_VER )
 // MSVC warns of the padding that the alignment of mat3 and vec3 gives body and world.
 #pragma warning( push )
@@ -54,12 +56,17 @@ namespace styx {
       bool   used;       // false in a free slot, which then counts as static
       bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
       // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
-      bool   asleep;
+      bool asleep;
+      // it reaches outside world::loaded, or is joined to something that does: asleep, and nothing
+      // wakes it (borders.h)
+      bool   frozen;
       uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
       fp64   sleep_time;  // how long it has been slow, s
       uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
       fp64   awake_inverse_mass;
       mat3   awake_inverse_inertia_local;
+      vec3   frozen_velocity; // the speed a frozen body goes on with: change it here meanwhile
+      vec3   frozen_angular;
     };
 
     // What a joint gave body A over the last step, in N s and N m s; B got the opposite.
@@ -200,6 +207,14 @@ namespace styx {
       uint8  *listed; // per slot, whether it is among them
     };
 
+    constexpr fp64 unbounded = std::numeric_limits<fp64>::infinity();
+
+    // The bodies that are frozen (borders.h), and for a while some that were removed.
+    struct frozen_slots {
+      uint32 *slots;
+      uint32  count;
+    };
+
     // Bodies and joints, in memory taken once from the caller's arena by make_world. A plain
     // struct: to go through all bodies, look at bodies[0 .. body_count) and skip those not used.
     //
@@ -232,12 +247,16 @@ namespace styx {
       col::fixed_unstable_map<uint64, uint32> joined;
       fp64        gentle_speed; // sleep_options', as the latest step had it: 0 until then
       broad_phase broad;        // kept by the functions here (broad_phase.h)
+      // The part of the world that is loaded, to be changed between steps: what reaches outside is
+      // frozen (borders.h). From -unbounded to unbounded at first, which freezes nothing.
+      axis_box     loaded;
+      frozen_slots frozen; // kept by freeze_outside
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
-    // sizeof( body ) + 13 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
+    // sizeof( body ) + 17 bytes per body, sizeof( joint ) + 4 per joint and 20 for each of the 4/3
     // to 8/3 slots per joint of `joined`, and the broad phase's 452 per body and 8 for each of its
-    // pairs_per_body: 1,425 bytes per body, or 845 without a broad phase, and at most 570 per
+    // pairs_per_body: 1,493 bytes per body, or 913 without a broad phase, and at most 570 per
     // joint, with under 300 more in all.
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
@@ -284,8 +303,8 @@ namespace styx {
     //
     // A sleeping body wakes, and at the next step those that it fell asleep with or is joined to
     // (sleep.h), and others that lie against it once that changes. One that is awake stays so for a
-    // while yet. What rests on a static body sleeps on: wake that too when you move the ground
-    // away. False for a stale id.
+    // while yet. A frozen one stays as it is (borders.h). What rests on a static body sleeps on:
+    // wake that too when you move the ground away. False for a stale id.
     bool wake( world &w, body_id id );
 
     // For debugging: the first slot whose body was changed while it slept or was static without a

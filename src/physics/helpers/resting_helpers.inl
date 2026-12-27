@@ -104,6 +104,9 @@ namespace styx {
       // Raises a body that sleeps and all that it fell asleep with. With `hit` also what those have
       // contacts set aside with (raise_neighbours), as the blow goes on to them.
       inline void raise_island( world &w, raised_bodies &r, uint32 slot, bool hit ) {
+        if( w.bodies[slot].frozen ) {
+          return;
+        }
         const fp64 time = hit ? 0 : w.bodies[slot].sleep_time;
         uint32     at   = slot;
         do {

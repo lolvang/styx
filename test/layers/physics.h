@@ -10,6 +10,7 @@
 #include "../physics/step_test.h"
 
 #include "../physics/avbd_test.h"
+#include "../physics/borders_test.h"
 #include "../physics/broad_phase_test.h"
 #include "../physics/contacts_test.h"
 #include "../physics/queries_test.h"

@@ -48,9 +48,12 @@ namespace styx {
         fp64 worst = 0;
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
-          const body  &a = w.bodies[j.a];
-          const body  &b = w.bodies[j.b];
-          worst          = std::fmax(
+          if( !j.used ) {
+            continue;
+          }
+          const body &a = w.bodies[j.a];
+          const body &b = w.bodies[j.b];
+          worst         = std::fmax(
             worst, len(
                      a.position + rotate( j.local_a, a.rotation ) - b.position -
                      rotate( j.local_b, b.rotation )

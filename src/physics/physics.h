@@ -4,8 +4,9 @@
 //
 // A world of bodies and joints (world.h, joints.h), and step (step.h), which moves it. The step's
 // parts can be called on their own: the contact search (contacts.h), the pass that keeps bodies
-// from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), and waking
-// and sleeping (sleep.h). Searches from one body or shape are in queries.h. Which bodies are close
+// from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), waking and
+// sleeping (sleep.h), and what happens at the borders of a world of which only a part is loaded
+// (borders.h). Searches from one body or shape are in queries.h. Which bodies are close
 // enough to look at is kept in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
@@ -19,6 +20,7 @@
 #include "world.h"
 
 #include "avbd.h"
+#include "borders.h"
 #include "contacts.h"
 #include "joints.h"
 #include "queries.h"

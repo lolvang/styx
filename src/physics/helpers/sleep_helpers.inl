@@ -161,7 +161,8 @@ namespace styx {
       // Wakes the island of the one that sleeps if the other is awake.
       inline bool wake_other( world &w, uint32 a, uint32 b ) {
         const uint32 slot = w.bodies[a].asleep ? a : b, other = slot == a ? b : a;
-        if( !w.bodies[slot].asleep || w.bodies[other].inverse_mass == 0 ) {
+        const body  &sleeper = w.bodies[slot];
+        if( !sleeper.asleep || sleeper.frozen || w.bodies[other].inverse_mass == 0 ) {
           return false;
         }
         wake_island( w, slot );
