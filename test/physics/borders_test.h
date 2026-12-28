@@ -77,6 +77,32 @@ namespace styx {
       CHECK( s.worst_joint() < 0.01 );
     }
 
+    // Of three boxes that fell asleep together the upper one is woken alone and freezes: it is out
+    // of their ring, and the others sleep on in it.
+    TEST_CASE( "physics_borders_leaves_sleepers" ) {
+      avbd_scene s( 4 );
+      s.o.sleep.enabled = true;
+      s.w.gravity       = vec3( 0, -10, 0 );
+      s.add( geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 9, 1, 9 ) ), 0 );
+      for( uint32 i = 0; i < 3; ++i ) {
+        s.add( geo::make_box( vec3( 0, 0.5 + i, 0 ), quat::identity(), vec3( 0.5 ) ), 1000 );
+      }
+      for( uint32 i = 0; i < 300 && !s.w.bodies[3].asleep; ++i ) {
+        s.run( 1 );
+      }
+      REQUIRE( ring_of( s.w, 3 ) == 3 );
+      wake( s.w, id_of_body( s.w, 3 ) );
+      s.w.loaded.upper.y = 2.5;
+      freeze_outside( s.w, s.scratch );
+      CHECK( s.w.bodies[3].frozen );
+      CHECK( s.w.bodies[3].next_asleep == no_island );
+      CHECK( ring_of( s.w, 1 ) == 2 );
+      CHECK( ring_of( s.w, 2 ) == 2 );
+      s.run( 5 );
+      CHECK( s.w.bodies[1].asleep );
+      CHECK( s.w.bodies[2].asleep );
+    }
+
     // Boxes on a border and beyond, hit and undermined while the border moves to and fro: what is
     // frozen stays where it is, what is awake is inside, nothing is flung away, and all of it calms
     // down once everything is loaded.

@@ -417,7 +417,9 @@ namespace styx {
 
     // Moving the origin leaves everything as it was, seen from the bodies: the trees and pairs are
     // right, what sleeps sleeps on, and moving there and back gives the same steps.
-    inline void origin_moves( uint32 k, uint32 heap, uint32 steps ) {
+    // How many contacts slept.
+    inline uint32 origin_moves( uint32 k, uint32 heap, uint32 steps ) {
+      uint32 held = 0;
       {
         CAPTURE( k );
         storing_scene s( 80, k % 2 ), t( 80, k % 2 );
@@ -432,6 +434,19 @@ namespace styx {
         CHECK( find_unreported( s.w ) == no_body );
         CHECK( faults_of_trees( s.w ) == 0 );
         CHECK( pairs_that_differ( s.w, 0.02, 1.0 / 60, s.scratch ) == 0 );
+        // the sleepers' contacts have moved along
+        fp64 off = 0;
+        for( uint32 i = 0; i < t.w.resting.count; ++i ) {
+          const resting_contact &a = s.w.resting.items[i], &b = t.w.resting.items[i];
+          REQUIRE( a.held == b.held );
+          held += b.held ? 1 : 0;
+          for( uint32 n = 0; b.held && n < b.contact.m.count; ++n ) {
+            const geo::manifold_point &p = a.contact.m.points[n], &q = b.contact.m.points[n];
+            off = std::fmax( off, len( p.point_a - by - q.point_a ) );
+            off = std::fmax( off, len( p.point_b - by - q.point_b ) );
+          }
+        }
+        CHECK( off < 1e-12 );
         fp64 apart = 0;
         s.run( 1 );
         t.run( 1 );
@@ -444,10 +459,39 @@ namespace styx {
         CHECK( apart < ( active > 0 ? 0.01 : 1e-12 ) );
         CHECK( faults_of_resting( s.w ) == 0 );
       }
+      return held;
     }
     TEST_CASE( "physics_move_origin" ) {
       origin_moves( 1, 16, 20 );
-      origin_moves( 2, 16, 200 );
+      CHECK( origin_moves( 2, 16, 200 ) > 10 );
+    }
+
+    // What is joined stays for as long as some of it reaches a cell that is loaded, whichever of it
+    // came first; what is as far out alone leaves.
+    TEST_CASE( "physics_grid_joined" ) {
+      grid_options options;
+      options.side   = 6;
+      options.around = 1; // loaded to 9 m out
+      for( uint32 k = 0; k < 2; ++k ) {
+        CAPTURE( k );
+        grid_scene s( 20, 0, options );
+        const fp64 outer = 10.5, inner = 8.7;
+        const vec3 at[3] =
+          { vec3( k == 0 ? outer : inner, 1, 0 ), vec3( k == 0 ? inner : outer, 1, 0 ),
+            vec3( outer, 1, 3 ) };
+        body_id ids[3];
+        for( uint32 i = 0; i < 3; ++i ) {
+          ids[i] = add_body( s.w, geo::make_sphere( at[i], 0.2 ), 1000, s.scratch );
+          s.w.bodies[ids[i].slot].lasting_id = i + 1;
+        }
+        add_ball( s.w, ids[0], ids[1], vec3( 9.6, 1, 0 ) );
+        s.w.gravity = vec3( 0, 0, 0 );
+        s.settle( vec3( 0, 1, 0 ) );
+        CHECK( find_body( s.w, ids[0] ) != nullptr );
+        CHECK( find_body( s.w, ids[1] ) != nullptr );
+        CHECK( find_body( s.w, ids[2] ) == nullptr );
+        CHECK( joints_in( s.w ) == 1 );
+      }
     }
 
     // A world a million million cells out does the same to the bit as one at 0.

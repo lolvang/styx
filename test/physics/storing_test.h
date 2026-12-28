@@ -197,6 +197,103 @@ namespace styx {
       CHECK( round_trip( 4, 16, 20 ).asleep > 15 );
     }
 
+    // What a sleeping body got from its contacts, by its lasting id, and how many it slept with.
+    struct rest_seen {
+      fp64   force, push;
+      uint32 ring;
+    };
+    inline rest_seen rest_of( const world &w, uint32 slot ) {
+      rest_seen r{ 0, 0, ring_of( w, slot ) };
+      for( uint32 at = w.resting.first[slot]; at != no_contact;
+           at        = ph::next_resting( w, at, slot ) ) {
+        const contact_pair &c = w.resting.items[at].contact;
+        r.force += c.asleep_force;
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          r.push += c.impulse.normal[k];
+        }
+      }
+      return r;
+    }
+
+    // Two stacks that sleep come back with the forces they had, each asleep with its own.
+    TEST_CASE( "physics_storing_rest" ) {
+      storing_scene s( 8, 0 );
+      s.add( geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 9, 1, 9 ) ), 0 );
+      for( uint32 i = 0; i < 5; ++i ) {
+        const vec3 at( i < 3 ? 0 : 4, 0.5 + ( i < 3 ? i : i - 3 ), 0 );
+        s.add( geo::make_box( at, quat::identity(), vec3( 0.5 ) ), 1000 );
+      }
+      for( uint32 i = 0; i < 6; ++i ) {
+        s.w.bodies[i].lasting_id = 1 + i;
+      }
+      for( uint32 i = 0; i < 400 && s.w.active.count > 0; ++i ) {
+        s.run( 1 );
+      }
+      REQUIRE( s.w.active.count == 0 );
+      s.run( 1 ); // sets their contacts aside
+      rest_seen before[6];
+      for( uint32 i = 1; i < 6; ++i ) {
+        before[i] = rest_of( s.w, i );
+        CHECK( before[i].ring == ( i < 4 ? 3u : 2u ) );
+        CHECK( before[i].force > 5000 ); // N, a box weighs 10,000
+        CHECK( before[i].push > 0 );
+      }
+      const col::slice<const body_id> all   = s.all();
+      const saved_bodies              saved = s.save( all );
+      REQUIRE( saved.status == storing_ok );
+      remove_bodies( s.w, all.data, uint32( all.count ), s.scratch );
+      const body_load l = s.load( saved.bytes );
+      REQUIRE( l.loaded == 6 );
+      for( uint32 i = 1; i < 6; ++i ) {
+        CAPTURE( i );
+        const body *b = s.lasting( 1 + i );
+        REQUIRE( b != nullptr );
+        // stored as floats
+        const rest_seen now = rest_of( s.w, uint32( b - s.w.bodies ) );
+        CHECK( now.ring == before[i].ring );
+        CHECK( std::fabs( now.force - before[i].force ) < 1e-6 * before[i].force );
+        CHECK( std::fabs( now.push - before[i].push ) < 1e-6 * before[i].push );
+      }
+    }
+
+    // A body leaves right after it fell asleep, and another is loaded into its slot before the
+    // next step: it gets none of the contacts of the one that was there.
+    TEST_CASE( "physics_storing_slot_again" ) {
+      for( uint32 k = 0; k < 2; ++k ) { // the ground comes first or last
+        CAPTURE( k );
+        storing_scene s( 8, 0 );
+        const shape   ground = geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 9, 1, 9 ) );
+        if( k == 0 ) {
+          s.add( ground, 0 );
+        }
+        for( uint32 i = 0; i < 2; ++i ) {
+          const vec3 at( 4.0 * i, 0.5, 0 );
+          s.add( geo::make_box( at, quat::identity(), vec3( 0.5 ) ), 1000 );
+        }
+        if( k == 1 ) {
+          s.add( ground, 0 );
+        }
+        const uint32  first  = k == 0 ? 1 : 0;
+        const body_id ids[2] = { id_of_body( s.w, first ), id_of_body( s.w, first + 1 ) };
+        for( uint32 i = 0; i < 300 && !s.w.bodies[first].asleep; ++i ) {
+          s.run( 1 );
+        }
+        REQUIRE( s.w.bodies[first + 1].asleep );
+        const saved_bodies saved = s.save( col::slice<const body_id>{ ids + 1, 1 } );
+        REQUIRE( saved.status == storing_ok );
+        remove_body( s.w, ids[1] );
+        remove_body( s.w, ids[0] );
+        const body_load l = s.load( saved.bytes );
+        REQUIRE( l.loaded == 1 );
+        CHECK( l.ids[0].slot == first );
+        CHECK( s.w.resting.held == 1 );
+        s.run( 1 );
+        CHECK( s.w.resting.held == 1 );
+        CHECK( faults_of_resting( s.w ) == 0 );
+        CHECK( s.w.bodies[first].asleep );
+      }
+    }
+
     // A pile that sleeps leaves in parts and comes back in parts, while the ground stays and the
     // world steps on. It stays where it is, wakes when it is hit, and falls when what holds it
     // goes.
