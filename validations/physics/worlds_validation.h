@@ -1,7 +1,7 @@
 #pragma once
 
 // The tests of worlds that change under way, at full size (test/physics/avbd_test.h,
-// borders_test.h, broad_phase_test.h, grid_test.h, step_test.h and storing_test.h).
+// borders_test.h, broad_phase_test.h, grid_test.h, step_test.h, storing_test.h and threads_test.h).
 namespace styx {
   namespace physics_validation {
     TEST_CASE( "validation: physics, borders", "[validation][physics][physics-borders]" ) {
@@ -50,6 +50,15 @@ namespace styx {
 
     TEST_CASE( "validation: physics, a wall that is hit", "[validation][physics][physics-wall]" ) {
       physics_test::wall_keeps_momentum( 4 );
+    }
+
+    TEST_CASE( "validation: physics, threads", "[validation][physics][physics-threads]" ) {
+      for( physics::solver_kind solver : { physics::solver_soft, physics::solver_avbd } ) {
+        for( uint32 lanes : { 4, 8 } ) {
+          CAPTURE( solver, lanes );
+          CHECK( physics_test::differs_when_shared( solver, lanes, 200 ) == 0 );
+        }
+      }
     }
   } // namespace physics_validation
 } // namespace styx

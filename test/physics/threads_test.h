@@ -159,11 +159,12 @@ namespace styx {
       return different + ( alone.w.contacts.count > 400 ? 0 : 1 );
     }
 
+    // The chains land on the crates in steps 12 to 16; validations/ goes on until they lie still.
     TEST_CASE( "physics_threads_solvers" ) {
-      for( uint32 lanes : { 4, 8 } ) {
-        CAPTURE( lanes );
-        CHECK( differs_when_shared( solver_soft, lanes, 40 ) == 0 );
-        CHECK( differs_when_shared( solver_avbd, lanes, 40 ) == 0 );
+      for( solver_kind solver : { solver_soft, solver_avbd } ) {
+        CAPTURE( solver );
+        CHECK( differs_when_shared( solver, 4, 18 ) == 0 );
+        CHECK( differs_when_shared( solver, 8, 3 ) == 0 );
       }
     }
 

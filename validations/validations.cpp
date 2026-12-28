@@ -74,6 +74,8 @@ namespace {
     { "physics-wall", "physics", "the momentum of a wall that a ball hits, at four places" },
     { "physics-turns", "physics",
       "a pyramid, a stack and a chain for a minute, the solver changing every second" },
+    { "physics-threads", "physics",
+      "200 steps on 4 threads the same as on one, both solvers at 4 and 8 lanes" },
     { "threads-pool", "threads",
       "the thread pool under random work, 2,000 rounds on 1 thread up to more than there are "
       "CPUs" },
