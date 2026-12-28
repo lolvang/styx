@@ -947,5 +947,80 @@ namespace styx {
       CHECK( hit > 10 );
       CHECK( worst < 1e-8 );
     }
+
+    // Jointed bodies in the ground are pushed out of it with their joints held, in one pass (and
+    // one to see it) also where a light chain holds a heavy ball, or where two joints hold each
+    // pair. A ring takes many.
+    TEST_CASE( "physics_avbd_machines_pushed_apart" ) {
+      namespace help = physics::helpers;
+      for( uint32 kind = 0; kind < 4; ++kind ) {
+        avbd_scene s( 20 );
+        s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
+        const vec3 from( 0, 0.08, 0 ); // the chain's radius is 0.1
+        if( kind < 2 ) {
+          s.add_chain( from, 8, kind == 1 );
+          const body_id last = id_of_body( s.w, s.w.body_count - 1 );
+          const body_id ball =
+            add_body( s.w, geo::make_sphere( vec3( 8.5, 0.48, 0 ), 0.5 ), 2000, s.scratch );
+          add_ball( s.w, last, ball, vec3( 8, 0.08, 0 ) );
+        } else {
+          // planks with a joint at each side, or four of them in a ring
+          body_id      first = {}, last = {};
+          const uint32 count = kind == 2 ? 8 : 4;
+          for( uint32 i = 0; i < count; ++i ) {
+            const fp64 turn = kind == 2 ? 0 : 0.5 * half_turn * i;
+            const quat q    = quat::rotation_y( turn );
+            const vec3 at =
+              kind == 2 ? vec3( i + 0.5, 0.08, 0 ) : rotate( vec3( 0, 0, 0.5 ), q ) + from;
+            const body_id next =
+              add_body( s.w, geo::make_box( at, q, vec3( 0.4, 0.1, 0.05 ) ), 500, s.scratch );
+            if( i > 0 && kind == 2 ) {
+              add_ball( s.w, last, next, vec3( i, 0.08, 0.04 ) );
+              add_ball( s.w, last, next, vec3( i, 0.08, -0.04 ) );
+            } else if( i > 0 ) {
+              const quat half = quat::rotation_y( turn - 0.25 * half_turn );
+              add_ball( s.w, last, next, rotate( vec3( 0, 0, 0.7 ), half ) + from );
+            }
+            first = i == 0 ? next : first;
+            last  = next;
+          }
+          if( kind == 3 ) {
+            const quat half = quat::rotation_y( -0.25 * half_turn );
+            add_ball( s.w, last, first, rotate( vec3( 0, 0, 0.7 ), half ) + from );
+          }
+        }
+        world                      &w     = s.w;
+        const col::slice<body_pair> pairs = find_pairs( w, 0.02, 0, s.scratch );
+        find_contacts( w, pairs, s.o.contacts, 0, s.scratch );
+        const usize        count = w.contacts.count;
+        mem::arena_ref     room  = s.scratch;
+        avbd_options       o     = s.o.avbd;
+        help::moved_points points;
+        points.copies               = room.push_array<help::contact_points>( count );
+        points.copied               = room.push_array_zeroed<uint8>( count );
+        avbd_contact_memory *memory = room.push_array<avbd_contact_memory>( count );
+        std::memset( static_cast<void *>( memory ), 0, count * sizeof( avbd_contact_memory ) );
+        fp64 *depth   = room.push_array<fp64>( count );
+        fp64  deepest = 0, left = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          depth[i] = help::depth_of(
+            w.contacts.manifolds[i].points, w.contacts.keys[i].count, memory[i], 0
+          );
+          deepest = std::fmin( deepest, depth[i] );
+        }
+        CHECK( deepest < -0.015 );
+        o.tuning.push_apart   = 1;
+        o.tuning.joint_passes = kind == 3 ? 200 : 2;
+        help::push_overlaps_apart( w, points, depth, memory, o, s.dt, room );
+        for( uint32 i = 0; i < count; ++i ) {
+          const geometric::manifold_point *at = help::points_of( w.contacts, points, i );
+          for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
+            left = std::fmin( left, at[k].distance );
+          }
+        }
+        CHECK( left > -1.1e-4 );
+        CHECK( s.worst_joint() < 1.1e-4 );
+      }
+    }
   } // namespace physics_test
 } // namespace styx

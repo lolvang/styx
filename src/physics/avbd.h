@@ -62,7 +62,7 @@ namespace styx {
       // Joints: the share of an error that a step leaves for later ones, and the share of their
       // stiffnesses that a step keeps. Joined bodies that touch something have joint_closed of
       // their joints' errors taken away before the solve instead, along with their overlaps, in at
-      // most joint_passes passes over them.
+      // most joint_passes passes over them; mostly one does it, but a ring of joints takes many.
       fp64   joint_left   = 0.8;
       fp64   joint_kept   = 0.99;
       fp64   joint_closed = 0.95;

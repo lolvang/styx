@@ -60,6 +60,24 @@ namespace styx {
         return deepest;
       }
 
+      // Sets the level of body i, and of all in its machine, and queues them; returns the new tail.
+      inline uint32 reach(
+        const joint_machines &machines, uint32 i, uint32 at, uint32 *level, uint32 *queue,
+        uint32 tail
+      ) {
+        if( machines.count == 0 || machines.machine[i] == no_machine ) {
+          level[i]      = at;
+          queue[tail++] = i;
+          return tail;
+        }
+        const uint32 t = machines.machine[i];
+        for( uint32 q = machines.from[t]; q < machines.from[t + 1]; ++q ) {
+          level[machines.body[q]] = at;
+          queue[tail++]           = machines.body[q];
+        }
+        return tail;
+      }
+
       inline bool is_zero( const vec3 &v ) { return v.x == 0 && v.y == 0 && v.z == 0; }
 
       // Moves the bodies apart, and `points` with them. depth: each contact's as they are now
@@ -72,7 +90,32 @@ namespace styx {
         const fp64         held  = held_overlap( o );
         const usize        mark  = scratch.pos();
         const uint32       never = 0xffffffffu;
-        // levels by breadth-first search from the statics over the contacts with points
+        // the contacts at each body
+        algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_key &c = cs.keys[i];
+          ends[i] =
+            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+        }
+        const algo::key_groups by_body =
+          algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
+        // the bodies a joint holds, which are pushed apart with their joints
+        uint8 *joined = scratch.push_array_zeroed<uint8>( w.body_count );
+        bool   some   = false;
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.hertz == 0 && holds_moving( w, j ) ) {
+            joined[j.a] = w.bodies[j.a].inverse_mass > 0 ? 1 : 0;
+            joined[j.b] = w.bodies[j.b].inverse_mass > 0 ? 1 : 0;
+            some        = true;
+          }
+        }
+        joint_machines machines{};
+        if( some ) {
+          machines = find_machines( w, by_body, scratch );
+        }
+        // levels by breadth-first search from the statics over the contacts with points, a machine
+        // of joined bodies as one, and one that hangs from a static at the first level
         uint32 *level = scratch.push_array<uint32>( w.body_count );
         uint32 *queue = scratch.push_array<uint32>( w.body_count + 1 );
         uint32  head = 0, tail = 0;
@@ -83,23 +126,24 @@ namespace styx {
             queue[tail++] = i;
           }
         }
-        // the contacts at each body
-        algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_key &c = cs.keys[i];
-          ends[i] =
-            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+        for( uint32 i = 0; i < w.joint_count && some; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.hertz > 0 || !holds_moving( w, j ) ) {
+            continue;
+          }
+          if( w.bodies[j.a].inverse_mass == 0 && level[j.b] == never ) {
+            tail = reach( machines, j.b, 1, level, queue, tail );
+          } else if( w.bodies[j.b].inverse_mass == 0 && level[j.a] == never ) {
+            tail = reach( machines, j.a, 1, level, queue, tail );
+          }
         }
-        const algo::key_groups by_body =
-          algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
         while( head < tail ) {
           const uint32 i = queue[head++];
           for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
             const algo::edge e    = ends[by_body.index[k]];
             const uint32     next = e.a == i ? e.b : e.a;
             if( level[next] == never ) {
-              level[next]   = level[i] + 1;
-              queue[tail++] = next;
+              tail = reach( machines, next, level[i] + 1, level, queue, tail );
             }
           }
         }
@@ -119,17 +163,6 @@ namespace styx {
         }
         const uint32 *order =
           algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
-        // the bodies a joint holds, which are pushed apart with their joints
-        uint8 *joined = scratch.push_array_zeroed<uint8>( w.body_count );
-        bool   some   = false;
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          if( j.hertz == 0 && holds_moving( w, j ) ) {
-            joined[j.a] = w.bodies[j.a].inverse_mass > 0 ? 1 : 0;
-            joined[j.b] = w.bodies[j.b].inverse_mass > 0 ? 1 : 0;
-            some        = true;
-          }
-        }
         vec3 *from = some ? scratch.push_array<vec3>( w.body_count ) : nullptr;
         for( uint32 nth = 0; nth < w.active.count && some; ++nth ) {
           const uint32 i = w.active.slots[nth];
@@ -206,7 +239,7 @@ namespace styx {
           }
         }
         if( some ) {
-          push_joined_apart( w, points, joined, level, o.tuning, scratch );
+          push_joined_apart( w, points, joined, level, machines, o.tuning, scratch );
           // a loose body that a joined one moved took its other contacts' points along
           for( uint32 i = 0; i < cs.count; ++i ) {
             const contact_key &c = cs.keys[i];

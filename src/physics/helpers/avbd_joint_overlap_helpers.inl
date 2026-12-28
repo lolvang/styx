@@ -4,9 +4,13 @@
 #include "avbd_joint_helpers.inl"
 
 // Overlaps of jointed bodies pushed apart before AVBD's solve, their joints held. Moving a link
-// without its neighbours would open its joints, so contacts and joints are gone over together, with
-// rotation, in a few passes. A joint keeps its gap as it was, or in a tree that touches something
-// has most of it closed too. A tree of joints with no contact is closed whole instead.
+// without its neighbours would open its joints, so a machine, all that joints hold together, is
+// moved whole: one elimination from its leaves to its root finds the least move that parts it from
+// what it touches and keeps every joint. Machines go from the ground up, as the loose bodies do.
+// Going over contacts and joints one at a time needs hundreds of passes for the same in a long
+// chain or with a heavy load. It is done only where joints make a ring.
+//
+// A joint keeps its gap as it was, or in a tree that touches something has most of it closed too.
 
 namespace styx {
   namespace physics {
@@ -117,175 +121,358 @@ namespace styx {
         }
       }
 
-      // Closes the joints of every tree that has no contact and no loop, each tree whole: the least
-      // move, weighed by mass, that brings all its joints to their targets, by a very stiff spring
-      // in each joint and one elimination from the leaves to the root. A second or third time only
-      // when the turns were large enough to leave an error. Returns the joints it closed.
-      inline uint8 *close_trees(
-        world &w, const vec3 *gap, const vec3 *skew, fp64 close, mem::arena_ref scratch
+      // Bodies that joints hold together without a ring, any number of joints between two of them:
+      // what is solved whole.
+      struct joint_machines {
+        uint32           count;
+        const uint32    *from;     // per machine its first place, and one more
+        const uint32    *body;     // machine by machine, parents before their children
+        const uint32    *parent;   // per place, the parent's; its own for the first
+        const uint32    *place;    // per body of the world, only for those in a machine
+        const uint32    *machine;  // per body of the world, no_machine for one in none
+        algo::key_groups links;    // the joints at each body
+        algo::key_groups touching; // the contacts at each body
+      };
+      constexpr uint32 no_machine = 0xffffffffu;
+
+      // Finds them, with 24 bytes per body and 16 per joint from scratch. touching: the contacts at
+      // each body.
+      inline joint_machines find_machines(
+        const world &w, const algo::key_groups &touching, mem::arena_ref scratch
       ) {
-        constexpr uint32   never = 0xffffffffu;
-        const contact_set &cs    = w.contacts;
-        const fp64         stiff = 1e6; // times the tree's largest mass: errors left are about 1e-6
-        uint8             *closed = scratch.push_array<uint8>( w.joint_count + 1 );
-        algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
-        uint8              *skip  = scratch.push_array<uint8>( w.body_count + 1 );
-        algo::edge         *ends  = scratch.push_array<algo::edge>( w.joint_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          skip[i]        = 0;
-        }
-        // the trees: joints that hold, between bodies that move
+        algo::edge *ends = scratch.push_array<algo::edge>( w.joint_count );
         for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          closed[i]      = 0;
-          ends[i]        = algo::edge{ algo::no_group, algo::no_group };
-          if( j.hertz > 0 || !holds_moving( w, j ) ) {
-            continue;
-          }
-          ends[i] = algo::edge{ j.a, j.b };
-          if( w.bodies[j.a].inverse_mass == 0 || w.bodies[j.b].inverse_mass == 0 ) {
-            continue;
-          }
-          if( !algo::join( trees, j.a, j.b ) ) {
-            skip[j.a] = 1; // a loop
-          }
+          const joint &j    = w.joints[i];
+          const bool   held = j.hertz == 0 && holds_moving( w, j );
+          ends[i] = held ? algo::edge{ j.a, j.b } : algo::edge{ algo::no_group, algo::no_group };
         }
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          if( cs.keys[i].count > 0 ) {
-            skip[cs.keys[i].a] = skip[cs.keys[i].b] = 1;
-          }
-        }
-        // a tree with one body to skip is skipped whole
-        algo::flatten( trees );
-        const uint32 *root = trees.root.data;
+        joint_machines m;
+        m.links         = algo::edges_by_node( { ends, w.joint_count }, w.body_count, scratch );
+        m.touching      = touching;
+        uint32 *from    = scratch.push_array<uint32>( w.body_count + 1 );
+        uint32 *body    = scratch.push_array<uint32>( w.body_count + 1 );
+        uint32 *parent  = scratch.push_array<uint32>( w.body_count + 1 );
+        uint32 *place   = scratch.push_array<uint32>( w.body_count + 1 );
+        uint32 *machine = scratch.push_array<uint32>( w.body_count + 1 );
+        uint8  *seen    = scratch.push_array<uint8>( w.body_count + 1 );
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32 i = w.active.slots[nth];
-          if( skip[i] ) {
-            skip[root[i]] = 1;
-          }
+          machine[i]     = no_machine;
+          seen[i]        = 0;
         }
-        // each body's joints
-        const algo::key_groups by_body =
-          algo::edges_by_node( { ends, w.joint_count }, w.body_count, scratch );
-        const uint32 *first = by_body.first.data, *link = by_body.index.data;
-        uint32       *order =
-          scratch.push_array<uint32>( w.body_count + 1 ); // a tree's bodies, parents first
-        uint32 *place = scratch.push_array<uint32>( w.body_count + 1 );
-        uint32 *up    = scratch.push_array<uint32>( w.body_count + 1 ); // the joint to the parent
-        mat6   *lhs   = scratch.push_array<mat6>( w.body_count + 1 );
-        mat6   *over  = scratch.push_array<mat6>( w.body_count + 1 );
-        vec6   *rhs   = scratch.push_array<vec6>( w.body_count + 1 );
+        const uint32 *first = m.links.first.data, *link = m.links.index.data;
+        m.count = 0;
+        from[0] = 0;
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32 t = w.active.slots[nth];
-          if(
-            root[t] != t || skip[t] || w.bodies[t].inverse_mass == 0 || first[t] == first[t + 1]
-          ) {
+          if( seen[t] || w.bodies[t].inverse_mass == 0 || first[t] == first[t + 1] ) {
             continue;
           }
-          uint32 count = 1;
-          order[0]     = t;
-          place[t]     = 0;
-          up[0]        = never;
-          fp64 mass = 0, turn = 0;
-          for( uint32 q = 0; q < count; ++q ) {
-            const uint32 i = order[q];
-            const mat3   m = mat3( w.bodies[i].rotation );
-            const mat3   I = m * w.bodies[i].inertia_local * transpose( m );
-            mass           = std::fmax( mass, 1 / w.bodies[i].inverse_mass );
-            turn           = std::fmax( turn, I( 0, 0 ) + I( 1, 1 ) + I( 2, 2 ) );
+          const uint32 begin = from[m.count];
+          uint32       count = begin + 1;
+          bool         ring  = false;
+          body[begin]        = t;
+          parent[begin]      = begin;
+          place[t]           = begin;
+          seen[t]            = 1;
+          for( uint32 q = begin; q < count; ++q ) {
+            const uint32 i = body[q];
             for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
               const joint &j     = w.joints[link[k]];
               const uint32 other = j.a == i ? j.b : j.a;
-              closed[link[k]]    = 1;
-              if( link[k] != up[q] && w.bodies[other].inverse_mass > 0 ) {
-                order[count] = other;
-                place[other] = count;
-                up[count++]  = link[k];
+              if( w.bodies[other].inverse_mass == 0 ) {
+                continue;
+              }
+              if( !seen[other] ) {
+                body[count]   = other;
+                parent[count] = q;
+                place[other]  = count++;
+                seen[other]   = 1;
+              } else if( place[other] != parent[q] && parent[place[other]] != q ) {
+                ring = true;
               }
             }
           }
-          const fp64 kl = stiff * mass, ka = stiff * turn;
-          for( uint32 pass = 0; pass < 3; ++pass ) {
-            fp64 worst = 0;
-            for( uint32 q = 0; q < count; ++q ) {
-              const body &b = w.bodies[order[q]];
-              const mat3  m = mat3( b.rotation );
-              const mat3  I = m * b.inertia_local * transpose( m );
-              for( int r = 0; r < 6; ++r ) {
-                rhs[q].v[r] = 0;
-                for( int c = 0; c < 6; ++c ) {
-                  over[q].m[r][c] = 0;
-                  lhs[q].m[r][c]  = r >= 3 && c >= 3 ? I( uint32( r - 3 ), uint32( c - 3 ) ) :
-                                    r == c           ? 1 / b.inverse_mass :
-                                                       0;
-                }
-              }
+          if( ring ) {
+            continue;
+          }
+          for( uint32 q = begin; q < count; ++q ) {
+            machine[body[q]] = m.count;
+          }
+          from[++m.count] = count;
+        }
+        m.from    = from;
+        m.body    = body;
+        m.parent  = parent;
+        m.place   = place;
+        m.machine = machine;
+        return m;
+      }
+
+      struct pose {
+        vec3 position;
+        quat rotation;
+      };
+
+      // What the joints and contacts are to reach, and room for solving one machine.
+      struct machine_work {
+        const vec3   *gap, *skew; // per joint
+        const fp64   *target;     // per contact and point, the distance to reach
+        const uint32 *level;
+        fp64         *room; // per machine, how far its bodies may still move in this step
+        // per place
+        mat6 *lhs, *over;
+        vec6 *rhs, *move;
+        pose *from; // before the move
+        // per point against the machine
+        struct point {
+          uint32 at; // the place
+          bool   pushes;
+          vec6   row; // the miss's change with the body's move, negated
+          fp64   miss;
+        };
+        point *points;
+        // the joints' part of lhs and rhs, as the contacts that push are tried in turn
+        mat6 *joints_lhs, *joints_over;
+        vec6 *joints_rhs;
+      };
+
+      // The points against machine t's bodies that may have to move for them, in `work.points`;
+      // returns how many. In a contact the lower body stands still. Of two at a level the first
+      // moves its part by mass, and that of a later machine, or of none, what is left.
+      inline uint32 points_against(
+        const world &w, const joint_machines &m, uint32 t, const machine_work &work, fp64 &worst
+      ) {
+        const contact_set &cs    = w.contacts;
+        uint32             count = 0;
+        for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+          const uint32 i = m.body[q];
+          for( uint32 k = m.touching.first[i]; k < m.touching.first[i + 1]; ++k ) {
+            const uint32       at    = m.touching.index[k];
+            const contact_key &c     = cs.keys[at];
+            const bool         is_a  = c.a == i;
+            const uint32       other = is_a ? c.b : c.a;
+            const bool         still = w.bodies[other].inverse_mass == 0;
+            if( !still && work.level[i] < work.level[other] ) {
+              continue;
             }
-            for( uint32 q = 0; q < count; ++q ) {
-              const uint32 i = order[q];
-              for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
-                const joint     &j    = w.joints[link[k]];
-                const joint_miss e    = joint_miss_of( w, j, gap[link[k]], skew[link[k]] );
-                const bool       is_a = j.a == i;
-                const vec3       arm  = is_a ? e.ra : e.rb;
-                const vec3       back = is_a ? e.rb : e.ra;
-                const vec3       f    = e.off * ( is_a ? -kl : kl );
-                const fp64       kn   = j.hinge ? ka : 0;
-                // turning A by w changes the axes' cross product by -( w - n ( n . w ) )
-                const vec3 l = cross( arm, f ) +
-                               ( e.turn - e.axis * dot( e.axis, e.turn ) ) * ( is_a ? kn : -kn );
-                worst        = std::fmax( worst, std::fmax( len( e.off ), len( e.turn ) ) );
-                add_stiffness( lhs[q], arm, arm, e.axis, kl, kn );
-                if( link[k] == up[q] ) {
-                  add_stiffness( over[q], arm, back, e.axis, -kl, -kn );
-                }
-                rhs[q].v[0] += f.x;
-                rhs[q].v[1] += f.y;
-                rhs[q].v[2] += f.z;
-                rhs[q].v[3] += l.x;
-                rhs[q].v[4] += l.y;
-                rhs[q].v[5] += l.z;
-              }
-            }
-            if( worst < close ) {
-              break;
-            }
-            for( uint32 q = count - 1; q > 0; --q ) {
-              const joint  &j    = w.joints[up[q]];
-              const uint32  into = place[j.a == order[q] ? j.b : j.a];
-              const factor6 f    = factor6_of( lhs[q] );
-              const mat6    x    = solve6_columns( f, over[q] );
-              for( int r = 0; r < 6; ++r ) {
-                for( int k = 0; k < 6; ++k ) {
-                  for( int c = 0; c <= r; ++c ) {
-                    lhs[into].m[r][c] -= over[q].m[k][r] * x.m[k][c];
-                  }
-                  rhs[into].v[r] -= x.m[k][r] * rhs[q].v[k];
-                }
-              }
-              rhs[q]  = solve6( f, rhs[q] );
-              over[q] = x;
-            }
-            rhs[0] = solve6( factor6_of( lhs[0] ), rhs[0] );
-            for( uint32 q = 0; q < count; ++q ) {
-              if( q > 0 ) {
-                const joint &j  = w.joints[up[q]];
-                const vec6  &dp = rhs[place[j.a == order[q] ? j.b : j.a]];
-                for( int r = 0; r < 6; ++r ) {
-                  for( int k = 0; k < 6; ++k ) {
-                    rhs[q].v[r] -= over[q].m[r][k] * dp.v[k];
-                  }
-                }
-              }
-              body      &b = w.bodies[order[q]];
-              const vec6 d = rhs[q];
-              b.position   = b.position + vec3( d.v[0], d.v[1], d.v[2] );
-              b.rotation   = rotation_step( b.rotation, vec3( d.v[3], d.v[4], d.v[5] ), 1 );
+            const fp64 own    = w.bodies[i].inverse_mass;
+            const fp64 part   = own / ( own + w.bodies[other].inverse_mass );
+            const bool shares = !still && work.level[i] == work.level[other] &&
+                                ( m.machine[other] == no_machine || m.machine[other] >= t );
+            const contact_anchors &anchors = cs.anchors[at];
+            const vec3             n       = cs.manifolds[at].normal;
+            for( uint32 p = 0; p < c.count; ++p ) {
+              const vec3 ra = rotate( anchors.local_a[p], w.bodies[c.a].rotation );
+              const vec3 rb = rotate( anchors.local_b[p], w.bodies[c.b].rotation );
+              const fp64 apart =
+                dot( n, ( w.bodies[c.a].position + ra ) - ( w.bodies[c.b].position + rb ) );
+              const fp64 miss = work.target[geometric::manifold_point_room * at + p] - apart;
+              const vec3 u    = is_a ? n : -n;
+              const vec3 l    = cross( is_a ? ra : rb, u );
+              worst           = std::fmax( worst, miss );
+              machine_work::point &to = work.points[count++];
+              to.at                   = q;
+              to.pushes               = miss > 0;
+              to.miss                 = shares && miss > 0 ? miss * part : miss;
+              to.row                  = vec6{ { u.x, u.y, u.z, l.x, l.y, l.z } };
             }
           }
         }
-        return closed;
+        return count;
+      }
+
+      // The joints' and masses' part of machine t's system, in the joints' arrays.
+      inline void set_machine(
+        const world &w, const joint_machines &m, uint32 t, const machine_work &work, fp64 kl,
+        fp64 ka, fp64 &worst
+      ) {
+        for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+          const uint32 i    = m.body[q];
+          const body  &b    = w.bodies[i];
+          const mat3   turn = mat3( b.rotation );
+          const mat3   I    = turn * b.inertia_local * transpose( turn );
+          mat6        &lhs  = work.joints_lhs[q];
+          mat6        &over = work.joints_over[q];
+          vec3         f( 0, 0, 0 ), l( 0, 0, 0 );
+          for( int r = 0; r < 6; ++r ) {
+            for( int c = 0; c < 6; ++c ) {
+              over.m[r][c] = 0;
+              lhs.m[r][c]  = r >= 3 && c >= 3 ? I( uint32( r - 3 ), uint32( c - 3 ) ) :
+                             r == c           ? 1 / b.inverse_mass :
+                                                0;
+            }
+          }
+          for( uint32 k = m.links.first[i]; k < m.links.first[i + 1]; ++k ) {
+            const uint32     at   = m.links.index[k];
+            const joint     &j    = w.joints[at];
+            const joint_miss e    = joint_miss_of( w, j, work.gap[at], work.skew[at] );
+            const bool       is_a = j.a == i;
+            const vec3       arm  = is_a ? e.ra : e.rb;
+            const vec3       back = is_a ? e.rb : e.ra;
+            const vec3       pull = e.off * ( is_a ? -kl : kl );
+            const fp64       kn   = j.hinge ? ka : 0;
+            // turning A by w changes the axes' cross product by -( w - n ( n . w ) )
+            const vec3 flat = e.turn - e.axis * dot( e.axis, e.turn );
+            f               = f + pull;
+            l               = l + cross( arm, pull ) + flat * ( is_a ? kn : -kn );
+            worst           = std::fmax( worst, std::fmax( len( e.off ), len( e.turn ) ) );
+            add_stiffness( lhs, arm, arm, e.axis, kl, kn );
+            const uint32 other = is_a ? j.b : j.a;
+            if( q > m.from[t] && other == m.body[m.parent[q]] ) {
+              add_stiffness( over, arm, back, e.axis, -kl, -kn );
+            }
+          }
+          work.joints_rhs[q] = vec6{ { f.x, f.y, f.z, l.x, l.y, l.z } };
+        }
+      }
+
+      // Solves the system in work.lhs, over and rhs, from the leaves to the root and back, into
+      // work.move.
+      inline void solve_machine( const joint_machines &m, uint32 t, const machine_work &work ) {
+        const uint32 begin = m.from[t], end = m.from[t + 1];
+        for( uint32 q = end - 1; q > begin; --q ) {
+          const uint32  into = m.parent[q];
+          const factor6 f    = factor6_of( work.lhs[q] );
+          const mat6    over = work.over[q];
+          const mat6    x    = solve6_columns( f, over );
+          for( int r = 0; r < 6; ++r ) {
+            for( int k = 0; k < 6; ++k ) {
+              for( int c = 0; c <= r; ++c ) {
+                work.lhs[into].m[r][c] -= over.m[k][r] * x.m[k][c];
+              }
+              work.rhs[into].v[r] -= x.m[k][r] * work.rhs[q].v[k];
+            }
+          }
+          work.move[q] = solve6( f, work.rhs[q] );
+          work.over[q] = x;
+        }
+        work.move[begin] = solve6( factor6_of( work.lhs[begin] ), work.rhs[begin] );
+        for( uint32 q = begin + 1; q < end; ++q ) {
+          const vec6 &dp = work.move[m.parent[q]];
+          for( int r = 0; r < 6; ++r ) {
+            for( int k = 0; k < 6; ++k ) {
+              work.move[q].v[r] -= work.over[q].m[r][k] * dp.v[k];
+            }
+          }
+        }
+      }
+
+      // Puts machine t's bodies at `share` of work.move from where they were.
+      inline void move_machine(
+        world &w, const joint_machines &m, uint32 t, const machine_work &work, fp64 share
+      ) {
+        for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+          body       &b = w.bodies[m.body[q]];
+          const vec6 &d = work.move[q];
+          b.position    = work.from[q].position + vec3( d.v[0], d.v[1], d.v[2] ) * share;
+          b.rotation =
+            rotation_step( work.from[q].rotation, vec3( d.v[3], d.v[4], d.v[5] ), share );
+        }
+      }
+
+      // Brings machine t's joints and contacts to their targets by the least move, weighed by mass:
+      // each joint is a very stiff spring, and so is each point that pushes. Which ones push is
+      // tried out: one that would pull is let go, one that would be missed is taken in. Again only
+      // when the turns were large enough to leave an error. Returns the largest miss there was;
+      // below `close` nothing is done.
+      //
+      // It moves a body at most machine_reach times the error it first had, in all its passes, and
+      // leaves the rest for later steps. A hanging bridge whose joints are each a little open must
+      // lift its middle 50 times as far to close them all, which would throw what lies on it. A
+      // move that leaves a larger error than it found, as one along a stretched chain can by its
+      // turns, is taken back and a quarter of it tried.
+      //
+      // The points are softer, as they need not all be possible at once. A wheel wedged between two
+      // would at the joints' stiffness go 1,000 times its overlap to be rid of the last of it.
+      constexpr fp64 machine_reach = 5;
+      inline fp64    close_machine(
+        world &w, const joint_machines &m, uint32 t, const machine_work &work, fp64 close
+      ) {
+        if( work.room[t] == 0 ) {
+          return 0;
+        }
+        const fp64 stiff       = 1e6; // times the largest mass: errors left are about 1e-6
+        const fp64 point_stiff = 1e4;
+        fp64       mass = 0, turn = 0, first = 0;
+        for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+          const body &b = w.bodies[m.body[q]];
+          const mat3 &I = b.inertia_local;
+          mass          = std::fmax( mass, 1 / b.inverse_mass );
+          turn          = std::fmax( turn, I( 0, 0 ) + I( 1, 1 ) + I( 2, 2 ) );
+        }
+        const fp64       kl = stiff * mass, ka = stiff * turn, kp = point_stiff * mass;
+        fp64             last = 0, share = 1;
+        constexpr uint32 passes = 6; // the last only looks at what the one before did
+        for( uint32 pass = 0; pass < passes; ++pass ) {
+          fp64         worst = 0;
+          const uint32 count = points_against( w, m, t, work, worst );
+          set_machine( w, m, t, work, kl, ka, worst );
+          if( pass == 0 ) {
+            first        = worst;
+            work.room[t] = work.room[t] < 0 ? machine_reach * worst : work.room[t];
+          } else if( worst > last ) {
+            share = share < 0.05 || pass + 1 == passes ? 0 : 0.25 * share;
+            move_machine( w, m, t, work, share );
+            if( share == 0 ) {
+              work.room[t] = 0;
+              break;
+            }
+            continue;
+          }
+          if( worst < close || work.room[t] == 0 || pass + 1 == passes ) {
+            break;
+          }
+          last = worst;
+          for( uint32 turns = 0; turns < 6; ++turns ) {
+            for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+              work.lhs[q]  = work.joints_lhs[q];
+              work.over[q] = work.joints_over[q];
+              work.rhs[q]  = work.joints_rhs[q];
+            }
+            for( uint32 i = 0; i < count; ++i ) {
+              const machine_work::point &p = work.points[i];
+              for( int r = 0; r < 6 && p.pushes; ++r ) {
+                for( int c = 0; c < 6; ++c ) {
+                  work.lhs[p.at].m[r][c] += kp * p.row.v[r] * p.row.v[c];
+                }
+                work.rhs[p.at].v[r] += kp * p.miss * p.row.v[r];
+              }
+            }
+            solve_machine( m, t, work );
+            bool changed = false;
+            for( uint32 i = 0; i < count; ++i ) {
+              machine_work::point &p    = work.points[i];
+              fp64                 left = p.miss;
+              for( int r = 0; r < 6; ++r ) {
+                left -= p.row.v[r] * work.move[p.at].v[r];
+              }
+              const bool pushes = left > ( p.pushes ? 0 : 0.1 * close );
+              changed           = changed || pushes != p.pushes;
+              p.pushes          = pushes;
+            }
+            if( !changed ) {
+              break;
+            }
+          }
+          fp64 most = 0;
+          for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+            const body &b    = w.bodies[m.body[q]];
+            const mat3 &I    = b.inertia_local;
+            const vec6 &d    = work.move[q];
+            const fp64  size = std::sqrt( ( I( 0, 0 ) + I( 1, 1 ) + I( 2, 2 ) ) * b.inverse_mass );
+            most             = std::fmax( most, len( vec3( d.v[0], d.v[1], d.v[2] ) ) );
+            most             = std::fmax( most, size * len( vec3( d.v[3], d.v[4], d.v[5] ) ) );
+          }
+          share        = most > work.room[t] ? work.room[t] / most : 1;
+          work.room[t] = share < 1 ? 0 : work.room[t] - most;
+          for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+            const body &b = w.bodies[m.body[q]];
+            work.from[q]  = pose{ b.position, b.rotation };
+          }
+          move_machine( w, m, t, work, share );
+        }
+        return first;
       }
 
       // Joins two bodies' sets when both move.
@@ -295,12 +482,13 @@ namespace styx {
         }
       }
 
-      // Projects the overlaps of jointed bodies apart, their joints held: passes over their
-      // contacts, then over the joints out and back. In a contact the lower body (by level) stands
+      // Projects the overlaps of jointed bodies apart, their joints held: passes over the machines,
+      // the contacts of the others, then the joints that make rings, out and back. Mostly one pass
+      // does it and a second finds nothing to do. In a contact the lower body (by level) stands
       // still, as in the loose bodies' pass; a loose body only moves, a jointed one turns too.
       inline void push_joined_apart(
         world &w, const moved_points &points, const uint8 *joined, const uint32 *level,
-        const avbd_tuning &t, mem::arena_ref scratch
+        const joint_machines &machines, const avbd_tuning &t, mem::arena_ref scratch
       ) {
         const contact_set &cs = w.contacts;
         // the distance each point must reach
@@ -344,8 +532,38 @@ namespace styx {
           return;
         }
         update_inertia( w );
-        const fp64   close  = 1e-4;
-        const uint8 *closed = close_trees( w, gap, skew, close, scratch );
+        const fp64              close    = 1e-4;
+        const algo::key_groups &touching = machines.touching;
+        const uint32            places   = machines.from[machines.count];
+        uint32                  room     = 0;
+        for( uint32 one = 0; one < machines.count; ++one ) {
+          uint32 count = 0;
+          for( uint32 q = machines.from[one]; q < machines.from[one + 1]; ++q ) {
+            const uint32 i = machines.body[q];
+            for( uint32 k = touching.first[i]; k < touching.first[i + 1]; ++k ) {
+              count += cs.keys[touching.index[k]].count;
+            }
+          }
+          room = count > room ? count : room;
+        }
+        machine_work work;
+        work.gap         = gap;
+        work.skew        = skew;
+        work.target      = target;
+        work.level       = level;
+        work.lhs         = scratch.push_array<mat6>( places );
+        work.over        = scratch.push_array<mat6>( places );
+        work.rhs         = scratch.push_array<vec6>( places );
+        work.move        = scratch.push_array<vec6>( places );
+        work.from        = scratch.push_array<pose>( places );
+        work.joints_lhs  = scratch.push_array<mat6>( places );
+        work.joints_over = scratch.push_array<mat6>( places );
+        work.joints_rhs  = scratch.push_array<vec6>( places );
+        work.points      = scratch.push_array<machine_work::point>( room );
+        work.room        = scratch.push_array<fp64>( machines.count );
+        for( uint32 one = 0; one < machines.count; ++one ) {
+          work.room[one] = -1; // set by its first error
+        }
         // The contacts and joints to pass over, and the islands they make: bodies that move and
         // touch or hang together. An island is done when a pass finds it close; the others don't
         // reach it.
@@ -363,18 +581,43 @@ namespace styx {
         }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
-          if( j.hertz > 0 || !holds_moving( w, j ) || closed[i] ) {
+          if( j.hertz > 0 || !holds_moving( w, j ) ) {
             continue;
           }
-          links[link_count++] = i;
           join_moving( islands, w, j.a, j.b );
+          const uint32 moves = w.bodies[j.a].inverse_mass > 0 ? j.a : j.b;
+          if( machines.machine[moves] == no_machine ) {
+            links[link_count++] = i;
+          }
         }
         algo::flatten( islands );
         const uint32 *root = islands.root.data;
-        for( uint32 pass = 0; pass < t.joint_passes && contact_count + link_count > 0; ++pass ) {
+        // the machines from the ground up, those that hang from no static last
+        uint32 *left_key = scratch.push_array<uint32>( machines.count );
+        for( uint32 i = 0; i < machines.count; ++i ) {
+          const uint32 at = level[machines.body[machines.from[i]]];
+          left_key[i]     = at < w.body_count ? at : w.body_count;
+        }
+        const algo::key_groups by_level =
+          algo::group_by_key( { left_key, machines.count }, w.body_count + 1, scratch );
+        uint32 *left       = scratch.push_array<uint32>( machines.count );
+        uint32  left_count = 0;
+        for( uint32 i = 0; i < machines.count; ++i ) {
+          left[left_count++] = by_level.index[i];
+        }
+        for( uint32 pass = 0; pass < t.joint_passes; ++pass ) {
+          if( contact_count + link_count + left_count == 0 ) {
+            break;
+          }
           for( uint32 nth = 0; nth < w.active.count; ++nth ) {
             const uint32 i = w.active.slots[nth];
             worst[i]       = 0;
+          }
+          for( uint32 at = 0; at < left_count; ++at ) {
+            const uint32 one  = left[at];
+            fp64        &off  = worst[root[machines.body[machines.from[one]]]];
+            const fp64   miss = close_machine( w, machines, one, work, close );
+            off               = std::fmax( off, miss );
           }
           for( uint32 at = 0; at < contact_count; ++at ) {
             const uint32           i       = contacts[at];
@@ -383,10 +626,13 @@ namespace styx {
             body                  &ba      = w.bodies[c.a];
             body                  &bb      = w.bodies[c.b];
             fp64                  &off     = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
-            const bool             moves_a =
-              ba.inverse_mass > 0 && ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
-            const bool moves_b =
-              bb.inverse_mass > 0 && ( ba.inverse_mass == 0 || level[c.b] >= level[c.a] );
+            const bool moves_a = ba.inverse_mass > 0 && machines.machine[c.a] == no_machine &&
+                                 ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
+            const bool moves_b = bb.inverse_mass > 0 && machines.machine[c.b] == no_machine &&
+                                 ( ba.inverse_mass == 0 || level[c.b] >= level[c.a] );
+            if( !moves_a && !moves_b ) {
+              continue;
+            }
             const vec3 n = cs.manifolds[i].normal;
             for( uint32 k = 0; k < c.count; ++k ) {
               const vec3 ra    = rotate( anchors.local_a[k], ba.rotation );
@@ -459,6 +705,13 @@ namespace styx {
             }
           }
           link_count = kept;
+          kept       = 0;
+          for( uint32 at = 0; at < left_count; ++at ) {
+            if( worst[root[machines.body[machines.from[left[at]]]]] >= close ) {
+              left[kept++] = left[at];
+            }
+          }
+          left_count = kept;
         }
         // the points where their bodies are now
         for( uint32 i = 0; i < cs.count; ++i ) {
