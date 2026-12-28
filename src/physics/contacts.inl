@@ -2,6 +2,7 @@
 #include "helpers/contacts_helpers.inl"
 #include "helpers/resting_helpers.inl"
 #include <cstring>
+#include <utility>
 
 namespace styx {
   namespace physics {
@@ -192,11 +193,12 @@ namespace styx {
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch, thr::worker *me
     ) {
-      const contact_set out = w.last_contacts;
-      w.last_contacts       = w.contacts;
-      w.contacts            = out;
-      w.contacts.count      = 0;
-      w.contacts.reach      = o.reach;
+      contact_set out  = std::move( w.last_contacts );
+      w.last_contacts  = std::move( w.contacts );
+      w.contacts       = std::move( out );
+      w.contacts.count = 0;
+      w.contacts.reach = o.reach;
+      w.contacts.hits.clear();
       ++w.searches;
       const usize            mark = scratch.pos();
       helpers::raised_bodies raised;

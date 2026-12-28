@@ -398,6 +398,8 @@ namespace styx {
         push_copies( s.impulses, s, s.room );
         push_copies( s.blows, s, s.room );
         push_copies( s.sleeps, s, s.room );
+        s.hits = col::scan_array<contact_hit>( s.arena ); // made anew by each step
+        s.hits.reserve( s.room );
         s.bytes += s.arena.pos() - before;
       }
 
@@ -464,6 +466,7 @@ namespace styx {
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
           c.key.from_point[k] = no_point;
           c.blow.given[k]     = 0;
+          c.blow.closing[k]   = 0;
         }
         // The manifolds hold overlapping shapes only, and points up to their margin apart. So both
         // shapes grow by half of what the reach is above that margin; the points are moved

@@ -2,6 +2,7 @@
 
 #include "../../algo/algo.h"
 #include "../../batch/batch.h"
+#include "hits_helpers.inl"
 #include "motion_helpers.inl"
 #include "soft_joints_helpers.inl"
 #include "threads_helpers.inl"
@@ -799,6 +800,7 @@ namespace styx {
         }
         run_pass( s, pass_store, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
+        fill_hits( w, threads );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers

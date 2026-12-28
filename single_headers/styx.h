@@ -51127,6 +51127,13 @@ namespace styx {
       contact_sleep               sleep;
     };
 
+    // What find_hits (hits.h) goes by, for its searches to read no more than this of most contacts:
+    // rounded, and with what the step before had of the same blow.
+    struct contact_hit {
+      fp32 speed;   // m/s, that the fastest point which pushed closed with; below 0 if none did
+      fp32 impulse; // N s
+    };
+
     // The contacts of one search, sorted by a, then b: contact i has place i in every array.
     struct contact_set {
       contact_key                 *keys;
@@ -51136,6 +51143,8 @@ namespace styx {
       contact_impulse             *impulses;
       contact_blow                *blows;
       contact_sleep               *sleeps;
+      // by speed; empty until a solver has stored what the contacts gave
+      col::scan_array<contact_hit> hits;
       uint32                       count;
       uint32                       room;  // how many the arrays hold
       usize                        bytes; // that they take in the arena
@@ -51234,9 +51243,10 @@ namespace styx {
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
     // may push to them while the world lives. Each has room for 5/4 of the most pairs that a search
-    // was given, sizeof( contact_pair ) each, about 2.1 KB, of which it touches what the contacts
-    // use. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact ) each
-    // and slightly more than that; it keeps its size when they wake, for the next ones.
+    // was given, sizeof( contact_pair ) and 9 bytes each, about 2.1 KB, of which it touches what
+    // the contacts use. `resting` holds those of sleeping bodies in the same way, sizeof(
+    // resting_contact ) each and slightly more than that; it keeps its size when they wake, for the
+    // next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
       mem::arena_ref contacts_b, mem::arena_ref resting,
@@ -52243,8 +52253,10 @@ namespace styx {
       }
 
       inline contact_set no_contacts( mem::arena_ref arena ) {
-        return contact_set{ nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-                            nullptr, 0,       0,       0,       arena,   0 };
+        return contact_set{ nullptr, nullptr, nullptr, nullptr,
+                            nullptr, nullptr, nullptr, col::scan_array<contact_hit>( arena ),
+                            0,       0,       0,       arena,
+                            0 };
       }
 
       // Holds a contact of bodies that rest, which no search has set aside yet. Its place.
@@ -58460,6 +58472,106 @@ namespace styx {
   } // namespace physics
 } // namespace styx
 
+
+// What the contacts gave in a step, kept by speed for find_hits (hits.h).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // What a contact's points that pushed came to in its step.
+      struct blow_sum {
+        fp64 speed, impulse;
+      };
+      inline blow_sum blow_of( const contact_set &s, uint32 i ) {
+        const contact_blow &c = s.blows[i];
+        blow_sum            r{ 0, 0 };
+        for( uint32 k = 0; k < s.keys[i].count; ++k ) {
+          if( c.given[k] > 0 ) {
+            r.speed = std::fmax( r.speed, c.closing[k] );
+            r.impulse += c.given[k];
+          }
+        }
+        return r;
+      }
+
+      // m/s: bodies that still close faster than this after a step that pushed them weren't stopped
+      // in it. What rests or settles is slower.
+      constexpr fp64 unstopped_speed = 0.5;
+
+      // A contact's blow in the latest step, and with the start of it in the step before, if there
+      // was one: `last`, else without an impulse.
+      struct whole_blow {
+        blow_sum all, last;
+        fp64     impulse; // the latest step's part
+      };
+      inline whole_blow whole_blow_of( const world &w, uint32 i ) {
+        const contact_key &c   = w.contacts.keys[i];
+        const blow_sum     now = blow_of( w.contacts, i );
+        whole_blow         r{ now, blow_sum{ 0, 0 }, now.impulse };
+        if( now.speed > unstopped_speed && c.from != no_contact && !c.from_resting ) {
+          const blow_sum last = blow_of( w.last_contacts, c.from );
+          if( last.speed > unstopped_speed ) {
+            r.all  = blow_sum{ std::fmax( now.speed, last.speed ), now.impulse + last.impulse };
+            r.last = last;
+          }
+        }
+        return r;
+      }
+
+      constexpr fp32 no_speed = -1; // of a contact that didn't push: below any that is asked for
+
+      inline contact_hit contact_hit_of( const world &w, uint32 i ) {
+        // as blow_of, but without branches, which would go wrong as often as not: the points that a
+        // contact doesn't have gave nothing
+        const contact_blow &c     = w.contacts.blows[i];
+        fp64                speed = 0, impulse = 0;
+        for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
+          const fp64 given   = c.given[k] > 0 ? c.given[k] : 0;
+          const fp64 closing = c.given[k] > 0 ? c.closing[k] : 0;
+          impulse += given;
+          speed = closing > speed ? closing : speed;
+        }
+        if( speed > unstopped_speed ) { // few: the step before may have some of it
+          const blow_sum all = whole_blow_of( w, i ).all;
+          speed              = all.speed;
+          impulse            = all.impulse;
+        }
+        return contact_hit{ impulse > 0 ? fp32( speed ) : no_speed, fp32( impulse ) };
+      }
+
+      struct hits_work {
+        world       *w;
+        thr::worker *threads;
+      };
+      enum hits_pass : uint8 {
+        hits_fill // blocks of contact_set::hits
+      };
+      inline void do_pass( const hits_work &s, hits_pass, uint32 from, uint32 to ) {
+        col::scan_array<contact_hit> &hits = s.w->contacts.hits;
+        for( uint32 k = from; k < to; ++k ) {
+          const col::slice<contact_hit> block = hits.block( k );
+          for( usize i = 0; i < block.count; ++i ) {
+            block.data[i] = contact_hit_of( *s.w, uint32( k * hits.per_block + i ) );
+          }
+          hits.update_block( k );
+        }
+      }
+
+      // How many blocks a thread should have at least: some tenths of a microsecond of work.
+      constexpr uint32 least_hit_blocks = 2;
+
+      // For a solver to call once the contacts have all that they gave. By itself, after the
+      // solver's own passes: compilers make those slower with this among them.
+      inline void fill_hits( world &w, thr::worker *threads ) {
+        w.contacts.hits.resize( w.contacts.count );
+        run_pass(
+          hits_work{ &w, threads }, hits_fill, 0, uint32( w.contacts.hits.blocks ), least_hit_blocks
+        );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
 // The AVBD step: one implicit Euler step, minimised one body at a time. Each body takes a Newton
 // step on its 6 x 6 system, where its mass pulls it to where it would go by itself, and every row
 // touching it pushes with its stiffness and the force found so far. After each sweep over the
@@ -59478,6 +59590,7 @@ namespace styx {
           );
         }
         bounce_points( w, state, s.source, s.pair_count, scratch );
+        fill_hits( w, threads );
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
           avbd_joint &j = with_joints.rows.items[i];
           store_joint( w, j, s.start, state.joints[j.index], h );
@@ -60257,6 +60370,8 @@ namespace styx {
         push_copies( s.impulses, s, s.room );
         push_copies( s.blows, s, s.room );
         push_copies( s.sleeps, s, s.room );
+        s.hits = col::scan_array<contact_hit>( s.arena ); // made anew by each step
+        s.hits.reserve( s.room );
         s.bytes += s.arena.pos() - before;
       }
 
@@ -60323,6 +60438,7 @@ namespace styx {
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
           c.key.from_point[k] = no_point;
           c.blow.given[k]     = 0;
+          c.blow.closing[k]   = 0;
         }
         // The manifolds hold overlapping shapes only, and points up to their margin apart. So both
         // shapes grow by half of what the reach is above that margin; the points are moved
@@ -60485,6 +60601,7 @@ namespace styx {
   } // namespace physics
 } // namespace styx
 #include <cstring>
+#include <utility>
 
 namespace styx {
   namespace physics {
@@ -60675,11 +60792,12 @@ namespace styx {
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch, thr::worker *me
     ) {
-      const contact_set out = w.last_contacts;
-      w.last_contacts       = w.contacts;
-      w.contacts            = out;
-      w.contacts.count      = 0;
-      w.contacts.reach      = o.reach;
+      contact_set out  = std::move( w.last_contacts );
+      w.last_contacts  = std::move( w.contacts );
+      w.contacts       = std::move( out );
+      w.contacts.count = 0;
+      w.contacts.reach = o.reach;
+      w.contacts.hits.clear();
       ++w.searches;
       const usize            mark = scratch.pos();
       helpers::raised_bodies raised;
@@ -62672,6 +62790,9 @@ namespace styx {
       // are pressed together count too: a force F over a step of dt seconds gives F dt.
       fp64 speed   = 1;
       fp64 impulse = 0;
+      // And it closed slower than this, m/s. So one search can ask for those of 1 to 5 m/s and
+      // another for those of 5 and up, and no hit is in both.
+      fp64 speed_below = unbounded;
     };
 
     struct hit {
@@ -62684,7 +62805,7 @@ namespace styx {
       bool again;   // the rest of a blow that the last step's hits, by the same options, held
     };
 
-    // The contacts that pushed in the last step at no less than both thresholds, in the order of
+    // The contacts that pushed in the last step within the options' limits, in the order of
     // w.contacts. Call it after step or a solver, before bodies are added, removed or moved.
     //
     // One blow is one hit, most often: a body that lands and stays is none in the next step. A
@@ -62695,7 +62816,9 @@ namespace styx {
     // the surface. Then the second step's hit has the speed and the impulse of both, and says so
     // in `again` if the first was listed too, which it is with what it had come to.
     //
-    // The hits lie in the arena, for the caller to give back: 128 bytes each.
+    // The hits lie in the arena, for the caller to give back: 128 bytes each. It reads little of
+    // the contacts that are too slow or too fast (col::scan_array), so several searches with limits
+    // of their own cost about what their hits do.
     //
     // By then the bodies have pushed each other in full, so what a caller breaks for it has already
     // stopped what hit it.
@@ -62704,57 +62827,42 @@ namespace styx {
 } // namespace styx
 
 
+
 namespace styx {
   namespace physics {
     namespace helpers {
-      // What a contact's points that pushed came to in its step.
-      struct blow {
-        fp64 speed, impulse;
-      };
-      inline blow blow_of( const contact_set &s, uint32 i ) {
-        const contact_blow &c = s.blows[i];
-        blow                r{ 0, 0 };
-        for( uint32 k = 0; k < s.keys[i].count; ++k ) {
-          if( c.given[k] > 0 ) {
-            r.speed = std::fmax( r.speed, c.closing[k] );
-            r.impulse += c.given[k];
-          }
-        }
-        return r;
+      inline bool is_hit( const blow_sum &b, const hit_options &o ) {
+        return b.impulse > 0 && b.impulse >= o.impulse && b.speed >= o.speed &&
+               b.speed < o.speed_below;
       }
 
-      inline bool is_hit( const blow &b, const hit_options &o ) {
-        return b.impulse > 0 && b.impulse >= o.impulse && b.speed >= o.speed;
-      }
-
-      // m/s: bodies that still close faster than this after a step that pushed them weren't stopped
-      // in it. What rests or settles is slower.
-      constexpr fp64 unstopped_speed = 0.5;
+      // The options' limits as contact_hit has the values, which are rounded: a little further out,
+      // so that a search finds all that may be a hit.
+      inline fp32 rounded_down( fp64 x ) { return fp32( std::fmax( x, 0.0 ) * ( 1 - 1e-6 ) ); }
+      inline fp32 rounded_up( fp64 x ) { return fp32( std::fmax( x, 0.0 ) * ( 1 + 1e-6 ) ); }
     } // namespace helpers
 
     inline col::slice<hit> find_hits( const world &w, const hit_options &o, mem::arena_ref arena ) {
-      col::slice<hit> out{ nullptr, 0 };
-      for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        const contact_key  &c     = w.contacts.keys[i];
-        const helpers::blow now   = helpers::blow_of( w.contacts, i );
-        helpers::blow       all   = now;
-        bool                again = false;
-        if( now.speed > helpers::unstopped_speed && c.from != no_contact && !c.from_resting ) {
-          const helpers::blow last = helpers::blow_of( w.last_contacts, c.from );
-          if( last.speed > helpers::unstopped_speed ) {
-            all.speed   = std::fmax( now.speed, last.speed );
-            all.impulse = now.impulse + last.impulse;
-            again       = helpers::is_hit( last, o );
-          }
-        }
-        if( !helpers::is_hit( all, o ) ) {
+      col::slice<hit>               out{ nullptr, 0 };
+      const fp32                    impulse = helpers::rounded_down( o.impulse );
+      col::scan_search<contact_hit> found   = w.contacts.hits.search(
+        helpers::rounded_down( o.speed ), helpers::rounded_up( o.speed_below )
+      );
+      while( const contact_hit *at = found.next() ) {
+        if( at->impulse < impulse ) {
           continue;
         }
+        const uint32              i = uint32( found.index );
+        const helpers::whole_blow b = helpers::whole_blow_of( w, i );
+        if( !helpers::is_hit( b.all, o ) ) {
+          continue;
+        }
+        const contact_key     &c       = w.contacts.keys[i];
         const contact_anchors &anchors = w.contacts.anchors[i];
         const body            &ba = w.bodies[c.a], &bb = w.bodies[c.b];
         vec3                   on_a( 0, 0, 0 ), on_b( 0, 0, 0 ); // in each body's frame
         for( uint32 k = 0; k < c.count; ++k ) {
-          const fp64 part = std::fmax( w.contacts.blows[i].given[k], 0.0 ) / now.impulse;
+          const fp64 part = std::fmax( w.contacts.blows[i].given[k], 0.0 ) / b.impulse;
           on_a            = on_a + anchors.local_a[k] * part;
           on_b            = on_b + anchors.local_b[k] * part;
         }
@@ -62770,9 +62878,9 @@ namespace styx {
         h->b       = body_id{ c.b, c.generation_b };
         h->point   = ( at_a + at_b ) * 0.5;
         h->normal  = rotate( anchors.normal_b, bb.rotation );
-        h->speed   = all.speed;
-        h->impulse = all.impulse;
-        h->again   = again;
+        h->speed   = b.all.speed;
+        h->impulse = b.all.impulse;
+        h->again   = helpers::is_hit( b.last, o );
       }
       return out;
     }
@@ -64852,6 +64960,7 @@ namespace styx {
         }
         run_pass( s, pass_store, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
+        fill_hits( w, threads );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers
@@ -65141,6 +65250,9 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, resting_set, latest );
       STYX_LAYOUT_FIELD( h, resting_set, first );
       STYX_LAYOUT_FIELD( h, resting_set, arena );
+      STYX_LAYOUT_TYPE( h, contact_hit );
+      STYX_LAYOUT_FIELD( h, contact_hit, speed );
+      STYX_LAYOUT_FIELD( h, contact_hit, impulse );
       STYX_LAYOUT_TYPE( h, contact_set );
       STYX_LAYOUT_FIELD( h, contact_set, keys );
       STYX_LAYOUT_FIELD( h, contact_set, manifolds );
@@ -65149,6 +65261,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_set, impulses );
       STYX_LAYOUT_FIELD( h, contact_set, blows );
       STYX_LAYOUT_FIELD( h, contact_set, sleeps );
+      STYX_LAYOUT_FIELD( h, contact_set, hits );
       STYX_LAYOUT_FIELD( h, contact_set, count );
       STYX_LAYOUT_FIELD( h, contact_set, room );
       STYX_LAYOUT_FIELD( h, contact_set, reach );

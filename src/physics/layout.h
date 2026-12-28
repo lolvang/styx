@@ -156,6 +156,9 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, resting_set, latest );
       STYX_LAYOUT_FIELD( h, resting_set, first );
       STYX_LAYOUT_FIELD( h, resting_set, arena );
+      STYX_LAYOUT_TYPE( h, contact_hit );
+      STYX_LAYOUT_FIELD( h, contact_hit, speed );
+      STYX_LAYOUT_FIELD( h, contact_hit, impulse );
       STYX_LAYOUT_TYPE( h, contact_set );
       STYX_LAYOUT_FIELD( h, contact_set, keys );
       STYX_LAYOUT_FIELD( h, contact_set, manifolds );
@@ -164,6 +167,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_set, impulses );
       STYX_LAYOUT_FIELD( h, contact_set, blows );
       STYX_LAYOUT_FIELD( h, contact_set, sleeps );
+      STYX_LAYOUT_FIELD( h, contact_set, hits );
       STYX_LAYOUT_FIELD( h, contact_set, count );
       STYX_LAYOUT_FIELD( h, contact_set, room );
       STYX_LAYOUT_FIELD( h, contact_set, reach );

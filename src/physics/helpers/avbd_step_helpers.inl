@@ -6,6 +6,7 @@
 #include "avbd_memory_helpers.inl"
 #include "avbd_overlap_helpers.inl"
 #include "avbd_wide_helpers.inl"
+#include "hits_helpers.inl"
 #include "threads_helpers.inl"
 
 // The AVBD step: one implicit Euler step, minimised one body at a time. Each body takes a Newton
@@ -1026,6 +1027,7 @@ namespace styx {
           );
         }
         bounce_points( w, state, s.source, s.pair_count, scratch );
+        fill_hits( w, threads );
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
           avbd_joint &j = with_joints.rows.items[i];
           store_joint( w, j, s.start, state.joints[j.index], h );

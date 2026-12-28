@@ -201,6 +201,13 @@ namespace styx {
       contact_sleep               sleep;
     };
 
+    // What find_hits (hits.h) goes by, for its searches to read no more than this of most contacts:
+    // rounded, and with what the step before had of the same blow.
+    struct contact_hit {
+      fp32 speed;   // m/s, that the fastest point which pushed closed with; below 0 if none did
+      fp32 impulse; // N s
+    };
+
     // The contacts of one search, sorted by a, then b: contact i has place i in every array.
     struct contact_set {
       contact_key                 *keys;
@@ -210,6 +217,8 @@ namespace styx {
       contact_impulse             *impulses;
       contact_blow                *blows;
       contact_sleep               *sleeps;
+      // by speed; empty until a solver has stored what the contacts gave
+      col::scan_array<contact_hit> hits;
       uint32                       count;
       uint32                       room;  // how many the arrays hold
       usize                        bytes; // that they take in the arena
@@ -308,9 +317,10 @@ namespace styx {
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
     // may push to them while the world lives. Each has room for 5/4 of the most pairs that a search
-    // was given, sizeof( contact_pair ) each, about 2.1 KB, of which it touches what the contacts
-    // use. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact ) each
-    // and slightly more than that; it keeps its size when they wake, for the next ones.
+    // was given, sizeof( contact_pair ) and 9 bytes each, about 2.1 KB, of which it touches what
+    // the contacts use. `resting` holds those of sleeping bodies in the same way, sizeof(
+    // resting_contact ) each and slightly more than that; it keeps its size when they wake, for the
+    // next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
       mem::arena_ref contacts_b, mem::arena_ref resting,

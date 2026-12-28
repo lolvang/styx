@@ -183,5 +183,103 @@ namespace styx {
         }
       }
     }
+
+    // Whether a contact is a hit, found by looking at it alone.
+    inline bool seen_hit( const world &w, uint32 i, const hit_options &o, fp64 &speed ) {
+      const auto sum = []( const contact_set &s, uint32 at, fp64 &fastest ) {
+        fp64 impulse = 0;
+        fastest      = 0;
+        for( uint32 k = 0; k < s.keys[at].count; ++k ) {
+          const fp64 given = s.blows[at].given[k];
+          impulse += given > 0 ? given : 0;
+          fastest = given > 0 ? std::fmax( fastest, s.blows[at].closing[k] ) : fastest;
+        }
+        return impulse;
+      };
+      const contact_key &c       = w.contacts.keys[i];
+      fp64               impulse = sum( w.contacts, i, speed );
+      if( speed > 0.5 && c.from != no_contact && !c.from_resting ) {
+        fp64       before = 0;
+        const fp64 more   = sum( w.last_contacts, c.from, before );
+        if( before > 0.5 ) {
+          speed = std::fmax( speed, before );
+          impulse += more;
+        }
+      }
+      return impulse > 0 && impulse >= o.impulse && speed >= o.speed && speed < o.speed_below;
+    }
+
+    // find_hits gives just the contacts that a look at every one gives, whatever the limits, with
+    // both solvers, bounces, joints and threads.
+    TEST_CASE( "physics_hits_are_all_there_are" ) {
+      mem::growing_arena pool_memory( 1 << 16, 1 << 16, 1 << 24 );
+      thr::pool_options  four;
+      four.threads = 4;
+      thr::pool pool( pool_memory, four );
+      for( uint32 i = 0; i < 4; ++i ) {
+        step_scene     s( 610 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        s.add_ground();
+        split_mix::Rng64 rng( 5 );
+        for( uint32 k = 0; k < 600; ++k ) {
+          const vec3    at( k % 10 * 1.1, 0.6 + 1.2 * ( k / 100 ), k / 10 % 10 * 1.1 );
+          const body_id b    = k % 3 == 0 ? s.add_ball_at( at, 1000 ) : s.add_cube( at );
+          s.at( b ).velocity = vec3( rng.drand( -4, 4 ), rng.drand( -6, 0 ), rng.drand( -4, 4 ) );
+          s.at( b ).restitution = k % 7 == 0 ? 0.6 : 0;
+        }
+        uint32 wrong = 0, fast = 0, most = 0;
+        for( uint32 step_nr = 0; step_nr < 25; ++step_nr ) {
+          step( s.w, &state, s.dt, s.o, s.scratch, i < 2 ? nullptr : &pool.outside );
+          most                = s.w.contacts.count > most ? s.w.contacts.count : most;
+          const fp64 speeds[] = { 0, 0.4, 1, 3, 6, unbounded };
+          for( uint32 a = 0; a < 5; ++a ) {
+            for( uint32 b = a + 1; b < 6; ++b ) {
+              hit_options o;
+              o.speed                    = speeds[a];
+              o.speed_below              = speeds[b];
+              o.impulse                  = ( a + b ) % 3 * 500;
+              const usize           mark = s.scratch.pos();
+              const col::slice<hit> hits = find_hits( s.w, o, s.scratch );
+              usize                 next = 0;
+              for( uint32 c = 0; c < s.w.contacts.count; ++c ) {
+                fp64 speed = 0;
+                if( seen_hit( s.w, c, o, speed ) ) {
+                  wrong += next < hits.count && hits.data[next].contact == c &&
+                               hits.data[next].speed == speed ?
+                             0 :
+                             1;
+                  ++next;
+                }
+              }
+              wrong += next == hits.count ? 0 : 1;
+              fast += a == 3 ? uint32( next ) : 0;
+              s.scratch.pop( s.scratch.pos() - mark );
+            }
+          }
+        }
+        CAPTURE( i );
+        CHECK( wrong == 0 );
+        CHECK( fast > 100 );
+        CHECK( most > 600 ); // enough for threads to share them
+      }
+    }
+
+    // A search without a solver after it leaves no hits from an earlier step.
+    TEST_CASE( "physics_hits_none_before_a_solver" ) {
+      step_scene s( 3 );
+      s.add_ground();
+      const body_id ball    = s.add_ball_at( vec3( 0, 0.3, 0 ), 1000 );
+      s.at( ball ).velocity = vec3( 0, -5, 0 );
+      s.run( 1 );
+      CHECK( find_hits( s.w, hit_options(), s.scratch ).count == 1 );
+      for( uint32 i = 0; i < 2; ++i ) {
+        const col::slice<body_pair> pairs = find_pairs( s.w, s.o.contacts.reach, s.dt, s.scratch );
+        find_contacts( s.w, pairs, s.o.contacts, s.dt, s.scratch );
+        REQUIRE( s.w.contacts.count == 1 );
+        CHECK( find_hits( s.w, hit_options(), s.scratch ).count == 0 );
+      }
+    }
   } // namespace physics_test
 } // namespace styx

@@ -16,6 +16,9 @@ namespace styx {
       // are pressed together count too: a force F over a step of dt seconds gives F dt.
       fp64 speed   = 1;
       fp64 impulse = 0;
+      // And it closed slower than this, m/s. So one search can ask for those of 1 to 5 m/s and
+      // another for those of 5 and up, and no hit is in both.
+      fp64 speed_below = unbounded;
     };
 
     struct hit {
@@ -28,7 +31,7 @@ namespace styx {
       bool again;   // the rest of a blow that the last step's hits, by the same options, held
     };
 
-    // The contacts that pushed in the last step at no less than both thresholds, in the order of
+    // The contacts that pushed in the last step within the options' limits, in the order of
     // w.contacts. Call it after step or a solver, before bodies are added, removed or moved.
     //
     // One blow is one hit, most often: a body that lands and stays is none in the next step. A
@@ -39,7 +42,9 @@ namespace styx {
     // the surface. Then the second step's hit has the speed and the impulse of both, and says so
     // in `again` if the first was listed too, which it is with what it had come to.
     //
-    // The hits lie in the arena, for the caller to give back: 128 bytes each.
+    // The hits lie in the arena, for the caller to give back: 128 bytes each. It reads little of
+    // the contacts that are too slow or too fast (col::scan_array), so several searches with limits
+    // of their own cost about what their hits do.
     //
     // By then the bodies have pushed each other in full, so what a caller breaks for it has already
     // stopped what hit it.
