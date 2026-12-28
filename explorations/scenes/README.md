@@ -80,8 +80,9 @@ m across (`grid.h`). What the ball leaves behind is stored as bytes and removed,
 the ball does. On its second lap it meets what it knocked over on the first.
 
 The view goes along with the ball, and an orange line is the edge of what is loaded. What is outside
-is drawn faintly where it was last. `roaming.h` has the store, and shows what a caller of the grid
-has to do.
+is drawn faintly where it was last. What reaches over the edge is frozen and drawn light blue: it
+stands still, and goes on with the speed that it had once the edge has moved past it. `roaming.h`
+has the store, and shows what a caller of the grid has to do.
 
 ## How far each scene gets
 

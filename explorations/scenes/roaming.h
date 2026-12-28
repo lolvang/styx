@@ -19,6 +19,7 @@ namespace scenes {
     state_awake  = 1,
     state_asleep = 2,
     state_stored = 3, // not in memory
+    state_frozen = 4, // in memory, but reaches over the border: stands still, its speed kept
   };
 
   // A body as it was when it was last in memory, in the world as it was built: the grid moves the
@@ -72,7 +73,7 @@ namespace scenes {
         last_seen &at = r.seen[b.lasting_id - 1];
         at.position   = b.position + origin;
         at.rotation   = b.rotation;
-        at.state      = b.asleep ? state_asleep : state_awake;
+        at.state      = b.frozen ? state_frozen : b.asleep ? state_asleep : state_awake;
       }
     }
   }

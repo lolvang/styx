@@ -79,8 +79,9 @@
   they part, the steps are too long. Under a fine run it is the other solver's: where those part, one of the
   solvers is wrong, or it is chance.</p>
   <p>In the world loaded round a rolling ball, the view goes along with the ball. The orange line is the edge
-  of what is loaded: what lies wholly outside is not in memory, and is drawn faintly where it was last. In
-  memory counts the ground's 81 pieces too.</p>
+  of what is loaded: what lies wholly outside is not in memory, and is drawn faintly where it was last. What
+  reaches over the edge is frozen, and light blue: it stands still, and goes on with the speed that it had once
+  the edge has moved past it. In memory counts the ground's 81 pieces too.</p>
   <p>Woken: after the last frame everything is woken and goes on for a second. This is how many of the bodies
   that slept went further than 10 mm, and the furthest way. Lower is better: many, or a long way, means that
   they slept where nothing held them. What something hits in that second counts too.</p>
@@ -100,7 +101,10 @@ const byId = id => document.getElementById(id);
 const LEAD = 5, EACH = 8; // numbers before the bodies in a frame, and per body
 const ROAM = 7; // more before them where only a part of the world is loaded: the focus and the borders
 const leadOf = scene => LEAD + (scene.roams ? ROAM : 0);
-const GROUND = 6, STORED = 3; // a colour, and the state of a body that isn't in memory
+const GROUND = 6; // a colour
+const GONE = 0, ASLEEP = 2, STORED = 3, FROZEN = 4; // states of a body (body_state in roaming.h)
+const PALE = [0.8, 0.8, 0.8]; // what sleepers turn towards
+const ICE = [0.2, 0.85, 1.0]; // what frozen ones turn towards
 
 // A run's numbers: each was stored less its straight course from the two frames before, the bytes
 // sorted by their place.
@@ -407,11 +411,11 @@ function placeBodies(run, frame, sky) {
         b.data.set([x, 0.08, z, 0, 0, turn ? half : 0, 0, turn ? half : 1, ...EDGE, 0], to);
         return;
       }
-      const at = from + e.index * EACH, state = v[at], stored = state === STORED;
-      const fade = stored ? 0.75 : state === 2 && pale ? 0.45 : 0;
+      const at = from + e.index * EACH, state = v[at];
+      const [fade, towards] = state === STORED ? [0.75, sky] : state === FROZEN ? [0.8, ICE] : state === ASLEEP && pale ? [0.45, PALE] : [0, PALE];
       for (let k = 0; k < 3; ++k) {
-        b.data[to + k] = state === 0 ? 1e6 : v[at + 1 + k] / 1000;
-        b.data[to + 8 + k] = e.colour[k] + ((stored ? sky[k] : 0.8) - e.colour[k]) * fade;
+        b.data[to + k] = state === GONE ? 1e6 : v[at + 1 + k] / 1000;
+        b.data[to + 8 + k] = e.colour[k] + (towards[k] - e.colour[k]) * fade;
       }
       for (let k = 0; k < 4; ++k) {
         b.data[to + 4 + k] = v[at + 4 + k] / 1e4;
