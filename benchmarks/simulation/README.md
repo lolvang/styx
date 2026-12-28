@@ -269,17 +269,23 @@ whole steps are taken in between.
 
 | world | rest of the step | contacts alone | 2 threads | 4 | 8 | 16 |
 |---|---:|---:|---:|---:|---:|---:|
-| mixed, 384 bodies | 1155 | 378 | 227 | 158 | 108 | 95 |
-| heap, 3,005 bodies | 1255 | 1501 | 905 | 491 | 274 | 156 |
-| stacks, 10,000 bodies | 873 | 256 | 208 | 141 | 104 | 84 |
-| storm, 10,001 bodies | 553 | 435 | 236 | 139 | 77 | 44 |
+| mixed, 384 bodies | 1180 | 387 | 228 | 160 | 108 | 92 |
+| heap, 3,005 bodies | 1299 | 1482 | 849 | 463 | 280 | 149 |
+| stacks, 10,000 bodies | 847 | 210 | 143 | 106 | 86 | 69 |
+| storm, 10,001 bodies | 574 | 463 | 228 | 140 | 77 | 45 |
 
-Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 5 runs,
+Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 6 runs,
 on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. Only the search for
 contacts uses the threads.
 
-The heap and the storm go 9.6 and 10 times as fast on 16 threads. Stacks gain 3 times: a contact
-takes 0.3 us there and is 2,432 bytes, so the threads wait for memory. Smaller or larger rounds, and
-copying only the points a contact has, didn't change that by more than the noise, or cost elsewhere.
+The heap and the storm go about 10 times as fast on 16 threads. Stacks gain 3 times: a contact is
+quick to compute there and is 2,160 bytes, so the threads wait for memory. Smaller or larger rounds,
+and copying only the points a contact has, didn't change that by more than the noise, or cost
+elsewhere.
+
+Each part of a contact lies in an array of its own, so that a pass reads only what it needs. While
+a contact was one struct of 2,432 bytes, the search took 1.2 to 1.3 times as long in the stacks,
+up to 1.1 times in the heap, and the same in the storm. The solver, which takes most of the rest of
+the step, didn't change by more than the noise.
 
 A note says if the bodies end anywhere else than without a pool. They never have.

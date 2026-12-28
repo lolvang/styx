@@ -19,7 +19,7 @@ namespace styx {
     };
 
     struct hit {
-      uint32  contact; // in w.contacts.items, for what else there is to know: friction, each point
+      uint32  contact; // its place in w.contacts, which has more: friction, each point
       body_id a, b;    // a's slot is below b's
       vec3    point;   // in the world, where the bodies are now: the middle of what pushed
       vec3    normal;  // from B to A

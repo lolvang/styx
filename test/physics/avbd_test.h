@@ -93,10 +93,9 @@ namespace styx {
       }
       // What a contact gave along its normal, N s.
       fp64 push_of( uint32 contact ) const {
-        const contact_pair &c     = w.contacts.items[contact];
-        fp64                total = 0;
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          total += c.impulse.given[k];
+        fp64 total = 0;
+        for( uint32 k = 0; k < w.contacts.keys[contact].count; ++k ) {
+          total += w.contacts.blows[contact].given[k];
         }
         return total;
       }
@@ -291,11 +290,11 @@ namespace styx {
       for( int i = 0; i < 180; ++i ) {
         s.run( 1 );
         for( uint32 k = 0; k < s.w.contacts.count; ++k ) {
-          const contact_pair &c = s.w.contacts.items[k];
-          for( uint32 q = 0; q < c.m.count; ++q ) {
-            pushed += c.impulse.normal[q];
+          const contact_impulse &gave = s.w.contacts.impulses[k];
+          for( uint32 q = 0; q < s.w.contacts.keys[k].count; ++q ) {
+            pushed += gave.normal[q];
           }
-          held += len( c.impulse.friction );
+          held += len( gave.friction );
         }
       }
       const fp64 share = held / ( s.w.bodies[1].friction * pushed );
@@ -658,7 +657,7 @@ namespace styx {
           s.run( 1 );
           up = std::fmax( up, s.w.bodies[1].velocity.y );
           for( uint32 c = 0; c < s.w.contacts.count; ++c ) {
-            given += s.w.contacts.items[c].impulse.given[0];
+            given += s.w.contacts.blows[c].given[0];
           }
         }
         CAPTURE( i, up, given / mass );

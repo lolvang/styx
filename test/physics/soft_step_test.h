@@ -85,11 +85,10 @@ namespace styx {
         // each contact carries the boxes above it: 10,000 N each, for a sixtieth of a second
         REQUIRE( s.w.contacts.count == 5 );
         for( uint32 i = 0; i < 5; ++i ) {
-          const contact_pair &c     = s.w.contacts.items[i];
-          fp64                total = 0, given = 0;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
-            total += c.impulse.normal[k];
-            given += c.impulse.given[k];
+          fp64 total = 0, given = 0;
+          for( uint32 k = 0; k < s.w.contacts.keys[i].count; ++k ) {
+            total += s.w.contacts.impulses[i].normal[k];
+            given += s.w.contacts.blows[i].given[k];
           }
           const fp64 weight = ( 5 - i ) * 10000.0 / 60;
           CHECK( std::fabs( total - weight ) < 0.01 * weight );
@@ -198,7 +197,7 @@ namespace styx {
         CHECK( std::fabs( c.velocity.x + 0.5 * c.angular_velocity.z ) < 0.02 );
         bool turned = false;
         for( uint32 k = 0; k < s.w.contacts.count; ++k ) {
-          turned = turned || len( s.w.contacts.items[k].impulse.rolling ) > 0;
+          turned = turned || len( s.w.contacts.impulses[k].rolling ) > 0;
         }
         CHECK( turned == ( i == 1 ) );
       }

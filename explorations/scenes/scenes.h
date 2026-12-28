@@ -233,8 +233,8 @@ namespace scenes {
     const usize         mark   = s.scratch.pos();
     algo::disjoint_sets clumps = algo::make_disjoint_sets( s.w.body_count, s.scratch );
     for( uint32 i = 0; i < s.w.contacts.count; ++i ) {
-      const physics::contact_pair &c = s.w.contacts.items[i];
-      if( c.m.count > 0 && c.m.points[0].distance < 0.005 ) {
+      const physics::contact_key &c = s.w.contacts.keys[i];
+      if( c.count > 0 && s.w.contacts.manifolds[i].points[0].distance < 0.005 ) {
         algo::join( clumps, c.a, c.b );
       }
     }

@@ -440,7 +440,7 @@ namespace styx {
           const resting_contact &a = s.w.resting.items[i], &b = t.w.resting.items[i];
           REQUIRE( a.held == b.held );
           held += b.held ? 1 : 0;
-          for( uint32 n = 0; b.held && n < b.contact.m.count; ++n ) {
+          for( uint32 n = 0; b.held && n < b.contact.key.count; ++n ) {
             const geo::manifold_point &p = a.contact.m.points[n], &q = b.contact.m.points[n];
             off = std::fmax( off, len( p.point_a - by - q.point_a ) );
             off = std::fmax( off, len( p.point_b - by - q.point_b ) );

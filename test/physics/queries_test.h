@@ -132,21 +132,16 @@ namespace styx {
         // the search passes over the pairs of which neither body moves
         uint32 at = 0;
         for( usize j = 0; j < cs.count; ++j ) {
-          contact_pair have = cs[j];
+          const contact_key &have = cs[j].key;
           while( at < w.contacts.count &&
-                 ph::comes_before( w.contacts.items[at], body_pair{ have.a, have.b } ) ) {
+                 ph::comes_before( w.contacts.keys[at], body_pair{ have.a, have.b } ) ) {
             ++at;
           }
           if(
-            at < w.contacts.count && w.contacts.items[at].a == have.a &&
-            w.contacts.items[at].b == have.b
+            at < w.contacts.count && w.contacts.keys[at].a == have.a &&
+            w.contacts.keys[at].b == have.b
           ) {
-            contact_pair want = w.contacts.items[at];
-            wrong += !same_contacts(
-                       contact_set{ &have, 1, 0, found }, contact_set{ &want, 1, 0, found }
-                     ) ?
-                       1 :
-                       0;
+            wrong += !alike( cs[j], contact_at( w.contacts, at ) ) ? 1 : 0;
             ++next;
           } else {
             const body &a = w.bodies[have.a], &b = w.bodies[have.b];
@@ -154,7 +149,7 @@ namespace styx {
           }
         }
         for( uint32 j = 0; j < w.contacts.count; ++j ) {
-          next -= w.contacts.items[j].a == i || w.contacts.items[j].b == i ? 1 : 0;
+          next -= w.contacts.keys[j].a == i || w.contacts.keys[j].b == i ? 1 : 0;
         }
         wrong += next != 0 ? 1 : 0;
         touching += uint32( cs.count );
@@ -196,8 +191,8 @@ namespace styx {
       const contact_options          o;
       const col::slice<contact_pair> cs = find_contacts_of( w, box, o, memory, scratch );
       REQUIRE( cs.count == 1 );
-      CHECK( cs[0].a == ground.slot );
-      CHECK( cs[0].m.count == 4 );
+      CHECK( cs[0].key.a == ground.slot );
+      CHECK( cs[0].key.count == 4 );
       CHECK( w.contacts.count == 0 );
       CHECK( w.searches == 0 );
       remove_body( w, box );

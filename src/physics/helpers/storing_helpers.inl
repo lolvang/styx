@@ -127,7 +127,7 @@ namespace styx {
       struct stored_contact {
         bool   among; // the other body is among the bytes too
         uint64 other; // its place there, else its lasting id
-        fp64   force; // contact_pair::asleep_force
+        fp64   force; // contact_sleep::force
         fp64   twist; // about the normal: the same for both bodies
         vec3   friction, rolling;
         uint8  count;
@@ -228,8 +228,8 @@ namespace styx {
           p.first_joint[later] = i;
         }
         for( uint32 i = w.contacts.count; i-- > 0; ) {
-          const contact_pair &c = w.contacts.items[i];
-          const uint32        a = p.place[c.a], b = p.place[c.b];
+          const contact_key &c = w.contacts.keys[i];
+          const uint32       a = p.place[c.a], b = p.place[c.b];
           if( a == no_body && b == no_body ) {
             continue;
           }
@@ -246,29 +246,30 @@ namespace styx {
 
       // Writes a contact behind the body at `place`, if it belongs there. How many it wrote.
       inline uint32 write_contact(
-        const world &w, const save_plan &p, uint32 place, const contact_pair &c,
+        const world &w, const save_plan &p, uint32 place, const old_contact &from,
         mem::arena_ref memory
       ) {
-        const uint32 slot = p.slots[place], other = c.a == slot ? c.b : c.a;
-        const body  &o = w.bodies[other];
-        const bool   here =
+        const contact_key &c    = *from.key;
+        const uint32       slot = p.slots[place], other = c.a == slot ? c.b : c.a;
+        const body        &o = w.bodies[other];
+        const bool         here =
           c.generation_a == w.bodies[c.a].generation && c.generation_b == w.bodies[c.b].generation;
         const bool among = p.place[other] != no_body;
         if( !here || ( among ? p.place[other] > place : o.lasting_id == 0 ) ) {
           return 0;
         }
         const fp64     side = c.a == slot ? 1 : -1;
-        const vec3    *at   = c.a == slot ? c.local_a : c.local_b;
+        const vec3    *at   = c.a == slot ? from.anchors->local_a : from.anchors->local_b;
         stored_contact r;
         r.among    = among;
         r.other    = among ? p.place[other] : o.lasting_id;
-        r.force    = c.asleep_force;
-        r.twist    = c.impulse.twist;
-        r.friction = c.impulse.friction * side;
-        r.rolling  = c.impulse.rolling * side;
-        r.count    = uint8( c.m.count );
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          r.normal[k] = c.impulse.normal[k];
+        r.force    = from.sleep->force;
+        r.twist    = from.impulse->twist;
+        r.friction = from.impulse->friction * side;
+        r.rolling  = from.impulse->rolling * side;
+        r.count    = c.count;
+        for( uint32 k = 0; k < c.count; ++k ) {
+          r.normal[k] = from.impulse->normal[k];
           r.point[k]  = at[k];
         }
         uint8            room[record_room];
@@ -318,11 +319,11 @@ namespace styx {
           ++r.joints;
         }
         for( uint32 i = p.first_contact[place]; i != no_contact; i = p.next_contact[i] ) {
-          r.contacts += write_contact( w, p, place, w.contacts.items[i], memory );
+          r.contacts += write_contact( w, p, place, old_at( w.contacts, i ), memory );
         }
         for( uint32 at            = r.kind == stored_static ? no_contact : w.resting.first[slot];
              at != no_contact; at = next_resting( w, at, slot ) ) {
-          r.contacts += write_contact( w, p, place, w.resting.items[at].contact, memory );
+          r.contacts += write_contact( w, p, place, old_of( w.resting.items[at].contact ), memory );
         }
         p.joints += r.joints;
         p.contacts += r.contacts;
@@ -478,14 +479,14 @@ namespace styx {
       // Gives a contact that was found now what the body in `slot` got from it when it was stored,
       // each point from the closest one then.
       inline void give_stored( contact_pair &c, uint32 slot, const stored_contact &r ) {
-        const fp64  side                                  = c.a == slot ? 1 : -1;
-        const vec3 *at                                    = c.a == slot ? c.local_a : c.local_b;
+        const fp64  side = c.key.a == slot ? 1 : -1;
+        const vec3 *at   = c.key.a == slot ? c.anchors.local_a : c.anchors.local_b;
         bool        taken[geometric::manifold_point_room] = {};
-        c.asleep_force                                    = r.force;
+        c.sleep.force                                     = r.force;
         c.impulse.twist                                   = r.twist;
         c.impulse.friction                                = r.friction * side;
         c.impulse.rolling                                 = r.rolling * side;
-        for( uint32 i = 0; i < c.m.count; ++i ) {
+        for( uint32 i = 0; i < c.key.count; ++i ) {
           uint32 best   = r.count;
           fp64   best_d = contact_margin * contact_margin;
           for( uint32 k = 0; k < r.count; ++k ) {
@@ -518,10 +519,10 @@ namespace styx {
             continue;
           }
           contact_pair c = contact_of( w, p, nullptr, o, scratch );
-          if( c.m.count == 0 ) {
+          if( c.key.count == 0 ) {
             continue;
           }
-          c.asleep_middle = vec3( 0, 0, 0 );
+          c.sleep.middle = vec3( 0, 0, 0 );
           for( uint32 k = 0; k < count; ++k ) {
             const stored_contact &r = theirs[k];
             const bool            same =

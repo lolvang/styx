@@ -44,20 +44,22 @@ namespace styx {
       // divided by the share that a step carries over, so that the first step starts with all of
       // it.
       inline avbd_contact_memory contact_from(
-        const world &w, const contact_pair &c, fp64 h, const avbd_options &o
+        const world &w, uint32 at, fp64 h, const avbd_options &o
       ) {
-        avbd_contact_memory m   = fresh_contact( w.searches );
-        const fp64          per = -1 / ( h * o.tuning.force_kept );
-        const fp64          k   = pair_stiffness( w, c.a, c.b, h );
-        for( uint32 i = 0; i < c.m.count; ++i ) {
+        const contact_key     &c    = w.contacts.keys[at];
+        const contact_impulse &gave = w.contacts.impulses[at];
+        avbd_contact_memory    m    = fresh_contact( w.searches );
+        const fp64             per  = -1 / ( h * o.tuning.force_kept );
+        const fp64             k    = pair_stiffness( w, c.a, c.b, h );
+        for( uint32 i = 0; i < c.count; ++i ) {
           avbd_point_memory &p = m.point[i];
-          p.lambda_n           = c.impulse.normal[i] * per;
-          p.push               = c.impulse.normal[i] / h;
+          p.lambda_n           = gave.normal[i] * per;
+          p.push               = gave.normal[i] / h;
           p.penalty[0] = p.penalty[1] = takeover_normal * k;
         }
-        m.friction.lambda_t = c.impulse.friction * per;
-        m.friction.lambda_w = c.impulse.twist * per;
-        m.friction.lambda_r = c.impulse.rolling * per;
+        m.friction.lambda_t = gave.friction * per;
+        m.friction.lambda_w = gave.twist * per;
+        m.friction.lambda_r = gave.rolling * per;
         for( int axis = 0; axis < 3; ++axis ) {
           m.friction.penalty[0][axis] = m.friction.penalty[1][axis] = takeover_friction * k;
         }
@@ -164,7 +166,7 @@ namespace styx {
       // What a contact continues, or nullptr when this solver didn't step that last.
       inline const avbd_contact_memory *memory_before(
         const world &w, const avbd_state &s, const avbd_contact_set &old, bool knows,
-        const contact_pair &c
+        const contact_key &c
       ) {
         if( c.from_resting ) {
           const bool there = c.from < s.resting.count &&
@@ -208,18 +210,18 @@ namespace styx {
         to.count = w.contacts.count;
         to.items = to.arena.push_array<avbd_contact_memory>( to.count );
         for( uint32 i = 0; i < to.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
+          const contact_key &c = w.contacts.keys[i];
           if( c.from == no_contact ) {
             to.items[i] = fresh_contact( w.searches );
             continue;
           }
           const avbd_contact_memory *before = memory_before( w, s, old, knows, c );
           if( before == nullptr ) {
-            to.items[i] = contact_from( w, c, h, o );
+            to.items[i] = contact_from( w, i, h, o );
             continue;
           }
           const avbd_contact_memory &last = *before;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
+          for( uint32 k = 0; k < c.count; ++k ) {
             to.items[i].point[k] = c.from_point[k] == no_point ?
                                      avbd_point_memory{ 0, 0, { 0, 0 } } :
                                      last.point[c.from_point[k]];

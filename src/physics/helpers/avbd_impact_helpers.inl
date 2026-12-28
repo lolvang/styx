@@ -107,15 +107,16 @@ namespace styx {
         r.impulse = held;
       }
 
-      // The normal row of a contact's point k. It may close its gap within the step, and bounces
+      // The normal row of contact i's point k. It may close its gap within the step, and bounces
       // where it would close it faster than the world's threshold.
       inline impact_row point_row(
-        const world &w, const contact_pair &c, const contact_points &points, uint32 k, fp64 h
+        const world &w, uint32 i, const contact_points &points, uint32 k, fp64 h
       ) {
+        const contact_key               &c  = w.contacts.keys[i];
         const geometric::manifold_point &p  = points.p[k];
         const body                      &ba = w.bodies[c.a];
         const body                      &bb = w.bodies[c.b];
-        const vec3                       n  = c.m.normal;
+        const vec3                       n  = w.contacts.manifolds[i].normal;
         const vec3                       ra = p.point_a - ba.position, rb = p.point_b - bb.position;
         impact_row                       r =
           impact_row_of( w, c.a, c.b, impact_push, n, cross( ra, n ), -cross( rb, n ) );
@@ -136,12 +137,13 @@ namespace styx {
 
       // The friction row of the same point, along the way it slides.
       inline impact_row slide_row(
-        const world &w, const contact_pair &c, const contact_points &points, uint32 k
+        const world &w, uint32 i, const contact_points &points, uint32 k
       ) {
+        const contact_key               &c    = w.contacts.keys[i];
         const geometric::manifold_point &p    = points.p[k];
         const body                      &ba   = w.bodies[c.a];
         const body                      &bb   = w.bodies[c.b];
-        const vec3                       n    = c.m.normal;
+        const vec3                       n    = w.contacts.manifolds[i].normal;
         const vec3                       half = n * ( p.distance * 0.5 );
         const vec3 ra = p.point_a - half - ba.position, rb = p.point_b + half - bb.position;
         const vec3 slip  = ba.velocity + cross( ba.angular_velocity, ra ) - bb.velocity -
@@ -198,14 +200,14 @@ namespace styx {
         bool          any  = false;
         usize         room = 1;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c        = cs.items[i];
-          const bool          joined_a = is_joined( js, c.a ), joined_b = is_joined( js, c.b );
+          const contact_key &c        = cs.keys[i];
+          const bool         joined_a = is_joined( js, c.a ), joined_b = is_joined( js, c.b );
           if( !joined_a && !joined_b ) {
             continue;
           }
-          room += 2 * c.m.count;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
-            const impact_row r = point_row( w, c, points[i], k, h );
+          room += 2 * c.count;
+          for( uint32 k = 0; k < c.count; ++k ) {
+            const impact_row r = point_row( w, i, points[i], k, h );
             if( speed_of( w, r ) - r.target < -t.impact_speed ) {
               hit[root[c.a]] |= joined_a ? 1 : 0;
               hit[root[c.b]] |= joined_b ? 1 : 0;
@@ -235,13 +237,13 @@ namespace styx {
         uint32      *point = scratch.push_array<uint32>( room );
         uint32       count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c    = cs.items[i];
-          const bool          in_a = is_joined( js, c.a ) && hit[root[c.a]];
-          const bool          in_b = is_joined( js, c.b ) && hit[root[c.b]];
-          for( uint32 k = 0; k < c.m.count && ( in_a || in_b ); ++k ) {
+          const contact_key &c    = cs.keys[i];
+          const bool         in_a = is_joined( js, c.a ) && hit[root[c.a]];
+          const bool         in_b = is_joined( js, c.b ) && hit[root[c.b]];
+          for( uint32 k = 0; k < c.count && ( in_a || in_b ); ++k ) {
             point[count]         = most * i + k;
-            rows[count]          = point_row( w, c, points[i], k, h );
-            rows[count + 1]      = slide_row( w, c, points[i], k );
+            rows[count]          = point_row( w, i, points[i], k, h );
+            rows[count + 1]      = slide_row( w, i, points[i], k );
             rows[count + 1].push = count;
             count += 2;
           }

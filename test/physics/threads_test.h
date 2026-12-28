@@ -8,18 +8,21 @@ namespace styx {
 
     // To the bit, but for zeros of either sign, what a search and a solver leave in a contact.
     inline bool same_contact( const contact_pair &a, const contact_pair &b ) {
-      bool r = a.a == b.a && a.b == b.b && a.generation_a == b.generation_a &&
-               a.generation_b == b.generation_b && a.m.count == b.m.count && a.from == b.from &&
-               a.from_resting == b.from_resting && same( a.m.normal, b.m.normal ) &&
-               same( a.normal_b, b.normal_b ) && same( a.impulse.friction, b.impulse.friction ) &&
-               a.asleep_force == b.asleep_force && a.asleep_slot == b.asleep_slot;
-      for( uint32 k = 0; r && k < a.m.count; ++k ) {
+      bool r = a.key.a == b.key.a && a.key.b == b.key.b &&
+               a.key.generation_a == b.key.generation_a &&
+               a.key.generation_b == b.key.generation_b && a.key.count == b.key.count &&
+               a.key.from == b.key.from && a.key.from_resting == b.key.from_resting &&
+               same( a.m.normal, b.m.normal ) && same( a.anchors.normal_b, b.anchors.normal_b ) &&
+               same( a.impulse.friction, b.impulse.friction ) && a.sleep.force == b.sleep.force &&
+               a.sleep.slot == b.sleep.slot;
+      for( uint32 k = 0; r && k < a.key.count; ++k ) {
         r = same( a.m.points[k].point_a, b.m.points[k].point_a ) &&
             same( a.m.points[k].point_b, b.m.points[k].point_b ) &&
             a.m.points[k].distance == b.m.points[k].distance &&
-            a.from_point[k] == b.from_point[k] && same( a.local_a[k], b.local_a[k] ) &&
-            same( a.local_b[k], b.local_b[k] ) && a.impulse.normal[k] == b.impulse.normal[k] &&
-            a.closing[k] == b.closing[k];
+            a.key.from_point[k] == b.key.from_point[k] &&
+            same( a.anchors.local_a[k], b.anchors.local_a[k] ) &&
+            same( a.anchors.local_b[k], b.anchors.local_b[k] ) &&
+            a.impulse.normal[k] == b.impulse.normal[k] && a.blow.closing[k] == b.blow.closing[k];
       }
       return r;
     }
@@ -33,7 +36,7 @@ namespace styx {
                  !same( p.angular_velocity, q.angular_velocity ) || p.asleep != q.asleep;
       }
       for( uint32 i = 0; i < a.contacts.count && wrong == 0; ++i ) {
-        wrong += !same_contact( a.contacts.items[i], b.contacts.items[i] );
+        wrong += !same_contact( contact_at( a.contacts, i ), contact_at( b.contacts, i ) );
       }
       return wrong;
     }

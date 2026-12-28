@@ -207,8 +207,8 @@ namespace styx {
       for( uint32 at = w.resting.first[slot]; at != no_contact;
            at        = ph::next_resting( w, at, slot ) ) {
         const contact_pair &c = w.resting.items[at].contact;
-        r.force += c.asleep_force;
-        for( uint32 k = 0; k < c.m.count; ++k ) {
+        r.force += c.sleep.force;
+        for( uint32 k = 0; k < c.key.count; ++k ) {
           r.push += c.impulse.normal[k];
         }
       }

@@ -586,8 +586,8 @@ namespace styx {
         }
         contact_points *points = scratch.push_array<contact_points>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
-          for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
-            points[i].p[k] = cs.items[i].m.points[k];
+          for( uint32 k = 0; k < cs.keys[i].count; ++k ) {
+            points[i].p[k] = cs.manifolds[i].points[k];
           }
         }
         push_overlaps_apart( w, points, state.contacts.items, o, h, scratch );
@@ -615,12 +615,11 @@ namespace styx {
         algo::edge   *ends       = scratch.push_array<algo::edge>( cs.count );
         uint32        pair_count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          if(
-            c.m.count > 0 && ( w.bodies[c.a].inverse_mass > 0 || w.bodies[c.b].inverse_mass > 0 )
-          ) {
+          const contact_key &c = cs.keys[i];
+          const bool moves     = w.bodies[c.a].inverse_mass > 0 || w.bodies[c.b].inverse_mass > 0;
+          if( c.count > 0 && moves ) {
             ends[pair_count] = algo::edge{ c.a, c.b };
-            set_contact( pairs[pair_count++], w, c, points[i], state.contacts.items[i], i, o );
+            set_contact( pairs[pair_count++], w, points[i], state.contacts.items[i], i, o );
           }
         }
         const algo::key_groups by_pair = touching_of( w, ends, pair_count, scratch );
@@ -693,14 +692,15 @@ namespace styx {
         for( uint32 i = 0; i < pair_count; ++i ) {
           const avbd_contact  &c      = pairs[i];
           avbd_contact_memory &memory = state.contacts.items[c.pair];
-          contact_impulse     &gave   = cs.items[c.pair].impulse;
+          contact_impulse     &gave   = cs.impulses[c.pair];
+          contact_blow        &blow   = cs.blows[c.pair];
           store_contact( c, memory, st, o );
-          store_impulse( c, memory, gave, h );
+          store_impulse( c, memory, gave, blow, h );
           const usize room = geometric::manifold_point_room;
           for( uint32 k = 0; k < c.count; ++k ) {
-            gave.given[k] +=
+            blow.given[k] +=
               pushed != nullptr ? pushed[usize( i ) * room + k] + c.push[k].lambda * h : 0;
-            gave.given[k] += hits != nullptr ? hits[usize( c.pair ) * room + k] : 0;
+            blow.given[k] += hits != nullptr ? hits[usize( c.pair ) * room + k] : 0;
           }
         }
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {

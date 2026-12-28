@@ -103,9 +103,8 @@ static readings read_stage( stage &s ) {
     r.gap = std::fmax( r.gap, 1000 * len( d ) );
   }
   for( uint32 i = 0; i < w.contacts.count; ++i ) {
-    const physics::contact_pair &c = w.contacts.items[i];
-    for( uint32 k = 0; k < c.m.count; ++k ) {
-      r.overlap = std::fmax( r.overlap, -1000 * c.m.points[k].distance );
+    for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
+      r.overlap = std::fmax( r.overlap, -1000 * w.contacts.manifolds[i].points[k].distance );
     }
   }
   r.contacts = w.contacts.count;

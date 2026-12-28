@@ -70,8 +70,8 @@ namespace styx {
       // among the slots. A loop over them then meets all that it reads or writes.
       inline void list_touched( world &w, mem::arena_ref scratch ) {
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          note_active( w, w.contacts.items[i].a );
-          note_active( w, w.contacts.items[i].b );
+          note_active( w, w.contacts.keys[i].a );
+          note_active( w, w.contacts.keys[i].b );
         }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];

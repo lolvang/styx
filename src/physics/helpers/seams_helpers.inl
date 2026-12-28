@@ -18,22 +18,24 @@ namespace styx {
         uint32 other;
         vec3   normal;
       };
-      inline contact_side side_of( const contact_pair &c, uint32 m ) {
-        return c.a == m ? contact_side{ c.b, c.m.normal } : contact_side{ c.a, -c.m.normal };
+      inline contact_side side_of( const contact_set &s, uint32 i, uint32 m ) {
+        const contact_key &c = s.keys[i];
+        const vec3        &n = s.manifolds[i].normal;
+        return c.a == m ? contact_side{ c.b, n } : contact_side{ c.a, -n };
       }
 
-      // Point k of body m's contact, on the other body's surface.
-      inline vec3 point_on_other( const contact_pair &c, uint32 m, uint32 k ) {
-        return c.a == m ? c.m.points[k].point_b : c.m.points[k].point_a;
+      // Point k of body m's contact i, on the other body's surface.
+      inline vec3 point_on_other( const contact_set &s, uint32 i, uint32 m, uint32 k ) {
+        const geometric::manifold_point &p = s.manifolds[i].points[k];
+        return s.keys[i].a == m ? p.point_b : p.point_a;
       }
 
-      // Which points of body m's contact c, with P, are covered by Q, which m touches in cq, as
-      // bits.
+      // Which points of body m's contact i, with P, are covered by Q, which m touches in contact
+      // j, as bits.
       inline uint32 covered_points(
-        const world &w, uint32 m, const contact_pair &c, const contact_pair &cq,
-        search_boxes &boxes, const seam_options &o
+        const world &w, uint32 m, uint32 i, uint32 j, search_boxes &boxes, const seam_options &o
       ) {
-        const contact_side p = side_of( c, m ), q = side_of( cq, m );
+        const contact_side p = side_of( w.contacts, i, m ), q = side_of( w.contacts, j, m );
         const fp64         along  = dot( p.normal, q.normal );
         const vec3         across = q.normal - p.normal * along;
         const fp64         sine   = len( across );
@@ -44,14 +46,14 @@ namespace styx {
         const fp64                 step  = o.step + linear_slop * 1e-3; // above the rounding
         const vec3                 up    = across / sine;
         const vec3                 into  = ( q.normal * along - p.normal ) / sine; // along Q, to P
-        const vec3                 touch = point_on_other( cq, m, 0 );
+        const vec3                 touch = point_on_other( w.contacts, j, m, 0 );
         const geometric::axis_box &box   = box_at( boxes, q.other, w.bodies[q.other], 0 );
         const geometric::shape     sp    = shape_of( w.bodies[p.other] );
         const geometric::shape     sq    = shape_of( w.bodies[q.other] );
         uint32                     covered = 0;
-        for( uint32 k = 0; k < c.m.count; ++k ) {
+        for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
           // On Q's surface, taken as the plane where m touches it, or close to it?
-          const vec3 at     = point_on_other( c, m, k );
+          const vec3 at     = point_on_other( w.contacts, i, m, k );
           const fp64 height = dot( at - touch, q.normal );
           if( height > step || height < -o.reach || !in_box( at, box, o.reach ) ) {
             continue;
@@ -83,22 +85,25 @@ namespace styx {
         return covered;
       }
 
-      // Gives the contact another normal towards m; the points on m and their distances stay.
-      inline void turn_contact( const world &w, contact_pair &c, uint32 m, const vec3 &to_m ) {
-        const body &a = w.bodies[c.a], &b = w.bodies[c.b];
-        c.m.normal = c.a == m ? to_m : -to_m;
-        c.normal_b = rotate( c.m.normal, conj( b.rotation ) );
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          geometric::manifold_point &q = c.m.points[k];
+      // Gives contact i another normal towards m; the points on m and their distances stay.
+      inline void turn_contact( world &w, uint32 i, uint32 m, const vec3 &to_m ) {
+        const contact_key &c       = w.contacts.keys[i];
+        contact_manifold  &at      = w.contacts.manifolds[i];
+        contact_anchors   &anchors = w.contacts.anchors[i];
+        const body        &a = w.bodies[c.a], &b = w.bodies[c.b];
+        at.normal        = c.a == m ? to_m : -to_m;
+        anchors.normal_b = rotate( at.normal, conj( b.rotation ) );
+        for( uint32 k = 0; k < c.count; ++k ) {
+          geometric::manifold_point &q = at.points[k];
           if( c.a == m ) {
-            q.point_b    = q.point_a - to_m * q.distance;
-            c.local_b[k] = rotate( q.point_b - b.position, conj( b.rotation ) );
+            q.point_b          = q.point_a - to_m * q.distance;
+            anchors.local_b[k] = rotate( q.point_b - b.position, conj( b.rotation ) );
           } else {
-            q.point_a    = q.point_b - to_m * q.distance;
-            c.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
+            q.point_a          = q.point_b - to_m * q.distance;
+            anchors.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
           }
         }
-        set_closing( c, a, b );
+        set_closing( w.contacts.blows[i], at, c.count, a, b );
       }
 
       // Per contact, the contact whose body covered its last open point, or not_covered; for the
@@ -108,14 +113,13 @@ namespace styx {
         const seam_options &o, uint32 *cover
       ) {
         for( usize i = 0; i < own.count; ++i ) {
-          const contact_pair &c    = w.contacts.items[own[i]];
-          const uint32        all  = ( 1u << c.m.count ) - 1;
-          uint32              done = 0;
+          const uint32 all  = ( 1u << w.contacts.keys[own[i]].count ) - 1;
+          uint32       done = 0;
           for( usize j = 0; j < own.count && cover[own[i]] == not_covered; ++j ) {
             if( j == i ) {
               continue;
             }
-            done |= covered_points( w, m, c, w.contacts.items[own[j]], boxes, o );
+            done |= covered_points( w, m, own[i], own[j], boxes, o );
             if( done == all ) {
               cover[own[i]] = own[j];
             }
@@ -127,7 +131,7 @@ namespace styx {
       // seam or where four pieces meet. Then the first of the ring is kept, with the normal between
       // all of theirs, so that something still holds the body. `seen` holds 0s for the contacts.
       inline void open_rings(
-        const world &w, uint32 m, col::slice<const uint32> own, uint32 *cover, uint32 *seen
+        world &w, uint32 m, col::slice<const uint32> own, uint32 *cover, uint32 *seen
       ) {
         for( usize i = 0; i < own.count; ++i ) {
           const uint32 walk = uint32( i ) + 1;
@@ -140,14 +144,14 @@ namespace styx {
             continue; // held by one that stays, or seen to on an earlier walk
           }
           uint32 first = k;
-          vec3   sum   = side_of( w.contacts.items[k], m ).normal;
+          vec3   sum   = side_of( w.contacts, k, m ).normal;
           for( uint32 j = cover[k]; j != k; j = cover[j] ) {
             first = j < first ? j : first;
-            sum   = sum + side_of( w.contacts.items[j], m ).normal;
+            sum   = sum + side_of( w.contacts, j, m ).normal;
           }
           const fp64 l = len( sum );
           if( l > 0.1 ) {
-            turn_contact( w, w.contacts.items[first], m, sum / l );
+            turn_contact( w, first, m, sum / l );
           }
           cover[first] = not_covered;
         }

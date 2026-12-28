@@ -219,16 +219,17 @@ namespace styx {
       // centre, the mean of the points' midpoints, with what the last step left carried over.
       // Built in place, as it is large.
       inline void set_contact(
-        avbd_contact &c, const world &w, const contact_pair &p, const contact_points &points,
+        avbd_contact &c, const world &w, const contact_points &points,
         const avbd_contact_memory &memory, uint32 pair, const avbd_options &o
       ) {
-        const body &ba   = w.bodies[p.a];
-        const body &bb   = w.bodies[p.b];
-        const vec3  n    = p.m.normal;
-        const fp64  keep = o.tuning.force_kept, push = normal_keep( o );
+        const contact_key &p    = w.contacts.keys[pair];
+        const body        &ba   = w.bodies[p.a];
+        const body        &bb   = w.bodies[p.b];
+        const vec3         n    = w.contacts.manifolds[pair].normal;
+        const fp64         keep = o.tuning.force_kept, push = normal_keep( o );
         c.a           = p.a;
         c.b           = p.b;
-        c.count       = p.m.count;
+        c.count       = p.count;
         c.pair        = pair;
         c.friction    = std::sqrt( ba.friction * bb.friction );
         c.rolling     = std::fmax( ba.rolling, bb.rolling );
@@ -394,11 +395,12 @@ namespace styx {
       // The impulse that a pair gave A over `h`, from its memory: a row's force on A is minus its
       // multiplier along its Jacobian.
       inline void store_impulse(
-        const avbd_contact &c, const avbd_contact_memory &m, contact_impulse &to, fp64 h
+        const avbd_contact &c, const avbd_contact_memory &m, contact_impulse &to,
+        contact_blow &blow, fp64 h
       ) {
         for( uint32 k = 0; k < c.count; ++k ) {
-          to.normal[k] = std::fmax( -m.point[k].lambda_n, 0.0 ) * h;
-          to.given[k]  = to.normal[k];
+          to.normal[k]  = std::fmax( -m.point[k].lambda_n, 0.0 ) * h;
+          blow.given[k] = to.normal[k];
         }
         to.friction = m.friction.lambda_t * -h;
         to.twist    = m.friction.lambda_w * -h;

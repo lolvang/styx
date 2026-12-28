@@ -226,11 +226,11 @@ inline void out_and_in( run &r, way how, uint32 *now ) {
     physics::contact_options o;
     physics::find_contacts( w, physics::find_pairs( w, o.reach, 0, s.scratch ), o, 0, s.scratch );
     for( uint32 i = 0; i < w.contacts.count && how == way_impulses; ++i ) {
-      physics::contact_pair &c = w.contacts.items[i];
+      const physics::contact_key &c = w.contacts.keys[i];
       for( uint32 k = 0; k < touched_count; ++k ) {
         const physics::contact_pair &t = touched[k];
-        if( t.a == c.a && t.b == c.b && t.m.count == c.m.count ) {
-          c.impulse = t.impulse;
+        if( t.key.a == c.a && t.key.b == c.b && t.key.count == c.count ) {
+          w.contacts.impulses[i] = t.impulse;
         }
       }
     }

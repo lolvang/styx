@@ -133,64 +133,103 @@ namespace styx {
     constexpr uint32 no_island  = 0xFFFFFFFFu;
     constexpr uint8  no_point   = 0xFF;
 
-    // What a contact gave body A over the last step, in N s and N m s; B got the opposite.
-    struct contact_impulse {
-      // per point along the normal, 0 or more, as the next step starts from it
-      fp64 normal[geometric::manifold_point_room];
-      vec3 friction; // at the contact's centre, a world vector
-      fp64 twist;    // about the normal
-      vec3 rolling;  // across the normal, a world vector
-      // per point, all that it gave, a bounce too: what a caller reads for sounds and damage
-      fp64 given[geometric::manifold_point_room];
-    };
+    // A contact is two bodies that touch, or are close enough to within the next step
+    // (find_contacts, contacts.h). What there is to know about one is split by who needs it, so
+    // that each part of a step reads only its own.
 
-    // Two bodies that touch, or are close enough to within the next step (find_contacts,
-    // contacts.h).
-    struct contact_pair {
-      uint32                      a, b;                       // the bodies' slots, a below b
-      uint32                      generation_a, generation_b; // and which bodies had them
-      geometric::manifold_res     m; // the points; its normal is from B to A
-      geometric::manifold_history h; // for the next search's manifold
-      vec3            local_a[geometric::manifold_point_room]; // the points in A's own frame
-      vec3            local_b[geometric::manifold_point_room]; // and in B's
-      vec3            normal_b;                                // the normal in B's frame
-      contact_impulse impulse;
-      // per point, how fast the bodies closed there along the normal when the contact was found,
-      // before the solver stopped them, m/s; below 0 they parted
-      fp64 closing[geometric::manifold_point_room];
+    // Which bodies, and what contact of the search before it continues.
+    struct contact_key {
+      uint32 a, b;                       // the bodies' slots, a below b
+      uint32 generation_a, generation_b; // and which bodies had them
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
       uint8  from_point[geometric::manifold_point_room];
       bool   from_resting;
-      // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep:
-      // the force between them, N, and the middle of the points in the sleeper's frame. A contact
-      // that came later has no force. While both sleep the force stays; while both are awake it is
-      // below 0.
-      fp64   asleep_force;
-      uint32 asleep_slot; // the sleeper whose frame the middle is in; no_island without
-      vec3   asleep_middle;
+      uint8  count; // points, 1 to manifold_point_room; a caller may set 0, for it not to push
     };
 
-    // The contacts of one search, sorted by a, then b.
-    struct contact_set {
-      contact_pair  *items;
-      uint32         count;
-      fp64           reach; // how far apart its points may be (contact_options, contacts.h)
-      mem::arena_ref arena; // what items lies in
+    // Where they touch, in the world.
+    struct contact_manifold {
+      vec3                      normal; // from B to A
+      geometric::manifold_point points[geometric::manifold_point_room];
     };
+
+    // The same on the bodies.
+    struct contact_anchors {
+      vec3 local_a[geometric::manifold_point_room]; // the points in A's own frame
+      vec3 local_b[geometric::manifold_point_room]; // and in B's
+      vec3 normal_b;                                // the normal in B's frame
+    };
+
+    // What the contact gave body A over the last step, in N s and N m s, as the next step starts
+    // from it; B got the opposite.
+    struct contact_impulse {
+      fp64 normal[geometric::manifold_point_room]; // per point along the normal, 0 or more
+      vec3 friction;                               // at the contact's centre, a world vector
+      fp64 twist;                                  // about the normal
+      vec3 rolling;                                // across the normal, a world vector
+    };
+
+    // How hard the bodies met, per point: what a caller reads for sounds and damage.
+    struct contact_blow {
+      fp64 given[geometric::manifold_point_room]; // all that it gave, a bounce too, N s
+      // how fast they closed there along the normal when the contact was found, before the solver
+      // stopped them, m/s; below 0 they parted
+      fp64 closing[geometric::manifold_point_room];
+    };
+
+    // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep: the
+    // force between them, N, and the middle of the points in the sleeper's frame. A contact that
+    // came later has no force. While both sleep the force stays; while both are awake it is below
+    // 0.
+    struct contact_sleep {
+      vec3   middle;
+      fp64   force;
+      uint32 slot; // the sleeper whose frame the middle is in; no_island without
+    };
+
+    // One contact whole.
+    struct contact_pair {
+      contact_key                 key;
+      contact_manifold            m;
+      geometric::manifold_history h; // for the next search's manifold
+      contact_anchors             anchors;
+      contact_impulse             impulse;
+      contact_blow                blow;
+      contact_sleep               sleep;
+    };
+
+    // The contacts of one search, sorted by a, then b: contact i has place i in every array.
+    struct contact_set {
+      contact_key                 *keys;
+      contact_manifold            *manifolds;
+      geometric::manifold_history *histories; // for the next search's manifolds
+      contact_anchors             *anchors;
+      contact_impulse             *impulses;
+      contact_blow                *blows;
+      contact_sleep               *sleeps;
+      uint32                       count;
+      uint32                       room;  // how many the arrays hold
+      usize                        bytes; // that they take in the arena
+      mem::arena_ref               arena; // what they lie in
+      fp64                         reach; // how far apart points may be (contact_options)
+    };
+
+    // Contact i whole, for a look at a few. A loop over all should read the arrays it needs.
+    contact_pair contact_at( const contact_set &s, uint32 i );
 
     // The contacts of sleeping bodies with each other and with static ones, as they were when the
     // bodies fell asleep. Nothing about them changes, so no search computes them again until one of
     // the bodies wakes: they are then found anew, and continue these.
     struct resting_contact {
-      contact_pair contact;
-      uint32       next[2]; // the next one of body a that is held here, and of body b
-      bool         held;    // false in a free place
+      uint32 next[2]; // the next one of body a that is held here, and of body b
       // the search that set it aside, its place among that one's last_contacts, and the next one
       // that the same search set aside
-      uint64 search;
-      uint32 place, later;
+      uint64       search;
+      uint32       place, later;
+      bool         held; // false in a free place
+      contact_pair contact;
     };
 
     struct resting_set {
@@ -267,9 +306,10 @@ namespace styx {
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
-    // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
-    // 2.4 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
-    // each and slightly more than that; it keeps its size when they wake, for the next ones.
+    // may push to them while the world lives. Each has room for 5/4 of the most pairs that a search
+    // was given, sizeof( contact_pair ) each, about 2.1 KB, of which it touches what the contacts
+    // use. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact ) each
+    // and slightly more than that; it keeps its size when they wake, for the next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
       mem::arena_ref contacts_b, mem::arena_ref resting,

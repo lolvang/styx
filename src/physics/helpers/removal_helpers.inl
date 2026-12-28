@@ -26,11 +26,11 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < w.contacts.count && wakes; ++i ) {
-          wake_left( w, w.contacts.items[i], leaving );
+          wake_left( w, w.contacts.keys[i], leaving );
         }
         for( uint32 i = 0; i < w.resting.count && wakes; ++i ) {
           if( w.resting.items[i].held ) {
-            wake_left( w, w.resting.items[i].contact, leaving );
+            wake_left( w, w.resting.items[i].contact.key, leaving );
           }
         }
         uint32 removed = 0;

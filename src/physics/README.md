@@ -150,6 +150,29 @@ stop it: then `h.again` marks the second's, whose impulse is that of both.
 There are no callbacks. All that touched is in `w.contacts`, with what each point gave. A joint's
 `impulse` holds what it gave over the step in the same way, for joints that should break.
 
+What is known about a contact is split into arrays, so that a loop reads only what it needs. Contact
+i has place i in all of them, and `contact_at` puts one together whole:
+
+```cpp
+fp64 pushed = 0; // what holds b up, N s
+for( uint32 i = 0; i < w.contacts.count; ++i ) {
+  const physics::contact_key &c = w.contacts.keys[i]; // which bodies, and how many points
+  for( uint32 k = 0; k < c.count; ++k ) {
+    pushed += c.a == b.slot || c.b == b.slot ? w.contacts.blows[i].given[k] : 0;
+  }
+}
+```
+
+| Array | What it holds |
+|---|---|
+| `keys` | the bodies, the number of points, and which contact of the step before it continues |
+| `manifolds` | the normal and the points, in the world |
+| `anchors` | the same on the bodies |
+| `impulses` | what the next step starts from |
+| `blows` | what each point gave, and how fast the bodies closed there |
+| `sleeps` | how a sleeping body was touched when it fell asleep |
+| `histories` | what the next search starts from |
+
 ### Ground in pieces
 
 Static bodies laid side by side act as one surface: a body slides over the
@@ -176,17 +199,17 @@ have. If you have turned on flushing of tiny numbers to zero, results may differ
 
 | world | rest of the step | contacts alone | 2 threads | 4 | 8 | 16 |
 |---|---:|---:|---:|---:|---:|---:|
-| 384 bodies of every kind | 0.46 | 0.15 | 0.09 | 0.06 | 0.04 | 0.04 |
-| 3,000 in a heap | 3.8 | 4.5 | 2.7 | 1.5 | 0.82 | 0.47 |
-| stacks, 10,000 | 8.7 | 2.6 | 2.1 | 1.4 | 1.0 | 0.84 |
-| 10,000 in a storm | 5.5 | 4.4 | 2.4 | 1.4 | 0.77 | 0.44 |
+| 384 bodies of every kind | 0.45 | 0.15 | 0.09 | 0.06 | 0.04 | 0.04 |
+| 3,000 in a heap | 3.9 | 4.5 | 2.6 | 1.4 | 0.84 | 0.45 |
+| stacks, 10,000 | 8.5 | 2.1 | 1.4 | 1.1 | 0.86 | 0.69 |
+| 10,000 in a storm | 5.7 | 4.6 | 2.3 | 1.4 | 0.77 | 0.45 |
 
 Legend: ms per step, lower is better, with the soft step and the threads kept awake; clang, v4, on
 one half of a Ryzen 9 9950X3D (8 cores with 16 threads). From
 [`physics-threads`](../../benchmarks/simulation/README.md#several-threads).
 
 Boxes at rest in stacks gain the least: their contacts are quick to compute, and reading and writing
-them takes most of the time. At 2,432 bytes each, those of this step and the last one don't fit in
+them takes most of the time. At 2,160 bytes each, those of this step and the last one don't fit in
 the cache.
 
 ## Sleeping
@@ -478,9 +501,10 @@ before you search; `step` needs no such call.
 ## Memory and copies
 
 Bodies and joints take their memory once, in `make_world`: 1,527 bytes for each body there is room
-for, 614 of them the broad phase's, and at most 633 for each joint. Contacts take 2,432 bytes each,
-in two arenas by turns, and those of sleeping bodies 2,464 in the third, with no limit but the
-arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 320
+for, 614 of them the broad phase's, and at most 633 for each joint. Contacts take 2,160 bytes each,
+in two arenas by turns, with room for up to 5/4 of the pairs that the search is given. Those of
+sleeping bodies take 2,208 in the third. There is no limit but the arenas' own, and nothing else may
+push to those. AVBD's state takes 224 bytes more for each body, 320
 for each joint and 512 for each contact, the contacts' again in three arenas of their own. The
 scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 5 KB
 with AVBD. With several threads the contact search puts up to 2,048 contacts there too, and each

@@ -95,15 +95,16 @@ namespace styx {
     ) {
       const usize                 mark  = scratch.pos();
       const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
-      contact_set                 found{ nullptr, 0, o.reach, memory };
+      col::slice<contact_pair>    found{ nullptr, 0 };
       for( usize i = 0; i < pairs.count; ++i ) {
         const contact_pair c = helpers::contact_of( w, pairs.data[i], nullptr, o, scratch );
-        if( c.m.count > 0 ) {
-          helpers::add_contact( found, c );
+        if( c.key.count > 0 ) {
+          contact_pair *added = memory.push( c );
+          found.data          = found.count++ == 0 ? added : found.data;
         }
       }
       scratch.pop( scratch.pos() - mark );
-      return col::slice<contact_pair>{ found.items, found.count };
+      return found;
     }
   } // namespace physics
 } // namespace styx

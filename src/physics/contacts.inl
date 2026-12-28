@@ -27,7 +27,7 @@ namespace styx {
         uint32 to = s.count;
         while( from < to ) {
           const uint32 middle = from + ( to - from ) / 2;
-          if( comes_before( s.items[middle], p ) ) {
+          if( comes_before( s.keys[middle], p ) ) {
             from = middle + 1;
           } else {
             to = middle;
@@ -41,29 +41,29 @@ namespace styx {
       inline contact_pair search_pair(
         const pair_search &s, body_pair p, uint32 next, mem::arena_ref scratch
       ) {
-        const world        &w    = *s.w;
-        const contact_set  &old  = w.last_contacts;
-        const contact_pair *from = nullptr;
-        uint32              at   = next;
-        if( next < old.count && continues( w, old.items[next], p ) ) {
-          from = &old.items[next];
+        const world       &w       = *s.w;
+        const contact_set &last    = w.last_contacts;
+        old_contact        old     = no_old_contact;
+        uint32             at      = next;
+        bool               resting = false;
+        if( next < last.count && continues( w, last.keys[next], p ) ) {
+          old = old_at( last, next );
         } else if( w.resting.held > 0 ) {
           at = resting_contact_of( w, p.a, p.b );
-          if( at != no_contact && continues( w, w.resting.items[at].contact, p ) ) {
-            from = &w.resting.items[at].contact;
+          if( at != no_contact && continues( w, w.resting.items[at].contact.key, p ) ) {
+            old     = old_of( w.resting.items[at].contact );
+            resting = true;
           }
         }
-        contact_pair c = contact_of( w, p, from, *s.o, scratch );
-        if( c.m.count == 0 && s.ahead > 0 ) {
-          c = coming_contact( w, p, from, *s.o, s.ahead, scratch );
+        contact_pair c = contact_of( w, p, old.history, *s.o, scratch );
+        if( c.key.count == 0 && s.ahead > 0 ) {
+          c = coming_contact( w, p, old.history, *s.o, s.ahead, scratch );
         }
-        if( c.m.count != 0 && from != nullptr ) {
-          c.from         = at;
-          c.from_resting = from != old.items + next;
-          match_points( c, *from );
-          c.asleep_force  = from->asleep_force;
-          c.asleep_middle = from->asleep_middle;
-          c.asleep_slot   = from->asleep_slot;
+        if( c.key.count != 0 && old.key != nullptr ) {
+          c.key.from         = at;
+          c.key.from_resting = resting;
+          match_points( c, old );
+          c.sleep = *old.sleep;
         }
         return c;
       }
@@ -76,10 +76,10 @@ namespace styx {
       struct search_round {
         const pair_search *search;
         contact_pair      *found; // the contacts of each piece, from its first pair's place on
-        contact_pair      *row;   // where they go
+        contact_set       *to;    // where they go, in a row
         uint32             first; // pair
         uint32             counts[pairs_a_round / pairs_at_once]; // of contacts, per piece
-        uint32             starts[pairs_a_round / pairs_at_once]; // in the row
+        uint32             starts[pairs_a_round / pairs_at_once]; // their places there
       };
 
       inline void search_some( void *data, uint32 from, uint32 to, thr::worker &me ) {
@@ -92,11 +92,11 @@ namespace styx {
           if( rests( *s.w, s.up, some[i].a, some[i].b ) ) {
             continue;
           }
-          while( next < old.count && comes_before( old.items[next], some[i] ) ) {
+          while( next < old.count && comes_before( old.keys[next], some[i] ) ) {
             ++next;
           }
           const contact_pair c = search_pair( s, some[i], next, me.scratch );
-          if( c.m.count != 0 ) {
+          if( c.key.count != 0 ) {
             new( r.found + from + n++ ) contact_pair( c );
           }
         }
@@ -107,7 +107,7 @@ namespace styx {
         search_round &r = **static_cast<search_round **>( data );
         for( uint32 k = from; k < to; ++k ) {
           for( uint32 i = 0; i < r.counts[k]; ++i ) {
-            new( r.row + r.starts[k] + i ) contact_pair( r.found[k * pairs_at_once + i] );
+            put_contact( *r.to, r.starts[k] + i, r.found[k * pairs_at_once + i] );
           }
         }
       }
@@ -120,18 +120,17 @@ namespace styx {
         search_round  r;
         search_round *at = &r;
         r.search         = &s;
+        r.to             = &w.contacts;
         r.found = scratch.push_array<contact_pair>( count < pairs_a_round ? count : pairs_a_round );
         for( r.first = 0; r.first < count; r.first += pairs_a_round ) {
           const uint32 left   = count - r.first;
           const uint32 some   = left < pairs_a_round ? left : pairs_a_round;
           const uint32 pieces = ( some + pairs_at_once - 1 ) / pairs_at_once;
           thr::run_pieces( me, search_some, at, some, pairs_at_once );
-          uint32 total = 0;
           for( uint32 k = 0; k < pieces; ++k ) {
-            r.starts[k] = total;
-            total += r.counts[k];
+            r.starts[k] = w.contacts.count;
+            w.contacts.count += r.counts[k];
           }
-          r.row = add_room( w.contacts, total );
           thr::run_pieces( me, put_in_row, at, pieces, pieces / me.of->threads + 1 );
         }
         scratch.pop( scratch.pos() - mark );
@@ -143,6 +142,7 @@ namespace styx {
         fp64 ahead, mem::arena_ref scratch, thr::worker *me
       ) {
         const pair_search s = { &w, pairs.data, up, &o, ahead };
+        make_room( w.contacts, w.contacts.count + uint32( pairs.count ) );
         if( me != nullptr && me->of->threads > 1 && pairs.count > pairs_at_once ) {
           search_pairs_on( *me, w, s, uint32( pairs.count ), scratch );
           return;
@@ -155,12 +155,12 @@ namespace styx {
           if( rests( w, up, p.a, p.b ) ) {
             continue;
           }
-          while( next < old.count && comes_before( old.items[next], p ) ) {
+          while( next < old.count && comes_before( old.keys[next], p ) ) {
             ++next;
           }
           const contact_pair c = search_pair( s, p, next, scratch );
-          if( c.m.count != 0 ) {
-            add_contact( w.contacts, c );
+          if( c.key.count != 0 ) {
+            put_contact( w.contacts, w.contacts.count++, c );
           }
         }
       }
@@ -172,14 +172,14 @@ namespace styx {
         uint32        b = s.count - first, a = first, to = s.count;
         contact_pair *later = scratch.push_array<contact_pair>( b );
         for( uint32 i = 0; i < b; ++i ) {
-          later[i] = s.items[first + i];
+          later[i] = contact_at( s, first + i );
         }
         while( b > 0 ) {
           const contact_pair &last = later[b - 1];
-          if( a > 0 && !comes_before( s.items[a - 1], body_pair{ last.a, last.b } ) ) {
-            s.items[--to] = s.items[--a];
+          if( a > 0 && !comes_before( s.keys[a - 1], body_pair{ last.key.a, last.key.b } ) ) {
+            move_contact( s, --to, --a );
           } else {
-            s.items[--to] = last;
+            put_contact( s, --to, last );
             --b;
           }
         }
@@ -191,9 +191,10 @@ namespace styx {
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch, thr::worker *me
     ) {
-      const contact_set out = helpers::emptied( w.last_contacts );
+      const contact_set out = w.last_contacts;
       w.last_contacts       = w.contacts;
       w.contacts            = out;
+      w.contacts.count      = 0;
       w.contacts.reach      = o.reach;
       ++w.searches;
       const usize            mark = scratch.pos();

@@ -139,21 +139,21 @@ namespace styx {
             set_lane( r.twist_impulse, i, 0 );
             continue;
           }
-          const contact_pair &c = w.contacts.items[r.source[i]];
+          const contact_impulse &gave = w.contacts.impulses[r.source[i]];
           // one that sleeps keeps its spring, or it would push what touches it away
           const softness &s      = is_static( ba ) || is_static( bb ) ? static_soft : soft;
           const fp64      bounce = std::fmax( ba.restitution, bb.restitution );
-          normal[i]              = -c.m.normal;
+          normal[i]              = -w.contacts.manifolds[r.source[i]].normal;
           t1[i]                  = any_perpendicular( normal[i] );
           t2[i]                  = cross( normal[i], t1[i] );
-          pushed[i]              = c.impulse.friction * -share;
+          pushed[i]              = gave.friction * -share;
           r.bounces              = r.bounces || bounce != 0;
           set_lane( r.friction, i, std::sqrt( ba.friction * bb.friction ) );
           set_lane( r.restitution, i, bounce );
           set_lane( r.bias_rate, i, s.bias_rate );
           set_lane( r.mass_scale, i, s.mass_scale );
           set_lane( r.impulse_scale, i, s.impulse_scale );
-          set_lane( r.twist_impulse, i, c.impulse.twist * share );
+          set_lane( r.twist_impulse, i, gave.twist * share );
         }
         const vec3 *list[4][F::width];
         for( uint32 i = 0; i < F::width; ++i ) {
@@ -179,15 +179,16 @@ namespace styx {
           wide_point<F> &q = r.p[k];
           F              distance, there;
           for( uint32 i = 0; i < F::width; ++i ) {
-            const contact_pair *c =
-              r.source[i] == no_contact ? nullptr : &w.contacts.items[r.source[i]];
-            const bool has = c != nullptr && k < c->m.count;
+            const uint32 at_c = r.source[i];
+            const bool   has  = at_c != no_contact && k < w.contacts.keys[at_c].count;
+            const geometric::manifold_point *p =
+              has ? &w.contacts.manifolds[at_c].points[k] : nullptr;
             // a lane without this point reads its body's position, an anchor of 0
-            list[0][i] = has ? &c->m.points[k].point_a : at[0][i];
-            list[1][i] = has ? &c->m.points[k].point_b : at[0][i];
-            set_lane( distance, i, has ? c->m.points[k].distance : 0 );
+            list[0][i] = has ? &p->point_a : at[0][i];
+            list[1][i] = has ? &p->point_b : at[0][i];
+            set_lane( distance, i, has ? p->distance : 0 );
             set_lane( there, i, has ? 1 : 0 );
-            set_lane( q.normal_impulse, i, has ? c->impulse.normal[k] * share : 0 );
+            set_lane( q.normal_impulse, i, has ? w.contacts.impulses[at_c].normal[k] * share : 0 );
           }
           // at mid-gap, on each body: one place, unless the pair has yet to meet
           const vec3x<F> half = n * ( distance * F( 0.5 ) );
@@ -249,7 +250,7 @@ namespace styx {
           wide_rolling<F> &roll = *r.rolling;
           for( uint32 i = 0; i < F::width; ++i ) {
             const bool has = r.source[i] != no_contact;
-            pushed[i]      = has ? w.contacts.items[r.source[i]].impulse.rolling * -share : none;
+            pushed[i]      = has ? w.contacts.impulses[r.source[i]].rolling * -share : none;
             list[3][i]     = &pushed[i];
             set_lane( roll.share, i, std::fmax( r.a[i]->rolling, r.b[i]->rolling ) );
           }
@@ -472,11 +473,11 @@ namespace styx {
         }
         const uint32 sizes = geometric::manifold_point_room + 1;
         for( uint32 i = 0; i < count; ++i ) {
-          const contact_pair &c      = w.contacts.items[source[i]];
-          const bool          fixed  = w.bodies[c.a].inverse_mass == 0;
-          const bool          fixed2 = w.bodies[c.b].inverse_mass == 0;
-          const uint64        used   = ( fixed ? 0 : taken[c.a] ) | ( fixed2 ? 0 : taken[c.b] );
-          uint32              colour = 0;
+          const contact_key &c      = w.contacts.keys[source[i]];
+          const bool         fixed  = w.bodies[c.a].inverse_mass == 0;
+          const bool         fixed2 = w.bodies[c.b].inverse_mass == 0;
+          const uint64       used   = ( fixed ? 0 : taken[c.a] ) | ( fixed2 ? 0 : taken[c.b] );
+          uint32             colour = 0;
           if( ~used == 0 ) {
             colour = colour_count;
           } else {
@@ -488,7 +489,7 @@ namespace styx {
             taken[c.a] |= uint64( 1 ) << colour;
             taken[c.b] |= uint64( 1 ) << colour;
           }
-          key[i] = colour * sizes + ( sizes - 1 - c.m.count );
+          key[i] = colour * sizes + ( sizes - 1 - c.count );
         }
         const algo::key_groups by =
           algo::group_by_key( { key, count }, ( colour_count + 1 ) * sizes, scratch );
@@ -525,7 +526,7 @@ namespace styx {
         uint32 *source = scratch.push_array<uint32>( w.contacts.count + 1 );
         uint32  count  = 0;
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
+          const contact_key &c = w.contacts.keys[i];
           if( w.bodies[c.a].inverse_mass != 0 || w.bodies[c.b].inverse_mass != 0 ) {
             source[count++] = i;
           }
@@ -555,13 +556,13 @@ namespace styx {
               r.a[i]          = still;
               r.b[i]          = still;
               if( some ) {
-                const contact_pair &pair = w.contacts.items[r.source[i]];
-                r.at_a[i]                = pair.a;
-                r.at_b[i]                = pair.b;
-                r.a[i]                   = &w.bodies[pair.a];
-                r.b[i]                   = &w.bodies[pair.b];
-                r.count                  = pair.m.count > r.count ? pair.m.count : r.count;
-                rolls                    = rolls || r.a[i]->rolling > 0 || r.b[i]->rolling > 0;
+                const contact_key &pair = w.contacts.keys[r.source[i]];
+                r.at_a[i]               = pair.a;
+                r.at_b[i]               = pair.b;
+                r.a[i]                  = &w.bodies[pair.a];
+                r.b[i]                  = &w.bodies[pair.b];
+                r.count                 = pair.count > r.count ? pair.count : r.count;
+                rolls                   = rolls || r.a[i]->rolling > 0 || r.b[i]->rolling > 0;
               }
             }
             r.p       = scratch.push_array<wide_point<F>>( r.count );
@@ -635,14 +636,15 @@ namespace styx {
             if( r.source[i] == no_contact ) {
               continue;
             }
-            contact_pair &c = w.contacts.items[r.source[i]];
-            for( uint32 k = 0; k < c.m.count; ++k ) {
-              c.impulse.normal[k] = lane( r.p[k].normal_impulse, i ) * n;
-              c.impulse.given[k]  = lane( r.p[k].given, i );
+            contact_impulse &gave = w.contacts.impulses[r.source[i]];
+            contact_blow    &blow = w.contacts.blows[r.source[i]];
+            for( uint32 k = 0; k < w.contacts.keys[r.source[i]].count; ++k ) {
+              gave.normal[k] = lane( r.p[k].normal_impulse, i ) * n;
+              blow.given[k]  = lane( r.p[k].given, i );
             }
-            c.impulse.friction = vec3( lane( f.x, i ), lane( f.y, i ), lane( f.z, i ) );
-            c.impulse.twist    = lane( r.twist_impulse, i ) * n;
-            c.impulse.rolling  = vec3( lane( turn.x, i ), lane( turn.y, i ), lane( turn.z, i ) );
+            gave.friction = vec3( lane( f.x, i ), lane( f.y, i ), lane( f.z, i ) );
+            gave.twist    = lane( r.twist_impulse, i ) * n;
+            gave.rolling  = vec3( lane( turn.x, i ), lane( turn.y, i ), lane( turn.z, i ) );
           }
         }
       }

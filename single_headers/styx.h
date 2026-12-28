@@ -50942,64 +50942,103 @@ namespace styx {
     constexpr uint32 no_island  = 0xFFFFFFFFu;
     constexpr uint8  no_point   = 0xFF;
 
-    // What a contact gave body A over the last step, in N s and N m s; B got the opposite.
-    struct contact_impulse {
-      // per point along the normal, 0 or more, as the next step starts from it
-      fp64 normal[geometric::manifold_point_room];
-      vec3 friction; // at the contact's centre, a world vector
-      fp64 twist;    // about the normal
-      vec3 rolling;  // across the normal, a world vector
-      // per point, all that it gave, a bounce too: what a caller reads for sounds and damage
-      fp64 given[geometric::manifold_point_room];
-    };
+    // A contact is two bodies that touch, or are close enough to within the next step
+    // (find_contacts, contacts.h). What there is to know about one is split by who needs it, so
+    // that each part of a step reads only its own.
 
-    // Two bodies that touch, or are close enough to within the next step (find_contacts,
-    // contacts.h).
-    struct contact_pair {
-      uint32                      a, b;                       // the bodies' slots, a below b
-      uint32                      generation_a, generation_b; // and which bodies had them
-      geometric::manifold_res     m; // the points; its normal is from B to A
-      geometric::manifold_history h; // for the next search's manifold
-      vec3            local_a[geometric::manifold_point_room]; // the points in A's own frame
-      vec3            local_b[geometric::manifold_point_room]; // and in B's
-      vec3            normal_b;                                // the normal in B's frame
-      contact_impulse impulse;
-      // per point, how fast the bodies closed there along the normal when the contact was found,
-      // before the solver stopped them, m/s; below 0 they parted
-      fp64 closing[geometric::manifold_point_room];
+    // Which bodies, and what contact of the search before it continues.
+    struct contact_key {
+      uint32 a, b;                       // the bodies' slots, a below b
+      uint32 generation_a, generation_b; // and which bodies had them
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
       uint8  from_point[geometric::manifold_point_room];
       bool   from_resting;
-      // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep:
-      // the force between them, N, and the middle of the points in the sleeper's frame. A contact
-      // that came later has no force. While both sleep the force stays; while both are awake it is
-      // below 0.
-      fp64   asleep_force;
-      uint32 asleep_slot; // the sleeper whose frame the middle is in; no_island without
-      vec3   asleep_middle;
+      uint8  count; // points, 1 to manifold_point_room; a caller may set 0, for it not to push
     };
 
-    // The contacts of one search, sorted by a, then b.
-    struct contact_set {
-      contact_pair  *items;
-      uint32         count;
-      fp64           reach; // how far apart its points may be (contact_options, contacts.h)
-      mem::arena_ref arena; // what items lies in
+    // Where they touch, in the world.
+    struct contact_manifold {
+      vec3                      normal; // from B to A
+      geometric::manifold_point points[geometric::manifold_point_room];
     };
+
+    // The same on the bodies.
+    struct contact_anchors {
+      vec3 local_a[geometric::manifold_point_room]; // the points in A's own frame
+      vec3 local_b[geometric::manifold_point_room]; // and in B's
+      vec3 normal_b;                                // the normal in B's frame
+    };
+
+    // What the contact gave body A over the last step, in N s and N m s, as the next step starts
+    // from it; B got the opposite.
+    struct contact_impulse {
+      fp64 normal[geometric::manifold_point_room]; // per point along the normal, 0 or more
+      vec3 friction;                               // at the contact's centre, a world vector
+      fp64 twist;                                  // about the normal
+      vec3 rolling;                                // across the normal, a world vector
+    };
+
+    // How hard the bodies met, per point: what a caller reads for sounds and damage.
+    struct contact_blow {
+      fp64 given[geometric::manifold_point_room]; // all that it gave, a bounce too, N s
+      // how fast they closed there along the normal when the contact was found, before the solver
+      // stopped them, m/s; below 0 they parted
+      fp64 closing[geometric::manifold_point_room];
+    };
+
+    // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep: the
+    // force between them, N, and the middle of the points in the sleeper's frame. A contact that
+    // came later has no force. While both sleep the force stays; while both are awake it is below
+    // 0.
+    struct contact_sleep {
+      vec3   middle;
+      fp64   force;
+      uint32 slot; // the sleeper whose frame the middle is in; no_island without
+    };
+
+    // One contact whole.
+    struct contact_pair {
+      contact_key                 key;
+      contact_manifold            m;
+      geometric::manifold_history h; // for the next search's manifold
+      contact_anchors             anchors;
+      contact_impulse             impulse;
+      contact_blow                blow;
+      contact_sleep               sleep;
+    };
+
+    // The contacts of one search, sorted by a, then b: contact i has place i in every array.
+    struct contact_set {
+      contact_key                 *keys;
+      contact_manifold            *manifolds;
+      geometric::manifold_history *histories; // for the next search's manifolds
+      contact_anchors             *anchors;
+      contact_impulse             *impulses;
+      contact_blow                *blows;
+      contact_sleep               *sleeps;
+      uint32                       count;
+      uint32                       room;  // how many the arrays hold
+      usize                        bytes; // that they take in the arena
+      mem::arena_ref               arena; // what they lie in
+      fp64                         reach; // how far apart points may be (contact_options)
+    };
+
+    // Contact i whole, for a look at a few. A loop over all should read the arrays it needs.
+    contact_pair contact_at( const contact_set &s, uint32 i );
 
     // The contacts of sleeping bodies with each other and with static ones, as they were when the
     // bodies fell asleep. Nothing about them changes, so no search computes them again until one of
     // the bodies wakes: they are then found anew, and continue these.
     struct resting_contact {
-      contact_pair contact;
-      uint32       next[2]; // the next one of body a that is held here, and of body b
-      bool         held;    // false in a free place
+      uint32 next[2]; // the next one of body a that is held here, and of body b
       // the search that set it aside, its place among that one's last_contacts, and the next one
       // that the same search set aside
-      uint64 search;
-      uint32 place, later;
+      uint64       search;
+      uint32       place, later;
+      bool         held; // false in a free place
+      contact_pair contact;
     };
 
     struct resting_set {
@@ -51076,9 +51115,10 @@ namespace styx {
     //
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
-    // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
-    // 2.4 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
-    // each and slightly more than that; it keeps its size when they wake, for the next ones.
+    // may push to them while the world lives. Each has room for 5/4 of the most pairs that a search
+    // was given, sizeof( contact_pair ) each, about 2.1 KB, of which it touches what the contacts
+    // use. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact ) each
+    // and slightly more than that; it keeps its size when they wake, for the next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
       mem::arena_ref contacts_b, mem::arena_ref resting,
@@ -51420,8 +51460,8 @@ namespace styx {
       // among the slots. A loop over them then meets all that it reads or writes.
       inline void list_touched( world &w, mem::arena_ref scratch ) {
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          note_active( w, w.contacts.items[i].a );
-          note_active( w, w.contacts.items[i].b );
+          note_active( w, w.contacts.keys[i].a );
+          note_active( w, w.contacts.keys[i].b );
         }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
@@ -51839,6 +51879,11 @@ namespace styx {
         return !up[a] && !up[b] && ( w.bodies[a].asleep || w.bodies[b].asleep );
       }
 
+      inline contact_set no_contacts( mem::arena_ref arena ) {
+        return contact_set{ nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                            nullptr, 0,       0,       0,       arena,   0 };
+      }
+
       // Holds a contact of bodies that rest, which no search has set aside yet. Its place.
       inline uint32 hold_contact( world &w, const contact_pair &c ) {
         resting_set &r  = w.resting;
@@ -51854,7 +51899,7 @@ namespace styx {
           }
         }
         resting_contact &to      = r.items[at];
-        const uint32     ends[2] = { c.a, c.b };
+        const uint32     ends[2] = { c.key.a, c.key.b };
         to.contact               = c;
         to.held                  = true;
         to.search                = no_search;
@@ -51874,7 +51919,7 @@ namespace styx {
 
       // The contact at `place` of the last search's.
       inline void set_aside( world &w, uint32 place ) {
-        const uint32     at = hold_contact( w, w.last_contacts.items[place] );
+        const uint32     at = hold_contact( w, contact_at( w.last_contacts, place ) );
         resting_contact &to = w.resting.items[at];
         to.search           = w.searches;
         to.place            = place;
@@ -51886,7 +51931,7 @@ namespace styx {
       inline void set_resting_aside( world &w, const uint8 *up ) {
         w.resting.latest = no_contact;
         for( uint32 i = 0; i < w.last_contacts.count; ++i ) {
-          const contact_pair &c = w.last_contacts.items[i];
+          const contact_key &c = w.last_contacts.keys[i];
           if(
             rests( w, up, c.a, c.b ) && c.generation_a == w.bodies[c.a].generation &&
             c.generation_b == w.bodies[c.b].generation
@@ -51899,7 +51944,7 @@ namespace styx {
       // The next contact in a body's list.
       inline uint32 next_resting( const world &w, uint32 at, uint32 slot ) {
         const resting_contact &c = w.resting.items[at];
-        return c.next[c.contact.a == slot ? 0 : 1];
+        return c.next[c.contact.key.a == slot ? 0 : 1];
       }
 
       // Where the contact lies that a pair had when it was set aside, or no_contact.
@@ -51908,7 +51953,7 @@ namespace styx {
           const uint32 slot = side == 0 ? a : b;
           for( uint32 at = w.resting.first[slot]; at != no_contact;
                at        = next_resting( w, at, slot ) ) {
-            const contact_pair &c = w.resting.items[at].contact;
+            const contact_key &c = w.resting.items[at].contact.key;
             if( c.a == a && c.b == b ) {
               return at;
             }
@@ -51960,7 +52005,7 @@ namespace styx {
       // Those that a contact found from `from` on wakes.
       inline void raise_touched( world &w, raised_bodies &r, uint32 from ) {
         for( uint32 i = from; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
+          const contact_key &c = w.contacts.keys[i];
           if( disturbs( w, c.b ) ) {
             raise_island( w, r, c.a, true );
           }
@@ -51977,7 +52022,7 @@ namespace styx {
           const uint32 i = r.slots[k];
           for( uint32 at = w.resting.first[i]; at != no_contact && r.up[i] == 3;
                at        = next_resting( w, at, i ) ) {
-            const contact_pair &c = w.resting.items[at].contact;
+            const contact_key &c = w.resting.items[at].contact.key;
             raise_island( w, r, c.a == i ? c.b : c.a, true );
           }
         }
@@ -52001,7 +52046,7 @@ namespace styx {
         uint32 *link = &w.resting.first[slot];
         while( *link != no_contact && *link != at ) {
           resting_contact &c = w.resting.items[*link];
-          link               = &c.next[c.contact.a == slot ? 0 : 1];
+          link               = &c.next[c.contact.key.a == slot ? 0 : 1];
         }
         if( *link == at ) {
           *link = next_resting( w, at, slot );
@@ -52015,7 +52060,7 @@ namespace styx {
         while( r.first[slot] != no_contact ) {
           const uint32     at    = r.first[slot];
           resting_contact &c     = r.items[at];
-          const uint32     other = c.contact.a == slot ? c.contact.b : c.contact.a;
+          const uint32     other = c.contact.key.a == slot ? c.contact.key.b : c.contact.key.a;
           r.first[slot]          = next_resting( w, at, slot );
           unlink_resting( w, at, other );
           c.held    = false;
@@ -52042,8 +52087,8 @@ namespace styx {
         }
         // only now, as a contact may be in both its bodies' lists
         for( uint32 i = 0; i < count; ++i ) {
-          const contact_pair &c       = r.items[freed[i]].contact;
-          const uint32        ends[2] = { c.a, c.b };
+          const contact_key &c       = r.items[freed[i]].contact.key;
+          const uint32       ends[2] = { c.a, c.b };
           for( uint32 side = 0; side < 2; ++side ) {
             if( w.bodies[ends[side]].asleep && raised.up[ends[side]] == 0 ) {
               unlink_resting( w, freed[i], ends[side] );
@@ -52059,10 +52104,10 @@ namespace styx {
       }
 
       // For move_origin: the points of a contact in the world. The rest is relative to its bodies.
-      inline void shift_points( contact_pair &c, const vec3 &by ) {
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          c.m.points[k].point_a += by;
-          c.m.points[k].point_b += by;
+      inline void shift_points( contact_manifold &m, uint32 count, const vec3 &by ) {
+        for( uint32 k = 0; k < count; ++k ) {
+          m.points[k].point_a += by;
+          m.points[k].point_b += by;
         }
       }
 
@@ -52071,7 +52116,7 @@ namespace styx {
         if( w.bodies[id.slot].asleep ) {
           for( uint32 at = w.resting.first[id.slot]; at != no_contact;
                at        = next_resting( w, at, id.slot ) ) {
-            const contact_pair &c = w.resting.items[at].contact;
+            const contact_key &c = w.resting.items[at].contact.key;
             if( c.a == id.slot ) {
               wake_touched( w, c.b, c.generation_b );
             } else {
@@ -52082,7 +52127,7 @@ namespace styx {
         }
         for( uint32 i = 0; i < w.resting.count; ++i ) {
           const resting_contact &r = w.resting.items[i];
-          const contact_pair    &c = r.contact;
+          const contact_key     &c = r.contact.key;
           if( r.held && c.a == id.slot && c.generation_a == id.generation ) {
             wake_touched( w, c.b, c.generation_b );
           }
@@ -52093,7 +52138,7 @@ namespace styx {
       }
 
       // For remove_bodies: wakes what a leaving body touched and that stays.
-      inline void wake_left( world &w, const contact_pair &c, const uint8 *leaving ) {
+      inline void wake_left( world &w, const contact_key &c, const uint8 *leaving ) {
         const bool a = c.generation_a == w.bodies[c.a].generation;
         const bool b = c.generation_b == w.bodies[c.b].generation;
         if( a && b && leaving[c.a] != leaving[c.b] ) {
@@ -52126,11 +52171,11 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < w.contacts.count && wakes; ++i ) {
-          wake_left( w, w.contacts.items[i], leaving );
+          wake_left( w, w.contacts.keys[i], leaving );
         }
         for( uint32 i = 0; i < w.resting.count && wakes; ++i ) {
           if( w.resting.items[i].held ) {
-            wake_left( w, w.resting.items[i].contact, leaving );
+            wake_left( w, w.resting.items[i].contact.key, leaving );
           }
         }
         uint32 removed = 0;
@@ -52179,8 +52224,8 @@ namespace styx {
         0,
         free_joints,
         0,
-        contact_set{ nullptr, 0, 0, contacts_a },
-        contact_set{ nullptr, 0, 0, contacts_b },
+        helpers::no_contacts( contacts_a ),
+        helpers::no_contacts( contacts_b ),
         resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
         active,
         0,
@@ -52223,6 +52268,11 @@ namespace styx {
       return id;
     }
 
+    inline contact_pair contact_at( const contact_set &s, uint32 i ) {
+      return contact_pair{ s.keys[i],     s.manifolds[i], s.histories[i], s.anchors[i],
+                           s.impulses[i], s.blows[i],     s.sleeps[i] };
+    }
+
     inline bool remove_body( world &w, body_id id ) {
       if( find_body( w, id ) == nullptr ) {
         return false;
@@ -52234,7 +52284,7 @@ namespace styx {
         }
       }
       for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        const contact_pair &c = w.contacts.items[i];
+        const contact_key &c = w.contacts.keys[i];
         if( c.a == id.slot && c.generation_a == id.generation ) {
           helpers::wake_touched( w, c.b, c.generation_b );
         }
@@ -52302,11 +52352,12 @@ namespace styx {
         helpers::shift_boxes( w.broad, w.body_count, by );
       }
       for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        helpers::shift_points( w.contacts.items[i], by );
+        helpers::shift_points( w.contacts.manifolds[i], w.contacts.keys[i].count, by );
       }
       for( uint32 i = 0; i < w.resting.count; ++i ) {
         if( w.resting.items[i].held ) {
-          helpers::shift_points( w.resting.items[i].contact, by );
+          contact_pair &c = w.resting.items[i].contact;
+          helpers::shift_points( c.m, c.key.count, by );
         }
       }
     }
@@ -53011,16 +53062,17 @@ namespace styx {
       // centre, the mean of the points' midpoints, with what the last step left carried over.
       // Built in place, as it is large.
       inline void set_contact(
-        avbd_contact &c, const world &w, const contact_pair &p, const contact_points &points,
+        avbd_contact &c, const world &w, const contact_points &points,
         const avbd_contact_memory &memory, uint32 pair, const avbd_options &o
       ) {
-        const body &ba   = w.bodies[p.a];
-        const body &bb   = w.bodies[p.b];
-        const vec3  n    = p.m.normal;
-        const fp64  keep = o.tuning.force_kept, push = normal_keep( o );
+        const contact_key &p    = w.contacts.keys[pair];
+        const body        &ba   = w.bodies[p.a];
+        const body        &bb   = w.bodies[p.b];
+        const vec3         n    = w.contacts.manifolds[pair].normal;
+        const fp64         keep = o.tuning.force_kept, push = normal_keep( o );
         c.a           = p.a;
         c.b           = p.b;
-        c.count       = p.m.count;
+        c.count       = p.count;
         c.pair        = pair;
         c.friction    = std::sqrt( ba.friction * bb.friction );
         c.rolling     = std::fmax( ba.rolling, bb.rolling );
@@ -53186,11 +53238,12 @@ namespace styx {
       // The impulse that a pair gave A over `h`, from its memory: a row's force on A is minus its
       // multiplier along its Jacobian.
       inline void store_impulse(
-        const avbd_contact &c, const avbd_contact_memory &m, contact_impulse &to, fp64 h
+        const avbd_contact &c, const avbd_contact_memory &m, contact_impulse &to,
+        contact_blow &blow, fp64 h
       ) {
         for( uint32 k = 0; k < c.count; ++k ) {
-          to.normal[k] = std::fmax( -m.point[k].lambda_n, 0.0 ) * h;
-          to.given[k]  = to.normal[k];
+          to.normal[k]  = std::fmax( -m.point[k].lambda_n, 0.0 ) * h;
+          blow.given[k] = to.normal[k];
         }
         to.friction = m.friction.lambda_t * -h;
         to.twist    = m.friction.lambda_w * -h;
@@ -54995,8 +55048,8 @@ namespace styx {
           held[i]        = 0;
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          if( cs.items[i].m.count > 0 ) {
-            held[cs.items[i].a] = held[cs.items[i].b] = 1;
+          if( cs.keys[i].count > 0 ) {
+            held[cs.keys[i].a] = held[cs.keys[i].b] = 1;
           }
         }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -55110,8 +55163,8 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          if( cs.items[i].m.count > 0 ) {
-            skip[cs.items[i].a] = skip[cs.items[i].b] = 1;
+          if( cs.keys[i].count > 0 ) {
+            skip[cs.keys[i].a] = skip[cs.keys[i].b] = 1;
           }
         }
         // a tree with one body to skip is skipped whole
@@ -55266,8 +55319,8 @@ namespace styx {
           scratch.push_array<fp64>( usize( cs.count ) * geometric::manifold_point_room + 1 );
         bool any = false;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          for( uint32 k = 0; k < c.m.count && ( joined[c.a] || joined[c.b] ); ++k ) {
+          const contact_key &c = cs.keys[i];
+          for( uint32 k = 0; k < c.count && ( joined[c.a] || joined[c.b] ); ++k ) {
             const fp64 distance = points[i].p[k].distance;
             const fp64 over     = -distance;
             target[geometric::manifold_point_room * i + k] =
@@ -55313,8 +55366,8 @@ namespace styx {
         algo::disjoint_sets islands       = algo::make_disjoint_sets( w.body_count, scratch );
         uint32              contact_count = 0, link_count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          if( c.m.count > 0 && ( joined[c.a] || joined[c.b] ) ) {
+          const contact_key &c = cs.keys[i];
+          if( c.count > 0 && ( joined[c.a] || joined[c.b] ) ) {
             contacts[contact_count++] = i;
             join_moving( islands, w, c.a, c.b );
           }
@@ -55335,19 +55388,20 @@ namespace styx {
             worst[i]       = 0;
           }
           for( uint32 at = 0; at < contact_count; ++at ) {
-            const uint32        i   = contacts[at];
-            const contact_pair &c   = cs.items[i];
-            body               &ba  = w.bodies[c.a];
-            body               &bb  = w.bodies[c.b];
-            fp64               &off = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
-            const bool          moves_a =
+            const uint32           i       = contacts[at];
+            const contact_key     &c       = cs.keys[i];
+            const contact_anchors &anchors = cs.anchors[i];
+            body                  &ba      = w.bodies[c.a];
+            body                  &bb      = w.bodies[c.b];
+            fp64                  &off     = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
+            const bool             moves_a =
               ba.inverse_mass > 0 && ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
             const bool moves_b =
               bb.inverse_mass > 0 && ( ba.inverse_mass == 0 || level[c.b] >= level[c.a] );
-            const vec3 n = c.m.normal;
-            for( uint32 k = 0; k < c.m.count; ++k ) {
-              const vec3 ra    = rotate( c.local_a[k], ba.rotation );
-              const vec3 rb    = rotate( c.local_b[k], bb.rotation );
+            const vec3 n = cs.manifolds[i].normal;
+            for( uint32 k = 0; k < c.count; ++k ) {
+              const vec3 ra    = rotate( anchors.local_a[k], ba.rotation );
+              const vec3 rb    = rotate( anchors.local_b[k], bb.rotation );
               const fp64 apart = dot( n, ( ba.position + ra ) - ( bb.position + rb ) );
               const fp64 miss  = target[geometric::manifold_point_room * i + k] - apart;
               if( miss <= 0 ) {
@@ -55402,7 +55456,7 @@ namespace styx {
           // the islands that aren't close yet, in the same order
           uint32 kept = 0;
           for( uint32 at = 0; at < contact_count; ++at ) {
-            const contact_pair &c = cs.items[contacts[at]];
+            const contact_key &c = cs.keys[contacts[at]];
             if( worst[root[w.bodies[c.a].inverse_mass > 0 ? c.a : c.b]] >= close ) {
               contacts[kept++] = contacts[at];
             }
@@ -55419,17 +55473,19 @@ namespace styx {
         }
         // the points where their bodies are now
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c  = cs.items[i];
-          const body         &ba = w.bodies[c.a];
-          const body         &bb = w.bodies[c.b];
+          const contact_key     &c       = cs.keys[i];
+          const contact_anchors &anchors = cs.anchors[i];
+          const vec3            &n       = cs.manifolds[i].normal;
+          const body            &ba      = w.bodies[c.a];
+          const body            &bb      = w.bodies[c.b];
           if( !joined[c.a] && !joined[c.b] ) {
             continue;
           }
-          for( uint32 k = 0; k < c.m.count; ++k ) {
+          for( uint32 k = 0; k < c.count; ++k ) {
             geometric::manifold_point &m = points[i].p[k];
-            m.point_a                    = ba.position + rotate( c.local_a[k], ba.rotation );
-            m.point_b                    = bb.position + rotate( c.local_b[k], bb.rotation );
-            m.distance                   = dot( m.point_a - m.point_b, c.m.normal );
+            m.point_a                    = ba.position + rotate( anchors.local_a[k], ba.rotation );
+            m.point_b                    = bb.position + rotate( anchors.local_b[k], bb.rotation );
+            m.distance                   = dot( m.point_a - m.point_b, n );
           }
         }
       }
@@ -55540,15 +55596,16 @@ namespace styx {
         r.impulse = held;
       }
 
-      // The normal row of a contact's point k. It may close its gap within the step, and bounces
+      // The normal row of contact i's point k. It may close its gap within the step, and bounces
       // where it would close it faster than the world's threshold.
       inline impact_row point_row(
-        const world &w, const contact_pair &c, const contact_points &points, uint32 k, fp64 h
+        const world &w, uint32 i, const contact_points &points, uint32 k, fp64 h
       ) {
+        const contact_key               &c  = w.contacts.keys[i];
         const geometric::manifold_point &p  = points.p[k];
         const body                      &ba = w.bodies[c.a];
         const body                      &bb = w.bodies[c.b];
-        const vec3                       n  = c.m.normal;
+        const vec3                       n  = w.contacts.manifolds[i].normal;
         const vec3                       ra = p.point_a - ba.position, rb = p.point_b - bb.position;
         impact_row                       r =
           impact_row_of( w, c.a, c.b, impact_push, n, cross( ra, n ), -cross( rb, n ) );
@@ -55569,12 +55626,13 @@ namespace styx {
 
       // The friction row of the same point, along the way it slides.
       inline impact_row slide_row(
-        const world &w, const contact_pair &c, const contact_points &points, uint32 k
+        const world &w, uint32 i, const contact_points &points, uint32 k
       ) {
+        const contact_key               &c    = w.contacts.keys[i];
         const geometric::manifold_point &p    = points.p[k];
         const body                      &ba   = w.bodies[c.a];
         const body                      &bb   = w.bodies[c.b];
-        const vec3                       n    = c.m.normal;
+        const vec3                       n    = w.contacts.manifolds[i].normal;
         const vec3                       half = n * ( p.distance * 0.5 );
         const vec3 ra = p.point_a - half - ba.position, rb = p.point_b + half - bb.position;
         const vec3 slip  = ba.velocity + cross( ba.angular_velocity, ra ) - bb.velocity -
@@ -55631,14 +55689,14 @@ namespace styx {
         bool          any  = false;
         usize         room = 1;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c        = cs.items[i];
-          const bool          joined_a = is_joined( js, c.a ), joined_b = is_joined( js, c.b );
+          const contact_key &c        = cs.keys[i];
+          const bool         joined_a = is_joined( js, c.a ), joined_b = is_joined( js, c.b );
           if( !joined_a && !joined_b ) {
             continue;
           }
-          room += 2 * c.m.count;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
-            const impact_row r = point_row( w, c, points[i], k, h );
+          room += 2 * c.count;
+          for( uint32 k = 0; k < c.count; ++k ) {
+            const impact_row r = point_row( w, i, points[i], k, h );
             if( speed_of( w, r ) - r.target < -t.impact_speed ) {
               hit[root[c.a]] |= joined_a ? 1 : 0;
               hit[root[c.b]] |= joined_b ? 1 : 0;
@@ -55668,13 +55726,13 @@ namespace styx {
         uint32      *point = scratch.push_array<uint32>( room );
         uint32       count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c    = cs.items[i];
-          const bool          in_a = is_joined( js, c.a ) && hit[root[c.a]];
-          const bool          in_b = is_joined( js, c.b ) && hit[root[c.b]];
-          for( uint32 k = 0; k < c.m.count && ( in_a || in_b ); ++k ) {
+          const contact_key &c    = cs.keys[i];
+          const bool         in_a = is_joined( js, c.a ) && hit[root[c.a]];
+          const bool         in_b = is_joined( js, c.b ) && hit[root[c.b]];
+          for( uint32 k = 0; k < c.count && ( in_a || in_b ); ++k ) {
             point[count]         = most * i + k;
-            rows[count]          = point_row( w, c, points[i], k, h );
-            rows[count + 1]      = slide_row( w, c, points[i], k );
+            rows[count]          = point_row( w, i, points[i], k, h );
+            rows[count + 1]      = slide_row( w, i, points[i], k );
             rows[count + 1].push = count;
             count += 2;
           }
@@ -55772,20 +55830,22 @@ namespace styx {
       // divided by the share that a step carries over, so that the first step starts with all of
       // it.
       inline avbd_contact_memory contact_from(
-        const world &w, const contact_pair &c, fp64 h, const avbd_options &o
+        const world &w, uint32 at, fp64 h, const avbd_options &o
       ) {
-        avbd_contact_memory m   = fresh_contact( w.searches );
-        const fp64          per = -1 / ( h * o.tuning.force_kept );
-        const fp64          k   = pair_stiffness( w, c.a, c.b, h );
-        for( uint32 i = 0; i < c.m.count; ++i ) {
+        const contact_key     &c    = w.contacts.keys[at];
+        const contact_impulse &gave = w.contacts.impulses[at];
+        avbd_contact_memory    m    = fresh_contact( w.searches );
+        const fp64             per  = -1 / ( h * o.tuning.force_kept );
+        const fp64             k    = pair_stiffness( w, c.a, c.b, h );
+        for( uint32 i = 0; i < c.count; ++i ) {
           avbd_point_memory &p = m.point[i];
-          p.lambda_n           = c.impulse.normal[i] * per;
-          p.push               = c.impulse.normal[i] / h;
+          p.lambda_n           = gave.normal[i] * per;
+          p.push               = gave.normal[i] / h;
           p.penalty[0] = p.penalty[1] = takeover_normal * k;
         }
-        m.friction.lambda_t = c.impulse.friction * per;
-        m.friction.lambda_w = c.impulse.twist * per;
-        m.friction.lambda_r = c.impulse.rolling * per;
+        m.friction.lambda_t = gave.friction * per;
+        m.friction.lambda_w = gave.twist * per;
+        m.friction.lambda_r = gave.rolling * per;
         for( int axis = 0; axis < 3; ++axis ) {
           m.friction.penalty[0][axis] = m.friction.penalty[1][axis] = takeover_friction * k;
         }
@@ -55892,7 +55952,7 @@ namespace styx {
       // What a contact continues, or nullptr when this solver didn't step that last.
       inline const avbd_contact_memory *memory_before(
         const world &w, const avbd_state &s, const avbd_contact_set &old, bool knows,
-        const contact_pair &c
+        const contact_key &c
       ) {
         if( c.from_resting ) {
           const bool there = c.from < s.resting.count &&
@@ -55936,18 +55996,18 @@ namespace styx {
         to.count = w.contacts.count;
         to.items = to.arena.push_array<avbd_contact_memory>( to.count );
         for( uint32 i = 0; i < to.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
+          const contact_key &c = w.contacts.keys[i];
           if( c.from == no_contact ) {
             to.items[i] = fresh_contact( w.searches );
             continue;
           }
           const avbd_contact_memory *before = memory_before( w, s, old, knows, c );
           if( before == nullptr ) {
-            to.items[i] = contact_from( w, c, h, o );
+            to.items[i] = contact_from( w, i, h, o );
             continue;
           }
           const avbd_contact_memory &last = *before;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
+          for( uint32 k = 0; k < c.count; ++k ) {
             to.items[i].point[k] = c.from_point[k] == no_point ?
                                      avbd_point_memory{ 0, 0, { 0, 0 } } :
                                      last.point[c.from_point[k]];
@@ -55995,13 +56055,13 @@ namespace styx {
         return stiff > 0 && p.lambda_n < 0 ? held * -p.lambda_n / stiff : 0;
       }
 
-      // Moves a contact's points with its bodies' moves da and db: the points with each body, the
+      // Moves contact i's points with its bodies' moves da and db: the points with each body, the
       // distance by the change along the normal (B to A).
       inline void move_points(
-        const contact_pair &c, contact_points &at, const vec3 &da, const vec3 &db
+        const contact_set &cs, uint32 i, contact_points &at, const vec3 &da, const vec3 &db
       ) {
-        const fp64 along = dot( c.m.normal, da - db );
-        for( uint32 k = 0; k < c.m.count; ++k ) {
+        const fp64 along = dot( cs.manifolds[i].normal, da - db );
+        for( uint32 k = 0; k < cs.keys[i].count; ++k ) {
           at.p[k].point_a = at.p[k].point_a + da;
           at.p[k].point_b = at.p[k].point_b + db;
           at.p[k].distance += along;
@@ -56031,9 +56091,9 @@ namespace styx {
         // the contacts at each body
         algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
+          const contact_key &c = cs.keys[i];
           ends[i] =
-            c.m.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
         }
         const algo::key_groups by_body =
           algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
@@ -56058,9 +56118,9 @@ namespace styx {
         }
         uint32 *bucket = scratch.push_array<uint32>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c  = cs.items[i];
-          const uint32        lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
-          bucket[i]              = lo == never ? most + 1 : lo;
+          const contact_key &c  = cs.keys[i];
+          const uint32       lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
+          bucket[i]             = lo == never ? most + 1 : lo;
         }
         const uint32 *order =
           algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
@@ -56092,18 +56152,20 @@ namespace styx {
           seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
         }
         for( uint32 q = 0; q < cs.count; ++q ) {
-          const contact_pair &c = cs.items[order[q]];
-          if( c.m.count == 0 || joined[c.a] || joined[c.b] ) {
+          const contact_key &c = cs.keys[order[q]];
+          const vec3        &n = cs.manifolds[order[q]].normal;
+          if( c.count == 0 || joined[c.a] || joined[c.b] ) {
             continue;
           }
           // bring the points up to the bodies' moves so far
           move_points(
-            c, points[order[q]], moved[c.a] - seen_a[order[q]], moved[c.b] - seen_b[order[q]]
+            cs, order[q], points[order[q]], moved[c.a] - seen_a[order[q]],
+            moved[c.b] - seen_b[order[q]]
           );
           seen_a[order[q]] = moved[c.a];
           seen_b[order[q]] = moved[c.b];
           fp64 deepest     = 0;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
+          for( uint32 k = 0; k < c.count; ++k ) {
             deepest = std::fmin(
               deepest,
               points[order[q]].p[k].distance + load_overlap( memory[order[q]].point[k], held )
@@ -56127,10 +56189,10 @@ namespace styx {
             sa = ba.inverse_mass / ( ba.inverse_mass + bb.inverse_mass );
             sb = 1 - sa;
           }
-          const vec3 da = c.m.normal * ( overlap * sa ), db = c.m.normal * ( -overlap * sb );
+          const vec3 da = n * ( overlap * sa ), db = n * ( -overlap * sb );
           moved[c.a] = moved[c.a] + da;
           moved[c.b] = moved[c.b] + db;
-          move_points( c, points[order[q]], da, db );
+          move_points( cs, order[q], points[order[q]], da, db );
           seen_a[order[q]] = moved[c.a];
           seen_b[order[q]] = moved[c.b];
         }
@@ -56140,21 +56202,21 @@ namespace styx {
           w.bodies[i].position = w.bodies[i].position + moved[i];
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          move_points( c, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
+          const contact_key &c = cs.keys[i];
+          move_points( cs, i, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
         }
         if( some ) {
           push_joined_apart( w, points, joined, level, o.tuning, scratch );
           // a loose body that a joined one moved took its other contacts' points along
           for( uint32 i = 0; i < cs.count; ++i ) {
-            const contact_pair &c = cs.items[i];
+            const contact_key &c = cs.keys[i];
             if( joined[c.a] || joined[c.b] ) {
               continue;
             }
             const vec3 da = w.bodies[c.a].position - from[c.a] - moved[c.a];
             const vec3 db = w.bodies[c.b].position - from[c.b] - moved[c.b];
             if( dot( da, da ) + dot( db, db ) > 1e-24 ) {
-              move_points( c, points[i], da, db );
+              move_points( cs, i, points[i], da, db );
             }
           }
           for( uint32 nth = 0; nth < w.active.count; ++nth ) {
@@ -57684,8 +57746,8 @@ namespace styx {
         }
         contact_points *points = scratch.push_array<contact_points>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
-          for( uint32 k = 0; k < cs.items[i].m.count; ++k ) {
-            points[i].p[k] = cs.items[i].m.points[k];
+          for( uint32 k = 0; k < cs.keys[i].count; ++k ) {
+            points[i].p[k] = cs.manifolds[i].points[k];
           }
         }
         push_overlaps_apart( w, points, state.contacts.items, o, h, scratch );
@@ -57713,12 +57775,11 @@ namespace styx {
         algo::edge   *ends       = scratch.push_array<algo::edge>( cs.count );
         uint32        pair_count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          if(
-            c.m.count > 0 && ( w.bodies[c.a].inverse_mass > 0 || w.bodies[c.b].inverse_mass > 0 )
-          ) {
+          const contact_key &c = cs.keys[i];
+          const bool moves     = w.bodies[c.a].inverse_mass > 0 || w.bodies[c.b].inverse_mass > 0;
+          if( c.count > 0 && moves ) {
             ends[pair_count] = algo::edge{ c.a, c.b };
-            set_contact( pairs[pair_count++], w, c, points[i], state.contacts.items[i], i, o );
+            set_contact( pairs[pair_count++], w, points[i], state.contacts.items[i], i, o );
           }
         }
         const algo::key_groups by_pair = touching_of( w, ends, pair_count, scratch );
@@ -57791,14 +57852,15 @@ namespace styx {
         for( uint32 i = 0; i < pair_count; ++i ) {
           const avbd_contact  &c      = pairs[i];
           avbd_contact_memory &memory = state.contacts.items[c.pair];
-          contact_impulse     &gave   = cs.items[c.pair].impulse;
+          contact_impulse     &gave   = cs.impulses[c.pair];
+          contact_blow        &blow   = cs.blows[c.pair];
           store_contact( c, memory, st, o );
-          store_impulse( c, memory, gave, h );
+          store_impulse( c, memory, gave, blow, h );
           const usize room = geometric::manifold_point_room;
           for( uint32 k = 0; k < c.count; ++k ) {
-            gave.given[k] +=
+            blow.given[k] +=
               pushed != nullptr ? pushed[usize( i ) * room + k] + c.push[k].lambda * h : 0;
-            gave.given[k] += hits != nullptr ? hits[usize( c.pair ) * room + k] : 0;
+            blow.given[k] += hits != nullptr ? hits[usize( c.pair ) * room + k] : 0;
           }
         }
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
@@ -58152,12 +58214,13 @@ namespace styx {
     // set aside in w.resting, unless the other body is awake, and nothing looks at them again. When
     // one of the bodies was woken, or something fast touches its island, the search finds the whole
     // island's contacts where they are now, and they continue those that were set aside
-    // (contact_pair::from_resting). It wakes those bodies (sleep.h).
+    // (contact_key::from_resting). It wakes those bodies (sleep.h).
     //
-    // Takes sizeof( contact_pair ) per contact from the world's contact arenas, which it uses by
-    // turns, and sizeof( resting_contact ) per contact set aside from the third. Scratch is given
-    // back: 60 KB for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 5 bytes
-    // per body, and when an island wakes its contacts once more and its pairs, 8 bytes each.
+    // Takes sizeof( contact_pair ) per pair from the world's contact arenas, which it uses by
+    // turns, a quarter more when it needs more than before, and sizeof( resting_contact ) per
+    // contact set aside from the third. Scratch is given back: 60 KB for one pair's manifold at a
+    // time, or 90 KB with hulls of 128 vertices, 5 bytes per body, and when an island wakes its
+    // contacts once more and its pairs, 8 bytes each.
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.
@@ -58439,17 +58502,34 @@ namespace styx {
       }
 
       inline contact_impulse no_impulse() {
-        return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ), {} };
+        return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ) };
+      }
+
+      // What the next search reads of a contact, wherever it lies; all null for none.
+      struct old_contact {
+        const contact_key                 *key;
+        const geometric::manifold_history *history;
+        const contact_anchors             *anchors;
+        const contact_impulse             *impulse;
+        const contact_sleep               *sleep;
+      };
+      constexpr old_contact no_old_contact = { nullptr, nullptr, nullptr, nullptr, nullptr };
+      inline old_contact    old_at( const contact_set &s, uint32 i ) {
+        return { s.keys + i, s.histories + i, s.anchors + i, s.impulses + i, s.sleeps + i };
+      }
+      inline old_contact old_of( const contact_pair &c ) {
+        return { &c.key, &c.h, &c.anchors, &c.impulse, &c.sleep };
       }
 
       // The old point, not taken yet, closest to the new point i and within one slop of it: on
       // both bodies, or on either one. no_point if there is none.
       inline uint8 closest_old_point(
-        const contact_pair &c, uint32 i, const contact_pair &old, const bool *taken, bool either
+        const contact_anchors &c, uint32 i, const contact_anchors &old, uint32 old_count,
+        const bool *taken, bool either
       ) {
         uint8 best   = no_point;
         fp64  best_d = linear_slop * linear_slop;
-        for( uint32 j = 0; j < old.m.count; ++j ) {
+        for( uint32 j = 0; j < old_count; ++j ) {
           if( taken[j] ) {
             continue;
           }
@@ -58468,92 +58548,124 @@ namespace styx {
       // its normal impulse: first the points that stayed where they were on both bodies, then
       // those that stayed on one of them (a box's corner sliding over the ground), and a lone
       // point to a lone point. The friction, at the contact's centre, comes along whole.
-      inline void match_points( contact_pair &c, const contact_pair &old ) {
-        bool taken[geometric::manifold_point_room] = {};
-        c.impulse.friction                         = old.impulse.friction;
-        c.impulse.twist                            = old.impulse.twist;
-        c.impulse.rolling                          = old.impulse.rolling;
+      inline void match_points( contact_pair &c, const old_contact &old ) {
+        const uint32 count = c.key.count, old_count = old.key->count;
+        bool         taken[geometric::manifold_point_room] = {};
+        c.impulse.friction                                 = old.impulse->friction;
+        c.impulse.twist                                    = old.impulse->twist;
+        c.impulse.rolling                                  = old.impulse->rolling;
         for( uint32 pass = 0; pass < 2; ++pass ) {
-          for( uint32 i = 0; i < c.m.count; ++i ) {
-            if( c.from_point[i] != no_point ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            if( c.key.from_point[i] != no_point ) {
               continue;
             }
-            uint8 best = closest_old_point( c, i, old, taken, pass == 1 );
-            if( pass == 1 && c.m.count == 1 && old.m.count == 1 ) {
+            uint8 best =
+              closest_old_point( c.anchors, i, *old.anchors, old_count, taken, pass == 1 );
+            if( pass == 1 && count == 1 && old_count == 1 ) {
               best = 0;
             }
             if( best != no_point ) {
               taken[best]         = true;
-              c.from_point[i]     = best;
-              c.impulse.normal[i] = old.impulse.normal[best];
+              c.key.from_point[i] = best;
+              c.impulse.normal[i] = old.impulse->normal[best];
             }
           }
         }
       }
 
-      // The set without its contacts, their memory given back to its arena.
-      inline contact_set emptied( contact_set s ) {
-        s.arena.pop( usize( s.count ) * sizeof( contact_pair ) );
-        s.count = 0;
-        return s;
-      }
-
-      // Room for n contacts after the others, for the caller to fill. Nothing else pushes to the
-      // arena, so they lie in a row.
-      inline contact_pair *add_room( contact_set &s, uint32 n ) {
-        contact_pair *room = static_cast<contact_pair *>(
-          s.arena.push_bytes( n * sizeof( contact_pair ), alignof( contact_pair ) )
-        );
-        if( s.count == 0 ) {
-          s.items = room;
+      template <class T> inline void push_copies( T *&items, contact_set &s, uint32 room ) {
+        T *to = s.arena.push_array<T>( room );
+        for( uint32 i = 0; i < s.count; ++i ) {
+          to[i] = items[i];
         }
-        s.count += n;
-        return room;
+        items = to;
       }
 
-      inline void add_contact( contact_set &s, const contact_pair &c ) {
-        new( add_room( s, 1 ) ) contact_pair( c );
+      // Has room for n contacts in all. Those there are stay; without any the arrays give their
+      // memory back first. Nothing else pushes to the arena.
+      inline void make_room( contact_set &s, uint32 n ) {
+        if( n <= s.room ) {
+          return;
+        }
+        if( s.count == 0 ) {
+          s.arena.pop( s.bytes );
+          s.bytes = 0;
+        }
+        const usize before = s.arena.pos();
+        s.room             = n + n / 4;
+        push_copies( s.keys, s, s.room );
+        push_copies( s.manifolds, s, s.room );
+        push_copies( s.histories, s, s.room );
+        push_copies( s.anchors, s, s.room );
+        push_copies( s.impulses, s, s.room );
+        push_copies( s.blows, s, s.room );
+        push_copies( s.sleeps, s, s.room );
+        s.bytes += s.arena.pos() - before;
+      }
+
+      inline void put_contact( contact_set &s, uint32 i, const contact_pair &c ) {
+        s.keys[i]      = c.key;
+        s.manifolds[i] = c.m;
+        s.histories[i] = c.h;
+        s.anchors[i]   = c.anchors;
+        s.impulses[i]  = c.impulse;
+        s.blows[i]     = c.blow;
+        s.sleeps[i]    = c.sleep;
+      }
+
+      inline void move_contact( contact_set &s, uint32 to, uint32 from ) {
+        s.keys[to]      = s.keys[from];
+        s.manifolds[to] = s.manifolds[from];
+        s.histories[to] = s.histories[from];
+        s.anchors[to]   = s.anchors[from];
+        s.impulses[to]  = s.impulses[from];
+        s.blows[to]     = s.blows[from];
+        s.sleeps[to]    = s.sleeps[from];
       }
 
       // The order of contacts and pairs, by a, then b.
-      inline bool comes_before( const contact_pair &c, body_pair p ) {
+      inline bool comes_before( const contact_key &c, body_pair p ) {
         return c.a != p.a ? c.a < p.a : c.b < p.b;
       }
 
       // Whether the old contact is between the pair's bodies, and not ones since removed.
-      inline bool continues( const world &w, const contact_pair &old, body_pair p ) {
+      inline bool continues( const world &w, const contact_key &old, body_pair p ) {
         return old.a == p.a && old.b == p.b && old.generation_a == w.bodies[p.a].generation &&
                old.generation_b == w.bodies[p.b].generation;
       }
 
-      // contact_pair::closing, from where the points and how fast the bodies are.
-      inline void set_closing( contact_pair &c, const body &ba, const body &bb ) {
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          const geometric::manifold_point &q = c.m.points[k];
-          const vec3 va = ba.velocity + cross( ba.angular_velocity, q.point_a - ba.position );
-          const vec3 vb = bb.velocity + cross( bb.angular_velocity, q.point_b - bb.position );
-          c.closing[k]  = dot( vb - va, c.m.normal );
+      // contact_blow::closing, from where the points and how fast the bodies are.
+      inline void set_closing(
+        contact_blow &blow, const contact_manifold &m, uint32 count, const body &ba, const body &bb
+      ) {
+        for( uint32 k = 0; k < count; ++k ) {
+          const geometric::manifold_point &q = m.points[k];
+          const vec3 va   = ba.velocity + cross( ba.angular_velocity, q.point_a - ba.position );
+          const vec3 vb   = bb.velocity + cross( bb.angular_velocity, q.point_b - bb.position );
+          blow.closing[k] = dot( vb - va, m.normal );
         }
       }
 
       // The two bodies' contact, with its history from `old` when that isn't null; without points
       // when they are further apart than the reach. Impulses and matches are left empty.
       inline contact_pair contact_between(
-        const body &ba, const body &bb, body_pair p, const contact_pair *old,
+        const body &ba, const body &bb, body_pair p, const geometric::manifold_history *old,
         const contact_options &o, mem::arena_ref scratch
       ) {
         contact_pair c;
-        c.a            = p.a;
-        c.b            = p.b;
-        c.generation_a = ba.generation;
-        c.generation_b = bb.generation;
-        c.from         = no_contact;
-        c.from_resting = false;
-        c.asleep_force = -1;
-        c.asleep_slot  = no_island;
-        c.impulse      = no_impulse();
+        c.key.a            = p.a;
+        c.key.b            = p.b;
+        c.key.generation_a = ba.generation;
+        c.key.generation_b = bb.generation;
+        c.key.from         = no_contact;
+        c.key.from_resting = false;
+        c.key.count        = 0;
+        c.sleep.force      = -1;
+        c.sleep.slot       = no_island;
+        c.impulse          = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
-          c.from_point[k] = no_point;
+          c.key.from_point[k] = no_point;
+          c.blow.given[k]     = 0;
         }
         // The manifolds hold overlapping shapes only, and points up to their margin apart. So both
         // shapes grow by half of what the reach is above that margin; the points are moved
@@ -58564,19 +58676,18 @@ namespace styx {
         sb.core.radius += grow / 2;
         geometric::manifold_history h;
         if( old != nullptr ) {
-          h = old->h;
+          h = *old;
         }
-        const vec3 no_direction( 0, 0, 0 );
+        const vec3              no_direction( 0, 0, 0 );
+        geometric::manifold_res m;
         switch( o.kind ) {
           case manifold_kind_face: {
-            c.m = geometric::manifold( sa, sb, scratch, contact_margin, no_direction, h, o.face );
+            m = geometric::manifold( sa, sb, scratch, contact_margin, no_direction, h, o.face );
           } break;
           case manifold_kind_cap: {
-            c.m =
-              geometric::cap_manifold( sa, sb, scratch, contact_margin, no_direction, h, o.cap );
+            m = geometric::cap_manifold( sa, sb, scratch, contact_margin, no_direction, h, o.cap );
           } break;
         }
-        geometric::manifold_res &m = c.m;
         if( m.count == 0 ) {
           return c;
         }
@@ -58588,22 +58699,24 @@ namespace styx {
           q.point_b                   = q.point_b - m.normal * ( grow / 2 );
           q.distance += grow;
           if( q.distance <= o.reach ) {
-            m.points[kept++] = q;
+            c.m.points[kept++] = q;
           }
         }
-        m.count    = kept;
-        c.normal_b = rotate( m.normal, conj( bb.rotation ) );
-        for( uint32 k = 0; k < m.count; ++k ) {
-          c.local_a[k] = rotate( m.points[k].point_a - ba.position, conj( ba.rotation ) );
-          c.local_b[k] = rotate( m.points[k].point_b - bb.position, conj( bb.rotation ) );
+        c.key.count        = uint8( kept );
+        c.m.normal         = m.normal;
+        c.anchors.normal_b = rotate( m.normal, conj( bb.rotation ) );
+        for( uint32 k = 0; k < kept; ++k ) {
+          const geometric::manifold_point &q = c.m.points[k];
+          c.anchors.local_a[k] = rotate( q.point_a - ba.position, conj( ba.rotation ) );
+          c.anchors.local_b[k] = rotate( q.point_b - bb.position, conj( bb.rotation ) );
         }
-        set_closing( c, ba, bb );
+        set_closing( c.blow, c.m, kept, ba, bb );
         return c;
       }
 
       inline contact_pair contact_of(
-        const world &w, body_pair p, const contact_pair *old, const contact_options &o,
-        mem::arena_ref scratch
+        const world &w, body_pair p, const geometric::manifold_history *old,
+        const contact_options &o, mem::arena_ref scratch
       ) {
         return contact_between( w.bodies[p.a], w.bodies[p.b], p, old, o, scratch );
       }
@@ -58629,10 +58742,10 @@ namespace styx {
           body_after( ba, ahead ), body_after( bb, ahead ), p, nullptr, o, scratch
         );
         fp64 deepest = 0;
-        for( uint32 k = 0; k < end.m.count; ++k ) {
+        for( uint32 k = 0; k < end.key.count; ++k ) {
           deepest = std::fmin( deepest, end.m.points[k].distance );
         }
-        return end.m.count > 0 && deepest >= -contact_margin;
+        return end.key.count > 0 && deepest >= -contact_margin;
       }
 
       // Whether two bodies further apart than contacts reach may overlap by more than the margin
@@ -58665,8 +58778,8 @@ namespace styx {
       // have met, by the distance between them and the most they close it with, until they nearly
       // touch. A normal found where they start instead would hold back bodies that pass by.
       inline contact_pair coming_contact(
-        const world &w, body_pair p, const contact_pair *old, const contact_options &o, fp64 ahead,
-        mem::arena_ref scratch
+        const world &w, body_pair p, const geometric::manifold_history *old,
+        const contact_options &o, fp64 ahead, mem::arena_ref scratch
       ) {
         const body &ba = w.bodies[p.a], &bb = w.bodies[p.b];
         const fp64  turned  = travel_of( ba, 1 ).turned + travel_of( bb, 1 ).turned;
@@ -58674,7 +58787,7 @@ namespace styx {
         // a contact is found from this close
         const fp64   room = std::fmax( o.reach - contact_margin, 0.0 );
         contact_pair none;
-        none.m.count = 0;
+        none.key.count = 0;
         if( !may_hit( ba, bb, o, ahead ) ) {
           return none;
         }
@@ -58692,16 +58805,16 @@ namespace styx {
           }
           if( d.distance <= 0.8 * room ) {
             contact_pair c = contact_between( a, b, p, old, o, scratch );
-            if( c.m.count == 0 || grazes( ba, bb, p, o, ahead, scratch ) ) {
+            if( c.key.count == 0 || grazes( ba, bb, p, o, ahead, scratch ) ) {
               return none;
             }
-            for( uint32 k = 0; k < c.m.count; ++k ) {
+            for( uint32 k = 0; k < c.key.count; ++k ) {
               geometric::manifold_point &q = c.m.points[k];
-              q.point_a                    = ba.position + rotate( c.local_a[k], ba.rotation );
-              q.point_b                    = bb.position + rotate( c.local_b[k], bb.rotation );
-              q.distance                   = dot( q.point_a - q.point_b, c.m.normal );
+              q.point_a  = ba.position + rotate( c.anchors.local_a[k], ba.rotation );
+              q.point_b  = bb.position + rotate( c.anchors.local_b[k], bb.rotation );
+              q.distance = dot( q.point_a - q.point_b, c.m.normal );
             }
-            c.normal_b = rotate( c.m.normal, conj( bb.rotation ) );
+            c.anchors.normal_b = rotate( c.m.normal, conj( bb.rotation ) );
             return c;
           }
           normal = d.normal;
@@ -58740,7 +58853,7 @@ namespace styx {
         uint32 to = s.count;
         while( from < to ) {
           const uint32 middle = from + ( to - from ) / 2;
-          if( comes_before( s.items[middle], p ) ) {
+          if( comes_before( s.keys[middle], p ) ) {
             from = middle + 1;
           } else {
             to = middle;
@@ -58754,29 +58867,29 @@ namespace styx {
       inline contact_pair search_pair(
         const pair_search &s, body_pair p, uint32 next, mem::arena_ref scratch
       ) {
-        const world        &w    = *s.w;
-        const contact_set  &old  = w.last_contacts;
-        const contact_pair *from = nullptr;
-        uint32              at   = next;
-        if( next < old.count && continues( w, old.items[next], p ) ) {
-          from = &old.items[next];
+        const world       &w       = *s.w;
+        const contact_set &last    = w.last_contacts;
+        old_contact        old     = no_old_contact;
+        uint32             at      = next;
+        bool               resting = false;
+        if( next < last.count && continues( w, last.keys[next], p ) ) {
+          old = old_at( last, next );
         } else if( w.resting.held > 0 ) {
           at = resting_contact_of( w, p.a, p.b );
-          if( at != no_contact && continues( w, w.resting.items[at].contact, p ) ) {
-            from = &w.resting.items[at].contact;
+          if( at != no_contact && continues( w, w.resting.items[at].contact.key, p ) ) {
+            old     = old_of( w.resting.items[at].contact );
+            resting = true;
           }
         }
-        contact_pair c = contact_of( w, p, from, *s.o, scratch );
-        if( c.m.count == 0 && s.ahead > 0 ) {
-          c = coming_contact( w, p, from, *s.o, s.ahead, scratch );
+        contact_pair c = contact_of( w, p, old.history, *s.o, scratch );
+        if( c.key.count == 0 && s.ahead > 0 ) {
+          c = coming_contact( w, p, old.history, *s.o, s.ahead, scratch );
         }
-        if( c.m.count != 0 && from != nullptr ) {
-          c.from         = at;
-          c.from_resting = from != old.items + next;
-          match_points( c, *from );
-          c.asleep_force  = from->asleep_force;
-          c.asleep_middle = from->asleep_middle;
-          c.asleep_slot   = from->asleep_slot;
+        if( c.key.count != 0 && old.key != nullptr ) {
+          c.key.from         = at;
+          c.key.from_resting = resting;
+          match_points( c, old );
+          c.sleep = *old.sleep;
         }
         return c;
       }
@@ -58789,10 +58902,10 @@ namespace styx {
       struct search_round {
         const pair_search *search;
         contact_pair      *found; // the contacts of each piece, from its first pair's place on
-        contact_pair      *row;   // where they go
+        contact_set       *to;    // where they go, in a row
         uint32             first; // pair
         uint32             counts[pairs_a_round / pairs_at_once]; // of contacts, per piece
-        uint32             starts[pairs_a_round / pairs_at_once]; // in the row
+        uint32             starts[pairs_a_round / pairs_at_once]; // their places there
       };
 
       inline void search_some( void *data, uint32 from, uint32 to, thr::worker &me ) {
@@ -58805,11 +58918,11 @@ namespace styx {
           if( rests( *s.w, s.up, some[i].a, some[i].b ) ) {
             continue;
           }
-          while( next < old.count && comes_before( old.items[next], some[i] ) ) {
+          while( next < old.count && comes_before( old.keys[next], some[i] ) ) {
             ++next;
           }
           const contact_pair c = search_pair( s, some[i], next, me.scratch );
-          if( c.m.count != 0 ) {
+          if( c.key.count != 0 ) {
             new( r.found + from + n++ ) contact_pair( c );
           }
         }
@@ -58820,7 +58933,7 @@ namespace styx {
         search_round &r = **static_cast<search_round **>( data );
         for( uint32 k = from; k < to; ++k ) {
           for( uint32 i = 0; i < r.counts[k]; ++i ) {
-            new( r.row + r.starts[k] + i ) contact_pair( r.found[k * pairs_at_once + i] );
+            put_contact( *r.to, r.starts[k] + i, r.found[k * pairs_at_once + i] );
           }
         }
       }
@@ -58833,18 +58946,17 @@ namespace styx {
         search_round  r;
         search_round *at = &r;
         r.search         = &s;
+        r.to             = &w.contacts;
         r.found = scratch.push_array<contact_pair>( count < pairs_a_round ? count : pairs_a_round );
         for( r.first = 0; r.first < count; r.first += pairs_a_round ) {
           const uint32 left   = count - r.first;
           const uint32 some   = left < pairs_a_round ? left : pairs_a_round;
           const uint32 pieces = ( some + pairs_at_once - 1 ) / pairs_at_once;
           thr::run_pieces( me, search_some, at, some, pairs_at_once );
-          uint32 total = 0;
           for( uint32 k = 0; k < pieces; ++k ) {
-            r.starts[k] = total;
-            total += r.counts[k];
+            r.starts[k] = w.contacts.count;
+            w.contacts.count += r.counts[k];
           }
-          r.row = add_room( w.contacts, total );
           thr::run_pieces( me, put_in_row, at, pieces, pieces / me.of->threads + 1 );
         }
         scratch.pop( scratch.pos() - mark );
@@ -58856,6 +58968,7 @@ namespace styx {
         fp64 ahead, mem::arena_ref scratch, thr::worker *me
       ) {
         const pair_search s = { &w, pairs.data, up, &o, ahead };
+        make_room( w.contacts, w.contacts.count + uint32( pairs.count ) );
         if( me != nullptr && me->of->threads > 1 && pairs.count > pairs_at_once ) {
           search_pairs_on( *me, w, s, uint32( pairs.count ), scratch );
           return;
@@ -58868,12 +58981,12 @@ namespace styx {
           if( rests( w, up, p.a, p.b ) ) {
             continue;
           }
-          while( next < old.count && comes_before( old.items[next], p ) ) {
+          while( next < old.count && comes_before( old.keys[next], p ) ) {
             ++next;
           }
           const contact_pair c = search_pair( s, p, next, scratch );
-          if( c.m.count != 0 ) {
-            add_contact( w.contacts, c );
+          if( c.key.count != 0 ) {
+            put_contact( w.contacts, w.contacts.count++, c );
           }
         }
       }
@@ -58885,14 +58998,14 @@ namespace styx {
         uint32        b = s.count - first, a = first, to = s.count;
         contact_pair *later = scratch.push_array<contact_pair>( b );
         for( uint32 i = 0; i < b; ++i ) {
-          later[i] = s.items[first + i];
+          later[i] = contact_at( s, first + i );
         }
         while( b > 0 ) {
           const contact_pair &last = later[b - 1];
-          if( a > 0 && !comes_before( s.items[a - 1], body_pair{ last.a, last.b } ) ) {
-            s.items[--to] = s.items[--a];
+          if( a > 0 && !comes_before( s.keys[a - 1], body_pair{ last.key.a, last.key.b } ) ) {
+            move_contact( s, --to, --a );
           } else {
-            s.items[--to] = last;
+            put_contact( s, --to, last );
             --b;
           }
         }
@@ -58904,9 +59017,10 @@ namespace styx {
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch, thr::worker *me
     ) {
-      const contact_set out = helpers::emptied( w.last_contacts );
+      const contact_set out = w.last_contacts;
       w.last_contacts       = w.contacts;
       w.contacts            = out;
+      w.contacts.count      = 0;
       w.contacts.reach      = o.reach;
       ++w.searches;
       const usize            mark = scratch.pos();
@@ -59410,15 +59524,16 @@ namespace styx {
     ) {
       const usize                 mark  = scratch.pos();
       const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
-      contact_set                 found{ nullptr, 0, o.reach, memory };
+      col::slice<contact_pair>    found{ nullptr, 0 };
       for( usize i = 0; i < pairs.count; ++i ) {
         const contact_pair c = helpers::contact_of( w, pairs.data[i], nullptr, o, scratch );
-        if( c.m.count > 0 ) {
-          helpers::add_contact( found, c );
+        if( c.key.count > 0 ) {
+          contact_pair *added = memory.push( c );
+          found.data          = found.count++ == 0 ? added : found.data;
         }
       }
       scratch.pop( scratch.pos() - mark );
-      return col::slice<contact_pair>{ found.items, found.count };
+      return found;
     }
   } // namespace physics
 } // namespace styx
@@ -59547,7 +59662,7 @@ namespace styx {
       struct stored_contact {
         bool   among; // the other body is among the bytes too
         uint64 other; // its place there, else its lasting id
-        fp64   force; // contact_pair::asleep_force
+        fp64   force; // contact_sleep::force
         fp64   twist; // about the normal: the same for both bodies
         vec3   friction, rolling;
         uint8  count;
@@ -59648,8 +59763,8 @@ namespace styx {
           p.first_joint[later] = i;
         }
         for( uint32 i = w.contacts.count; i-- > 0; ) {
-          const contact_pair &c = w.contacts.items[i];
-          const uint32        a = p.place[c.a], b = p.place[c.b];
+          const contact_key &c = w.contacts.keys[i];
+          const uint32       a = p.place[c.a], b = p.place[c.b];
           if( a == no_body && b == no_body ) {
             continue;
           }
@@ -59666,29 +59781,30 @@ namespace styx {
 
       // Writes a contact behind the body at `place`, if it belongs there. How many it wrote.
       inline uint32 write_contact(
-        const world &w, const save_plan &p, uint32 place, const contact_pair &c,
+        const world &w, const save_plan &p, uint32 place, const old_contact &from,
         mem::arena_ref memory
       ) {
-        const uint32 slot = p.slots[place], other = c.a == slot ? c.b : c.a;
-        const body  &o = w.bodies[other];
-        const bool   here =
+        const contact_key &c    = *from.key;
+        const uint32       slot = p.slots[place], other = c.a == slot ? c.b : c.a;
+        const body        &o = w.bodies[other];
+        const bool         here =
           c.generation_a == w.bodies[c.a].generation && c.generation_b == w.bodies[c.b].generation;
         const bool among = p.place[other] != no_body;
         if( !here || ( among ? p.place[other] > place : o.lasting_id == 0 ) ) {
           return 0;
         }
         const fp64     side = c.a == slot ? 1 : -1;
-        const vec3    *at   = c.a == slot ? c.local_a : c.local_b;
+        const vec3    *at   = c.a == slot ? from.anchors->local_a : from.anchors->local_b;
         stored_contact r;
         r.among    = among;
         r.other    = among ? p.place[other] : o.lasting_id;
-        r.force    = c.asleep_force;
-        r.twist    = c.impulse.twist;
-        r.friction = c.impulse.friction * side;
-        r.rolling  = c.impulse.rolling * side;
-        r.count    = uint8( c.m.count );
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          r.normal[k] = c.impulse.normal[k];
+        r.force    = from.sleep->force;
+        r.twist    = from.impulse->twist;
+        r.friction = from.impulse->friction * side;
+        r.rolling  = from.impulse->rolling * side;
+        r.count    = c.count;
+        for( uint32 k = 0; k < c.count; ++k ) {
+          r.normal[k] = from.impulse->normal[k];
           r.point[k]  = at[k];
         }
         uint8            room[record_room];
@@ -59738,11 +59854,11 @@ namespace styx {
           ++r.joints;
         }
         for( uint32 i = p.first_contact[place]; i != no_contact; i = p.next_contact[i] ) {
-          r.contacts += write_contact( w, p, place, w.contacts.items[i], memory );
+          r.contacts += write_contact( w, p, place, old_at( w.contacts, i ), memory );
         }
         for( uint32 at            = r.kind == stored_static ? no_contact : w.resting.first[slot];
              at != no_contact; at = next_resting( w, at, slot ) ) {
-          r.contacts += write_contact( w, p, place, w.resting.items[at].contact, memory );
+          r.contacts += write_contact( w, p, place, old_of( w.resting.items[at].contact ), memory );
         }
         p.joints += r.joints;
         p.contacts += r.contacts;
@@ -59898,14 +60014,14 @@ namespace styx {
       // Gives a contact that was found now what the body in `slot` got from it when it was stored,
       // each point from the closest one then.
       inline void give_stored( contact_pair &c, uint32 slot, const stored_contact &r ) {
-        const fp64  side                                  = c.a == slot ? 1 : -1;
-        const vec3 *at                                    = c.a == slot ? c.local_a : c.local_b;
+        const fp64  side = c.key.a == slot ? 1 : -1;
+        const vec3 *at   = c.key.a == slot ? c.anchors.local_a : c.anchors.local_b;
         bool        taken[geometric::manifold_point_room] = {};
-        c.asleep_force                                    = r.force;
+        c.sleep.force                                     = r.force;
         c.impulse.twist                                   = r.twist;
         c.impulse.friction                                = r.friction * side;
         c.impulse.rolling                                 = r.rolling * side;
-        for( uint32 i = 0; i < c.m.count; ++i ) {
+        for( uint32 i = 0; i < c.key.count; ++i ) {
           uint32 best   = r.count;
           fp64   best_d = contact_margin * contact_margin;
           for( uint32 k = 0; k < r.count; ++k ) {
@@ -59938,10 +60054,10 @@ namespace styx {
             continue;
           }
           contact_pair c = contact_of( w, p, nullptr, o, scratch );
-          if( c.m.count == 0 ) {
+          if( c.key.count == 0 ) {
             continue;
           }
-          c.asleep_middle = vec3( 0, 0, 0 );
+          c.sleep.middle = vec3( 0, 0, 0 );
           for( uint32 k = 0; k < count; ++k ) {
             const stored_contact &r = theirs[k];
             const bool            same =
@@ -60901,7 +61017,7 @@ namespace styx {
     };
 
     struct hit {
-      uint32  contact; // in w.contacts.items, for what else there is to know: friction, each point
+      uint32  contact; // its place in w.contacts, which has more: friction, each point
       body_id a, b;    // a's slot is below b's
       vec3    point;   // in the world, where the bodies are now: the middle of what pushed
       vec3    normal;  // from B to A
@@ -60937,12 +61053,13 @@ namespace styx {
       struct blow {
         fp64 speed, impulse;
       };
-      inline blow blow_of( const contact_pair &c ) {
-        blow r{ 0, 0 };
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          if( c.impulse.given[k] > 0 ) {
+      inline blow blow_of( const contact_set &s, uint32 i ) {
+        const contact_blow &c = s.blows[i];
+        blow                r{ 0, 0 };
+        for( uint32 k = 0; k < s.keys[i].count; ++k ) {
+          if( c.given[k] > 0 ) {
             r.speed = std::fmax( r.speed, c.closing[k] );
-            r.impulse += c.impulse.given[k];
+            r.impulse += c.given[k];
           }
         }
         return r;
@@ -60960,12 +61077,12 @@ namespace styx {
     inline col::slice<hit> find_hits( const world &w, const hit_options &o, mem::arena_ref arena ) {
       col::slice<hit> out{ nullptr, 0 };
       for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        const contact_pair &c     = w.contacts.items[i];
-        const helpers::blow now   = helpers::blow_of( c );
+        const contact_key  &c     = w.contacts.keys[i];
+        const helpers::blow now   = helpers::blow_of( w.contacts, i );
         helpers::blow       all   = now;
         bool                again = false;
         if( now.speed > helpers::unstopped_speed && c.from != no_contact && !c.from_resting ) {
-          const helpers::blow last = helpers::blow_of( w.last_contacts.items[c.from] );
+          const helpers::blow last = helpers::blow_of( w.last_contacts, c.from );
           if( last.speed > helpers::unstopped_speed ) {
             all.speed   = std::fmax( now.speed, last.speed );
             all.impulse = now.impulse + last.impulse;
@@ -60975,12 +61092,13 @@ namespace styx {
         if( !helpers::is_hit( all, o ) ) {
           continue;
         }
-        const body &ba = w.bodies[c.a], &bb = w.bodies[c.b];
-        vec3        on_a( 0, 0, 0 ), on_b( 0, 0, 0 ); // in each body's frame
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          const fp64 part = std::fmax( c.impulse.given[k], 0.0 ) / now.impulse;
-          on_a            = on_a + c.local_a[k] * part;
-          on_b            = on_b + c.local_b[k] * part;
+        const contact_anchors &anchors = w.contacts.anchors[i];
+        const body            &ba = w.bodies[c.a], &bb = w.bodies[c.b];
+        vec3                   on_a( 0, 0, 0 ), on_b( 0, 0, 0 ); // in each body's frame
+        for( uint32 k = 0; k < c.count; ++k ) {
+          const fp64 part = std::fmax( w.contacts.blows[i].given[k], 0.0 ) / now.impulse;
+          on_a            = on_a + anchors.local_a[k] * part;
+          on_b            = on_b + anchors.local_b[k] * part;
         }
         const vec3 at_a = ba.position + rotate( on_a, ba.rotation );
         const vec3 at_b = bb.position + rotate( on_b, bb.rotation );
@@ -60993,7 +61111,7 @@ namespace styx {
         h->a       = body_id{ c.a, c.generation_a };
         h->b       = body_id{ c.b, c.generation_b };
         h->point   = ( at_a + at_b ) * 0.5;
-        h->normal  = rotate( c.normal_b, bb.rotation );
+        h->normal  = rotate( anchors.normal_b, bb.rotation );
         h->speed   = all.speed;
         h->impulse = all.impulse;
         h->again   = again;
@@ -61054,22 +61172,24 @@ namespace styx {
         uint32 other;
         vec3   normal;
       };
-      inline contact_side side_of( const contact_pair &c, uint32 m ) {
-        return c.a == m ? contact_side{ c.b, c.m.normal } : contact_side{ c.a, -c.m.normal };
+      inline contact_side side_of( const contact_set &s, uint32 i, uint32 m ) {
+        const contact_key &c = s.keys[i];
+        const vec3        &n = s.manifolds[i].normal;
+        return c.a == m ? contact_side{ c.b, n } : contact_side{ c.a, -n };
       }
 
-      // Point k of body m's contact, on the other body's surface.
-      inline vec3 point_on_other( const contact_pair &c, uint32 m, uint32 k ) {
-        return c.a == m ? c.m.points[k].point_b : c.m.points[k].point_a;
+      // Point k of body m's contact i, on the other body's surface.
+      inline vec3 point_on_other( const contact_set &s, uint32 i, uint32 m, uint32 k ) {
+        const geometric::manifold_point &p = s.manifolds[i].points[k];
+        return s.keys[i].a == m ? p.point_b : p.point_a;
       }
 
-      // Which points of body m's contact c, with P, are covered by Q, which m touches in cq, as
-      // bits.
+      // Which points of body m's contact i, with P, are covered by Q, which m touches in contact
+      // j, as bits.
       inline uint32 covered_points(
-        const world &w, uint32 m, const contact_pair &c, const contact_pair &cq,
-        search_boxes &boxes, const seam_options &o
+        const world &w, uint32 m, uint32 i, uint32 j, search_boxes &boxes, const seam_options &o
       ) {
-        const contact_side p = side_of( c, m ), q = side_of( cq, m );
+        const contact_side p = side_of( w.contacts, i, m ), q = side_of( w.contacts, j, m );
         const fp64         along  = dot( p.normal, q.normal );
         const vec3         across = q.normal - p.normal * along;
         const fp64         sine   = len( across );
@@ -61080,14 +61200,14 @@ namespace styx {
         const fp64                 step  = o.step + linear_slop * 1e-3; // above the rounding
         const vec3                 up    = across / sine;
         const vec3                 into  = ( q.normal * along - p.normal ) / sine; // along Q, to P
-        const vec3                 touch = point_on_other( cq, m, 0 );
+        const vec3                 touch = point_on_other( w.contacts, j, m, 0 );
         const geometric::axis_box &box   = box_at( boxes, q.other, w.bodies[q.other], 0 );
         const geometric::shape     sp    = shape_of( w.bodies[p.other] );
         const geometric::shape     sq    = shape_of( w.bodies[q.other] );
         uint32                     covered = 0;
-        for( uint32 k = 0; k < c.m.count; ++k ) {
+        for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
           // On Q's surface, taken as the plane where m touches it, or close to it?
-          const vec3 at     = point_on_other( c, m, k );
+          const vec3 at     = point_on_other( w.contacts, i, m, k );
           const fp64 height = dot( at - touch, q.normal );
           if( height > step || height < -o.reach || !in_box( at, box, o.reach ) ) {
             continue;
@@ -61119,22 +61239,25 @@ namespace styx {
         return covered;
       }
 
-      // Gives the contact another normal towards m; the points on m and their distances stay.
-      inline void turn_contact( const world &w, contact_pair &c, uint32 m, const vec3 &to_m ) {
-        const body &a = w.bodies[c.a], &b = w.bodies[c.b];
-        c.m.normal = c.a == m ? to_m : -to_m;
-        c.normal_b = rotate( c.m.normal, conj( b.rotation ) );
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          geometric::manifold_point &q = c.m.points[k];
+      // Gives contact i another normal towards m; the points on m and their distances stay.
+      inline void turn_contact( world &w, uint32 i, uint32 m, const vec3 &to_m ) {
+        const contact_key &c       = w.contacts.keys[i];
+        contact_manifold  &at      = w.contacts.manifolds[i];
+        contact_anchors   &anchors = w.contacts.anchors[i];
+        const body        &a = w.bodies[c.a], &b = w.bodies[c.b];
+        at.normal        = c.a == m ? to_m : -to_m;
+        anchors.normal_b = rotate( at.normal, conj( b.rotation ) );
+        for( uint32 k = 0; k < c.count; ++k ) {
+          geometric::manifold_point &q = at.points[k];
           if( c.a == m ) {
-            q.point_b    = q.point_a - to_m * q.distance;
-            c.local_b[k] = rotate( q.point_b - b.position, conj( b.rotation ) );
+            q.point_b          = q.point_a - to_m * q.distance;
+            anchors.local_b[k] = rotate( q.point_b - b.position, conj( b.rotation ) );
           } else {
-            q.point_a    = q.point_b - to_m * q.distance;
-            c.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
+            q.point_a          = q.point_b - to_m * q.distance;
+            anchors.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
           }
         }
-        set_closing( c, a, b );
+        set_closing( w.contacts.blows[i], at, c.count, a, b );
       }
 
       // Per contact, the contact whose body covered its last open point, or not_covered; for the
@@ -61144,14 +61267,13 @@ namespace styx {
         const seam_options &o, uint32 *cover
       ) {
         for( usize i = 0; i < own.count; ++i ) {
-          const contact_pair &c    = w.contacts.items[own[i]];
-          const uint32        all  = ( 1u << c.m.count ) - 1;
-          uint32              done = 0;
+          const uint32 all  = ( 1u << w.contacts.keys[own[i]].count ) - 1;
+          uint32       done = 0;
           for( usize j = 0; j < own.count && cover[own[i]] == not_covered; ++j ) {
             if( j == i ) {
               continue;
             }
-            done |= covered_points( w, m, c, w.contacts.items[own[j]], boxes, o );
+            done |= covered_points( w, m, own[i], own[j], boxes, o );
             if( done == all ) {
               cover[own[i]] = own[j];
             }
@@ -61163,7 +61285,7 @@ namespace styx {
       // seam or where four pieces meet. Then the first of the ring is kept, with the normal between
       // all of theirs, so that something still holds the body. `seen` holds 0s for the contacts.
       inline void open_rings(
-        const world &w, uint32 m, col::slice<const uint32> own, uint32 *cover, uint32 *seen
+        world &w, uint32 m, col::slice<const uint32> own, uint32 *cover, uint32 *seen
       ) {
         for( usize i = 0; i < own.count; ++i ) {
           const uint32 walk = uint32( i ) + 1;
@@ -61176,14 +61298,14 @@ namespace styx {
             continue; // held by one that stays, or seen to on an earlier walk
           }
           uint32 first = k;
-          vec3   sum   = side_of( w.contacts.items[k], m ).normal;
+          vec3   sum   = side_of( w.contacts, k, m ).normal;
           for( uint32 j = cover[k]; j != k; j = cover[j] ) {
             first = j < first ? j : first;
-            sum   = sum + side_of( w.contacts.items[j], m ).normal;
+            sum   = sum + side_of( w.contacts, j, m ).normal;
           }
           const fp64 l = len( sum );
           if( l > 0.1 ) {
-            turn_contact( w, w.contacts.items[first], m, sum / l );
+            turn_contact( w, first, m, sum / l );
           }
           cover[first] = not_covered;
         }
@@ -61205,12 +61327,12 @@ namespace styx {
         place[w.active.slots[at]] = at;
       }
       for( uint32 i = 0; i < count; ++i ) {
-        const contact_pair &c        = w.contacts.items[i];
-        const bool          a_static = is_static( w.bodies[c.a] );
-        const uint32        m        = a_static ? c.b : c.a;
-        const bool          ground   = a_static || is_static( w.bodies[c.b] );
-        const bool          asleep   = w.bodies[m].asleep;
-        key[i]                       = ground && !asleep ? place[m] : algo::no_group;
+        const contact_key &c        = w.contacts.keys[i];
+        const bool         a_static = is_static( w.bodies[c.a] );
+        const uint32       m        = a_static ? c.b : c.a;
+        const bool         ground   = a_static || is_static( w.bodies[c.b] );
+        const bool         asleep   = w.bodies[m].asleep;
+        key[i]                      = ground && !asleep ? place[m] : algo::no_group;
         // new to a body that hasn't moved: it was covered when the body fell asleep
         const bool again = ground && asleep && c.from == no_contact;
         cover[i]         = again ? i : helpers::not_covered;
@@ -61234,11 +61356,10 @@ namespace styx {
           continue;
         }
         if( kept != i ) {
-          w.contacts.items[kept] = w.contacts.items[i];
+          helpers::move_contact( w.contacts, kept, i );
         }
         ++kept;
       }
-      w.contacts.arena.pop( usize( count - kept ) * sizeof( contact_pair ) );
       w.contacts.count = kept;
       scratch.pop( scratch.pos() - mark );
       return count - kept;
@@ -61319,30 +61440,32 @@ namespace styx {
       }
 
       // The force between the bodies over the last step.
-      inline fp64 force_of( const contact_pair &c, fp64 dt ) {
-        vec3 sum = c.impulse.friction;
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          sum = sum + c.impulse.given[k] * c.m.normal;
+      inline fp64 force_of( const contact_set &s, uint32 i, fp64 dt ) {
+        vec3 sum = s.impulses[i].friction;
+        for( uint32 k = 0; k < s.keys[i].count; ++k ) {
+          sum = sum + s.blows[i].given[k] * s.manifolds[i].normal;
         }
         return len( sum ) / dt;
       }
 
       // The middle of the points on the sleeping one of the bodies, in its frame.
-      inline vec3 middle_on_sleeper( const world &w, const contact_pair &c ) {
-        const vec3 *at  = w.bodies[c.a].asleep ? c.local_a : c.local_b;
-        vec3        sum = at[0];
-        for( uint32 k = 1; k < c.m.count; ++k ) {
+      inline vec3 middle_on_sleeper( const world &w, uint32 i ) {
+        const contact_key     &c       = w.contacts.keys[i];
+        const contact_anchors &anchors = w.contacts.anchors[i];
+        const vec3            *at      = w.bodies[c.a].asleep ? anchors.local_a : anchors.local_b;
+        vec3                   sum     = at[0];
+        for( uint32 k = 1; k < c.count; ++k ) {
           sum = sum + at[k];
         }
-        return ( 1.0 / c.m.count ) * sum;
+        return ( 1.0 / c.count ) * sum;
       }
 
       // Whether the shapes are further apart than they rest. They rest at 0, and a support that has
       // sunk by a few mm no longer holds what lies on it.
       constexpr fp64 rest_gap = 0.001; // m
-      inline bool    has_gap( const contact_pair &c ) {
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          if( c.m.points[k].distance < rest_gap ) {
+      inline bool    has_gap( const contact_set &s, uint32 i ) {
+        for( uint32 k = 0; k < s.keys[i].count; ++k ) {
+          if( s.manifolds[i].points[k].distance < rest_gap ) {
             return false;
           }
         }
@@ -61404,49 +61527,51 @@ namespace styx {
         uint32            *pushed = scratch.push_array<uint32>( w.contacts.count );
         uint32             fallen_count = 0, pushed_count = 0;
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          contact_pair &c = w.contacts.items[i];
+          const contact_key &c    = w.contacts.keys[i];
+          contact_sleep     &held = w.contacts.sleeps[i];
           if( c.from != no_contact && !c.from_resting ) {
             goes[c.from] = 1;
           }
           const body &a = w.bodies[c.a], &b = w.bodies[c.b];
           if( a.asleep && b.asleep ) {
             // the first that slept has not pressed on the other since
-            c.asleep_force = std::fmax( c.asleep_force, force_of( c, dt ) );
-            c.asleep_slot  = no_island;
+            held.force = std::fmax( held.force, force_of( w.contacts, i, dt ) );
+            held.slot  = no_island;
             continue;
           }
           if( a.asleep == b.asleep || is_static( a ) || is_static( b ) ) {
-            c.asleep_force = -1;
-            c.asleep_slot  = no_island;
+            held.force = -1;
+            held.slot  = no_island;
             continue;
           }
           const uint32 slot   = a.asleep ? c.a : c.b;
           const body  &s      = w.bodies[slot];
-          const fp64   weight = weight_of( w, s ), force = force_of( c, dt );
-          const vec3   middle = middle_on_sleeper( w, c );
-          if( c.asleep_force < 0 ) {
-            c.asleep_force = s.slept_at == w.searches ? force : 0;
+          const fp64   weight = weight_of( w, s ), force = force_of( w.contacts, i, dt );
+          const vec3   middle = middle_on_sleeper( w, i );
+          if( held.force < 0 ) {
+            held.force = s.slept_at == w.searches ? force : 0;
           }
-          if( c.asleep_slot != slot ) {
-            c.asleep_middle = middle;
-            c.asleep_slot   = slot;
+          if( held.slot != slot ) {
+            held.middle = middle;
+            held.slot   = slot;
           }
-          const bool leans = c.asleep_force > leaning_share * weight;
+          const bool leans = held.force > leaning_share * weight;
           const bool gone =
-            has_gap( c ) || len( middle - c.asleep_middle ) > o.gentle_shift * s.bound;
+            has_gap( w.contacts, i ) || len( middle - held.middle ) > o.gentle_shift * s.bound;
           if( leans && gone ) {
             fallen[fallen_count++] = slot;
-          } else if( force > c.asleep_force + o.gentle_push * std::fmax( weight, c.asleep_force ) ) {
+          } else if( force > held.force + o.gentle_push * std::fmax( weight, held.force ) ) {
             pushed[pushed_count++] = slot;
           }
         }
         for( uint32 i = 0; i < old.count; ++i ) {
-          const contact_pair &c = old.items[i];
-          if( c.asleep_force < 0 || goes[i] || w.bodies[c.a].asleep == w.bodies[c.b].asleep ) {
+          const contact_key &c     = old.keys[i];
+          const fp64         force = old.sleeps[i].force;
+          if( force < 0 || goes[i] || w.bodies[c.a].asleep == w.bodies[c.b].asleep ) {
             continue;
           }
           const uint32 slot = w.bodies[c.a].asleep ? c.a : c.b;
-          if( c.asleep_force > leaning_share * weight_of( w, w.bodies[slot] ) ) {
+          if( force > leaning_share * weight_of( w, w.bodies[slot] ) ) {
             fallen[fallen_count++] = slot;
           }
         }
@@ -61506,8 +61631,8 @@ namespace styx {
           islands.root[w.active.slots[at]] = w.active.slots[at];
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          if( c.m.count > 0 && both_move( w, c.a, c.b ) ) {
+          const contact_key &c = cs.keys[i];
+          if( c.count > 0 && both_move( w, c.a, c.b ) ) {
             algo::join( islands, c.a, c.b );
           }
         }
@@ -61553,8 +61678,8 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
-          if( c.m.count > 0 && both_move( w, c.a, c.b ) ) {
+          const contact_key &c = w.contacts.keys[i];
+          if( c.count > 0 && both_move( w, c.a, c.b ) ) {
             r.sleeps[c.a] &= w.bodies[c.b].sleep_time >= o.time ? 1 : 0;
             r.sleeps[c.b] &= w.bodies[c.a].sleep_time >= o.time ? 1 : 0;
           }
@@ -61577,8 +61702,8 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
-          if( c.m.count > 0 && both_move( w, c.a, c.b ) && r.sleeps[c.a] && r.sleeps[c.b] ) {
+          const contact_key &c = w.contacts.keys[i];
+          if( c.count > 0 && both_move( w, c.a, c.b ) && r.sleeps[c.a] && r.sleeps[c.b] ) {
             algo::join( r.rings, c.a, c.b );
           }
         }
@@ -62342,21 +62467,21 @@ namespace styx {
             set_lane( r.twist_impulse, i, 0 );
             continue;
           }
-          const contact_pair &c = w.contacts.items[r.source[i]];
+          const contact_impulse &gave = w.contacts.impulses[r.source[i]];
           // one that sleeps keeps its spring, or it would push what touches it away
           const softness &s      = is_static( ba ) || is_static( bb ) ? static_soft : soft;
           const fp64      bounce = std::fmax( ba.restitution, bb.restitution );
-          normal[i]              = -c.m.normal;
+          normal[i]              = -w.contacts.manifolds[r.source[i]].normal;
           t1[i]                  = any_perpendicular( normal[i] );
           t2[i]                  = cross( normal[i], t1[i] );
-          pushed[i]              = c.impulse.friction * -share;
+          pushed[i]              = gave.friction * -share;
           r.bounces              = r.bounces || bounce != 0;
           set_lane( r.friction, i, std::sqrt( ba.friction * bb.friction ) );
           set_lane( r.restitution, i, bounce );
           set_lane( r.bias_rate, i, s.bias_rate );
           set_lane( r.mass_scale, i, s.mass_scale );
           set_lane( r.impulse_scale, i, s.impulse_scale );
-          set_lane( r.twist_impulse, i, c.impulse.twist * share );
+          set_lane( r.twist_impulse, i, gave.twist * share );
         }
         const vec3 *list[4][F::width];
         for( uint32 i = 0; i < F::width; ++i ) {
@@ -62382,15 +62507,16 @@ namespace styx {
           wide_point<F> &q = r.p[k];
           F              distance, there;
           for( uint32 i = 0; i < F::width; ++i ) {
-            const contact_pair *c =
-              r.source[i] == no_contact ? nullptr : &w.contacts.items[r.source[i]];
-            const bool has = c != nullptr && k < c->m.count;
+            const uint32 at_c = r.source[i];
+            const bool   has  = at_c != no_contact && k < w.contacts.keys[at_c].count;
+            const geometric::manifold_point *p =
+              has ? &w.contacts.manifolds[at_c].points[k] : nullptr;
             // a lane without this point reads its body's position, an anchor of 0
-            list[0][i] = has ? &c->m.points[k].point_a : at[0][i];
-            list[1][i] = has ? &c->m.points[k].point_b : at[0][i];
-            set_lane( distance, i, has ? c->m.points[k].distance : 0 );
+            list[0][i] = has ? &p->point_a : at[0][i];
+            list[1][i] = has ? &p->point_b : at[0][i];
+            set_lane( distance, i, has ? p->distance : 0 );
             set_lane( there, i, has ? 1 : 0 );
-            set_lane( q.normal_impulse, i, has ? c->impulse.normal[k] * share : 0 );
+            set_lane( q.normal_impulse, i, has ? w.contacts.impulses[at_c].normal[k] * share : 0 );
           }
           // at mid-gap, on each body: one place, unless the pair has yet to meet
           const vec3x<F> half = n * ( distance * F( 0.5 ) );
@@ -62452,7 +62578,7 @@ namespace styx {
           wide_rolling<F> &roll = *r.rolling;
           for( uint32 i = 0; i < F::width; ++i ) {
             const bool has = r.source[i] != no_contact;
-            pushed[i]      = has ? w.contacts.items[r.source[i]].impulse.rolling * -share : none;
+            pushed[i]      = has ? w.contacts.impulses[r.source[i]].rolling * -share : none;
             list[3][i]     = &pushed[i];
             set_lane( roll.share, i, std::fmax( r.a[i]->rolling, r.b[i]->rolling ) );
           }
@@ -62675,11 +62801,11 @@ namespace styx {
         }
         const uint32 sizes = geometric::manifold_point_room + 1;
         for( uint32 i = 0; i < count; ++i ) {
-          const contact_pair &c      = w.contacts.items[source[i]];
-          const bool          fixed  = w.bodies[c.a].inverse_mass == 0;
-          const bool          fixed2 = w.bodies[c.b].inverse_mass == 0;
-          const uint64        used   = ( fixed ? 0 : taken[c.a] ) | ( fixed2 ? 0 : taken[c.b] );
-          uint32              colour = 0;
+          const contact_key &c      = w.contacts.keys[source[i]];
+          const bool         fixed  = w.bodies[c.a].inverse_mass == 0;
+          const bool         fixed2 = w.bodies[c.b].inverse_mass == 0;
+          const uint64       used   = ( fixed ? 0 : taken[c.a] ) | ( fixed2 ? 0 : taken[c.b] );
+          uint32             colour = 0;
           if( ~used == 0 ) {
             colour = colour_count;
           } else {
@@ -62691,7 +62817,7 @@ namespace styx {
             taken[c.a] |= uint64( 1 ) << colour;
             taken[c.b] |= uint64( 1 ) << colour;
           }
-          key[i] = colour * sizes + ( sizes - 1 - c.m.count );
+          key[i] = colour * sizes + ( sizes - 1 - c.count );
         }
         const algo::key_groups by =
           algo::group_by_key( { key, count }, ( colour_count + 1 ) * sizes, scratch );
@@ -62728,7 +62854,7 @@ namespace styx {
         uint32 *source = scratch.push_array<uint32>( w.contacts.count + 1 );
         uint32  count  = 0;
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
+          const contact_key &c = w.contacts.keys[i];
           if( w.bodies[c.a].inverse_mass != 0 || w.bodies[c.b].inverse_mass != 0 ) {
             source[count++] = i;
           }
@@ -62758,13 +62884,13 @@ namespace styx {
               r.a[i]          = still;
               r.b[i]          = still;
               if( some ) {
-                const contact_pair &pair = w.contacts.items[r.source[i]];
-                r.at_a[i]                = pair.a;
-                r.at_b[i]                = pair.b;
-                r.a[i]                   = &w.bodies[pair.a];
-                r.b[i]                   = &w.bodies[pair.b];
-                r.count                  = pair.m.count > r.count ? pair.m.count : r.count;
-                rolls                    = rolls || r.a[i]->rolling > 0 || r.b[i]->rolling > 0;
+                const contact_key &pair = w.contacts.keys[r.source[i]];
+                r.at_a[i]               = pair.a;
+                r.at_b[i]               = pair.b;
+                r.a[i]                  = &w.bodies[pair.a];
+                r.b[i]                  = &w.bodies[pair.b];
+                r.count                 = pair.count > r.count ? pair.count : r.count;
+                rolls                   = rolls || r.a[i]->rolling > 0 || r.b[i]->rolling > 0;
               }
             }
             r.p       = scratch.push_array<wide_point<F>>( r.count );
@@ -62838,14 +62964,15 @@ namespace styx {
             if( r.source[i] == no_contact ) {
               continue;
             }
-            contact_pair &c = w.contacts.items[r.source[i]];
-            for( uint32 k = 0; k < c.m.count; ++k ) {
-              c.impulse.normal[k] = lane( r.p[k].normal_impulse, i ) * n;
-              c.impulse.given[k]  = lane( r.p[k].given, i );
+            contact_impulse &gave = w.contacts.impulses[r.source[i]];
+            contact_blow    &blow = w.contacts.blows[r.source[i]];
+            for( uint32 k = 0; k < w.contacts.keys[r.source[i]].count; ++k ) {
+              gave.normal[k] = lane( r.p[k].normal_impulse, i ) * n;
+              blow.given[k]  = lane( r.p[k].given, i );
             }
-            c.impulse.friction = vec3( lane( f.x, i ), lane( f.y, i ), lane( f.z, i ) );
-            c.impulse.twist    = lane( r.twist_impulse, i ) * n;
-            c.impulse.rolling  = vec3( lane( turn.x, i ), lane( turn.y, i ), lane( turn.z, i ) );
+            gave.friction = vec3( lane( f.x, i ), lane( f.y, i ), lane( f.z, i ) );
+            gave.twist    = lane( r.twist_impulse, i ) * n;
+            gave.rolling  = vec3( lane( turn.x, i ), lane( turn.y, i ), lane( turn.z, i ) );
           }
         }
       }
@@ -62944,8 +63071,8 @@ namespace styx {
     // two bodies' contact does before it is solved, or find the pairs in another way.
     //
     // There are no callbacks. Afterwards find_hits (hits.h) lists what hit what and how hard, and
-    // w.contacts holds all that touches, what each point gave (contact_impulse::given) and what is
-    // new since the last step (contact_pair::from is no_contact).
+    // w.contacts holds all that touches, what each point gave (contact_blow::given) and what is
+    // new since the last step (contact_key::from is no_contact).
     //
     // For a force on a body, add force x inverse_mass x dt to its velocity before the step, and
     // wake it (wake, world.h).
@@ -63123,30 +63250,42 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, geometric::manifold_history, still_frames );
       STYX_LAYOUT_FIELD( h, geometric::manifold_history, refine_depth );
       STYX_LAYOUT_FIELD( h, geometric::manifold_history, refine_rising );
+      STYX_LAYOUT_TYPE( h, contact_key );
+      STYX_LAYOUT_FIELD( h, contact_key, a );
+      STYX_LAYOUT_FIELD( h, contact_key, b );
+      STYX_LAYOUT_FIELD( h, contact_key, generation_a );
+      STYX_LAYOUT_FIELD( h, contact_key, generation_b );
+      STYX_LAYOUT_FIELD( h, contact_key, from );
+      STYX_LAYOUT_FIELD( h, contact_key, from_point );
+      STYX_LAYOUT_FIELD( h, contact_key, from_resting );
+      STYX_LAYOUT_FIELD( h, contact_key, count );
+      STYX_LAYOUT_TYPE( h, contact_manifold );
+      STYX_LAYOUT_FIELD( h, contact_manifold, normal );
+      STYX_LAYOUT_FIELD( h, contact_manifold, points );
+      STYX_LAYOUT_TYPE( h, contact_anchors );
+      STYX_LAYOUT_FIELD( h, contact_anchors, local_a );
+      STYX_LAYOUT_FIELD( h, contact_anchors, local_b );
+      STYX_LAYOUT_FIELD( h, contact_anchors, normal_b );
       STYX_LAYOUT_TYPE( h, contact_impulse );
       STYX_LAYOUT_FIELD( h, contact_impulse, normal );
       STYX_LAYOUT_FIELD( h, contact_impulse, friction );
       STYX_LAYOUT_FIELD( h, contact_impulse, twist );
       STYX_LAYOUT_FIELD( h, contact_impulse, rolling );
-      STYX_LAYOUT_FIELD( h, contact_impulse, given );
+      STYX_LAYOUT_TYPE( h, contact_blow );
+      STYX_LAYOUT_FIELD( h, contact_blow, given );
+      STYX_LAYOUT_FIELD( h, contact_blow, closing );
+      STYX_LAYOUT_TYPE( h, contact_sleep );
+      STYX_LAYOUT_FIELD( h, contact_sleep, middle );
+      STYX_LAYOUT_FIELD( h, contact_sleep, force );
+      STYX_LAYOUT_FIELD( h, contact_sleep, slot );
       STYX_LAYOUT_TYPE( h, contact_pair );
-      STYX_LAYOUT_FIELD( h, contact_pair, a );
-      STYX_LAYOUT_FIELD( h, contact_pair, b );
-      STYX_LAYOUT_FIELD( h, contact_pair, generation_a );
-      STYX_LAYOUT_FIELD( h, contact_pair, generation_b );
+      STYX_LAYOUT_FIELD( h, contact_pair, key );
       STYX_LAYOUT_FIELD( h, contact_pair, m );
       STYX_LAYOUT_FIELD( h, contact_pair, h );
-      STYX_LAYOUT_FIELD( h, contact_pair, local_a );
-      STYX_LAYOUT_FIELD( h, contact_pair, local_b );
-      STYX_LAYOUT_FIELD( h, contact_pair, normal_b );
+      STYX_LAYOUT_FIELD( h, contact_pair, anchors );
       STYX_LAYOUT_FIELD( h, contact_pair, impulse );
-      STYX_LAYOUT_FIELD( h, contact_pair, closing );
-      STYX_LAYOUT_FIELD( h, contact_pair, from );
-      STYX_LAYOUT_FIELD( h, contact_pair, from_point );
-      STYX_LAYOUT_FIELD( h, contact_pair, from_resting );
-      STYX_LAYOUT_FIELD( h, contact_pair, asleep_force );
-      STYX_LAYOUT_FIELD( h, contact_pair, asleep_slot );
-      STYX_LAYOUT_FIELD( h, contact_pair, asleep_middle );
+      STYX_LAYOUT_FIELD( h, contact_pair, blow );
+      STYX_LAYOUT_FIELD( h, contact_pair, sleep );
       STYX_LAYOUT_TYPE( h, resting_contact );
       STYX_LAYOUT_FIELD( h, resting_contact, contact );
       STYX_LAYOUT_FIELD( h, resting_contact, next );
@@ -63163,9 +63302,17 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, resting_set, first );
       STYX_LAYOUT_FIELD( h, resting_set, arena );
       STYX_LAYOUT_TYPE( h, contact_set );
-      STYX_LAYOUT_FIELD( h, contact_set, items );
+      STYX_LAYOUT_FIELD( h, contact_set, keys );
+      STYX_LAYOUT_FIELD( h, contact_set, manifolds );
+      STYX_LAYOUT_FIELD( h, contact_set, histories );
+      STYX_LAYOUT_FIELD( h, contact_set, anchors );
+      STYX_LAYOUT_FIELD( h, contact_set, impulses );
+      STYX_LAYOUT_FIELD( h, contact_set, blows );
+      STYX_LAYOUT_FIELD( h, contact_set, sleeps );
       STYX_LAYOUT_FIELD( h, contact_set, count );
+      STYX_LAYOUT_FIELD( h, contact_set, room );
       STYX_LAYOUT_FIELD( h, contact_set, reach );
+      STYX_LAYOUT_FIELD( h, contact_set, bytes );
       STYX_LAYOUT_FIELD( h, contact_set, arena );
       STYX_LAYOUT_TYPE( h, body_pair );
       STYX_LAYOUT_FIELD( h, body_pair, a );

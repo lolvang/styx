@@ -37,8 +37,8 @@ namespace styx {
           held[i]        = 0;
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          if( cs.items[i].m.count > 0 ) {
-            held[cs.items[i].a] = held[cs.items[i].b] = 1;
+          if( cs.keys[i].count > 0 ) {
+            held[cs.keys[i].a] = held[cs.keys[i].b] = 1;
           }
         }
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -152,8 +152,8 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          if( cs.items[i].m.count > 0 ) {
-            skip[cs.items[i].a] = skip[cs.items[i].b] = 1;
+          if( cs.keys[i].count > 0 ) {
+            skip[cs.keys[i].a] = skip[cs.keys[i].b] = 1;
           }
         }
         // a tree with one body to skip is skipped whole
@@ -308,8 +308,8 @@ namespace styx {
           scratch.push_array<fp64>( usize( cs.count ) * geometric::manifold_point_room + 1 );
         bool any = false;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          for( uint32 k = 0; k < c.m.count && ( joined[c.a] || joined[c.b] ); ++k ) {
+          const contact_key &c = cs.keys[i];
+          for( uint32 k = 0; k < c.count && ( joined[c.a] || joined[c.b] ); ++k ) {
             const fp64 distance = points[i].p[k].distance;
             const fp64 over     = -distance;
             target[geometric::manifold_point_room * i + k] =
@@ -355,8 +355,8 @@ namespace styx {
         algo::disjoint_sets islands       = algo::make_disjoint_sets( w.body_count, scratch );
         uint32              contact_count = 0, link_count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          if( c.m.count > 0 && ( joined[c.a] || joined[c.b] ) ) {
+          const contact_key &c = cs.keys[i];
+          if( c.count > 0 && ( joined[c.a] || joined[c.b] ) ) {
             contacts[contact_count++] = i;
             join_moving( islands, w, c.a, c.b );
           }
@@ -377,19 +377,20 @@ namespace styx {
             worst[i]       = 0;
           }
           for( uint32 at = 0; at < contact_count; ++at ) {
-            const uint32        i   = contacts[at];
-            const contact_pair &c   = cs.items[i];
-            body               &ba  = w.bodies[c.a];
-            body               &bb  = w.bodies[c.b];
-            fp64               &off = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
-            const bool          moves_a =
+            const uint32           i       = contacts[at];
+            const contact_key     &c       = cs.keys[i];
+            const contact_anchors &anchors = cs.anchors[i];
+            body                  &ba      = w.bodies[c.a];
+            body                  &bb      = w.bodies[c.b];
+            fp64                  &off     = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
+            const bool             moves_a =
               ba.inverse_mass > 0 && ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
             const bool moves_b =
               bb.inverse_mass > 0 && ( ba.inverse_mass == 0 || level[c.b] >= level[c.a] );
-            const vec3 n = c.m.normal;
-            for( uint32 k = 0; k < c.m.count; ++k ) {
-              const vec3 ra    = rotate( c.local_a[k], ba.rotation );
-              const vec3 rb    = rotate( c.local_b[k], bb.rotation );
+            const vec3 n = cs.manifolds[i].normal;
+            for( uint32 k = 0; k < c.count; ++k ) {
+              const vec3 ra    = rotate( anchors.local_a[k], ba.rotation );
+              const vec3 rb    = rotate( anchors.local_b[k], bb.rotation );
               const fp64 apart = dot( n, ( ba.position + ra ) - ( bb.position + rb ) );
               const fp64 miss  = target[geometric::manifold_point_room * i + k] - apart;
               if( miss <= 0 ) {
@@ -444,7 +445,7 @@ namespace styx {
           // the islands that aren't close yet, in the same order
           uint32 kept = 0;
           for( uint32 at = 0; at < contact_count; ++at ) {
-            const contact_pair &c = cs.items[contacts[at]];
+            const contact_key &c = cs.keys[contacts[at]];
             if( worst[root[w.bodies[c.a].inverse_mass > 0 ? c.a : c.b]] >= close ) {
               contacts[kept++] = contacts[at];
             }
@@ -461,17 +462,19 @@ namespace styx {
         }
         // the points where their bodies are now
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c  = cs.items[i];
-          const body         &ba = w.bodies[c.a];
-          const body         &bb = w.bodies[c.b];
+          const contact_key     &c       = cs.keys[i];
+          const contact_anchors &anchors = cs.anchors[i];
+          const vec3            &n       = cs.manifolds[i].normal;
+          const body            &ba      = w.bodies[c.a];
+          const body            &bb      = w.bodies[c.b];
           if( !joined[c.a] && !joined[c.b] ) {
             continue;
           }
-          for( uint32 k = 0; k < c.m.count; ++k ) {
+          for( uint32 k = 0; k < c.count; ++k ) {
             geometric::manifold_point &m = points[i].p[k];
-            m.point_a                    = ba.position + rotate( c.local_a[k], ba.rotation );
-            m.point_b                    = bb.position + rotate( c.local_b[k], bb.rotation );
-            m.distance                   = dot( m.point_a - m.point_b, c.m.normal );
+            m.point_a                    = ba.position + rotate( anchors.local_a[k], ba.rotation );
+            m.point_b                    = bb.position + rotate( anchors.local_b[k], bb.rotation );
+            m.distance                   = dot( m.point_a - m.point_b, n );
           }
         }
       }

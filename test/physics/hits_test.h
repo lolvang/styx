@@ -132,14 +132,16 @@ namespace styx {
       find_contacts( s.w, pairs, s.o.contacts, s.dt, s.scratch );
       drop_covered_contacts( s.w, s.o.seams, s.scratch );
       REQUIRE( s.w.contacts.count == 1 );
-      const contact_pair &c = s.w.contacts.items[0];
-      CHECK( c.b == ball.slot );
-      CHECK( c.m.normal.y < -0.99 );
-      CHECK( std::fabs( c.closing[0] - dot( s.at( ball ).velocity, c.m.normal ) ) < 1e-9 );
+      const vec3 &normal = s.w.contacts.manifolds[0].normal;
+      CHECK( s.w.contacts.keys[0].b == ball.slot );
+      CHECK( normal.y < -0.99 );
+      CHECK(
+        std::fabs( s.w.contacts.blows[0].closing[0] - dot( s.at( ball ).velocity, normal ) ) < 1e-9
+      );
     }
 
-    // A contact that a caller empties between the search and the solver, going by how fast it closes,
-    // doesn't push.
+    // A contact that a caller empties between the search and the solver, going by how fast it
+    // closes, doesn't push.
     TEST_CASE( "physics_hits_break_through" ) {
       for( uint32 i = 0; i < 4; ++i ) {
         step_scene     s( 3 );
@@ -157,10 +159,9 @@ namespace styx {
           find_contacts( s.w, pairs, s.o.contacts, s.dt, s.scratch );
           bool breaks = false;
           for( uint32 c = 0; c < s.w.contacts.count; ++c ) {
-            contact_pair &p = s.w.contacts.items[c];
-            if( p.closing[0] > 5 ) {
-              p.m.count = 0;
-              breaks    = true;
+            if( s.w.contacts.blows[c].closing[0] > 5 ) {
+              s.w.contacts.keys[c].count = 0;
+              breaks                     = true;
             }
           }
           if( i % 2 == 0 ) {

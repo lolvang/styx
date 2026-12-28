@@ -13,30 +13,32 @@ namespace styx {
       }
 
       // The force between the bodies over the last step.
-      inline fp64 force_of( const contact_pair &c, fp64 dt ) {
-        vec3 sum = c.impulse.friction;
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          sum = sum + c.impulse.given[k] * c.m.normal;
+      inline fp64 force_of( const contact_set &s, uint32 i, fp64 dt ) {
+        vec3 sum = s.impulses[i].friction;
+        for( uint32 k = 0; k < s.keys[i].count; ++k ) {
+          sum = sum + s.blows[i].given[k] * s.manifolds[i].normal;
         }
         return len( sum ) / dt;
       }
 
       // The middle of the points on the sleeping one of the bodies, in its frame.
-      inline vec3 middle_on_sleeper( const world &w, const contact_pair &c ) {
-        const vec3 *at  = w.bodies[c.a].asleep ? c.local_a : c.local_b;
-        vec3        sum = at[0];
-        for( uint32 k = 1; k < c.m.count; ++k ) {
+      inline vec3 middle_on_sleeper( const world &w, uint32 i ) {
+        const contact_key     &c       = w.contacts.keys[i];
+        const contact_anchors &anchors = w.contacts.anchors[i];
+        const vec3            *at      = w.bodies[c.a].asleep ? anchors.local_a : anchors.local_b;
+        vec3                   sum     = at[0];
+        for( uint32 k = 1; k < c.count; ++k ) {
           sum = sum + at[k];
         }
-        return ( 1.0 / c.m.count ) * sum;
+        return ( 1.0 / c.count ) * sum;
       }
 
       // Whether the shapes are further apart than they rest. They rest at 0, and a support that has
       // sunk by a few mm no longer holds what lies on it.
       constexpr fp64 rest_gap = 0.001; // m
-      inline bool    has_gap( const contact_pair &c ) {
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          if( c.m.points[k].distance < rest_gap ) {
+      inline bool    has_gap( const contact_set &s, uint32 i ) {
+        for( uint32 k = 0; k < s.keys[i].count; ++k ) {
+          if( s.manifolds[i].points[k].distance < rest_gap ) {
             return false;
           }
         }
@@ -98,49 +100,51 @@ namespace styx {
         uint32            *pushed = scratch.push_array<uint32>( w.contacts.count );
         uint32             fallen_count = 0, pushed_count = 0;
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          contact_pair &c = w.contacts.items[i];
+          const contact_key &c    = w.contacts.keys[i];
+          contact_sleep     &held = w.contacts.sleeps[i];
           if( c.from != no_contact && !c.from_resting ) {
             goes[c.from] = 1;
           }
           const body &a = w.bodies[c.a], &b = w.bodies[c.b];
           if( a.asleep && b.asleep ) {
             // the first that slept has not pressed on the other since
-            c.asleep_force = std::fmax( c.asleep_force, force_of( c, dt ) );
-            c.asleep_slot  = no_island;
+            held.force = std::fmax( held.force, force_of( w.contacts, i, dt ) );
+            held.slot  = no_island;
             continue;
           }
           if( a.asleep == b.asleep || is_static( a ) || is_static( b ) ) {
-            c.asleep_force = -1;
-            c.asleep_slot  = no_island;
+            held.force = -1;
+            held.slot  = no_island;
             continue;
           }
           const uint32 slot   = a.asleep ? c.a : c.b;
           const body  &s      = w.bodies[slot];
-          const fp64   weight = weight_of( w, s ), force = force_of( c, dt );
-          const vec3   middle = middle_on_sleeper( w, c );
-          if( c.asleep_force < 0 ) {
-            c.asleep_force = s.slept_at == w.searches ? force : 0;
+          const fp64   weight = weight_of( w, s ), force = force_of( w.contacts, i, dt );
+          const vec3   middle = middle_on_sleeper( w, i );
+          if( held.force < 0 ) {
+            held.force = s.slept_at == w.searches ? force : 0;
           }
-          if( c.asleep_slot != slot ) {
-            c.asleep_middle = middle;
-            c.asleep_slot   = slot;
+          if( held.slot != slot ) {
+            held.middle = middle;
+            held.slot   = slot;
           }
-          const bool leans = c.asleep_force > leaning_share * weight;
+          const bool leans = held.force > leaning_share * weight;
           const bool gone =
-            has_gap( c ) || len( middle - c.asleep_middle ) > o.gentle_shift * s.bound;
+            has_gap( w.contacts, i ) || len( middle - held.middle ) > o.gentle_shift * s.bound;
           if( leans && gone ) {
             fallen[fallen_count++] = slot;
-          } else if( force > c.asleep_force + o.gentle_push * std::fmax( weight, c.asleep_force ) ) {
+          } else if( force > held.force + o.gentle_push * std::fmax( weight, held.force ) ) {
             pushed[pushed_count++] = slot;
           }
         }
         for( uint32 i = 0; i < old.count; ++i ) {
-          const contact_pair &c = old.items[i];
-          if( c.asleep_force < 0 || goes[i] || w.bodies[c.a].asleep == w.bodies[c.b].asleep ) {
+          const contact_key &c     = old.keys[i];
+          const fp64         force = old.sleeps[i].force;
+          if( force < 0 || goes[i] || w.bodies[c.a].asleep == w.bodies[c.b].asleep ) {
             continue;
           }
           const uint32 slot = w.bodies[c.a].asleep ? c.a : c.b;
-          if( c.asleep_force > leaning_share * weight_of( w, w.bodies[slot] ) ) {
+          if( force > leaning_share * weight_of( w, w.bodies[slot] ) ) {
             fallen[fallen_count++] = slot;
           }
         }
@@ -200,8 +204,8 @@ namespace styx {
           islands.root[w.active.slots[at]] = w.active.slots[at];
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          if( c.m.count > 0 && both_move( w, c.a, c.b ) ) {
+          const contact_key &c = cs.keys[i];
+          if( c.count > 0 && both_move( w, c.a, c.b ) ) {
             algo::join( islands, c.a, c.b );
           }
         }
@@ -247,8 +251,8 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
-          if( c.m.count > 0 && both_move( w, c.a, c.b ) ) {
+          const contact_key &c = w.contacts.keys[i];
+          if( c.count > 0 && both_move( w, c.a, c.b ) ) {
             r.sleeps[c.a] &= w.bodies[c.b].sleep_time >= o.time ? 1 : 0;
             r.sleeps[c.b] &= w.bodies[c.a].sleep_time >= o.time ? 1 : 0;
           }
@@ -271,8 +275,8 @@ namespace styx {
           }
         }
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
-          if( c.m.count > 0 && both_move( w, c.a, c.b ) && r.sleeps[c.a] && r.sleeps[c.b] ) {
+          const contact_key &c = w.contacts.keys[i];
+          if( c.count > 0 && both_move( w, c.a, c.b ) && r.sleeps[c.a] && r.sleeps[c.b] ) {
             algo::join( r.rings, c.a, c.b );
           }
         }

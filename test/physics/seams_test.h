@@ -191,10 +191,10 @@ namespace styx {
       CHECK( drop_covered_contacts( s.w, s.o.seams, s.scratch ) == 3 );
       CHECK( mem::arena_ref( s.scratch ).pos() == mark );
       REQUIRE( s.w.contacts.count == 1 );
-      CHECK( s.w.contacts.arena.pos() == sizeof( contact_pair ) );
-      const contact_pair &c = s.w.contacts.items[0];
+      CHECK( s.w.contacts.arena.pos() == s.w.contacts.bytes );
+      const contact_pair c = contact_at( s.w.contacts, 0 );
       CHECK( -c.m.normal.y > 0.9999 );
-      CHECK( len( rotate( c.normal_b, s.at( ball ).rotation ) - c.m.normal ) < 1e-12 );
+      CHECK( len( rotate( c.anchors.normal_b, s.at( ball ).rotation ) - c.m.normal ) < 1e-12 );
       s.run( 60 );
       CHECK( s.at( ball ).position.y == Approx( 0.5 ).margin( 0.002 ) );
       CHECK( len( s.at( ball ).velocity ) < 0.01 );

@@ -14,12 +14,12 @@ namespace styx {
         place[w.active.slots[at]] = at;
       }
       for( uint32 i = 0; i < count; ++i ) {
-        const contact_pair &c        = w.contacts.items[i];
-        const bool          a_static = is_static( w.bodies[c.a] );
-        const uint32        m        = a_static ? c.b : c.a;
-        const bool          ground   = a_static || is_static( w.bodies[c.b] );
-        const bool          asleep   = w.bodies[m].asleep;
-        key[i]                       = ground && !asleep ? place[m] : algo::no_group;
+        const contact_key &c        = w.contacts.keys[i];
+        const bool         a_static = is_static( w.bodies[c.a] );
+        const uint32       m        = a_static ? c.b : c.a;
+        const bool         ground   = a_static || is_static( w.bodies[c.b] );
+        const bool         asleep   = w.bodies[m].asleep;
+        key[i]                      = ground && !asleep ? place[m] : algo::no_group;
         // new to a body that hasn't moved: it was covered when the body fell asleep
         const bool again = ground && asleep && c.from == no_contact;
         cover[i]         = again ? i : helpers::not_covered;
@@ -43,11 +43,10 @@ namespace styx {
           continue;
         }
         if( kept != i ) {
-          w.contacts.items[kept] = w.contacts.items[i];
+          helpers::move_contact( w.contacts, kept, i );
         }
         ++kept;
       }
-      w.contacts.arena.pop( usize( count - kept ) * sizeof( contact_pair ) );
       w.contacts.count = kept;
       scratch.pop( scratch.pos() - mark );
       return count - kept;

@@ -125,23 +125,23 @@ namespace styx {
             continue;
           }
           REQUIRE( w.contacts.count == 1 );
-          const contact_pair &c = w.contacts.items[0];
-          CHECK( c.a == 0 );
-          CHECK( c.b == 1 );
+          const contact_pair c = contact_at( w.contacts, 0 );
+          CHECK( c.key.a == 0 );
+          CHECK( c.key.b == 1 );
           CHECK( len( c.m.normal - vec3( 0, -1, 0 ) ) < 1e-9 );
-          CHECK( len( c.normal_b - vec3( 0, -1, 0 ) ) < 1e-9 );
-          REQUIRE( c.m.count == 4 );
+          CHECK( len( c.anchors.normal_b - vec3( 0, -1, 0 ) ) < 1e-9 );
+          REQUIRE( c.key.count == 4 );
           for( uint32 k = 0; k < 4; ++k ) {
             const geo::manifold_point &p = c.m.points[k];
             CHECK( std::fabs( p.distance - gaps[g] ) < 1e-9 );
             CHECK( std::fabs( p.point_a.y ) < 1e-9 );
             CHECK( std::fabs( p.point_b.y - gaps[g] ) < 1e-9 );
-            CHECK( len( c.local_a[k] - ( p.point_a - vec3( 0, -1, 0 ) ) ) < 1e-12 );
-            CHECK( len( c.local_b[k] - ( p.point_b - b.position ) ) < 1e-12 );
-            CHECK( std::fabs( c.local_b[k].x ) <= half.x );
-            CHECK( std::fabs( c.local_b[k].x ) > half.x - 0.0051 );
-            CHECK( std::fabs( c.local_b[k].z ) <= half.z );
-            CHECK( std::fabs( c.local_b[k].z ) > half.z - 0.0051 );
+            CHECK( len( c.anchors.local_a[k] - ( p.point_a - vec3( 0, -1, 0 ) ) ) < 1e-12 );
+            CHECK( len( c.anchors.local_b[k] - ( p.point_b - b.position ) ) < 1e-12 );
+            CHECK( std::fabs( c.anchors.local_b[k].x ) <= half.x );
+            CHECK( std::fabs( c.anchors.local_b[k].x ) > half.x - 0.0051 );
+            CHECK( std::fabs( c.anchors.local_b[k].z ) <= half.z );
+            CHECK( std::fabs( c.anchors.local_b[k].z ) > half.z - 0.0051 );
           }
         }
 
@@ -155,8 +155,8 @@ namespace styx {
           search( w, o, scratch );
           REQUIRE( w.contacts.count == 1 );
           fp64 most = 0;
-          for( uint32 n = 0; n < w.contacts.items[0].m.count; ++n ) {
-            most = std::fmax( most, w.contacts.items[0].m.points[n].distance );
+          for( uint32 n = 0; n < w.contacts.keys[0].count; ++n ) {
+            most = std::fmax( most, w.contacts.manifolds[0].points[n].distance );
           }
           CHECK( most <= o.reach );
           CHECK( ( leans[l] > o.reach || most > 0.015 ) );
@@ -252,10 +252,10 @@ namespace styx {
       b.velocity = flights[0].by / ahead;
       find_contacts( w, find_pairs( w, o.reach, ahead, scratch ), o, ahead, scratch );
       REQUIRE( w.contacts.count == 1 );
-      const contact_pair &c = w.contacts.items[0];
-      REQUIRE( c.m.count == 1 );
-      const geo::manifold_point &p = c.m.points[0];
-      CHECK( len( c.m.normal - vec3( 1, 0, 0 ) ) < 1e-6 );
+      REQUIRE( w.contacts.keys[0].count == 1 );
+      const contact_manifold    &m = w.contacts.manifolds[0];
+      const geo::manifold_point &p = m.points[0];
+      CHECK( len( m.normal - vec3( 1, 0, 0 ) ) < 1e-6 );
       CHECK( std::fabs( p.distance - 0.5 ) < 1e-6 );
       CHECK( len( p.point_b - vec3( -0.52, 0, 0 ) ) < 1e-6 );
       // where it is when it comes within the reach
@@ -281,17 +281,17 @@ namespace styx {
       search( w, o, scratch );
       REQUIRE( w.contacts.count == 2 );
       CHECK( w.last_contacts.count == 0 );
-      CHECK( w.contacts.items[0].from == no_contact );
-      CHECK( w.contacts.items[0].from_point[0] == no_point );
-      CHECK( w.contacts.items[0].impulse.normal[0] == 0 );
+      CHECK( w.contacts.keys[0].from == no_contact );
+      CHECK( w.contacts.keys[0].from_point[0] == no_point );
+      CHECK( w.contacts.impulses[0].normal[0] == 0 );
 
       // the box slides and the ball rolls, further than a slop each step
       for( uint32 step = 0; step < 5; ++step ) {
         for( uint32 i = 0; i < 2; ++i ) {
-          contact_impulse &m = w.contacts.items[i].impulse;
-          for( uint32 k = 0; k < w.contacts.items[i].m.count; ++k ) {
-            m.normal[k] = step * 100 + i * 10 + k + 1;
-            m.given[k]  = 5;
+          contact_impulse &m = w.contacts.impulses[i];
+          for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
+            m.normal[k]                  = step * 100 + i * 10 + k + 1;
+            w.contacts.blows[i].given[k] = 5;
           }
           m.friction = vec3( 1, 2, 3 + step );
           m.twist    = 4 + step;
@@ -304,21 +304,22 @@ namespace styx {
         search( w, o, scratch );
         REQUIRE( w.contacts.count == 2 );
         for( uint32 i = 0; i < 2; ++i ) {
-          const contact_pair &c = w.contacts.items[i], &old = w.last_contacts.items[i];
+          const contact_key     &c    = w.contacts.keys[i];
+          const contact_impulse &gave = w.contacts.impulses[i], &old = w.last_contacts.impulses[i];
           CHECK( c.from == i );
-          CHECK( c.m.count == ( i == 0 ? 4u : 1u ) );
+          CHECK( c.count == ( i == 0 ? 4u : 1u ) );
           uint32 taken = 0;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
-            REQUIRE( c.from_point[k] < old.m.count );
-            CHECK( c.impulse.normal[k] == old.impulse.normal[c.from_point[k]] );
-            CHECK( c.impulse.normal[k] > 0 );
-            CHECK( c.impulse.given[k] == 0 );
+          for( uint32 k = 0; k < c.count; ++k ) {
+            REQUIRE( c.from_point[k] < w.last_contacts.keys[i].count );
+            CHECK( gave.normal[k] == old.normal[c.from_point[k]] );
+            CHECK( gave.normal[k] > 0 );
+            CHECK( w.contacts.blows[i].given[k] == 0 );
             taken |= 1u << c.from_point[k];
           }
-          CHECK( taken == ( 1u << c.m.count ) - 1 ); // each old point once
-          CHECK( c.impulse.friction.z == 3 + step );
-          CHECK( c.impulse.twist == 4 + step );
-          CHECK( c.impulse.rolling.z == 7 + step );
+          CHECK( taken == ( 1u << c.count ) - 1 ); // each old point once
+          CHECK( gave.friction.z == 3 + step );
+          CHECK( gave.twist == 4 + step );
+          CHECK( gave.rolling.z == 7 + step );
         }
       }
 
@@ -329,11 +330,11 @@ namespace styx {
       REQUIRE( second.slot == first.slot );
       search( w, o, scratch );
       REQUIRE( w.contacts.count == 2 );
-      CHECK( w.contacts.items[0].from == no_contact );
-      CHECK( w.contacts.items[0].impulse.normal[0] == 0 );
-      CHECK( w.contacts.items[0].impulse.twist == 0 );
-      CHECK( w.contacts.items[1].from == 1 );
-      CHECK( w.contacts.items[1].impulse.normal[0] > 0 );
+      CHECK( w.contacts.keys[0].from == no_contact );
+      CHECK( w.contacts.impulses[0].normal[0] == 0 );
+      CHECK( w.contacts.impulses[0].twist == 0 );
+      CHECK( w.contacts.keys[1].from == 1 );
+      CHECK( w.contacts.impulses[1].normal[0] > 0 );
 
       // nothing left of a contact that ended a search ago
       find_body( w, second )->position.y += 1;
@@ -342,8 +343,8 @@ namespace styx {
       find_body( w, second )->position.y -= 1;
       search( w, o, scratch );
       REQUIRE( w.contacts.count == 2 );
-      CHECK( w.contacts.items[0].from == no_contact );
-      CHECK( w.contacts.items[1].from == 0 );
+      CHECK( w.contacts.keys[0].from == no_contact );
+      CHECK( w.contacts.keys[1].from == 0 );
     }
 
     // Shapes of every kind in a heap, shaken: the contacts are those of the pairs alone, in order,
@@ -364,25 +365,25 @@ namespace styx {
         b.rotation = norm( quat( random_vec3( rng ) * 0.02, 1 ) * b.rotation );
       }
     }
-    // Whether the contacts of two worlds are the same, to the bit.
+    // Whether the contacts are the same, to the bit.
+    inline bool alike( const contact_pair &p, const contact_pair &q ) {
+      bool same = p.key.a == q.key.a && p.key.b == q.key.b && p.key.from == q.key.from &&
+                  p.key.count == q.key.count && len( p.m.normal - q.m.normal ) == 0;
+      for( uint32 k = 0; same && k < p.key.count; ++k ) {
+        same = p.key.from_point[k] == q.key.from_point[k] &&
+               p.m.points[k].distance == q.m.points[k].distance &&
+               p.impulse.normal[k] == q.impulse.normal[k] &&
+               len( p.anchors.local_a[k] - q.anchors.local_a[k] ) == 0 &&
+               len( p.anchors.local_b[k] - q.anchors.local_b[k] ) == 0;
+      }
+      return same;
+    }
     inline bool same_contacts( const contact_set &a, const contact_set &b ) {
-      if( a.count != b.count ) {
-        return false;
+      bool same = a.count == b.count;
+      for( uint32 i = 0; same && i < a.count; ++i ) {
+        same = alike( contact_at( a, i ), contact_at( b, i ) );
       }
-      for( uint32 i = 0; i < a.count; ++i ) {
-        const contact_pair &p = a.items[i], &q = b.items[i];
-        bool same = p.a == q.a && p.b == q.b && p.from == q.from && p.m.count == q.m.count;
-        for( uint32 k = 0; same && k < p.m.count; ++k ) {
-          same = p.from_point[k] == q.from_point[k] &&
-                 p.m.points[k].distance == q.m.points[k].distance &&
-                 p.impulse.normal[k] == q.impulse.normal[k] &&
-                 len( p.local_a[k] - q.local_a[k] ) == 0 && len( p.local_b[k] - q.local_b[k] ) == 0;
-        }
-        if( !same || len( p.m.normal - q.m.normal ) != 0 ) {
-          return false;
-        }
-      }
-      return true;
+      return same;
     }
 
     TEST_CASE( "physics_contacts_of_a_heap" ) {
@@ -401,14 +402,15 @@ namespace styx {
         wrong += scratch.pos() != mark ? 1 : 0;
         const contact_set &cs = w.contacts, &old = w.last_contacts;
         CHECK( cs.count > 40 );
-        CHECK( cs.arena.pos() == cs.count * sizeof( contact_pair ) );
-        CHECK( old.arena.pos() == old.count * sizeof( contact_pair ) );
+        CHECK( cs.arena.pos() == cs.bytes );
+        CHECK( old.arena.pos() == old.bytes );
+        CHECK( cs.room >= cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          wrong += i > 0 && !ph::comes_before( cs.items[i - 1], body_pair{ c.a, c.b } ) ? 1 : 0;
+          const contact_key &c = cs.keys[i];
+          wrong += i > 0 && !ph::comes_before( cs.keys[i - 1], body_pair{ c.a, c.b } ) ? 1 : 0;
           uint32 before = no_contact;
           for( uint32 j = 0; j < old.count; ++j ) {
-            if( old.items[j].a == c.a && old.items[j].b == c.b ) {
+            if( old.keys[j].a == c.a && old.keys[j].b == c.b ) {
               before = j;
             }
           }
@@ -422,15 +424,15 @@ namespace styx {
             if( is_static( w.bodies[a] ) && is_static( w.bodies[b] ) ) {
               continue;
             }
-            const body_pair     p    = { a, b };
-            const contact_pair *from = nullptr;
+            const body_pair              p    = { a, b };
+            const geo::manifold_history *from = nullptr;
             for( uint32 j = 0; j < old.count; ++j ) {
-              if( old.items[j].a == a && old.items[j].b == b ) {
-                from = &old.items[j];
+              if( old.keys[j].a == a && old.keys[j].b == b ) {
+                from = &old.histories[j];
               }
             }
-            if( ph::contact_of( w, p, from, o, scratch ).m.count > 0 ) {
-              wrong += next >= cs.count || cs.items[next].a != a || cs.items[next].b != b ? 1 : 0;
+            if( ph::contact_of( w, p, from, o, scratch ).key.count > 0 ) {
+              wrong += next >= cs.count || cs.keys[next].a != a || cs.keys[next].b != b ? 1 : 0;
               ++next;
             }
           }
@@ -476,8 +478,8 @@ namespace styx {
           search( kept, o, scratch );
           search( *w, o, scratch );
           for( uint32 i = 0; i < kept.contacts.count; ++i ) {
-            kept.contacts.items[i].impulse.normal[0] = i + 1;
-            w->contacts.items[i].impulse.normal[0]   = i + 1;
+            kept.contacts.impulses[i].normal[0] = i + 1;
+            w->contacts.impulses[i].normal[0]   = i + 1;
           }
         }
         REQUIRE( same_contacts( kept.contacts, w->contacts ) );

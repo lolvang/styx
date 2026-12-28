@@ -27,6 +27,11 @@ namespace styx {
         return !up[a] && !up[b] && ( w.bodies[a].asleep || w.bodies[b].asleep );
       }
 
+      inline contact_set no_contacts( mem::arena_ref arena ) {
+        return contact_set{ nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                            nullptr, 0,       0,       0,       arena,   0 };
+      }
+
       // Holds a contact of bodies that rest, which no search has set aside yet. Its place.
       inline uint32 hold_contact( world &w, const contact_pair &c ) {
         resting_set &r  = w.resting;
@@ -42,7 +47,7 @@ namespace styx {
           }
         }
         resting_contact &to      = r.items[at];
-        const uint32     ends[2] = { c.a, c.b };
+        const uint32     ends[2] = { c.key.a, c.key.b };
         to.contact               = c;
         to.held                  = true;
         to.search                = no_search;
@@ -62,7 +67,7 @@ namespace styx {
 
       // The contact at `place` of the last search's.
       inline void set_aside( world &w, uint32 place ) {
-        const uint32     at = hold_contact( w, w.last_contacts.items[place] );
+        const uint32     at = hold_contact( w, contact_at( w.last_contacts, place ) );
         resting_contact &to = w.resting.items[at];
         to.search           = w.searches;
         to.place            = place;
@@ -74,7 +79,7 @@ namespace styx {
       inline void set_resting_aside( world &w, const uint8 *up ) {
         w.resting.latest = no_contact;
         for( uint32 i = 0; i < w.last_contacts.count; ++i ) {
-          const contact_pair &c = w.last_contacts.items[i];
+          const contact_key &c = w.last_contacts.keys[i];
           if(
             rests( w, up, c.a, c.b ) && c.generation_a == w.bodies[c.a].generation &&
             c.generation_b == w.bodies[c.b].generation
@@ -87,7 +92,7 @@ namespace styx {
       // The next contact in a body's list.
       inline uint32 next_resting( const world &w, uint32 at, uint32 slot ) {
         const resting_contact &c = w.resting.items[at];
-        return c.next[c.contact.a == slot ? 0 : 1];
+        return c.next[c.contact.key.a == slot ? 0 : 1];
       }
 
       // Where the contact lies that a pair had when it was set aside, or no_contact.
@@ -96,7 +101,7 @@ namespace styx {
           const uint32 slot = side == 0 ? a : b;
           for( uint32 at = w.resting.first[slot]; at != no_contact;
                at        = next_resting( w, at, slot ) ) {
-            const contact_pair &c = w.resting.items[at].contact;
+            const contact_key &c = w.resting.items[at].contact.key;
             if( c.a == a && c.b == b ) {
               return at;
             }
@@ -148,7 +153,7 @@ namespace styx {
       // Those that a contact found from `from` on wakes.
       inline void raise_touched( world &w, raised_bodies &r, uint32 from ) {
         for( uint32 i = from; i < w.contacts.count; ++i ) {
-          const contact_pair &c = w.contacts.items[i];
+          const contact_key &c = w.contacts.keys[i];
           if( disturbs( w, c.b ) ) {
             raise_island( w, r, c.a, true );
           }
@@ -165,7 +170,7 @@ namespace styx {
           const uint32 i = r.slots[k];
           for( uint32 at = w.resting.first[i]; at != no_contact && r.up[i] == 3;
                at        = next_resting( w, at, i ) ) {
-            const contact_pair &c = w.resting.items[at].contact;
+            const contact_key &c = w.resting.items[at].contact.key;
             raise_island( w, r, c.a == i ? c.b : c.a, true );
           }
         }
@@ -189,7 +194,7 @@ namespace styx {
         uint32 *link = &w.resting.first[slot];
         while( *link != no_contact && *link != at ) {
           resting_contact &c = w.resting.items[*link];
-          link               = &c.next[c.contact.a == slot ? 0 : 1];
+          link               = &c.next[c.contact.key.a == slot ? 0 : 1];
         }
         if( *link == at ) {
           *link = next_resting( w, at, slot );
@@ -203,7 +208,7 @@ namespace styx {
         while( r.first[slot] != no_contact ) {
           const uint32     at    = r.first[slot];
           resting_contact &c     = r.items[at];
-          const uint32     other = c.contact.a == slot ? c.contact.b : c.contact.a;
+          const uint32     other = c.contact.key.a == slot ? c.contact.key.b : c.contact.key.a;
           r.first[slot]          = next_resting( w, at, slot );
           unlink_resting( w, at, other );
           c.held    = false;
@@ -230,8 +235,8 @@ namespace styx {
         }
         // only now, as a contact may be in both its bodies' lists
         for( uint32 i = 0; i < count; ++i ) {
-          const contact_pair &c       = r.items[freed[i]].contact;
-          const uint32        ends[2] = { c.a, c.b };
+          const contact_key &c       = r.items[freed[i]].contact.key;
+          const uint32       ends[2] = { c.a, c.b };
           for( uint32 side = 0; side < 2; ++side ) {
             if( w.bodies[ends[side]].asleep && raised.up[ends[side]] == 0 ) {
               unlink_resting( w, freed[i], ends[side] );
@@ -247,10 +252,10 @@ namespace styx {
       }
 
       // For move_origin: the points of a contact in the world. The rest is relative to its bodies.
-      inline void shift_points( contact_pair &c, const vec3 &by ) {
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          c.m.points[k].point_a += by;
-          c.m.points[k].point_b += by;
+      inline void shift_points( contact_manifold &m, uint32 count, const vec3 &by ) {
+        for( uint32 k = 0; k < count; ++k ) {
+          m.points[k].point_a += by;
+          m.points[k].point_b += by;
         }
       }
 
@@ -259,7 +264,7 @@ namespace styx {
         if( w.bodies[id.slot].asleep ) {
           for( uint32 at = w.resting.first[id.slot]; at != no_contact;
                at        = next_resting( w, at, id.slot ) ) {
-            const contact_pair &c = w.resting.items[at].contact;
+            const contact_key &c = w.resting.items[at].contact.key;
             if( c.a == id.slot ) {
               wake_touched( w, c.b, c.generation_b );
             } else {
@@ -270,7 +275,7 @@ namespace styx {
         }
         for( uint32 i = 0; i < w.resting.count; ++i ) {
           const resting_contact &r = w.resting.items[i];
-          const contact_pair    &c = r.contact;
+          const contact_key     &c = r.contact.key;
           if( r.held && c.a == id.slot && c.generation_a == id.generation ) {
             wake_touched( w, c.b, c.generation_b );
           }
@@ -281,7 +286,7 @@ namespace styx {
       }
 
       // For remove_bodies: wakes what a leaving body touched and that stays.
-      inline void wake_left( world &w, const contact_pair &c, const uint8 *leaving ) {
+      inline void wake_left( world &w, const contact_key &c, const uint8 *leaving ) {
         const bool a = c.generation_a == w.bodies[c.a].generation;
         const bool b = c.generation_b == w.bodies[c.b].generation;
         if( a && b && leaving[c.a] != leaving[c.b] ) {

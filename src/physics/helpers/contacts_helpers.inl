@@ -266,17 +266,34 @@ namespace styx {
       }
 
       inline contact_impulse no_impulse() {
-        return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ), {} };
+        return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ) };
+      }
+
+      // What the next search reads of a contact, wherever it lies; all null for none.
+      struct old_contact {
+        const contact_key                 *key;
+        const geometric::manifold_history *history;
+        const contact_anchors             *anchors;
+        const contact_impulse             *impulse;
+        const contact_sleep               *sleep;
+      };
+      constexpr old_contact no_old_contact = { nullptr, nullptr, nullptr, nullptr, nullptr };
+      inline old_contact    old_at( const contact_set &s, uint32 i ) {
+        return { s.keys + i, s.histories + i, s.anchors + i, s.impulses + i, s.sleeps + i };
+      }
+      inline old_contact old_of( const contact_pair &c ) {
+        return { &c.key, &c.h, &c.anchors, &c.impulse, &c.sleep };
       }
 
       // The old point, not taken yet, closest to the new point i and within one slop of it: on
       // both bodies, or on either one. no_point if there is none.
       inline uint8 closest_old_point(
-        const contact_pair &c, uint32 i, const contact_pair &old, const bool *taken, bool either
+        const contact_anchors &c, uint32 i, const contact_anchors &old, uint32 old_count,
+        const bool *taken, bool either
       ) {
         uint8 best   = no_point;
         fp64  best_d = linear_slop * linear_slop;
-        for( uint32 j = 0; j < old.m.count; ++j ) {
+        for( uint32 j = 0; j < old_count; ++j ) {
           if( taken[j] ) {
             continue;
           }
@@ -295,92 +312,124 @@ namespace styx {
       // its normal impulse: first the points that stayed where they were on both bodies, then
       // those that stayed on one of them (a box's corner sliding over the ground), and a lone
       // point to a lone point. The friction, at the contact's centre, comes along whole.
-      inline void match_points( contact_pair &c, const contact_pair &old ) {
-        bool taken[geometric::manifold_point_room] = {};
-        c.impulse.friction                         = old.impulse.friction;
-        c.impulse.twist                            = old.impulse.twist;
-        c.impulse.rolling                          = old.impulse.rolling;
+      inline void match_points( contact_pair &c, const old_contact &old ) {
+        const uint32 count = c.key.count, old_count = old.key->count;
+        bool         taken[geometric::manifold_point_room] = {};
+        c.impulse.friction                                 = old.impulse->friction;
+        c.impulse.twist                                    = old.impulse->twist;
+        c.impulse.rolling                                  = old.impulse->rolling;
         for( uint32 pass = 0; pass < 2; ++pass ) {
-          for( uint32 i = 0; i < c.m.count; ++i ) {
-            if( c.from_point[i] != no_point ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            if( c.key.from_point[i] != no_point ) {
               continue;
             }
-            uint8 best = closest_old_point( c, i, old, taken, pass == 1 );
-            if( pass == 1 && c.m.count == 1 && old.m.count == 1 ) {
+            uint8 best =
+              closest_old_point( c.anchors, i, *old.anchors, old_count, taken, pass == 1 );
+            if( pass == 1 && count == 1 && old_count == 1 ) {
               best = 0;
             }
             if( best != no_point ) {
               taken[best]         = true;
-              c.from_point[i]     = best;
-              c.impulse.normal[i] = old.impulse.normal[best];
+              c.key.from_point[i] = best;
+              c.impulse.normal[i] = old.impulse->normal[best];
             }
           }
         }
       }
 
-      // The set without its contacts, their memory given back to its arena.
-      inline contact_set emptied( contact_set s ) {
-        s.arena.pop( usize( s.count ) * sizeof( contact_pair ) );
-        s.count = 0;
-        return s;
-      }
-
-      // Room for n contacts after the others, for the caller to fill. Nothing else pushes to the
-      // arena, so they lie in a row.
-      inline contact_pair *add_room( contact_set &s, uint32 n ) {
-        contact_pair *room = static_cast<contact_pair *>(
-          s.arena.push_bytes( n * sizeof( contact_pair ), alignof( contact_pair ) )
-        );
-        if( s.count == 0 ) {
-          s.items = room;
+      template <class T> inline void push_copies( T *&items, contact_set &s, uint32 room ) {
+        T *to = s.arena.push_array<T>( room );
+        for( uint32 i = 0; i < s.count; ++i ) {
+          to[i] = items[i];
         }
-        s.count += n;
-        return room;
+        items = to;
       }
 
-      inline void add_contact( contact_set &s, const contact_pair &c ) {
-        new( add_room( s, 1 ) ) contact_pair( c );
+      // Has room for n contacts in all. Those there are stay; without any the arrays give their
+      // memory back first. Nothing else pushes to the arena.
+      inline void make_room( contact_set &s, uint32 n ) {
+        if( n <= s.room ) {
+          return;
+        }
+        if( s.count == 0 ) {
+          s.arena.pop( s.bytes );
+          s.bytes = 0;
+        }
+        const usize before = s.arena.pos();
+        s.room             = n + n / 4;
+        push_copies( s.keys, s, s.room );
+        push_copies( s.manifolds, s, s.room );
+        push_copies( s.histories, s, s.room );
+        push_copies( s.anchors, s, s.room );
+        push_copies( s.impulses, s, s.room );
+        push_copies( s.blows, s, s.room );
+        push_copies( s.sleeps, s, s.room );
+        s.bytes += s.arena.pos() - before;
+      }
+
+      inline void put_contact( contact_set &s, uint32 i, const contact_pair &c ) {
+        s.keys[i]      = c.key;
+        s.manifolds[i] = c.m;
+        s.histories[i] = c.h;
+        s.anchors[i]   = c.anchors;
+        s.impulses[i]  = c.impulse;
+        s.blows[i]     = c.blow;
+        s.sleeps[i]    = c.sleep;
+      }
+
+      inline void move_contact( contact_set &s, uint32 to, uint32 from ) {
+        s.keys[to]      = s.keys[from];
+        s.manifolds[to] = s.manifolds[from];
+        s.histories[to] = s.histories[from];
+        s.anchors[to]   = s.anchors[from];
+        s.impulses[to]  = s.impulses[from];
+        s.blows[to]     = s.blows[from];
+        s.sleeps[to]    = s.sleeps[from];
       }
 
       // The order of contacts and pairs, by a, then b.
-      inline bool comes_before( const contact_pair &c, body_pair p ) {
+      inline bool comes_before( const contact_key &c, body_pair p ) {
         return c.a != p.a ? c.a < p.a : c.b < p.b;
       }
 
       // Whether the old contact is between the pair's bodies, and not ones since removed.
-      inline bool continues( const world &w, const contact_pair &old, body_pair p ) {
+      inline bool continues( const world &w, const contact_key &old, body_pair p ) {
         return old.a == p.a && old.b == p.b && old.generation_a == w.bodies[p.a].generation &&
                old.generation_b == w.bodies[p.b].generation;
       }
 
-      // contact_pair::closing, from where the points and how fast the bodies are.
-      inline void set_closing( contact_pair &c, const body &ba, const body &bb ) {
-        for( uint32 k = 0; k < c.m.count; ++k ) {
-          const geometric::manifold_point &q = c.m.points[k];
-          const vec3 va = ba.velocity + cross( ba.angular_velocity, q.point_a - ba.position );
-          const vec3 vb = bb.velocity + cross( bb.angular_velocity, q.point_b - bb.position );
-          c.closing[k]  = dot( vb - va, c.m.normal );
+      // contact_blow::closing, from where the points and how fast the bodies are.
+      inline void set_closing(
+        contact_blow &blow, const contact_manifold &m, uint32 count, const body &ba, const body &bb
+      ) {
+        for( uint32 k = 0; k < count; ++k ) {
+          const geometric::manifold_point &q = m.points[k];
+          const vec3 va   = ba.velocity + cross( ba.angular_velocity, q.point_a - ba.position );
+          const vec3 vb   = bb.velocity + cross( bb.angular_velocity, q.point_b - bb.position );
+          blow.closing[k] = dot( vb - va, m.normal );
         }
       }
 
       // The two bodies' contact, with its history from `old` when that isn't null; without points
       // when they are further apart than the reach. Impulses and matches are left empty.
       inline contact_pair contact_between(
-        const body &ba, const body &bb, body_pair p, const contact_pair *old,
+        const body &ba, const body &bb, body_pair p, const geometric::manifold_history *old,
         const contact_options &o, mem::arena_ref scratch
       ) {
         contact_pair c;
-        c.a            = p.a;
-        c.b            = p.b;
-        c.generation_a = ba.generation;
-        c.generation_b = bb.generation;
-        c.from         = no_contact;
-        c.from_resting = false;
-        c.asleep_force = -1;
-        c.asleep_slot  = no_island;
-        c.impulse      = no_impulse();
+        c.key.a            = p.a;
+        c.key.b            = p.b;
+        c.key.generation_a = ba.generation;
+        c.key.generation_b = bb.generation;
+        c.key.from         = no_contact;
+        c.key.from_resting = false;
+        c.key.count        = 0;
+        c.sleep.force      = -1;
+        c.sleep.slot       = no_island;
+        c.impulse          = no_impulse();
         for( uint32 k = 0; k < geometric::manifold_point_room; ++k ) {
-          c.from_point[k] = no_point;
+          c.key.from_point[k] = no_point;
+          c.blow.given[k]     = 0;
         }
         // The manifolds hold overlapping shapes only, and points up to their margin apart. So both
         // shapes grow by half of what the reach is above that margin; the points are moved
@@ -391,19 +440,18 @@ namespace styx {
         sb.core.radius += grow / 2;
         geometric::manifold_history h;
         if( old != nullptr ) {
-          h = old->h;
+          h = *old;
         }
-        const vec3 no_direction( 0, 0, 0 );
+        const vec3              no_direction( 0, 0, 0 );
+        geometric::manifold_res m;
         switch( o.kind ) {
           case manifold_kind_face: {
-            c.m = geometric::manifold( sa, sb, scratch, contact_margin, no_direction, h, o.face );
+            m = geometric::manifold( sa, sb, scratch, contact_margin, no_direction, h, o.face );
           } break;
           case manifold_kind_cap: {
-            c.m =
-              geometric::cap_manifold( sa, sb, scratch, contact_margin, no_direction, h, o.cap );
+            m = geometric::cap_manifold( sa, sb, scratch, contact_margin, no_direction, h, o.cap );
           } break;
         }
-        geometric::manifold_res &m = c.m;
         if( m.count == 0 ) {
           return c;
         }
@@ -415,22 +463,24 @@ namespace styx {
           q.point_b                   = q.point_b - m.normal * ( grow / 2 );
           q.distance += grow;
           if( q.distance <= o.reach ) {
-            m.points[kept++] = q;
+            c.m.points[kept++] = q;
           }
         }
-        m.count    = kept;
-        c.normal_b = rotate( m.normal, conj( bb.rotation ) );
-        for( uint32 k = 0; k < m.count; ++k ) {
-          c.local_a[k] = rotate( m.points[k].point_a - ba.position, conj( ba.rotation ) );
-          c.local_b[k] = rotate( m.points[k].point_b - bb.position, conj( bb.rotation ) );
+        c.key.count        = uint8( kept );
+        c.m.normal         = m.normal;
+        c.anchors.normal_b = rotate( m.normal, conj( bb.rotation ) );
+        for( uint32 k = 0; k < kept; ++k ) {
+          const geometric::manifold_point &q = c.m.points[k];
+          c.anchors.local_a[k] = rotate( q.point_a - ba.position, conj( ba.rotation ) );
+          c.anchors.local_b[k] = rotate( q.point_b - bb.position, conj( bb.rotation ) );
         }
-        set_closing( c, ba, bb );
+        set_closing( c.blow, c.m, kept, ba, bb );
         return c;
       }
 
       inline contact_pair contact_of(
-        const world &w, body_pair p, const contact_pair *old, const contact_options &o,
-        mem::arena_ref scratch
+        const world &w, body_pair p, const geometric::manifold_history *old,
+        const contact_options &o, mem::arena_ref scratch
       ) {
         return contact_between( w.bodies[p.a], w.bodies[p.b], p, old, o, scratch );
       }
@@ -456,10 +506,10 @@ namespace styx {
           body_after( ba, ahead ), body_after( bb, ahead ), p, nullptr, o, scratch
         );
         fp64 deepest = 0;
-        for( uint32 k = 0; k < end.m.count; ++k ) {
+        for( uint32 k = 0; k < end.key.count; ++k ) {
           deepest = std::fmin( deepest, end.m.points[k].distance );
         }
-        return end.m.count > 0 && deepest >= -contact_margin;
+        return end.key.count > 0 && deepest >= -contact_margin;
       }
 
       // Whether two bodies further apart than contacts reach may overlap by more than the margin
@@ -492,8 +542,8 @@ namespace styx {
       // have met, by the distance between them and the most they close it with, until they nearly
       // touch. A normal found where they start instead would hold back bodies that pass by.
       inline contact_pair coming_contact(
-        const world &w, body_pair p, const contact_pair *old, const contact_options &o, fp64 ahead,
-        mem::arena_ref scratch
+        const world &w, body_pair p, const geometric::manifold_history *old,
+        const contact_options &o, fp64 ahead, mem::arena_ref scratch
       ) {
         const body &ba = w.bodies[p.a], &bb = w.bodies[p.b];
         const fp64  turned  = travel_of( ba, 1 ).turned + travel_of( bb, 1 ).turned;
@@ -501,7 +551,7 @@ namespace styx {
         // a contact is found from this close
         const fp64   room = std::fmax( o.reach - contact_margin, 0.0 );
         contact_pair none;
-        none.m.count = 0;
+        none.key.count = 0;
         if( !may_hit( ba, bb, o, ahead ) ) {
           return none;
         }
@@ -519,16 +569,16 @@ namespace styx {
           }
           if( d.distance <= 0.8 * room ) {
             contact_pair c = contact_between( a, b, p, old, o, scratch );
-            if( c.m.count == 0 || grazes( ba, bb, p, o, ahead, scratch ) ) {
+            if( c.key.count == 0 || grazes( ba, bb, p, o, ahead, scratch ) ) {
               return none;
             }
-            for( uint32 k = 0; k < c.m.count; ++k ) {
+            for( uint32 k = 0; k < c.key.count; ++k ) {
               geometric::manifold_point &q = c.m.points[k];
-              q.point_a                    = ba.position + rotate( c.local_a[k], ba.rotation );
-              q.point_b                    = bb.position + rotate( c.local_b[k], bb.rotation );
-              q.distance                   = dot( q.point_a - q.point_b, c.m.normal );
+              q.point_a  = ba.position + rotate( c.anchors.local_a[k], ba.rotation );
+              q.point_b  = bb.position + rotate( c.anchors.local_b[k], bb.rotation );
+              q.distance = dot( q.point_a - q.point_b, c.m.normal );
             }
-            c.normal_b = rotate( c.m.normal, conj( bb.rotation ) );
+            c.anchors.normal_b = rotate( c.m.normal, conj( bb.rotation ) );
             return c;
           }
           normal = d.normal;

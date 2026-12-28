@@ -41,8 +41,8 @@ namespace styx {
     // two bodies' contact does before it is solved, or find the pairs in another way.
     //
     // There are no callbacks. Afterwards find_hits (hits.h) lists what hit what and how hard, and
-    // w.contacts holds all that touches, what each point gave (contact_impulse::given) and what is
-    // new since the last step (contact_pair::from is no_contact).
+    // w.contacts holds all that touches, what each point gave (contact_blow::given) and what is
+    // new since the last step (contact_key::from is no_contact).
     //
     // For a force on a body, add force x inverse_mass x dt to its velocity before the step, and
     // wake it (wake, world.h).

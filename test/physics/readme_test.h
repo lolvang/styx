@@ -58,6 +58,16 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
+      fp64 pushed = 0; // what holds b up, N s
+      for( uint32 i = 0; i < w.contacts.count; ++i ) {
+        const physics::contact_key &c = w.contacts.keys[i]; // which bodies, and how many points
+        for( uint32 k = 0; k < c.count; ++k ) {
+          pushed += c.a == b.slot || c.b == b.slot ? w.contacts.blows[i].given[k] : 0;
+        }
+      }
+      const fp64 weight = 10 / physics::find_body( w, b )->inverse_mass;
+      CHECK( pushed == Approx( weight / 60 ).epsilon( 0.05 ) );
+
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );
 
       const fp64 endless = physics::unbounded;

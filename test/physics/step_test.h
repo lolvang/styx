@@ -702,7 +702,7 @@ namespace styx {
       uint32             held = 0, ends = 0, wrong = 0;
       for( uint32 i = 0; i < r.count; ++i ) {
         if( r.items[i].held ) {
-          const contact_pair &c = r.items[i].contact;
+          const contact_key &c = r.items[i].contact.key;
           ++held;
           ends += ( w.bodies[c.a].asleep ? 1 : 0 ) + ( w.bodies[c.b].asleep ? 1 : 0 );
           wrong += w.bodies[c.a].asleep || is_static( w.bodies[c.a] ) ? 0 : 1;
@@ -712,9 +712,10 @@ namespace styx {
       wrong += held != r.held ? 1 : 0;
       for( uint32 i = 0; i < w.body_count; ++i ) {
         for( uint32 at = r.first[i]; at != no_contact; at = ph::next_resting( w, at, i ) ) {
-          wrong +=
-            !r.items[at].held || ( r.items[at].contact.a != i && r.items[at].contact.b != i ) ? 1 :
-                                                                                                0;
+          wrong += !r.items[at].held ||
+                       ( r.items[at].contact.key.a != i && r.items[at].contact.key.b != i ) ?
+                     1 :
+                     0;
           --ends;
         }
       }
@@ -771,7 +772,7 @@ namespace styx {
           const usize from = found.pos();
           uint32      have = 0;
           for( uint32 j = 0; j < s.w.contacts.count; ++j ) {
-            const contact_pair &c = s.w.contacts.items[j];
+            const contact_key &c = s.w.contacts.keys[j];
             if( c.a == i || c.b == i ) {
               ++have;
               split += s.w.bodies[c.a == i ? c.b : c.a].asleep && ph::disturbs( s.w, i ) ? 1 : 0;

@@ -52,16 +52,14 @@ namespace solver {
   // Everything but the padding and the points past the counts.
   inline bool same_contact( const contact_pair &e, const physics::contact_pair &l ) {
     if(
-      e.a != l.a || e.b != l.b || e.from != l.from || e.m.count != l.m.count ||
+      e.a != l.key.a || e.b != l.key.b || e.from != l.key.from || e.m.count != l.key.count ||
       e.h.count != l.h.count
     ) {
       return false;
     }
     bool same =
-      same_bits( e.m.normal, l.m.normal ) && same_bits( e.normal_b, l.normal_b ) &&
-      same_bits( e.m.contact.distance, l.m.contact.distance ) &&
-      e.m.still_frames == l.m.still_frames && same_bits( e.h.normal_b, l.h.normal_b ) &&
-      same_bits( e.h.found_offset, l.h.found_offset ) &&
+      same_bits( e.m.normal, l.m.normal ) && same_bits( e.normal_b, l.anchors.normal_b ) &&
+      same_bits( e.h.normal_b, l.h.normal_b ) && same_bits( e.h.found_offset, l.h.found_offset ) &&
       same_bits( e.h.found_turn, l.h.found_turn ) && e.h.still_frames == l.h.still_frames &&
       e.h.refine_depth[0] == l.h.refine_depth[0] && e.h.refine_depth[1] == l.h.refine_depth[1] &&
       e.h.refine_rising == l.h.refine_rising &&
@@ -74,10 +72,11 @@ namespace solver {
     }
     for( uint32 k = 0; k < e.m.count; ++k ) {
       const manifold_point &p = e.m.points[k], &q = l.m.points[k];
-      same = same && same_bits( p.point_a, q.point_a ) && same_bits( p.point_b, q.point_b ) &&
-             same_bits( p.distance, q.distance ) && same_bits( e.local_a[k], l.local_a[k] ) &&
-             same_bits( e.local_b[k], l.local_b[k] ) && e.from_point[k] == l.from_point[k] &&
-             same_bits( e.impulse.normal[k], l.impulse.normal[k] );
+      same =
+        same && same_bits( p.point_a, q.point_a ) && same_bits( p.point_b, q.point_b ) &&
+        same_bits( p.distance, q.distance ) && same_bits( e.local_a[k], l.anchors.local_a[k] ) &&
+        same_bits( e.local_b[k], l.anchors.local_b[k] ) && e.from_point[k] == l.key.from_point[k] &&
+        same_bits( e.impulse.normal[k], l.impulse.normal[k] );
     }
     return same;
   }
@@ -152,9 +151,13 @@ namespace solver {
       }
       if( last.count == w.contacts.count ) {
         for( uint32 i = 0; i < last.count; ++i ) {
-          std::memcpy(
-            &w.contacts.items[i].impulse, &last.items[i].impulse, sizeof( contact_impulse )
-          );
+          const contact_impulse    &gave = last.items[i].impulse;
+          physics::contact_impulse &to   = w.contacts.impulses[i];
+          std::memcpy( to.normal, gave.normal, sizeof( to.normal ) );
+          std::memcpy( w.contacts.blows[i].given, gave.given, sizeof( gave.given ) );
+          to.friction = gave.friction;
+          to.twist    = gave.twist;
+          to.rolling  = gave.rolling;
         }
       } else {
         ++library_wrong;
@@ -325,12 +328,12 @@ namespace solver {
       }
       for( uint32 i = 0; i < from.contacts.count; ++i ) {
         const contact_impulse          &e = from.contacts.items[i].impulse;
-        const physics::contact_impulse &l = w.contacts.items[i].impulse;
+        const physics::contact_impulse &l = w.contacts.impulses[i];
         bool same = same_bits( e.friction, l.friction ) && same_bits( e.twist, l.twist ) &&
                     same_bits( e.rolling, l.rolling );
         for( uint32 k = 0; k < from.contacts.items[i].m.count; ++k ) {
-          same =
-            same && same_bits( e.normal[k], l.normal[k] ) && same_bits( e.given[k], l.given[k] );
+          same = same && same_bits( e.normal[k], l.normal[k] ) &&
+                 same_bits( e.given[k], w.contacts.blows[i].given[k] );
         }
         solver_wrong += same ? 0 : 1;
       }
@@ -353,7 +356,8 @@ namespace solver {
         return;
       }
       for( uint32 i = 0; i < from.contacts.count; ++i ) {
-        library_wrong += same_contact( from.contacts.items[i], w.contacts.items[i] ) ? 0 : 1;
+        library_wrong +=
+          same_contact( from.contacts.items[i], physics::contact_at( w.contacts, i ) ) ? 0 : 1;
       }
     }
   };

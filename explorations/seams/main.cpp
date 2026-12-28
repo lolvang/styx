@@ -55,7 +55,7 @@ struct Side {
 };
 static Side side_of( const physics::contact_pair &c, uint32 m ) {
   // the manifold's normal is from B to A
-  return c.a == m ? Side{ c.b, c.m.normal } : Side{ c.a, -c.m.normal };
+  return c.key.a == m ? Side{ c.key.b, c.m.normal } : Side{ c.key.a, -c.m.normal };
 }
 
 // Which points of body m's contact c with piece P are hidden by piece Q, which m touches in contact
@@ -85,9 +85,9 @@ static uint32 hidden_by(
   const geometric::shape q      = physics::shape_of( w.bodies[sq.other] );
   uint32                 hidden = 0;
   // Q's surface, as the plane it touches m in
-  const vec3 touch = cq.a == m ? cq.m.points[0].point_b : cq.m.points[0].point_a;
-  for( uint32 k = 0; k < c.m.count; ++k ) {
-    const vec3 at     = c.a == m ? c.m.points[k].point_b : c.m.points[k].point_a;
+  const vec3 touch = cq.key.a == m ? cq.m.points[0].point_b : cq.m.points[0].point_a;
+  for( uint32 k = 0; k < c.key.count; ++k ) {
+    const vec3 at     = c.key.a == m ? c.m.points[k].point_b : c.m.points[k].point_a;
     const fp64 height = dot( at - touch, sq.normal );
     if( height > o.step || height < -o.near_gap || !within_box( at, box_q, o.near_gap ) ) {
       continue;
@@ -116,17 +116,17 @@ static void turn(
   const physics::world &w, physics::contact_pair &c, uint32 m, const vec3 &normal
 ) {
   const vec3 to_m        = normal / len( normal );
-  c.m.normal             = c.a == m ? to_m : -to_m;
-  const physics::body &a = w.bodies[c.a], &b = w.bodies[c.b];
-  c.normal_b = rotate( c.m.normal, conj( b.rotation ) );
-  for( uint32 k = 0; k < c.m.count; ++k ) {
+  c.m.normal             = c.key.a == m ? to_m : -to_m;
+  const physics::body &a = w.bodies[c.key.a], &b = w.bodies[c.key.b];
+  c.anchors.normal_b = rotate( c.m.normal, conj( b.rotation ) );
+  for( uint32 k = 0; k < c.key.count; ++k ) {
     geometric::manifold_point &q = c.m.points[k];
-    if( c.a == m ) {
-      q.point_b    = q.point_a - to_m * q.distance;
-      c.local_b[k] = rotate( q.point_b - b.position, conj( b.rotation ) );
+    if( c.key.a == m ) {
+      q.point_b            = q.point_a - to_m * q.distance;
+      c.anchors.local_b[k] = rotate( q.point_b - b.position, conj( b.rotation ) );
     } else {
-      q.point_a    = q.point_b - to_m * q.distance;
-      c.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
+      q.point_a            = q.point_b - to_m * q.distance;
+      c.anchors.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
     }
   }
 }
@@ -142,7 +142,7 @@ static void take_out_hidden(
   algo::edge *ends = scratch.push_array<algo::edge>( count );
   uint32     *by   = scratch.push_array<uint32>( count );
   for( uint32 i = 0; i < count; ++i ) {
-    ends[i] = algo::edge{ w.contacts.items[i].a, w.contacts.items[i].b };
+    ends[i] = algo::edge{ w.contacts.keys[i].a, w.contacts.keys[i].b };
     by[i]   = ~0u;
   }
   const algo::key_groups by_body =
@@ -150,9 +150,9 @@ static void take_out_hidden(
   // the pieces' boxes, each made when it is first asked for
   physics::helpers::search_boxes boxes = physics::helpers::no_boxes( w.body_count, scratch );
   for( uint32 i = 0; i < count; ++i ) {
-    const physics::contact_pair &c = w.contacts.items[i];
+    const physics::contact_pair c = physics::contact_at( w.contacts, i );
     for( uint32 s = 0; s < 2 && by[i] == ~0u; ++s ) {
-      const uint32 m = s == 0 ? c.a : c.b, p = s == 0 ? c.b : c.a;
+      const uint32 m = s == 0 ? c.key.a : c.key.b, p = s == 0 ? c.key.b : c.key.a;
       if(
         physics::is_static( w.bodies[m] ) || ( !o.moving && !physics::is_static( w.bodies[p] ) )
       ) {
@@ -160,15 +160,15 @@ static void take_out_hidden(
       }
       uint32 hidden = 0; // several pieces may share the points between them
       for( uint32 e = by_body.first[m]; e < by_body.first[m + 1]; ++e ) {
-        const uint32                 h  = by_body.index[e];
-        const physics::contact_pair &cq = w.contacts.items[h];
-        const uint32                 q  = cq.a == m ? cq.b : cq.a;
+        const uint32                h  = by_body.index[e];
+        const physics::contact_pair cq = physics::contact_at( w.contacts, h );
+        const uint32                q  = cq.key.a == m ? cq.key.b : cq.key.a;
         if( h == i || ( !o.moving && !physics::is_static( w.bodies[q] ) ) ) {
           continue;
         }
         const geometric::axis_box &box = physics::helpers::box_at( boxes, q, w.bodies[q], 0 );
         hidden |= hidden_by( w, m, c, cq, box, o, n );
-        if( hidden == ( 1u << c.m.count ) - 1 ) {
+        if( hidden == ( 1u << c.key.count ) - 1 ) {
           by[i] = h;
           break;
         }
@@ -180,10 +180,11 @@ static void take_out_hidden(
   for( uint32 i = 0; i < count; ++i ) {
     const uint32 h = by[i];
     if( h != ~0u && by[h] == i ) {
-      physics::contact_pair       &c = w.contacts.items[i];
-      const physics::contact_pair &d = w.contacts.items[h];
-      const uint32                 m = c.a == d.a || c.a == d.b ? c.a : c.b;
+      physics::contact_pair       c = physics::contact_at( w.contacts, i );
+      const physics::contact_pair d = physics::contact_at( w.contacts, h );
+      const uint32                m = c.key.a == d.key.a || c.key.a == d.key.b ? c.key.a : c.key.b;
       turn( w, c, m, side_of( c, m ).normal + side_of( d, m ).normal );
+      physics::helpers::put_contact( w.contacts, i, c );
       by[i] = ~0u;
       ++n.turned;
     }
@@ -195,11 +196,10 @@ static void take_out_hidden(
       continue;
     }
     if( kept != i ) {
-      w.contacts.items[kept] = w.contacts.items[i];
+      physics::helpers::move_contact( w.contacts, kept, i );
     }
     ++kept;
   }
-  w.contacts.arena.pop( usize( count - kept ) * sizeof( physics::contact_pair ) );
   w.contacts.count = kept;
   scratch.pop( scratch.pos() - mark );
 }

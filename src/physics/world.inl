@@ -37,8 +37,8 @@ namespace styx {
         0,
         free_joints,
         0,
-        contact_set{ nullptr, 0, 0, contacts_a },
-        contact_set{ nullptr, 0, 0, contacts_b },
+        helpers::no_contacts( contacts_a ),
+        helpers::no_contacts( contacts_b ),
         resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
         active,
         0,
@@ -81,6 +81,11 @@ namespace styx {
       return id;
     }
 
+    inline contact_pair contact_at( const contact_set &s, uint32 i ) {
+      return contact_pair{ s.keys[i],     s.manifolds[i], s.histories[i], s.anchors[i],
+                           s.impulses[i], s.blows[i],     s.sleeps[i] };
+    }
+
     inline bool remove_body( world &w, body_id id ) {
       if( find_body( w, id ) == nullptr ) {
         return false;
@@ -92,7 +97,7 @@ namespace styx {
         }
       }
       for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        const contact_pair &c = w.contacts.items[i];
+        const contact_key &c = w.contacts.keys[i];
         if( c.a == id.slot && c.generation_a == id.generation ) {
           helpers::wake_touched( w, c.b, c.generation_b );
         }
@@ -160,11 +165,12 @@ namespace styx {
         helpers::shift_boxes( w.broad, w.body_count, by );
       }
       for( uint32 i = 0; i < w.contacts.count; ++i ) {
-        helpers::shift_points( w.contacts.items[i], by );
+        helpers::shift_points( w.contacts.manifolds[i], w.contacts.keys[i].count, by );
       }
       for( uint32 i = 0; i < w.resting.count; ++i ) {
         if( w.resting.items[i].held ) {
-          helpers::shift_points( w.resting.items[i].contact, by );
+          contact_pair &c = w.resting.items[i].contact;
+          helpers::shift_points( c.m, c.key.count, by );
         }
       }
     }

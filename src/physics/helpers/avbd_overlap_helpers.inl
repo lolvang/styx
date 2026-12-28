@@ -34,13 +34,13 @@ namespace styx {
         return stiff > 0 && p.lambda_n < 0 ? held * -p.lambda_n / stiff : 0;
       }
 
-      // Moves a contact's points with its bodies' moves da and db: the points with each body, the
+      // Moves contact i's points with its bodies' moves da and db: the points with each body, the
       // distance by the change along the normal (B to A).
       inline void move_points(
-        const contact_pair &c, contact_points &at, const vec3 &da, const vec3 &db
+        const contact_set &cs, uint32 i, contact_points &at, const vec3 &da, const vec3 &db
       ) {
-        const fp64 along = dot( c.m.normal, da - db );
-        for( uint32 k = 0; k < c.m.count; ++k ) {
+        const fp64 along = dot( cs.manifolds[i].normal, da - db );
+        for( uint32 k = 0; k < cs.keys[i].count; ++k ) {
           at.p[k].point_a = at.p[k].point_a + da;
           at.p[k].point_b = at.p[k].point_b + db;
           at.p[k].distance += along;
@@ -70,9 +70,9 @@ namespace styx {
         // the contacts at each body
         algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
+          const contact_key &c = cs.keys[i];
           ends[i] =
-            c.m.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
         }
         const algo::key_groups by_body =
           algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
@@ -97,9 +97,9 @@ namespace styx {
         }
         uint32 *bucket = scratch.push_array<uint32>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c  = cs.items[i];
-          const uint32        lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
-          bucket[i]              = lo == never ? most + 1 : lo;
+          const contact_key &c  = cs.keys[i];
+          const uint32       lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
+          bucket[i]             = lo == never ? most + 1 : lo;
         }
         const uint32 *order =
           algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
@@ -131,18 +131,20 @@ namespace styx {
           seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
         }
         for( uint32 q = 0; q < cs.count; ++q ) {
-          const contact_pair &c = cs.items[order[q]];
-          if( c.m.count == 0 || joined[c.a] || joined[c.b] ) {
+          const contact_key &c = cs.keys[order[q]];
+          const vec3        &n = cs.manifolds[order[q]].normal;
+          if( c.count == 0 || joined[c.a] || joined[c.b] ) {
             continue;
           }
           // bring the points up to the bodies' moves so far
           move_points(
-            c, points[order[q]], moved[c.a] - seen_a[order[q]], moved[c.b] - seen_b[order[q]]
+            cs, order[q], points[order[q]], moved[c.a] - seen_a[order[q]],
+            moved[c.b] - seen_b[order[q]]
           );
           seen_a[order[q]] = moved[c.a];
           seen_b[order[q]] = moved[c.b];
           fp64 deepest     = 0;
-          for( uint32 k = 0; k < c.m.count; ++k ) {
+          for( uint32 k = 0; k < c.count; ++k ) {
             deepest = std::fmin(
               deepest,
               points[order[q]].p[k].distance + load_overlap( memory[order[q]].point[k], held )
@@ -166,10 +168,10 @@ namespace styx {
             sa = ba.inverse_mass / ( ba.inverse_mass + bb.inverse_mass );
             sb = 1 - sa;
           }
-          const vec3 da = c.m.normal * ( overlap * sa ), db = c.m.normal * ( -overlap * sb );
+          const vec3 da = n * ( overlap * sa ), db = n * ( -overlap * sb );
           moved[c.a] = moved[c.a] + da;
           moved[c.b] = moved[c.b] + db;
-          move_points( c, points[order[q]], da, db );
+          move_points( cs, order[q], points[order[q]], da, db );
           seen_a[order[q]] = moved[c.a];
           seen_b[order[q]] = moved[c.b];
         }
@@ -179,21 +181,21 @@ namespace styx {
           w.bodies[i].position = w.bodies[i].position + moved[i];
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_pair &c = cs.items[i];
-          move_points( c, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
+          const contact_key &c = cs.keys[i];
+          move_points( cs, i, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
         }
         if( some ) {
           push_joined_apart( w, points, joined, level, o.tuning, scratch );
           // a loose body that a joined one moved took its other contacts' points along
           for( uint32 i = 0; i < cs.count; ++i ) {
-            const contact_pair &c = cs.items[i];
+            const contact_key &c = cs.keys[i];
             if( joined[c.a] || joined[c.b] ) {
               continue;
             }
             const vec3 da = w.bodies[c.a].position - from[c.a] - moved[c.a];
             const vec3 db = w.bodies[c.b].position - from[c.b] - moved[c.b];
             if( dot( da, da ) + dot( db, db ) > 1e-24 ) {
-              move_points( c, points[i], da, db );
+              move_points( cs, i, points[i], da, db );
             }
           }
           for( uint32 nth = 0; nth < w.active.count; ++nth ) {
