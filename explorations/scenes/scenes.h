@@ -66,6 +66,7 @@ namespace scenes {
     uint32                      tracked[32]; // the slots that done counts by, where it needs any
     uint32                      tracked_count;
     uint8                      *colour; // per slot, 0 to 6: which of the page's colours
+    thr::worker *threads;               // whose pool the steps may use, or null: all on this thread
 
     stage(
       mem::arena_ref memory, mem::arena_ref temporary, mem::arena_ref contacts_a,
@@ -77,7 +78,7 @@ namespace scenes {
       attraction( 0 ), string_count( 0 ), holds{}, jumpers{}, jumping( false ), clock( 0 ),
       sleep( true ), done{ nullptr, nullptr }, trip( nullptr ),
       start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
-      colour( memory.push_array_zeroed<uint8>( 2000 ) ) {
+      colour( memory.push_array_zeroed<uint8>( 2000 ) ), threads( nullptr ) {
       for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
         vec3 points[14];
         for( vec3 &p : points ) {
@@ -1250,7 +1251,7 @@ namespace scenes {
     // what is put down comes to rest first
     physics::step_options o;
     for( uint32 i = 0; i < 180; ++i ) {
-      physics::step( s.w, nullptr, 1.0 / 60, o, s.scratch );
+      physics::step( s.w, nullptr, 1.0 / 60, o, s.scratch, s.threads );
     }
     const physics::body_id ball =
       s.add( geometric::make_sphere( vec3( loop_radius, 0.9, 0 ), 0.9 ), 2500, 3 );

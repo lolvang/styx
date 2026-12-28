@@ -3,10 +3,12 @@
     python explorations/scenes/playback.py                   record every scene, write the page
     python explorations/scenes/playback.py --only hills,...  record some of them, keep the rest
     python explorations/scenes/playback.py --clock           take the times again, write the page
+    python explorations/scenes/playback.py --threads 12      with a pool of so many threads for the steps
     python explorations/scenes/playback.py --page            write the page again from the last recording
 
 The motion is recorded several scenes at a time; the times come from a second pass, one scene after
-another, so that they don't slow each other down.
+another, so that they don't slow each other down. With --threads the times have all of them, and the
+scenes recorded together share them, four each.
 
 Writes build/scenes.html, one file that opens in any browser; the recordings go to build/scenes.
 """
@@ -52,6 +54,8 @@ def read_record(path: pathlib.Path) -> dict:
             scene["counts"] = rest
         elif kind == "view":
             scene["view"] = [float(v) for v in words]
+        elif kind == "threads":
+            scene["threads"] = int(words[0])
         elif kind == "roams":
             scene["roams"] = True
         elif kind == "body":
@@ -110,13 +114,16 @@ def main(argv: list[str]) -> int:
         chosen = "".join(argv[argv.index("--only") + 1:][:1]).split(",")
         if not set(chosen) <= set(names):
             raise SystemExit(f"--only takes some of {','.join(names)}")
+    threads = int("".join(argv[argv.index("--threads") + 1:][:1])) if "--threads" in argv else 0
     if "--page" not in argv:
         RECORDS.mkdir(parents=True, exist_ok=True)
         if "--clock" not in argv:
-            with concurrent.futures.ThreadPoolExecutor(workers()) as pool:
-                list(pool.map(lambda name: run(name, f"{name}.motion"), chosen))
+            at_once = min(workers(), max(1, threads // 4)) if threads else workers()
+            shared = [f"threads={min(4, threads)}"] if threads else []
+            with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+                list(pool.map(lambda name: run(name, f"{name}.motion", *shared), chosen))
         for name in chosen:
-            run(name, f"{name}.clock", "clock")
+            run(name, f"{name}.clock", "clock", *([f"threads={threads}"] if threads else []))
     with concurrent.futures.ProcessPoolExecutor(workers()) as pool:
         scenes = list(pool.map(read_record, [RECORDS / f"{name}.motion" for name in names]))
     for scene in scenes:
@@ -126,6 +133,7 @@ def main(argv: list[str]) -> int:
             raise SystemExit(f"{scene['id']}: the times are of other runs than the motion; record both again")
         for made, clocked in zip(scene["runs"], times["runs"]):
             made["times"] = clocked["data"]
+        scene["threads"] = times.get("threads", 1)
     report_woken([s for s in scenes if s["id"] in chosen])
     template = pathlib.Path(__file__).with_name("playback.html").read_text(encoding="utf-8")
     page = template.replace("/*SCENES*/[]", json.dumps(scenes, separators=(",", ":")))

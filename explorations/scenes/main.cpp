@@ -6,8 +6,10 @@
 //   NAMES          the scenes to run (all without any); list gives their names
 //   record=FILE    a recording for playback.py instead of the table
 //   clock          with record: no motion, only what each step took
+//   threads=N      the steps share their work among N threads (0: one per CPU); all on one without
 #include "scenes.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 using namespace styx;
@@ -50,7 +52,7 @@ static step_times timed_step(
   const col::slice<physics::body_pair> pairs =
     physics::find_pairs( s.w, o.contacts.reach, ahead, s.scratch );
   t.ms[part_pairs] = clock.tick();
-  physics::find_contacts( s.w, pairs, o.contacts, ahead, s.scratch );
+  physics::find_contacts( s.w, pairs, o.contacts, ahead, s.scratch, s.threads );
   t.ms[part_contacts]  = clock.tick();
   const uint32 *island = o.sleep.enabled ? physics::wake_islands( s.w, s.scratch ) : nullptr;
   physics::drop_covered_contacts( s.w, o.seams, s.scratch );
@@ -186,14 +188,18 @@ static void write_shape( FILE *f, const geometric::shape_core &c ) {
   }
 }
 
-// `fixed` a body that stays, its colour, position, rotation and shape; `body` one that the frames
-// place, its colour and shape, in their order.
+// `threads` how many the steps had, where they had a pool; `fixed` a body that stays, its colour,
+// position, rotation and shape; `body` one that the frames place, its colour and shape, in their
+// order.
 static void record_scene( recorder &r, const stage &s, const scene &which ) {
   const camera &v = s.view;
   std::fprintf( r.file, "scene %s|%s\ncounts %s\n", which.name, which.title, s.done.name );
   std::fprintf(
     r.file, "view %g %g %g %g %g %g\n", v.at.x, v.at.y, v.at.z, v.distance, v.yaw, v.pitch
   );
+  if( s.threads != nullptr ) {
+    std::fprintf( r.file, "threads %u\n", s.threads->of->threads );
+  }
   if( s.trip != nullptr ) {
     std::fprintf( r.file, "roams\n" );
   }
@@ -279,7 +285,7 @@ static woken wake_all(
   o.sleep.enabled = false; // which wakes them
   for( uint32 n = 0; n < 60 * steps; ++n ) {
     act( s, s.seconds + n * dt, dt );
-    physics::step( w, &state, dt, o, s.scratch );
+    physics::step( w, &state, dt, o, s.scratch, s.threads );
   }
   for( uint32 i = 0; i < count; ++i ) {
     if( slept[i] && w.bodies[i].used ) {
@@ -293,7 +299,7 @@ static woken wake_all(
 
 // ---- Running ----
 
-static void run_scene( const scene &which, recorder *r ) {
+static void run_scene( const scene &which, recorder *r, thr::worker *threads ) {
   const usize        room = usize( 1 ) << 32;
   mem::growing_arena memory( 1 << 20, 1 << 20, room ), scratch( 1 << 20, 1 << 20, room );
   mem::growing_arena contacts_a( 1 << 20, 1 << 20, room ), contacts_b( 1 << 20, 1 << 20, room );
@@ -312,6 +318,7 @@ static void run_scene( const scene &which, recorder *r ) {
     cells.reset();
     swapped.reset();
     stage s( memory, scratch, contacts_a, contacts_b, resting, cells, swapped );
+    s.threads = threads;
     which.build( s );
     for( uint32 i = 0; i < s.w.body_count; ++i ) {
       s.start[i] = s.w.bodies[i].position;
@@ -397,8 +404,9 @@ static void run_scene( const scene &which, recorder *r ) {
 }
 
 int main( int argc, char **argv ) {
-  const char *path  = nullptr;
-  bool        clock = false, named = false;
+  const char       *path  = nullptr;
+  bool              clock = false, named = false, shared = false;
+  thr::pool_options on;
   for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "list" ) == 0 ) {
       for( const scene &s : all_scenes ) {
@@ -410,6 +418,9 @@ int main( int argc, char **argv ) {
       path = argv[i] + 7;
     } else if( std::strcmp( argv[i], "clock" ) == 0 ) {
       clock = true;
+    } else if( std::strncmp( argv[i], "threads=", 8 ) == 0 ) {
+      shared     = true;
+      on.threads = uint32( std::strtoul( argv[i] + 8, nullptr, 10 ) );
     } else {
       bool known = false;
       for( const scene &s : all_scenes ) {
@@ -450,13 +461,18 @@ int main( int argc, char **argv ) {
       "|\n|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
     );
   }
+  if( !shared ) {
+    on.threads = 1;
+  }
+  mem::growing_arena pool_memory( 1 << 16, 1 << 16, 1 << 24 );
+  thr::pool          pool( pool_memory, on );
   for( const scene &s : all_scenes ) {
     bool run = !named;
     for( int i = 1; i < argc; ++i ) {
       run = run || std::strcmp( argv[i], s.name ) == 0;
     }
     if( run ) {
-      run_scene( s, path != nullptr ? &r : nullptr );
+      run_scene( s, path != nullptr ? &r : nullptr, shared ? &pool.outside : nullptr );
     }
   }
   if( r.file != nullptr ) {

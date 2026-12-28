@@ -14,11 +14,14 @@ python explorations/scenes/playback.py
 
 This records every scene and writes `build/scenes.html`, one file that opens in any browser. It takes
 four to six minutes. `--only hills,bridge` records just those and keeps the rest, `--clock` takes the
-times again, and `--page` writes the page from the last recording.
+times again, and `--page` writes the page from the last recording. `--threads 12` gives the steps a
+[pool](../../src/threads/README.md) of 12 threads. The motion is the same to the bit, only the times
+differ.
 
 ```
 python build.py explore scenes
 python build.py explore scenes wrecking mixer
+python build.py explore scenes threads=12
 ```
 
 This prints a table instead: what each part of a step took, the widest joint gap, the deepest overlap
