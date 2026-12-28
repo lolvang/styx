@@ -208,16 +208,6 @@ namespace styx {
 
   inline mat3 operator*( const fp64 v, const mat3 &m ) { return sse::mat3_mul_s( m, v ); }
 
-  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r;
-    VECMATH_UNROLL
-    for( uint32 i = 0; i < 3; ++i ) {
-      r._r[i].h[0] = _mm_div_pd( a._r[i].h[0], b._r[i].h[0] );
-      r._r[i].h[1] = _mm_div_sd( a._r[i].h[1], b._r[i].h[1] ); // 0 / 0 stays out of w
-    }
-    return r;
-  }
-
   inline mat3 operator/( const mat3 &m, const fp64 &s ) { return sse::mat3_div_s( m, s ); }
 
   inline mat3 transpose( const mat3 &m ) {

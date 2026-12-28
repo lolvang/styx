@@ -213,14 +213,6 @@ namespace styx {
 
   inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
 
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    mat3f r;
-    r._r[0].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[2].s, b._r[2].s ) );
-    return r;
-  }
-
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     __m128 sv = _mm_set1_ps( s );
     mat3f  r;

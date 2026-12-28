@@ -220,16 +220,6 @@ namespace styx {
     );
   }
 
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    mat3f r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
-      }
-    }
-    return r;
-  }
-
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     // clang-format off
       return mat3f(

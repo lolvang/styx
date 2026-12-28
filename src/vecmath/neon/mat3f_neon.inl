@@ -186,13 +186,6 @@ namespace styx {
     return r;
   }
   inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    mat3f r;
-    r._r[0].s = neon::keep_xyz_f32( vdivq_f32( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = neon::keep_xyz_f32( vdivq_f32( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = neon::keep_xyz_f32( vdivq_f32( a._r[2].s, b._r[2].s ) );
-    return r;
-  }
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     float32x4_t sv = vdupq_n_f32( s );
     mat3f       r;

@@ -10003,11 +10003,6 @@ namespace styx {
 
   inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
 
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    avx::mat3f_regs r = avx::m3f_div( avx::m3f_load( a ), avx::m3f_load( b ) );
-    return avx::m3f_result( avx::m3f_and( r, avx::m3f_mask_xyz_regs() ) );
-  }
-
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     avx::mat3f_regs r = avx::m3f_div( avx::m3f_load( m ), avx::m3f_set1( s ) );
     return avx::m3f_result( avx::m3f_and( r, avx::m3f_mask_xyz_regs() ) );
@@ -12368,14 +12363,6 @@ namespace styx {
   }
 
   inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
-
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    mat3f r;
-    r._r[0].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = helpers::keep_xyz_ps( _mm_div_ps( a._r[2].s, b._r[2].s ) );
-    return r;
-  }
 
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     __m128 sv = _mm_set1_ps( s );
@@ -15034,13 +15021,6 @@ namespace styx {
     return r;
   }
   inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    mat3f r;
-    r._r[0].s = neon::keep_xyz_f32( vdivq_f32( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = neon::keep_xyz_f32( vdivq_f32( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = neon::keep_xyz_f32( vdivq_f32( a._r[2].s, b._r[2].s ) );
-    return r;
-  }
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     float32x4_t sv = vdupq_n_f32( s );
     mat3f       r;
@@ -15797,16 +15777,6 @@ namespace styx {
       m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
       m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
     );
-  }
-
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    mat3f r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
-      }
-    }
-    return r;
   }
 
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
@@ -17965,14 +17935,6 @@ namespace styx {
   }
 
   inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
-
-  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r;
-    r._r[0].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[2].s, b._r[2].s ) );
-    return r;
-  }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     __m256d sv = _mm256_set1_pd( s );
@@ -20482,16 +20444,6 @@ namespace styx {
   inline mat3 operator*( const mat3 &m, const fp64 v ) { return sse::mat3_mul_s( m, v ); }
 
   inline mat3 operator*( const fp64 v, const mat3 &m ) { return sse::mat3_mul_s( m, v ); }
-
-  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r;
-    VECMATH_UNROLL
-    for( uint32 i = 0; i < 3; ++i ) {
-      r._r[i].h[0] = _mm_div_pd( a._r[i].h[0], b._r[i].h[0] );
-      r._r[i].h[1] = _mm_div_sd( a._r[i].h[1], b._r[i].h[1] ); // 0 / 0 stays out of w
-    }
-    return r;
-  }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) { return sse::mat3_div_s( m, s ); }
 
@@ -23238,17 +23190,6 @@ namespace styx {
     return r;
   }
   inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
-  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r;
-    VECMATH_UNROLL
-    for( uint32 i = 0; i < 3; ++i ) {
-      r._r[i].h[0] = vdivq_f64( a._r[i].h[0], b._r[i].h[0] );
-      r._r[i].h[1] = neon::make_f64x2(
-        vgetq_lane_f64( a._r[i].h[1], 0 ) / vgetq_lane_f64( b._r[i].h[1], 0 ), 0.0
-      );
-    }
-    return r;
-  }
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     float64x2_t ss = vdupq_n_f64( s );
     mat3        r;
@@ -24071,16 +24012,6 @@ namespace styx {
       m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
       m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
     );
-  }
-
-  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r( 0 );
-    for( uint32 i = 0; i < 3; ++i ) {
-      for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = a._r[i].a[j] / b._r[i].a[j];
-      }
-    }
-    return r;
   }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {

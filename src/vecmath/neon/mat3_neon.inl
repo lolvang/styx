@@ -209,17 +209,6 @@ namespace styx {
     return r;
   }
   inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
-  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r;
-    VECMATH_UNROLL
-    for( uint32 i = 0; i < 3; ++i ) {
-      r._r[i].h[0] = vdivq_f64( a._r[i].h[0], b._r[i].h[0] );
-      r._r[i].h[1] = neon::make_f64x2(
-        vgetq_lane_f64( a._r[i].h[1], 0 ) / vgetq_lane_f64( b._r[i].h[1], 0 ), 0.0
-      );
-    }
-    return r;
-  }
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     float64x2_t ss = vdupq_n_f64( s );
     mat3        r;

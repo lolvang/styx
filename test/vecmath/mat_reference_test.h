@@ -88,12 +88,6 @@ namespace styx {
       }
     }
 
-    // a / b element by element: mat3 and mat3f only (never called for mat2).
-    inline mat2  div_elements( const mat2 &a, const mat2 & ) { return a; }
-    inline mat2f div_elements( const mat2f &a, const mat2f & ) { return a; }
-    inline mat3  div_elements( const mat3 &a, const mat3 &b ) { return a / b; }
-    inline mat3f div_elements( const mat3f &a, const mat3f &b ) { return a / b; }
-
     struct Bad {
       int mul = 0, mul_assign = 0, vm = 0, mv = 0, det = 0, inverse = 0;
     };
@@ -229,9 +223,6 @@ namespace styx {
         STYX_ELEMENTWISE( s * a, ea[q] * s )
         STYX_ELEMENTWISE( a / s, ea[q] / s )
         STYX_ELEMENTWISE( per_elem_mul( a, b ), ea[q] * eb[q] )
-        if( N == 3 ) {
-          STYX_ELEMENTWISE( div_elements( a, b ), ea[q] / eb[q] )
-        }
         STYX_ELEMENTWISE( transpose( a ), ea[( q % N ) * N + q / N] )
         M t = a;
         t += b;

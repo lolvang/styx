@@ -239,14 +239,6 @@ namespace styx {
 
   inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
 
-  inline mat3 operator/( const mat3 &a, const mat3 &b ) {
-    mat3 r;
-    r._r[0].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[0].s, b._r[0].s ) );
-    r._r[1].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[1].s, b._r[1].s ) );
-    r._r[2].s = avx::keep_xyz_pd( _mm256_div_pd( a._r[2].s, b._r[2].s ) );
-    return r;
-  }
-
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     __m256d sv = _mm256_set1_pd( s );
     mat3    r;

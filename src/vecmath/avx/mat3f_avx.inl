@@ -229,11 +229,6 @@ namespace styx {
 
   inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
 
-  inline mat3f operator/( const mat3f &a, const mat3f &b ) {
-    avx::mat3f_regs r = avx::m3f_div( avx::m3f_load( a ), avx::m3f_load( b ) );
-    return avx::m3f_result( avx::m3f_and( r, avx::m3f_mask_xyz_regs() ) );
-  }
-
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     avx::mat3f_regs r = avx::m3f_div( avx::m3f_load( m ), avx::m3f_set1( s ) );
     return avx::m3f_result( avx::m3f_and( r, avx::m3f_mask_xyz_regs() ) );
