@@ -186,6 +186,8 @@ namespace styx {
         w.free_joints[w.free_joint_count++] = slot;
       }
 
+      inline bool is_zero( const vec3 &v ) { return v.x == 0 && v.y == 0 && v.z == 0; }
+
       // A unit vector across the unit vector n.
       inline vec3 any_perpendicular( const vec3 &n ) {
         const vec3 t = std::fabs( n.x ) < 0.6 ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );

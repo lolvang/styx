@@ -85,8 +85,6 @@ namespace styx {
         return tail;
       }
 
-      inline bool is_zero( const vec3 &v ) { return v.x == 0 && v.y == 0 && v.z == 0; }
-
       // Sets the levels of the bodies that those in queue[head, tail) reach over the contacts;
       // returns the new tail. A body that has a level keeps it, and nothing is reached through it.
       inline uint32 spread_levels(

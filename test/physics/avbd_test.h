@@ -549,6 +549,24 @@ namespace styx {
       }
     }
 
+    // Links that spin about their own length keep that speed while the chain swings, as nothing
+    // twists them: the energy that the swing gets back is not theirs.
+    TEST_CASE( "physics_avbd_chain_links_keep_twist" ) {
+      avbd_scene s( 8 );
+      s.add_chain( vec3( 0, 10, 0 ), 6 );
+      for( uint32 i = 1; i < 7; ++i ) {
+        s.w.bodies[i].angular_velocity = vec3( i % 2 == 0 ? 5 : -10, 0, 0 );
+      }
+      const fp64 before = s.energy();
+      s.run( 600 );
+      for( uint32 i = 1; i < 7; ++i ) {
+        const body &b     = s.w.bodies[i];
+        const fp64  twist = dot( b.angular_velocity, rotate( vec3( 0, 1, 0 ), b.rotation ) );
+        CHECK( std::fabs( twist ) == Approx( i % 2 == 0 ? 5 : 10 ).epsilon( 0.1 ) );
+      }
+      CHECK( s.energy() == Approx( before ).epsilon( 0.02 ) );
+    }
+
     // A chain on the ground, its ends joined: trees that touch things, and loops.
     TEST_CASE( "physics_avbd_ring_rests" ) {
       for( uint32 hinges = 0; hinges < 2; ++hinges ) {
