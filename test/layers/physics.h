@@ -15,6 +15,7 @@
 
 #include "../physics/borders_test.h"
 #include "../physics/contacts_test.h"
+#include "../physics/hits_test.h"
 #include "../physics/queries_test.h"
 #include "../physics/readme_test.h"
 #include "../physics/seams_test.h"

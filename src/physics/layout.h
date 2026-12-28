@@ -122,6 +122,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_pair, local_b );
       STYX_LAYOUT_FIELD( h, contact_pair, normal_b );
       STYX_LAYOUT_FIELD( h, contact_pair, impulse );
+      STYX_LAYOUT_FIELD( h, contact_pair, closing );
       STYX_LAYOUT_FIELD( h, contact_pair, from );
       STYX_LAYOUT_FIELD( h, contact_pair, from_point );
       STYX_LAYOUT_FIELD( h, contact_pair, from_resting );

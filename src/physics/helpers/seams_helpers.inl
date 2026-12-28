@@ -98,6 +98,7 @@ namespace styx {
             c.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
           }
         }
+        set_closing( c, a, b );
       }
 
       // Per contact, the contact whose body covered its last open point, or not_covered; for the

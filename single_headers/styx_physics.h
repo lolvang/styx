@@ -48702,8 +48702,8 @@ namespace styx {
 // from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), waking and
 // sleeping (sleep.h), and what happens at the borders of a world of which only a part is loaded
 // (borders.h), storing the rest (storing.h) and swapping parts of it round a focus (grid.h).
-// Searches from one body or shape are in queries.h. Which bodies are close enough to look at is
-// kept in each world by its broad phase (broad_phase.h).
+// Searches from one body or shape are in queries.h, and what hit what in a step in hits.h. Which
+// bodies are close enough to look at is kept in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -48942,6 +48942,9 @@ namespace styx {
       vec3            local_b[geometric::manifold_point_room]; // and in B's
       vec3            normal_b;                                // the normal in B's frame
       contact_impulse impulse;
+      // per point, how fast the bodies closed there along the normal when the contact was found,
+      // before the solver stopped them, m/s; below 0 they parted
+      fp64 closing[geometric::manifold_point_room];
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
@@ -49052,7 +49055,7 @@ namespace styx {
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
     // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
-    // 2.3 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
+    // 2.4 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
     // each and slightly more than that; it keeps its size when they wake, for the next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,
@@ -56489,6 +56492,16 @@ namespace styx {
                old.generation_b == w.bodies[p.b].generation;
       }
 
+      // contact_pair::closing, from where the points and how fast the bodies are.
+      inline void set_closing( contact_pair &c, const body &ba, const body &bb ) {
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          const geometric::manifold_point &q = c.m.points[k];
+          const vec3 va = ba.velocity + cross( ba.angular_velocity, q.point_a - ba.position );
+          const vec3 vb = bb.velocity + cross( bb.angular_velocity, q.point_b - bb.position );
+          c.closing[k]  = dot( vb - va, c.m.normal );
+        }
+      }
+
       // The two bodies' contact, with its history from `old` when that isn't null; without points
       // when they are further apart than the reach. Impulses and matches are left empty.
       inline contact_pair contact_between(
@@ -56550,6 +56563,7 @@ namespace styx {
           c.local_a[k] = rotate( m.points[k].point_a - ba.position, conj( ba.rotation ) );
           c.local_b[k] = rotate( m.points[k].point_b - bb.position, conj( bb.rotation ) );
         }
+        set_closing( c, ba, bb );
         return c;
       }
 
@@ -58731,6 +58745,126 @@ namespace styx {
 
 namespace styx {
   namespace physics {
+    // What hit what in the last step, for sounds, damage and things that break.
+    //
+    //   physics::step( w, nullptr, dt, o, scratch );
+    //   physics::hit_options which;
+    //   which.speed = 3; // m/s
+    //   const col::slice<physics::hit> hits = physics::find_hits( w, which, scratch );
+    struct hit_options {
+      // A contact is a hit when it reached both of these: the speed at which its bodies closed,
+      // m/s, and the impulse between them over the step, N s. With a speed of 0 those that rest or
+      // are pressed together count too: a force F over a step of dt seconds gives F dt.
+      fp64 speed   = 1;
+      fp64 impulse = 0;
+    };
+
+    struct hit {
+      uint32  contact; // in w.contacts.items, for what else there is to know: friction, each point
+      body_id a, b;    // a's slot is below b's
+      vec3    point;   // in the world, where the bodies are now: the middle of what pushed
+      vec3    normal;  // from B to A
+      fp64    speed;   // m/s along the normal, as the step began, of the point that closed fastest
+      fp64 impulse; // N s along the normal, of all points, a bounce too: A got it, B the opposite
+      bool again;   // the rest of a blow that the last step's hits, by the same options, held
+    };
+
+    // The contacts that pushed in the last step at no less than both thresholds, in the order of
+    // w.contacts. Call it after step or a solver, before bodies are added, removed or moved.
+    //
+    // One blow is one hit, most often: a body that lands and stays is none in the next step. A
+    // tumbling box gives one for each corner or side that comes down. A blow through a pile, such
+    // as on the ground under the box that was hit, has an impulse but no speed.
+    //
+    // AVBD may stop a body over two steps: in the first it takes only what speed would lead into
+    // the surface. Then the second step's hit has the speed and the impulse of both, and says so
+    // in `again` if the first was listed too, which it is with what it had come to.
+    //
+    // The hits lie in the arena, for the caller to give back: 128 bytes each.
+    //
+    // By then the bodies have pushed each other in full, so what a caller breaks for it has already
+    // stopped what hit it.
+    col::slice<hit> find_hits( const world &w, const hit_options &o, mem::arena_ref arena );
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // What a contact's points that pushed came to in its step.
+      struct blow {
+        fp64 speed, impulse;
+      };
+      inline blow blow_of( const contact_pair &c ) {
+        blow r{ 0, 0 };
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          if( c.impulse.given[k] > 0 ) {
+            r.speed = std::fmax( r.speed, c.closing[k] );
+            r.impulse += c.impulse.given[k];
+          }
+        }
+        return r;
+      }
+
+      inline bool is_hit( const blow &b, const hit_options &o ) {
+        return b.impulse > 0 && b.impulse >= o.impulse && b.speed >= o.speed;
+      }
+
+      // m/s: bodies that still close faster than this after a step that pushed them weren't stopped
+      // in it. What rests or settles is slower.
+      constexpr fp64 unstopped_speed = 0.5;
+    } // namespace helpers
+
+    inline col::slice<hit> find_hits( const world &w, const hit_options &o, mem::arena_ref arena ) {
+      col::slice<hit> out{ nullptr, 0 };
+      for( uint32 i = 0; i < w.contacts.count; ++i ) {
+        const contact_pair &c     = w.contacts.items[i];
+        const helpers::blow now   = helpers::blow_of( c );
+        helpers::blow       all   = now;
+        bool                again = false;
+        if( now.speed > helpers::unstopped_speed && c.from != no_contact && !c.from_resting ) {
+          const helpers::blow last = helpers::blow_of( w.last_contacts.items[c.from] );
+          if( last.speed > helpers::unstopped_speed ) {
+            all.speed   = std::fmax( now.speed, last.speed );
+            all.impulse = now.impulse + last.impulse;
+            again       = helpers::is_hit( last, o );
+          }
+        }
+        if( !helpers::is_hit( all, o ) ) {
+          continue;
+        }
+        const body &ba = w.bodies[c.a], &bb = w.bodies[c.b];
+        vec3        on_a( 0, 0, 0 ), on_b( 0, 0, 0 ); // in each body's frame
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          const fp64 part = std::fmax( c.impulse.given[k], 0.0 ) / now.impulse;
+          on_a            = on_a + c.local_a[k] * part;
+          on_b            = on_b + c.local_b[k] * part;
+        }
+        const vec3 at_a = ba.position + rotate( on_a, ba.rotation );
+        const vec3 at_b = bb.position + rotate( on_b, bb.rotation );
+        hit       *h    = arena.push_array<hit>( 1 );
+        if( out.count == 0 ) {
+          out.data = h;
+        }
+        ++out.count;
+        h->contact = i;
+        h->a       = body_id{ c.a, c.generation_a };
+        h->b       = body_id{ c.b, c.generation_b };
+        h->point   = ( at_a + at_b ) * 0.5;
+        h->normal  = rotate( c.normal_b, bb.rotation );
+        h->speed   = all.speed;
+        h->impulse = all.impulse;
+        h->again   = again;
+      }
+      return out;
+    }
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
     // Ground is often made of several static bodies side by side, and a body that slides over it
     // must not catch where two of them meet. Contacts are found for two bodies at a time, so one
     // with the next piece may push back from an edge that the piece before it covers.
@@ -58859,6 +58993,7 @@ namespace styx {
             c.local_a[k] = rotate( q.point_a - a.position, conj( a.rotation ) );
           }
         }
+        set_closing( c, a, b );
       }
 
       // Per contact, the contact whose body covered its last open point, or not_covered; for the
@@ -60667,9 +60802,9 @@ namespace styx {
     // which can be called one by one instead, to do something of your own in between: change what
     // two bodies' contact does before it is solved, or find the pairs in another way.
     //
-    // There are no callbacks. Afterwards w.contacts holds what touches, what each point gave
-    // (contact_impulse::given) and what is new since the last step (contact_pair::from is
-    // no_contact).
+    // There are no callbacks. Afterwards find_hits (hits.h) lists what hit what and how hard, and
+    // w.contacts holds all that touches, what each point gave (contact_impulse::given) and what is
+    // new since the last step (contact_pair::from is no_contact).
     //
     // For a force on a body, add force x inverse_mass x dt to its velocity before the step, and
     // wake it (wake, world.h).
@@ -60858,6 +60993,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_pair, local_b );
       STYX_LAYOUT_FIELD( h, contact_pair, normal_b );
       STYX_LAYOUT_FIELD( h, contact_pair, impulse );
+      STYX_LAYOUT_FIELD( h, contact_pair, closing );
       STYX_LAYOUT_FIELD( h, contact_pair, from );
       STYX_LAYOUT_FIELD( h, contact_pair, from_point );
       STYX_LAYOUT_FIELD( h, contact_pair, from_resting );

@@ -42,21 +42,20 @@ namespace styx {
       b = physics::add_body( w, ball, 700, scratch );
 
       physics::step_options o; // 22 substeps, resting bodies fall asleep
+      physics::hit_options  which;
+      which.speed = 3; // m/s
 
       for( uint32 frame = 0; frame < 60; ++frame ) {
         physics::step( w, nullptr, 1.0 / 60, o, scratch ); // nullptr: see the solvers
 
-        for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const physics::contact_pair &c =
-            w.contacts.items[i];                // slots c.a and c.b, the manifold c.m
-          if( c.from == physics::no_contact ) { // these two didn't touch last time
-            fp64 push = 0;                      // N s, bounces included
-            for( uint32 k = 0; k < c.m.count; ++k ) {
-              push += c.impulse.given[k];
-            }
-            // a sound, damage
-          }
+        const usize                    mark = scratch.pos();
+        const col::slice<physics::hit> hits = physics::find_hits( w, which, scratch );
+        for( usize i = 0; i < hits.count; ++i ) {
+          const physics::hit &h = hits.data[i];
+          // a sound at h.point, or damage to h.a and h.b by h.impulse, N s
+          CHECK( h.impulse > 0 );
         }
+        scratch.pop( scratch.pos() - mark );
       }
 
       CHECK( physics::find_body( w, b )->position.y == Approx( 0.5 ).margin( 0.01 ) );

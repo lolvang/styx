@@ -155,6 +155,9 @@ namespace styx {
       vec3            local_b[geometric::manifold_point_room]; // and in B's
       vec3            normal_b;                                // the normal in B's frame
       contact_impulse impulse;
+      // per point, how fast the bodies closed there along the normal when the contact was found,
+      // before the solver stopped them, m/s; below 0 they parted
+      fp64 closing[geometric::manifold_point_room];
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
@@ -265,7 +268,7 @@ namespace styx {
     // The contacts lie in two arenas that take turns, since each search reads the last one's. Give
     // them arenas of their own, growing ones as the number of contacts has no limit: nothing else
     // may push to them while the world lives. Each holds sizeof( contact_pair ) per contact, about
-    // 2.3 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
+    // 2.4 KB. `resting` holds those of sleeping bodies in the same way, sizeof( resting_contact )
     // each and slightly more than that; it keeps its size when they wake, for the next ones.
     world make_world(
       uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref contacts_a,

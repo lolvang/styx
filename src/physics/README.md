@@ -120,29 +120,33 @@ n.upper                      = 1.2;
 
 ## Stepping
 
-`step` moves the world, and everything that touched in it can be read afterwards:
+`step` moves the world, and what hit what in it can be asked for afterwards:
 
 ```cpp
 physics::step_options o; // 22 substeps, resting bodies fall asleep
+physics::hit_options  which;
+which.speed = 3; // m/s
 
 for( uint32 frame = 0; frame < 60; ++frame ) {
   physics::step( w, nullptr, 1.0 / 60, o, scratch ); // nullptr: see the solvers
 
-  for( uint32 i = 0; i < w.contacts.count; ++i ) {
-    const physics::contact_pair &c = w.contacts.items[i]; // slots c.a and c.b, the manifold c.m
-    if( c.from == physics::no_contact ) {                 // these two didn't touch last time
-      fp64 push = 0;                                      // N s, bounces included
-      for( uint32 k = 0; k < c.m.count; ++k ) {
-        push += c.impulse.given[k];
-      }
-      // a sound, damage
-    }
+  const usize                    mark = scratch.pos();
+  const col::slice<physics::hit> hits = physics::find_hits( w, which, scratch );
+  for( usize i = 0; i < hits.count; ++i ) {
+    const physics::hit &h = hits.data[i];
+    // a sound at h.point, or damage to h.a and h.b by h.impulse, N s
   }
+  scratch.pop( scratch.pos() - mark );
 }
 ```
 
-There are no callbacks. A joint's `impulse` holds what it gave over the step in the same way, for
-joints that should break.
+A hit is a contact whose bodies closed at least that fast, and that gave at least the options'
+impulse. With a speed of 0, bodies that are pressed together count too: a force F gives F dt in a
+step. A body that lands and stays is one hit and not one in each step. AVBD may take two steps to
+stop it: then `h.again` marks the second's, whose impulse is that of both.
+
+There are no callbacks. All that touched is in `w.contacts`, with what each point gave. A joint's
+`impulse` holds what it gave over the step in the same way, for joints that should break.
 
 ### Ground in pieces
 
@@ -440,8 +444,8 @@ before you search; `step` needs no such call.
 ## Memory and copies
 
 Bodies and joints take their memory once, in `make_world`: 1,527 bytes for each body there is room
-for, 614 of them the broad phase's, and at most 633 for each joint. Contacts take 2,368 bytes each,
-in two arenas by turns, and those of sleeping bodies 2,400 in the third, with no limit but the
+for, 614 of them the broad phase's, and at most 633 for each joint. Contacts take 2,432 bytes each,
+in two arenas by turns, and those of sleeping bodies 2,464 in the third, with no limit but the
 arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 320
 for each joint and 512 for each contact, the contacts' again in three arenas of their own. The
 scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 5 KB
@@ -460,6 +464,7 @@ its shapes, so one in a `mem::region` can be dumped and restored if the hulls ar
 | `joints.h` | ball joints, hinges and springs, and their angles |
 | `step.h` | `step`, which moves the world, and its options |
 | `contacts.h` | `find_pairs` and `find_contacts` |
+| `hits.h` | `find_hits`: what hit what in a step, and how hard |
 | `seams.h` | keeps bodies from catching on seams in the ground |
 | `soft_step.h` | the soft step solver |
 | `avbd.h` | the AVBD solver and its state |

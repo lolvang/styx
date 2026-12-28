@@ -346,6 +346,16 @@ namespace styx {
                old.generation_b == w.bodies[p.b].generation;
       }
 
+      // contact_pair::closing, from where the points and how fast the bodies are.
+      inline void set_closing( contact_pair &c, const body &ba, const body &bb ) {
+        for( uint32 k = 0; k < c.m.count; ++k ) {
+          const geometric::manifold_point &q = c.m.points[k];
+          const vec3 va = ba.velocity + cross( ba.angular_velocity, q.point_a - ba.position );
+          const vec3 vb = bb.velocity + cross( bb.angular_velocity, q.point_b - bb.position );
+          c.closing[k]  = dot( vb - va, c.m.normal );
+        }
+      }
+
       // The two bodies' contact, with its history from `old` when that isn't null; without points
       // when they are further apart than the reach. Impulses and matches are left empty.
       inline contact_pair contact_between(
@@ -407,6 +417,7 @@ namespace styx {
           c.local_a[k] = rotate( m.points[k].point_a - ba.position, conj( ba.rotation ) );
           c.local_b[k] = rotate( m.points[k].point_b - bb.position, conj( bb.rotation ) );
         }
+        set_closing( c, ba, bb );
         return c;
       }
 
