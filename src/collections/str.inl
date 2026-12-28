@@ -3,6 +3,7 @@
 #include <cstring>
 #include <system_error>
 
+#include "../helpers/bits.inl"
 #include "../memory/compare.h"
 #include "../memory/copy.h"
 #include "../memory/equal.h"
@@ -191,7 +192,7 @@ namespace styx {
         const unsigned char *q = reinterpret_cast<const unsigned char *>( p );
         w = ( uint64( q[0] ) << 16 ) | ( uint64( q[n >> 1] ) << 8 ) | uint64( q[n - 1] );
       }
-      return helpers::mix( helpers::mul_fold( w ^ k1, h ^ k2 ) );
+      return styx::helpers::mix( helpers::mul_fold( w ^ k1, h ^ k2 ) );
     }
 
     // Numbers

@@ -6,10 +6,12 @@
 #include "../../memory/copy.h"
 #include "../../memory/equal.h"
 #include "hooks.inl"
+#include "segment_helpers.inl"
 
 namespace styx {
   namespace geometric {
     namespace helpers {
+      using styx::helpers::pi;
 
       // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
 
@@ -405,18 +407,6 @@ namespace styx {
         return len( d - u * dot( d, u ) );
       }
 
-      // Squared distance from p to the segment ab.
-      inline fp64 qh_segment_distance_sqr( const vec3 &p, const vec3 &a, const vec3 &b ) {
-        vec3 ab = b - a;
-        fp64 l2 = len_sqr( ab );
-        fp64 t  = 0;
-        if( l2 > 0 ) {
-          t = dot( p - a, ab ) / l2;
-          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
-        }
-        return len_sqr( p - ( a + ab * t ) );
-      }
-
       // Indices by ( u[i], v[i] ), then index.
       struct qh_by_uv {
         const fp64 *u, *v;
@@ -685,7 +675,7 @@ namespace styx {
           }
         }
         scratch.pop( scratch.pos() - mark );
-        return sum / ( 4 * 3.14159265358979323846 ); // ( sum / 2 ) / ( 2 pi )
+        return sum / ( 4 * pi ); // ( sum / 2 ) / ( 2 pi )
       }
 
       // The form's surface area (both sides of a flat hull) and mean width, which every writer
@@ -2309,9 +2299,9 @@ namespace styx {
         const fm_face &F = m.faces[f];
         const vec3    &a = m.points[F.v[0]], &b = m.points[F.v[1]], &c = m.points[F.v[2]];
         const fp64     reach = m.outside * m.outside;
-        return qh_segment_distance_sqr( q, a, b ) <= reach ||
-               qh_segment_distance_sqr( q, b, c ) <= reach ||
-               qh_segment_distance_sqr( q, c, a ) <= reach;
+        return segment_distance_sqr( q, a, b ) <= reach ||
+               segment_distance_sqr( q, b, c ) <= reach ||
+               segment_distance_sqr( q, c, a ) <= reach;
       }
 
       // Hands `count` points to the faces w.faces[0 .. nf): each to the face it lies furthest
@@ -3379,7 +3369,7 @@ namespace styx {
               const uint32 c     = corners[cur];
               const uint32 total = ( c & 0xffffu ) + ( c >> 16 );
               const fp64   off =
-                total > 2 ? 0 : qh_segment_distance_sqr( points[cur], points[prev], points[nxt] );
+                total > 2 ? 0 : segment_distance_sqr( points[cur], points[prev], points[nxt] );
               if( total > 2 || ( c > 2 && off > eps2 ) ) {
                 polys.verts[to++] = cur;
               }
@@ -4145,15 +4135,6 @@ namespace styx {
         return vec3( h.x[v], h.y[v], h.z[v] );
       }
 
-      // The distance from q to the segment a, b.
-      inline fp64 hull_error_segment( const vec3 &q, const vec3 &a, const vec3 &b ) {
-        const vec3 e  = b - a;
-        const fp64 ee = dot( e, e );
-        fp64       t  = ee > 0 ? dot( q - a, e ) / ee : 0;
-        t             = t < 0 ? 0 : ( t > 1 ? 1 : t );
-        return len( q - ( a + e * t ) );
-      }
-
       // The distance from q to face f, a convex polygon: to its plane where q lies over it, else to
       // its nearest edge.
       inline fp64 hull_error_face( const hull_error_view &h, uint32 f, const vec3 &q ) {
@@ -4168,7 +4149,7 @@ namespace styx {
           if( dot( cross( p1 - p0, q - p0 ), nf ) < 0 ) {
             inside = false;
           }
-          const fp64 d = hull_error_segment( q, p0, p1 );
+          const fp64 d = segment_distance( q, p0, p1 );
           edge         = d < edge ? d : edge;
         }
         if( inside ) {
@@ -4274,7 +4255,7 @@ namespace styx {
             if( h.dimension == 2 ) {
               d = hull_error_face( h, 0, q );
             } else if( h.dimension == 1 ) {
-              d = hull_error_segment( q, hull_error_vertex( h, 0 ), hull_error_vertex( h, 1 ) );
+              d = segment_distance( q, hull_error_vertex( h, 0 ), hull_error_vertex( h, 1 ) );
             } else {
               d = len( q - hull_error_vertex( h, 0 ) );
             }

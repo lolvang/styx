@@ -45,6 +45,7 @@ uses these names rather than the standard library's (`usize` for `std::size_t`),
 
 The base layer is what several layers need and none of them should own. `helpers/compiler.inl`
 has the compiler hints `STYX_FORCE_INLINE`, `STYX_NOINLINE` and `STYX_LIKELY`.
+`helpers/bits.inl` has a few operations on the bits of integers, internal to styx.
 `vecmath/level.h` picks the CPU level (see
 [Choosing the CPU level](vecmath/README.md#choosing-the-cpu-level)), and `memory/copy.h` is
 `mem::copy` (see [memory](memory/README.md)).

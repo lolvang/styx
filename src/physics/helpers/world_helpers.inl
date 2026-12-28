@@ -2,6 +2,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "../../helpers/bits.inl"
+
 // Internals of world.inl and joints.inl (namespace styx::physics::helpers, not part of the API).
 
 namespace styx {
@@ -140,11 +142,6 @@ namespace styx {
         b.angular_velocity            = vec3( 0, 0, 0 );
       }
 
-      // An unordered pair of slots as a key of world::joined.
-      inline uint64 pair_key( uint32 a, uint32 b ) {
-        return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
-      }
-
       // How a ball joint's axis on B stands to the middle of its cone on A, and the axes that B
       // turns about against A as the two angles grow, whose rates are B's spin less A's along them.
       struct ball_turn {
@@ -179,7 +176,7 @@ namespace styx {
         joint &j = w.joints[slot];
         wake_body( w, j.a );
         wake_body( w, j.b );
-        const uint64 pair = pair_key( j.a, j.b );
+        const uint64 pair = styx::helpers::pair_key( j.a, j.b );
         uint32      *held = w.joined.find( pair );
         if( --*held == 0 ) {
           w.joined.erase( pair );

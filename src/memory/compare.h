@@ -1,10 +1,10 @@
 #pragma once
 #include <cstddef>
 #if defined( _MSC_VER ) && !defined( __clang__ )
-#include <intrin.h> // _BitScanForward64
 #include <stdlib.h> // _byteswap_ulong, _byteswap_uint64
 #endif
 
+#include "../helpers/bits.inl"
 #include "../helpers/compiler.inl"
 #include "../vecmath/level.h"
 #include "copy.h"
@@ -77,18 +77,6 @@ namespace styx {
 #error "styx: mem::compare needs a byte swap for this compiler"
 #endif
       }
-      // The index of the lowest set bit; x != 0.
-      inline unsigned ctz64( u64 x ) {
-#if defined( __clang__ ) || defined( __GNUC__ )
-        return unsigned( __builtin_ctzll( x ) );
-#elif defined( _MSC_VER )
-        unsigned long i;
-        _BitScanForward64( &i, x );
-        return unsigned( i );
-#else
-#error "styx: mem::compare needs a bit scan for this compiler"
-#endif
-      }
       template <class T> inline int order( T x, T y ) { return ( x > y ) - ( x < y ); }
 
       // The order of a[i] and b[i], with no branch; i == n (no difference) reads byte 0, which
@@ -140,14 +128,13 @@ namespace styx {
 #endif
 #if defined( VECMATH_HAS_NEON )
       template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
-        static constexpr uint8_t bits[16] = {
-          1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
-        };
-        uint8x16_t eq     = vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) );
-        uint8x16_t masked = vbicq_u8( vld1q_u8( bits ), eq );
-        uint8x16_t p1     = vpaddq_u8( masked, masked );
-        uint8x16_t p2     = vpaddq_u8( p1, p1 );
-        uint8x16_t p3     = vpaddq_u8( p2, p2 );
+        static constexpr uint8_t bits[16] = { 1, 2, 4, 8, 16, 32, 64, 128,
+                                              1, 2, 4, 8, 16, 32, 64, 128 };
+        uint8x16_t               eq       = vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        uint8x16_t               masked   = vbicq_u8( vld1q_u8( bits ), eq );
+        uint8x16_t               p1       = vpaddq_u8( masked, masked );
+        uint8x16_t               p2       = vpaddq_u8( p1, p1 );
+        uint8x16_t               p3       = vpaddq_u8( p2, p2 );
         return u64( vgetq_lane_u16( vreinterpretq_u16_u8( p3 ), 0 ) );
       }
 #endif
@@ -169,14 +156,13 @@ namespace styx {
       inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
 #if defined( VECMATH_HAS_NEON )
         if constexpr( W == 16 && V == 64 ) {
-          static constexpr uint8_t bits[16] = {
-            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
-          };
-          const uint8x16_t bv = vld1q_u8( bits );
-          uint8x16_t m0 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) ) );
-          uint8x16_t m1 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 16 ), vld1q_u8( b + 16 ) ) );
-          uint8x16_t m2 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 32 ), vld1q_u8( b + 32 ) ) );
-          uint8x16_t m3 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 48 ), vld1q_u8( b + 48 ) ) );
+          static constexpr uint8_t bits[16] = { 1, 2, 4, 8, 16, 32, 64, 128,
+                                                1, 2, 4, 8, 16, 32, 64, 128 };
+          const uint8x16_t         bv       = vld1q_u8( bits );
+          uint8x16_t               m0 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) ) );
+          uint8x16_t m1    = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 16 ), vld1q_u8( b + 16 ) ) );
+          uint8x16_t m2    = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 32 ), vld1q_u8( b + 32 ) ) );
+          uint8x16_t m3    = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 48 ), vld1q_u8( b + 48 ) ) );
           uint8x16_t p01   = vpaddq_u8( m0, m1 );
           uint8x16_t p23   = vpaddq_u8( m2, m3 );
           uint8x16_t q0123 = vpaddq_u8( p01, p23 );
@@ -199,7 +185,7 @@ namespace styx {
         const unsigned char *a, const unsigned char *b, usize at, usize first
       ) {
         u64   d = block_neq<V, W>( a + at, b + at );
-        usize i = at + ctz64( d | ( u64( 1 ) << 63 ) );
+        usize i = at + styx::helpers::lowest_bit( d | ( u64( 1 ) << 63 ) );
         return d != 0 ? i : first;
       }
 

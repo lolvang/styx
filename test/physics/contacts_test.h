@@ -30,7 +30,7 @@ namespace styx {
           if(
             ba.used && bb.used && ( ba.inverse_mass != 0 || bb.inverse_mass != 0 ) &&
             ( ba.group == 0 || ba.group != bb.group ) &&
-            !w.joined.contains( ph::pair_key( a, b ) ) && dot( d, d ) <= most * most &&
+            !w.joined.contains( styx::helpers::pair_key( a, b ) ) && dot( d, d ) <= most * most &&
             box_gap( ba, bb ) <= reach
           ) {
             out[count++] = body_pair{ a, b };

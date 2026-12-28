@@ -5,13 +5,6 @@ namespace styx {
     namespace helpers {
       constexpr uint64 step = 0x9E3779B97F4A7C15; // 2^64 over the golden ratio, odd
 
-      // splitmix64's scrambling: one-to-one, and every bit of z reaches all bits of the result.
-      inline uint64 scramble( uint64 z ) {
-        z = ( z ^ ( z >> 30 ) ) * 0xBF58476D1CE4E5B9;
-        z = ( z ^ ( z >> 27 ) ) * 0x94D049BB133111EB;
-        return z ^ ( z >> 31 );
-      }
-
       // The high bits of a number as a fraction in [0, 1). They go through signed integers, which
       // convert in one instruction at every CPU level, and are exact, so 1 never comes out.
       inline fp32 unit_fp32( uint32 bits ) { return fp32( int32( bits >> 8 ) ) * 0x1p-24f; }
@@ -22,11 +15,11 @@ namespace styx {
 
     inline uint32 Rng32::next() {
       state += helpers::step;
-      return uint32( helpers::scramble( state ) >> 32 );
+      return uint32( styx::helpers::mix( state ) >> 32 );
     }
     inline uint64 Rng64::next() {
       state += helpers::step;
-      return helpers::scramble( state );
+      return styx::helpers::mix( state );
     }
 
     inline Rng32::Rng32( uint32 seed ) { reseed( seed ); }
@@ -79,7 +72,7 @@ namespace styx {
       // The state for a seed: scrambled, so that seeds next to each other start far apart, and
       // not 0.
       inline uint64 seed_state( uint64 seed ) {
-        const uint64 s = split_mix::helpers::scramble( seed + split_mix::helpers::step );
+        const uint64 s = styx::helpers::mix( seed + split_mix::helpers::step );
         return s != 0 ? s : split_mix::helpers::step;
       }
       inline uint32 seed_state( uint32 seed ) {

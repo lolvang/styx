@@ -60,16 +60,6 @@ namespace styx {
 #endif
       }
 
-      // splitmix64's finalizer.
-      inline uint64 mix( uint64 x ) {
-        x ^= x >> 30;
-        x *= 0xbf58476d1ce4e5b9ull;
-        x ^= x >> 27;
-        x *= 0x94d049bb133111ebull;
-        x ^= x >> 31;
-        return x;
-      }
-
       // Two digits per entry: "00" "01" ... "99".
       constexpr char k_digit_pairs[] = "0001020304050607080910111213141516171819"
                                        "2021222324252627282930313233343536373839"

@@ -2,6 +2,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "../../helpers/bits.inl"
+
 // Trees of boxes (namespace styx::geometric::helpers, not part of the API).
 
 #if defined( VECMATH_HAS_AVX )
@@ -654,7 +656,7 @@ namespace styx {
           uint32          bits = boxes_met( n, b );
           make_room( out );
           while( bits != 0 ) {
-            const uint32 c = n.child[col::helpers::lowest_bit( bits )];
+            const uint32 c = n.child[styx::helpers::lowest_bit( bits )];
             bits &= bits - 1;
             if( ( c & box_leaf ) != 0 ) {
               out.data[out.count++] = c & ~box_leaf;

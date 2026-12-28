@@ -472,7 +472,7 @@ namespace styx {
         j.generation      = id.generation;
         j.used            = true;
         w.joints[id.slot] = j;
-        ++w.joined[pair_key( a.slot, b.slot )];
+        ++w.joined[styx::helpers::pair_key( a.slot, b.slot )];
       }
 
       // Gives a contact that was found now what the body in `slot` got from it when it was stored,

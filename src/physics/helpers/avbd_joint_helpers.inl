@@ -10,6 +10,8 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      using styx::helpers::pi;
+
       // The values of the lines on a joint's turning: a hinge's two alignments, how far the angle
       // is from the limit held and the tilt from its own, below 0 past them. 0 for those it doesn't
       // have.
@@ -254,7 +256,7 @@ namespace styx {
       ) {
         const body &ba    = w.bodies[j.a];
         const body &bb    = w.bodies[j.b];
-        const fp64  omega = 2 * 3.14159265358979323846 * j.source->hertz;
+        const fp64  omega = 2 * pi * j.source->hertz;
         for( uint32 i = 0; i < 3; ++i ) {
           const vec3 e = world_axis( i ), ta = pin_turn( j, i, 0 ), tb = pin_turn( j, i, 1 );
           const fp64 m = effective_mass( ba, bb, ta, tb );

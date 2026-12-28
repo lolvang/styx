@@ -1,4 +1,5 @@
 #pragma once
+#include "../helpers/bits.inl"
 #include "../types/types.h"
 
 namespace styx {

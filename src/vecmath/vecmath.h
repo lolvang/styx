@@ -43,6 +43,13 @@
 #error "vecmath: no loop unrolling for this compiler; add it to VECMATH_UNROLL in vecmath.h"
 #endif
 
+namespace styx {
+  namespace helpers {
+    // Internal: a public one would hide, or be hidden by, a program's own.
+    constexpr fp64 pi = 3.14159265358979323846;
+  } // namespace helpers
+} // namespace styx
+
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
 #define DEPS ( fp64( 4 * 2.22e-16 ) )

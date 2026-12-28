@@ -80,6 +80,43 @@ namespace styx {
 #error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
 #endif
 
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // _BitScanForward64
+#endif
+
+
+// Operations on the bits of integers that several layers need (namespace styx::helpers, not part of
+// the API).
+
+namespace styx {
+  namespace helpers {
+    // The index of the lowest set bit of x, which isn't 0.
+    STYX_FORCE_INLINE uint32 lowest_bit( uint64 x ) {
+#if defined( __clang__ ) || defined( __GNUC__ )
+      return uint32( __builtin_ctzll( x ) );
+#elif defined( _MSC_VER )
+      unsigned long i;
+      _BitScanForward64( &i, x );
+      return uint32( i );
+#else
+#error "styx: lowest_bit needs a count of trailing zero bits for this compiler"
+#endif
+    }
+
+    // splitmix64's scrambling: one-to-one, and every bit of x reaches all bits of the result.
+    inline uint64 mix( uint64 x ) {
+      x = ( x ^ ( x >> 30 ) ) * 0xbf58476d1ce4e5b9ull;
+      x = ( x ^ ( x >> 27 ) ) * 0x94d049bb133111ebull;
+      return x ^ ( x >> 31 );
+    }
+
+    // Two numbers as one, the same whichever comes first.
+    inline uint64 pair_key( uint32 a, uint32 b ) {
+      return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
+    }
+  } // namespace helpers
+} // namespace styx
+
 #if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
 #elif defined( __aarch64__ ) || defined( _M_ARM64 )
@@ -2656,7 +2693,6 @@ namespace styx {
 } // namespace styx
 #include <cstddef>
 #if defined( _MSC_VER ) && !defined( __clang__ )
-#include <intrin.h> // _BitScanForward64
 #include <stdlib.h> // _byteswap_ulong, _byteswap_uint64
 #endif
 
@@ -2935,18 +2971,6 @@ namespace styx {
 #error "styx: mem::compare needs a byte swap for this compiler"
 #endif
       }
-      // The index of the lowest set bit; x != 0.
-      inline unsigned ctz64( u64 x ) {
-#if defined( __clang__ ) || defined( __GNUC__ )
-        return unsigned( __builtin_ctzll( x ) );
-#elif defined( _MSC_VER )
-        unsigned long i;
-        _BitScanForward64( &i, x );
-        return unsigned( i );
-#else
-#error "styx: mem::compare needs a bit scan for this compiler"
-#endif
-      }
       template <class T> inline int order( T x, T y ) { return ( x > y ) - ( x < y ); }
 
       // The order of a[i] and b[i], with no branch; i == n (no difference) reads byte 0, which
@@ -2998,14 +3022,13 @@ namespace styx {
 #endif
 #if defined( VECMATH_HAS_NEON )
       template <> inline u64 neq<16>( const unsigned char *a, const unsigned char *b ) {
-        static constexpr uint8_t bits[16] = {
-          1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
-        };
-        uint8x16_t eq     = vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) );
-        uint8x16_t masked = vbicq_u8( vld1q_u8( bits ), eq );
-        uint8x16_t p1     = vpaddq_u8( masked, masked );
-        uint8x16_t p2     = vpaddq_u8( p1, p1 );
-        uint8x16_t p3     = vpaddq_u8( p2, p2 );
+        static constexpr uint8_t bits[16] = { 1, 2, 4, 8, 16, 32, 64, 128,
+                                              1, 2, 4, 8, 16, 32, 64, 128 };
+        uint8x16_t               eq       = vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) );
+        uint8x16_t               masked   = vbicq_u8( vld1q_u8( bits ), eq );
+        uint8x16_t               p1       = vpaddq_u8( masked, masked );
+        uint8x16_t               p2       = vpaddq_u8( p1, p1 );
+        uint8x16_t               p3       = vpaddq_u8( p2, p2 );
         return u64( vgetq_lane_u16( vreinterpretq_u16_u8( p3 ), 0 ) );
       }
 #endif
@@ -3027,14 +3050,13 @@ namespace styx {
       inline u64 block_neq( const unsigned char *a, const unsigned char *b ) {
 #if defined( VECMATH_HAS_NEON )
         if constexpr( W == 16 && V == 64 ) {
-          static constexpr uint8_t bits[16] = {
-            1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128
-          };
-          const uint8x16_t bv = vld1q_u8( bits );
-          uint8x16_t m0 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) ) );
-          uint8x16_t m1 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 16 ), vld1q_u8( b + 16 ) ) );
-          uint8x16_t m2 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 32 ), vld1q_u8( b + 32 ) ) );
-          uint8x16_t m3 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 48 ), vld1q_u8( b + 48 ) ) );
+          static constexpr uint8_t bits[16] = { 1, 2, 4, 8, 16, 32, 64, 128,
+                                                1, 2, 4, 8, 16, 32, 64, 128 };
+          const uint8x16_t         bv       = vld1q_u8( bits );
+          uint8x16_t               m0 = vbicq_u8( bv, vceqq_u8( vld1q_u8( a ), vld1q_u8( b ) ) );
+          uint8x16_t m1    = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 16 ), vld1q_u8( b + 16 ) ) );
+          uint8x16_t m2    = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 32 ), vld1q_u8( b + 32 ) ) );
+          uint8x16_t m3    = vbicq_u8( bv, vceqq_u8( vld1q_u8( a + 48 ), vld1q_u8( b + 48 ) ) );
           uint8x16_t p01   = vpaddq_u8( m0, m1 );
           uint8x16_t p23   = vpaddq_u8( m2, m3 );
           uint8x16_t q0123 = vpaddq_u8( p01, p23 );
@@ -3057,7 +3079,7 @@ namespace styx {
         const unsigned char *a, const unsigned char *b, usize at, usize first
       ) {
         u64   d = block_neq<V, W>( a + at, b + at );
-        usize i = at + ctz64( d | ( u64( 1 ) << 63 ) );
+        usize i = at + styx::helpers::lowest_bit( d | ( u64( 1 ) << 63 ) );
         return d != 0 ? i : first;
       }
 
@@ -4779,9 +4801,6 @@ namespace styx {
 
 #include <cstddef>
 #include <cstdint>
-#if defined( _MSC_VER ) && !defined( __clang__ )
-#include <intrin.h>
-#endif
 
 // The hash map's slot table, kept apart from the map's template so the growth strategy can be
 // swapped without touching it. A slot is 64 bits: the entry's index in the high half, its hash
@@ -4840,19 +4859,6 @@ namespace styx {
           }
         }
         return t;
-      }
-
-      // The index of the lowest set bit of w, which isn't 0.
-      inline usize lowest_bit( uint64 w ) {
-#if defined( _MSC_VER ) && !defined( __clang__ )
-        unsigned long bit;
-        _BitScanForward64( &bit, w );
-        return usize( bit );
-#elif defined( __GNUC__ ) || defined( __clang__ )
-        return usize( __builtin_ctzll( w ) );
-#else
-#error "styx: lowest_bit needs a count of trailing zero bits for this compiler"
-#endif
       }
 
       [[noreturn]] inline void map_too_many_entries() {
@@ -5053,16 +5059,6 @@ namespace styx {
 #else
 #error "styx: mul_fold needs a 64x64->128-bit multiply for this compiler"
 #endif
-      }
-
-      // splitmix64's finalizer.
-      inline uint64 mix( uint64 x ) {
-        x ^= x >> 30;
-        x *= 0xbf58476d1ce4e5b9ull;
-        x ^= x >> 27;
-        x *= 0x94d049bb133111ebull;
-        x ^= x >> 31;
-        return x;
       }
 
       // Two digits per entry: "00" "01" ... "99".
@@ -5332,7 +5328,7 @@ namespace styx {
         const unsigned char *q = reinterpret_cast<const unsigned char *>( p );
         w = ( uint64( q[0] ) << 16 ) | ( uint64( q[n >> 1] ) << 8 ) | uint64( q[n - 1] );
       }
-      return helpers::mix( helpers::mul_fold( w ^ k1, h ^ k2 ) );
+      return styx::helpers::mix( helpers::mul_fold( w ^ k1, h ^ k2 ) );
     }
 
     // Numbers
@@ -5477,15 +5473,17 @@ namespace styx {
     template <class K, class Enable = void> struct key_hash;
     template <class K>
     struct key_hash<K, typename std::enable_if<std::is_integral<K>::value>::type> {
-      static uint64 of( K k ) { return helpers::mix( uint64( k ) ); }
+      static uint64 of( K k ) { return styx::helpers::mix( uint64( k ) ); }
     };
     template <class K> struct key_hash<K, typename std::enable_if<std::is_enum<K>::value>::type> {
       static uint64 of( K k ) {
-        return helpers::mix( uint64( static_cast<typename std::underlying_type<K>::type>( k ) ) );
+        return styx::helpers::mix(
+          uint64( static_cast<typename std::underlying_type<K>::type>( k ) )
+        );
       }
     };
     template <class K> struct key_hash<K *> {
-      static uint64 of( const K *k ) { return helpers::mix( uint64( uintptr( k ) ) ); }
+      static uint64 of( const K *k ) { return styx::helpers::mix( uint64( uintptr( k ) ) ); }
     };
     template <> struct key_hash<str_slice> {
       STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }
@@ -5771,7 +5769,7 @@ namespace styx {
           return;
         }
       }
-      i_ = j_ * 64 + helpers::lowest_bit( w_ );
+      i_ = j_ * 64 + styx::helpers::lowest_bit( w_ );
       w_ &= w_ - 1;
     }
 
@@ -6817,13 +6815,6 @@ namespace styx {
     namespace helpers {
       constexpr uint64 step = 0x9E3779B97F4A7C15; // 2^64 over the golden ratio, odd
 
-      // splitmix64's scrambling: one-to-one, and every bit of z reaches all bits of the result.
-      inline uint64 scramble( uint64 z ) {
-        z = ( z ^ ( z >> 30 ) ) * 0xBF58476D1CE4E5B9;
-        z = ( z ^ ( z >> 27 ) ) * 0x94D049BB133111EB;
-        return z ^ ( z >> 31 );
-      }
-
       // The high bits of a number as a fraction in [0, 1). They go through signed integers, which
       // convert in one instruction at every CPU level, and are exact, so 1 never comes out.
       inline fp32 unit_fp32( uint32 bits ) { return fp32( int32( bits >> 8 ) ) * 0x1p-24f; }
@@ -6834,11 +6825,11 @@ namespace styx {
 
     inline uint32 Rng32::next() {
       state += helpers::step;
-      return uint32( helpers::scramble( state ) >> 32 );
+      return uint32( styx::helpers::mix( state ) >> 32 );
     }
     inline uint64 Rng64::next() {
       state += helpers::step;
-      return helpers::scramble( state );
+      return styx::helpers::mix( state );
     }
 
     inline Rng32::Rng32( uint32 seed ) { reseed( seed ); }
@@ -6891,7 +6882,7 @@ namespace styx {
       // The state for a seed: scrambled, so that seeds next to each other start far apart, and
       // not 0.
       inline uint64 seed_state( uint64 seed ) {
-        const uint64 s = split_mix::helpers::scramble( seed + split_mix::helpers::step );
+        const uint64 s = styx::helpers::mix( seed + split_mix::helpers::step );
         return s != 0 ? s : split_mix::helpers::step;
       }
       inline uint32 seed_state( uint32 seed ) {
@@ -7354,6 +7345,13 @@ namespace styx {
 #else
 #error "vecmath: no loop unrolling for this compiler; add it to VECMATH_UNROLL in vecmath.h"
 #endif
+
+namespace styx {
+  namespace helpers {
+    // Internal: a public one would hide, or be hidden by, a program's own.
+    constexpr fp64 pi = 3.14159265358979323846;
+  } // namespace helpers
+} // namespace styx
 
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
@@ -27634,6 +27632,7 @@ namespace styx {
 #endif
 
 
+
 // The extremes along the 26 directions (namespace styx::batch::helpers, not part of the API),
 // written once over the level's lanes.
 
@@ -28101,17 +28100,6 @@ namespace styx {
       // a largest component of 1 for the fp32 part (the fp64 values keep d), so neither a tiny
       // nor a huge d loses fp32's range. (explorations/mixed_precision)
 
-      // The index of the lowest set bit of b != 0.
-      STYX_FORCE_INLINE uint32 lowest_bit( uint32 b ) {
-#if defined( __clang__ ) || defined( __GNUC__ )
-        return uint32( __builtin_ctz( b ) );
-#else
-        unsigned long i;
-        _BitScanForward( &i, b );
-        return uint32( i );
-#endif
-      }
-
       struct along_f {
         lanes_f::reg dx, dy, dz;
         const fp32  *x, *y, *z;
@@ -28218,7 +28206,7 @@ namespace styx {
             for( usize i = s0; i < e; i += lanes_f::width ) {
               uint32 bits = a.at_least( i, e, t );
               while( bits != 0 ) {
-                const usize j = i + lowest_bit( bits );
+                const usize j = i + styx::helpers::lowest_bit( bits );
                 bits &= bits - 1;
                 // The fp64 scan's formula, each product and sum rounded on its own.
                 const fp64 px  = fp64( x[j] ) * d.x;
@@ -30188,6 +30176,7 @@ namespace styx {
 namespace styx {
   namespace geometric {
     namespace helpers {
+      using styx::helpers::pi;
 
       // a scaled by 1 / |a| in the xz-plane (y dropped); 0 when a has no xz part.
       inline vec3 xz_unit( const vec3 &a ) {
@@ -30422,7 +30411,7 @@ namespace styx {
       // written as 4 pi RG( b^2 c^2, a^2 c^2, a^2 b^2 ) (RG is homogeneous of degree 1/2), which
       // holds for a zero radius too: twice the flat ellipse's area.
       inline fp64 ellipsoid_area( fp64 a, fp64 b, fp64 c ) {
-        return 4 * 3.14159265358979323846 *
+        return 4 * pi *
                carlson_rg( b * b * c * c, a * a * c * c, a * a * b * b );
       }
 
@@ -30438,7 +30427,6 @@ namespace styx {
       };
 
       inline core_measures measures_of( const shape_core &core ) {
-        const fp64          pi = 3.14159265358979323846;
         const shape_params &p  = core.params;
         core_measures       m  = { 0, 0, 0 };
         switch( core.type ) {
@@ -30895,7 +30883,6 @@ namespace styx {
       // with an arc at each corner between the two edges' normals; at the first and last corner
       // the arc runs to straight down and straight up, as the mirrored section's would.
       inline body_moments revolved_moments( const vec2 *pts, int count, fp64 r ) {
-        const fp64        pi = 3.14159265358979323846;
         section_integrals s  = { 0, 0, 0, 0 };
         fp64              in = -pi / 2; // the normal's angle coming into the current corner
         for( int i = 0; i < count; ++i ) {
@@ -30948,7 +30935,6 @@ namespace styx {
       // symmetry the centre is 0 and only the diagonal moments remain. A rectangle is the box
       // with h.y = 0.
       inline body_moments rounded_box_moments( const vec3 &h, fp64 r ) {
-        const fp64   pi = 3.14159265358979323846;
         body_moments m  = box_region_moments( -h, h );
         for( int a = 0; a < 3; ++a ) {
           vec3 lo = -h, hi = h;
@@ -31000,7 +30986,6 @@ namespace styx {
 
       // An ellipsoid's moments, unrounded: the integral of x^2 is V a^2 / 5.
       inline body_moments ellipsoid_moments( fp64 a, fp64 b, fp64 c ) {
-        const fp64   pi = 3.14159265358979323846;
         body_moments m  = no_moments();
         m.volume        = 4 * pi / 3 * a * b * c;
         m.xx            = m.volume * a * a / 5;
@@ -31016,7 +31001,6 @@ namespace styx {
       // Steps stop once none moves more than 1e-15 (the last step's size is rounding noise near
       // 1e-16). x and w hold n values; p0 and p1 n / 2 of scratch.
       inline void gauss_legendre( uint32 n, fp64 *x, fp64 *w, fp64 *p0, fp64 *p1 ) {
-        const fp64   pi = 3.14159265358979323846;
         const uint32 m  = n / 2;
         fp64        *z  = x, *dp = w; // the roots and P_n' at them, spread to x and w at the end
         for( uint32 i = 0; i < m; ++i ) {
@@ -31082,7 +31066,6 @@ namespace styx {
       inline body_moments ellipsoid_shell_moments(
         fp64 a, fp64 b, fp64 c, fp64 r, uint32 n, const fp64 *x, const fp64 *w, fp64 *sn, fp64 *cs
       ) {
-        const fp64 pi    = 3.14159265358979323846;
         const fp64 q     = pi / 2;
         const fp64 abc   = a * b * c;
         const fp64 a2    = a * a, b2 = b * b, c2 = c * c;
@@ -31134,7 +31117,6 @@ namespace styx {
       inline body_moments ellipse_tube_moments(
         fp64 a, fp64 c, fp64 r, uint32 n, const fp64 *x, const fp64 *w
       ) {
-        const fp64 pi = 3.14159265358979323846;
         const fp64 q  = pi / 2;
         const fp64 k0 = pi * r * r / 2, k1 = 2 * r * r * r / 3, k2 = pi * r * r * r * r / 8;
         const fp64 k3 = 4 * r * r * r * r * r / 15, y2 = pi * r * r * r * r / 8;
@@ -31208,7 +31190,6 @@ namespace styx {
       // An ellipse of radii a (along x) and c (along z) rounded by r: the slab of thickness 2 r
       // over it (the integral of x^2 over the ellipse is pi a^3 c / 4) and the tube round its rim.
       inline body_moments rounded_ellipse_moments( fp64 a, fp64 c, fp64 r, mem::arena_ref scratch ) {
-        const fp64   pi = 3.14159265358979323846;
         body_moments m  = no_moments();
         if( r <= 0 ) {
           return m;
@@ -31282,7 +31263,6 @@ namespace styx {
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         uint32 dimension, fp64 r, bool inertia, mem::arena_ref scratch
       ) {
-        const fp64       pi  = 3.14159265358979323846;
         hull_moments_res res = { no_moments(), 0 };
         body_moments    &m   = res.moments;
         if( vertices == 0 ) {
@@ -32001,10 +31981,10 @@ namespace styx {
     }
 
     inline fp64 shape_volume( const shape_core &core ) {
-      const fp64                   pi = 3.14159265358979323846;
-      const helpers::core_measures m  = helpers::measures_of( core );
-      const fp64                   r  = core.radius;
-      return m.volume + r * ( m.area + r * ( 2 * pi * m.mean_width + 4 * pi / 3 * r ) );
+      const helpers::core_measures m = helpers::measures_of( core );
+      const fp64                   r = core.radius;
+      return m.volume +
+             r * ( m.area + r * ( 2 * helpers::pi * m.mean_width + 4 * helpers::pi / 3 * r ) );
     }
 
     inline fp64 shape_volume( const shape &s ) { return shape_volume( s.core ); }
@@ -32308,6 +32288,7 @@ namespace styx {
 
 #include <cmath>
 #include <cstring>
+
 
 // Trees of boxes (namespace styx::geometric::helpers, not part of the API).
 
@@ -33051,7 +33032,7 @@ namespace styx {
           uint32          bits = boxes_met( n, b );
           make_room( out );
           while( bits != 0 ) {
-            const uint32 c = n.child[col::helpers::lowest_bit( bits )];
+            const uint32 c = n.child[styx::helpers::lowest_bit( bits )];
             bits &= bits - 1;
             if( ( c & box_leaf ) != 0 ) {
               out.data[out.count++] = c & ~box_leaf;
@@ -34505,10 +34486,37 @@ namespace styx {
 #include <cstring>
 #include <utility>
 
+#include <cmath>
+
+
+// Distances to a segment (namespace styx::geometric::helpers, not part of the API).
 
 namespace styx {
   namespace geometric {
     namespace helpers {
+      // Squared distance from p to the segment from a to b.
+      inline fp64 segment_distance_sqr( const vec3 &p, const vec3 &a, const vec3 &b ) {
+        const vec3 ab = b - a;
+        const fp64 l2 = len_sqr( ab );
+        fp64       t  = 0;
+        if( l2 > 0 ) {
+          t = dot( p - a, ab ) / l2;
+          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
+        }
+        return len_sqr( p - ( a + ab * t ) );
+      }
+
+      inline fp64 segment_distance( const vec3 &p, const vec3 &a, const vec3 &b ) {
+        return std::sqrt( segment_distance_sqr( p, a, b ) );
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      using styx::helpers::pi;
 
       // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
 
@@ -34904,18 +34912,6 @@ namespace styx {
         return len( d - u * dot( d, u ) );
       }
 
-      // Squared distance from p to the segment ab.
-      inline fp64 qh_segment_distance_sqr( const vec3 &p, const vec3 &a, const vec3 &b ) {
-        vec3 ab = b - a;
-        fp64 l2 = len_sqr( ab );
-        fp64 t  = 0;
-        if( l2 > 0 ) {
-          t = dot( p - a, ab ) / l2;
-          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
-        }
-        return len_sqr( p - ( a + ab * t ) );
-      }
-
       // Indices by ( u[i], v[i] ), then index.
       struct qh_by_uv {
         const fp64 *u, *v;
@@ -35184,7 +35180,7 @@ namespace styx {
           }
         }
         scratch.pop( scratch.pos() - mark );
-        return sum / ( 4 * 3.14159265358979323846 ); // ( sum / 2 ) / ( 2 pi )
+        return sum / ( 4 * pi ); // ( sum / 2 ) / ( 2 pi )
       }
 
       // The form's surface area (both sides of a flat hull) and mean width, which every writer
@@ -36808,9 +36804,9 @@ namespace styx {
         const fm_face &F = m.faces[f];
         const vec3    &a = m.points[F.v[0]], &b = m.points[F.v[1]], &c = m.points[F.v[2]];
         const fp64     reach = m.outside * m.outside;
-        return qh_segment_distance_sqr( q, a, b ) <= reach ||
-               qh_segment_distance_sqr( q, b, c ) <= reach ||
-               qh_segment_distance_sqr( q, c, a ) <= reach;
+        return segment_distance_sqr( q, a, b ) <= reach ||
+               segment_distance_sqr( q, b, c ) <= reach ||
+               segment_distance_sqr( q, c, a ) <= reach;
       }
 
       // Hands `count` points to the faces w.faces[0 .. nf): each to the face it lies furthest
@@ -37878,7 +37874,7 @@ namespace styx {
               const uint32 c     = corners[cur];
               const uint32 total = ( c & 0xffffu ) + ( c >> 16 );
               const fp64   off =
-                total > 2 ? 0 : qh_segment_distance_sqr( points[cur], points[prev], points[nxt] );
+                total > 2 ? 0 : segment_distance_sqr( points[cur], points[prev], points[nxt] );
               if( total > 2 || ( c > 2 && off > eps2 ) ) {
                 polys.verts[to++] = cur;
               }
@@ -38644,15 +38640,6 @@ namespace styx {
         return vec3( h.x[v], h.y[v], h.z[v] );
       }
 
-      // The distance from q to the segment a, b.
-      inline fp64 hull_error_segment( const vec3 &q, const vec3 &a, const vec3 &b ) {
-        const vec3 e  = b - a;
-        const fp64 ee = dot( e, e );
-        fp64       t  = ee > 0 ? dot( q - a, e ) / ee : 0;
-        t             = t < 0 ? 0 : ( t > 1 ? 1 : t );
-        return len( q - ( a + e * t ) );
-      }
-
       // The distance from q to face f, a convex polygon: to its plane where q lies over it, else to
       // its nearest edge.
       inline fp64 hull_error_face( const hull_error_view &h, uint32 f, const vec3 &q ) {
@@ -38667,7 +38654,7 @@ namespace styx {
           if( dot( cross( p1 - p0, q - p0 ), nf ) < 0 ) {
             inside = false;
           }
-          const fp64 d = hull_error_segment( q, p0, p1 );
+          const fp64 d = segment_distance( q, p0, p1 );
           edge         = d < edge ? d : edge;
         }
         if( inside ) {
@@ -38773,7 +38760,7 @@ namespace styx {
             if( h.dimension == 2 ) {
               d = hull_error_face( h, 0, q );
             } else if( h.dimension == 1 ) {
-              d = hull_error_segment( q, hull_error_vertex( h, 0 ), hull_error_vertex( h, 1 ) );
+              d = segment_distance( q, hull_error_vertex( h, 0 ), hull_error_vertex( h, 1 ) );
             } else {
               d = len( q - hull_error_vertex( h, 0 ) );
             }
@@ -42610,6 +42597,7 @@ namespace styx {
 
 #include <utility>
 
+
 namespace styx {
   namespace geometric {
     namespace helpers {
@@ -42620,22 +42608,6 @@ namespace styx {
       struct dm_tri {
         uint32 v[3]; // counter-clockwise seen from outside
       };
-
-      inline uint64 dm_edge_key( uint32 a, uint32 b ) {
-        return a < b ? ( uint64( a ) << 32 ) | b : ( uint64( b ) << 32 ) | a;
-      }
-
-      // Distance from p to the segment from a to b.
-      inline fp64 dm_segment_distance( const vec3 &p, const vec3 &a, const vec3 &b ) {
-        vec3 ab = b - a;
-        fp64 l2 = len_sqr( ab );
-        fp64 t  = 0;
-        if( l2 > 0 ) {
-          t = dot( p - a, ab ) / l2;
-          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
-        }
-        return len( p - ( a + ab * t ) );
-      }
 
       // Distance from p to the triangle a, b, c.
       inline fp64 dm_triangle_distance(
@@ -42649,9 +42621,9 @@ namespace styx {
         ) {
           return fabs( dot( p - a, n ) ) / sqrt( n2 );
         }
-        fp64 ab = dm_segment_distance( p, a, b );
-        fp64 bc = dm_segment_distance( p, b, c );
-        fp64 ca = dm_segment_distance( p, c, a );
+        fp64 ab = segment_distance( p, a, b );
+        fp64 bc = segment_distance( p, b, c );
+        fp64 ca = segment_distance( p, c, a );
         fp64 m  = ab < bc ? ab : bc;
         return m < ca ? m : ca;
       }
@@ -42684,7 +42656,7 @@ namespace styx {
 
         // The edge's midpoint vertex, made the first time it is asked for.
         uint32 split( uint32 a, uint32 b ) {
-          uint64 key = dm_edge_key( a, b );
+          uint64 key = styx::helpers::pair_key( a, b );
           if( uint32 *m = mids.find( key ) ) {
             return *m;
           }
@@ -42732,7 +42704,7 @@ namespace styx {
           for( int e = 0; e < 3; ++e ) {
             uint32 a = t.v[e], b = t.v[( e + 1 ) % 3], c = t.v[( e + 2 ) % 3];
             fp64   x = s.edge_error( a, b, c );
-            uint64 k = dm_edge_key( a, b );
+            uint64 k = styx::helpers::pair_key( a, b );
             if( fp64 *old = best.find( k ) ) {
               *old = x < *old ? x : *old;
             } else {
@@ -42743,7 +42715,7 @@ namespace styx {
         for( usize i = 0; i < tris.count; ++i ) {
           const dm_tri &t = tris[i];
           for( int e = 0; e < 3; ++e ) {
-            if( *best.find( dm_edge_key( t.v[e], t.v[( e + 1 ) % 3] ) ) > max_error ) {
+            if( *best.find( styx::helpers::pair_key( t.v[e], t.v[( e + 1 ) % 3] ) ) > max_error ) {
               return true;
             }
           }
@@ -42879,12 +42851,12 @@ namespace styx {
             if( j > 0 ) {
               vec3 b   = support( core, dm_grid_dir( az[( i + 1 ) % na], el[j] ) );
               vec3 p   = support( core, dm_grid_dir( az2[2 * i + 1], el[j] ) );
-              fp64 x   = dm_segment_distance( p, a, b );
+              fp64 x   = segment_distance( p, a, b );
               r.around = x > r.around ? x : r.around;
             }
             vec3 b = support( core, dm_grid_dir( az[i], el[j + 1] ) );
             vec3 p = support( core, dm_grid_dir( az[i], el2[2 * j + 1] ) );
-            fp64 x = dm_segment_distance( p, a, b );
+            fp64 x = segment_distance( p, a, b );
             r.up   = x > r.up ? x : r.up;
           }
         }
@@ -49220,6 +49192,7 @@ namespace styx {
 #include <cmath>
 #include <cstdio>
 
+
 // Internals of world.inl and joints.inl (namespace styx::physics::helpers, not part of the API).
 
 namespace styx {
@@ -49358,11 +49331,6 @@ namespace styx {
         b.angular_velocity            = vec3( 0, 0, 0 );
       }
 
-      // An unordered pair of slots as a key of world::joined.
-      inline uint64 pair_key( uint32 a, uint32 b ) {
-        return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
-      }
-
       // How a ball joint's axis on B stands to the middle of its cone on A, and the axes that B
       // turns about against A as the two angles grow, whose rates are B's spin less A's along them.
       struct ball_turn {
@@ -49397,7 +49365,7 @@ namespace styx {
         joint &j = w.joints[slot];
         wake_body( w, j.a );
         wake_body( w, j.b );
-        const uint64 pair = pair_key( j.a, j.b );
+        const uint64 pair = styx::helpers::pair_key( j.a, j.b );
         uint32      *held = w.joined.find( pair );
         if( --*held == 0 ) {
           w.joined.erase( pair );
@@ -50695,7 +50663,7 @@ namespace styx {
       j.used                         = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
-      ++w.joined[helpers::pair_key( a.slot, b.slot )];
+      ++w.joined[styx::helpers::pair_key( a.slot, b.slot )];
       return id;
     }
 
@@ -51585,6 +51553,8 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
+      using styx::helpers::pi;
+
       // How a motor with a target_time still has to turn B against A, a world vector: its axis
       // times the angle.
       inline vec3 left_to_target( const world &w, const joint &j ) {
@@ -51592,8 +51562,7 @@ namespace styx {
         if( !j.hinge ) {
           return rotation_delta( qa * j.target_pose, w.bodies[j.b].rotation );
         }
-        const fp64 pi   = 3.14159265358979323846;
-        fp64       left = j.target_angle - hinge_angle( w, j );
+        fp64 left = j.target_angle - hinge_angle( w, j );
         // the shorter way, but not through what the limits leave out
         if( !j.limit && std::fabs( left ) > pi ) {
           left -= left > 0 ? 2 * pi : -2 * pi;
@@ -51643,6 +51612,8 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
+      using styx::helpers::pi;
+
       // The values of the lines on a joint's turning: a hinge's two alignments, how far the angle
       // is from the limit held and the tilt from its own, below 0 past them. 0 for those it doesn't
       // have.
@@ -51887,7 +51858,7 @@ namespace styx {
       ) {
         const body &ba    = w.bodies[j.a];
         const body &bb    = w.bodies[j.b];
-        const fp64  omega = 2 * 3.14159265358979323846 * j.source->hertz;
+        const fp64  omega = 2 * pi * j.source->hertz;
         for( uint32 i = 0; i < 3; ++i ) {
           const vec3 e = world_axis( i ), ta = pin_turn( j, i, 0 ), tb = pin_turn( j, i, 1 );
           const fp64 m = effective_mass( ba, bb, ta, tb );
@@ -56361,7 +56332,7 @@ namespace styx {
         if( ba.group != 0 && ba.group == bb.group ) {
           return false;
         }
-        return !w.joined.contains( pair_key( a, b ) );
+        return !w.joined.contains( styx::helpers::pair_key( a, b ) );
       }
 
       // Whether one of the two moves.
@@ -56400,7 +56371,7 @@ namespace styx {
               hits &= ( 1u << ( s.count - j ) ) - 1;
             }
             while( hits != 0 ) {
-              const uint32 k = j + uint32( col::helpers::lowest_bit( hits ) );
+              const uint32 k = j + styx::helpers::lowest_bit( hits );
               const uint32 b = s.slot[k];
               hits &= hits - 1;
               if(
@@ -57823,7 +57794,7 @@ namespace styx {
         j.generation      = id.generation;
         j.used            = true;
         w.joints[id.slot] = j;
-        ++w.joined[pair_key( a.slot, b.slot )];
+        ++w.joined[styx::helpers::pair_key( a.slot, b.slot )];
       }
 
       // Gives a contact that was found now what the body in `slot` got from it when it was stored,
@@ -59512,6 +59483,8 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
+      using styx::helpers::pi;
+
       // A spring as Box2D makes it from a frequency and a damping ratio, for a substep of h.
       struct softness {
         fp64 bias_rate;
@@ -59523,7 +59496,7 @@ namespace styx {
         if( hertz == 0 ) {
           return softness{ 0, 1, 0 };
         }
-        const fp64 omega = 2 * 3.14159265358979323846 * hertz;
+        const fp64 omega = 2 * pi * hertz;
         const fp64 a1    = 2 * zeta + h * omega;
         const fp64 a2    = h * omega * a1;
         const fp64 a3    = 1 / ( 1 + a2 );

@@ -132,7 +132,7 @@ namespace styx {
         if( ba.group != 0 && ba.group == bb.group ) {
           return false;
         }
-        return !w.joined.contains( pair_key( a, b ) );
+        return !w.joined.contains( styx::helpers::pair_key( a, b ) );
       }
 
       // Whether one of the two moves.
@@ -171,7 +171,7 @@ namespace styx {
               hits &= ( 1u << ( s.count - j ) ) - 1;
             }
             while( hits != 0 ) {
-              const uint32 k = j + uint32( col::helpers::lowest_bit( hits ) );
+              const uint32 k = j + styx::helpers::lowest_bit( hits );
               const uint32 b = s.slot[k];
               hits &= hits - 1;
               if(

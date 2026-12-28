@@ -80,6 +80,43 @@ namespace styx {
 #error "styx: no branch hint for this compiler; add it to STYX_LIKELY"
 #endif
 
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#include <intrin.h> // _BitScanForward64
+#endif
+
+
+// Operations on the bits of integers that several layers need (namespace styx::helpers, not part of
+// the API).
+
+namespace styx {
+  namespace helpers {
+    // The index of the lowest set bit of x, which isn't 0.
+    STYX_FORCE_INLINE uint32 lowest_bit( uint64 x ) {
+#if defined( __clang__ ) || defined( __GNUC__ )
+      return uint32( __builtin_ctzll( x ) );
+#elif defined( _MSC_VER )
+      unsigned long i;
+      _BitScanForward64( &i, x );
+      return uint32( i );
+#else
+#error "styx: lowest_bit needs a count of trailing zero bits for this compiler"
+#endif
+    }
+
+    // splitmix64's scrambling: one-to-one, and every bit of x reaches all bits of the result.
+    inline uint64 mix( uint64 x ) {
+      x = ( x ^ ( x >> 30 ) ) * 0xbf58476d1ce4e5b9ull;
+      x = ( x ^ ( x >> 27 ) ) * 0x94d049bb133111ebull;
+      return x ^ ( x >> 31 );
+    }
+
+    // Two numbers as one, the same whichever comes first.
+    inline uint64 pair_key( uint32 a, uint32 b ) {
+      return a < b ? uint64( a ) << 32 | b : uint64( b ) << 32 | a;
+    }
+  } // namespace helpers
+} // namespace styx
+
 #if defined( __x86_64__ ) || defined( _M_X64 ) || defined( __i386__ ) || defined( _M_IX86 )
 #include <immintrin.h>
 #elif defined( __aarch64__ ) || defined( _M_ARM64 )
@@ -698,6 +735,13 @@ namespace styx {
 #else
 #error "vecmath: no loop unrolling for this compiler; add it to VECMATH_UNROLL in vecmath.h"
 #endif
+
+namespace styx {
+  namespace helpers {
+    // Internal: a public one would hide, or be hidden by, a program's own.
+    constexpr fp64 pi = 3.14159265358979323846;
+  } // namespace helpers
+} // namespace styx
 
 // define FEPS and DEPS as 4*machine_epsilon for binary32 and binary64
 #define FEPS ( fp32( 4 * 1.19e-07 ) )
@@ -20978,6 +21022,7 @@ namespace styx {
 #endif
 
 
+
 // The extremes along the 26 directions (namespace styx::batch::helpers, not part of the API),
 // written once over the level's lanes.
 
@@ -21445,17 +21490,6 @@ namespace styx {
       // a largest component of 1 for the fp32 part (the fp64 values keep d), so neither a tiny
       // nor a huge d loses fp32's range. (explorations/mixed_precision)
 
-      // The index of the lowest set bit of b != 0.
-      STYX_FORCE_INLINE uint32 lowest_bit( uint32 b ) {
-#if defined( __clang__ ) || defined( __GNUC__ )
-        return uint32( __builtin_ctz( b ) );
-#else
-        unsigned long i;
-        _BitScanForward( &i, b );
-        return uint32( i );
-#endif
-      }
-
       struct along_f {
         lanes_f::reg dx, dy, dz;
         const fp32  *x, *y, *z;
@@ -21562,7 +21596,7 @@ namespace styx {
             for( usize i = s0; i < e; i += lanes_f::width ) {
               uint32 bits = a.at_least( i, e, t );
               while( bits != 0 ) {
-                const usize j = i + lowest_bit( bits );
+                const usize j = i + styx::helpers::lowest_bit( bits );
                 bits &= bits - 1;
                 // The fp64 scan's formula, each product and sum rounded on its own.
                 const fp64 px  = fp64( x[j] ) * d.x;

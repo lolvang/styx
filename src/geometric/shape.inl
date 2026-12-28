@@ -201,10 +201,10 @@ namespace styx {
     }
 
     inline fp64 shape_volume( const shape_core &core ) {
-      const fp64                   pi = 3.14159265358979323846;
-      const helpers::core_measures m  = helpers::measures_of( core );
-      const fp64                   r  = core.radius;
-      return m.volume + r * ( m.area + r * ( 2 * pi * m.mean_width + 4 * pi / 3 * r ) );
+      const helpers::core_measures m = helpers::measures_of( core );
+      const fp64                   r = core.radius;
+      return m.volume +
+             r * ( m.area + r * ( 2 * helpers::pi * m.mean_width + 4 * helpers::pi / 3 * r ) );
     }
 
     inline fp64 shape_volume( const shape &s ) { return shape_volume( s.core ); }

@@ -769,7 +769,7 @@ struct WideTree {
       const WideNode &n    = nodes[stack[--top]];
       uint32          bits = meets_eight( n, b );
       while( bits != 0 ) {
-        const uint32 c = n.child[col::helpers::lowest_bit( bits )];
+        const uint32 c = n.child[styx::helpers::lowest_bit( bits )];
         bits &= bits - 1;
         if( !( c & leaf ) ) {
           stack[top++] = c;

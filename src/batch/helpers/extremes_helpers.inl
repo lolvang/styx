@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../helpers/bits.inl"
+
 // The extremes along the 26 directions (namespace styx::batch::helpers, not part of the API),
 // written once over the level's lanes.
 
@@ -467,17 +469,6 @@ namespace styx {
       // a largest component of 1 for the fp32 part (the fp64 values keep d), so neither a tiny
       // nor a huge d loses fp32's range. (explorations/mixed_precision)
 
-      // The index of the lowest set bit of b != 0.
-      STYX_FORCE_INLINE uint32 lowest_bit( uint32 b ) {
-#if defined( __clang__ ) || defined( __GNUC__ )
-        return uint32( __builtin_ctz( b ) );
-#else
-        unsigned long i;
-        _BitScanForward( &i, b );
-        return uint32( i );
-#endif
-      }
-
       struct along_f {
         lanes_f::reg dx, dy, dz;
         const fp32  *x, *y, *z;
@@ -584,7 +575,7 @@ namespace styx {
             for( usize i = s0; i < e; i += lanes_f::width ) {
               uint32 bits = a.at_least( i, e, t );
               while( bits != 0 ) {
-                const usize j = i + lowest_bit( bits );
+                const usize j = i + styx::helpers::lowest_bit( bits );
                 bits &= bits - 1;
                 // The fp64 scan's formula, each product and sum rounded on its own.
                 const fp64 px  = fp64( x[j] ) * d.x;

@@ -46,11 +46,11 @@ class Layer:
 # few files from the folders they live in.
 LAYERS: tuple[Layer, ...] = (
     Layer("types", ("types/types.h",), ()),
-    Layer("base", ("helpers/compiler.inl", "vecmath/level.h", "memory/copy.h"), ("types",)),
+    Layer("base", ("helpers/compiler.inl", "helpers/bits.inl", "vecmath/level.h", "memory/copy.h"), ("types",)),
     Layer("os", ("os/os.h",), ("types",)),
     Layer("memory", ("memory/memory.h",), ("types", "base", "os")),
     Layer("collections", ("collections/collections.h",), ("types", "base", "memory")),
-    Layer("util", ("util/utils.h",), ("types", "os")),
+    Layer("util", ("util/utils.h",), ("types", "base", "os")),
     Layer("vecmath", ("vecmath/vecmath.h",), ("types", "base")),
     Layer("batch", ("batch/batch.h",), ("base", "vecmath")),
     Layer("algo", ("algo/algo.h",), ("types", "base", "memory", "collections", "util")),

@@ -148,7 +148,7 @@ namespace solver {
       }
       for( ; joints < from.joints.count; ++joints ) {
         const joint &j = from.joints.items[joints];
-        ++w.joined[physics::helpers::pair_key( j.a, j.b )];
+        ++w.joined[styx::helpers::pair_key( j.a, j.b )];
       }
       if( last.count == w.contacts.count ) {
         for( uint32 i = 0; i < last.count; ++i ) {

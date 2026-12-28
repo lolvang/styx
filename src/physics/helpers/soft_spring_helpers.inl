@@ -7,6 +7,8 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      using styx::helpers::pi;
+
       // A spring as Box2D makes it from a frequency and a damping ratio, for a substep of h.
       struct softness {
         fp64 bias_rate;
@@ -18,7 +20,7 @@ namespace styx {
         if( hertz == 0 ) {
           return softness{ 0, 1, 0 };
         }
-        const fp64 omega = 2 * 3.14159265358979323846 * hertz;
+        const fp64 omega = 2 * pi * hertz;
         const fp64 a1    = 2 * zeta + h * omega;
         const fp64 a2    = h * omega * a1;
         const fp64 a3    = 1 / ( 1 + a2 );

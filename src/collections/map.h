@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "../helpers/bits.inl"
 #include "helpers/array_helpers.inl"
 #include "helpers/map_helpers.inl"
 #include "str.h"
@@ -20,15 +21,17 @@ namespace styx {
     template <class K, class Enable = void> struct key_hash;
     template <class K>
     struct key_hash<K, typename std::enable_if<std::is_integral<K>::value>::type> {
-      static uint64 of( K k ) { return helpers::mix( uint64( k ) ); }
+      static uint64 of( K k ) { return styx::helpers::mix( uint64( k ) ); }
     };
     template <class K> struct key_hash<K, typename std::enable_if<std::is_enum<K>::value>::type> {
       static uint64 of( K k ) {
-        return helpers::mix( uint64( static_cast<typename std::underlying_type<K>::type>( k ) ) );
+        return styx::helpers::mix(
+          uint64( static_cast<typename std::underlying_type<K>::type>( k ) )
+        );
       }
     };
     template <class K> struct key_hash<K *> {
-      static uint64 of( const K *k ) { return helpers::mix( uint64( uintptr( k ) ) ); }
+      static uint64 of( const K *k ) { return styx::helpers::mix( uint64( uintptr( k ) ) ); }
     };
     template <> struct key_hash<str_slice> {
       STYX_FORCE_INLINE static uint64 of( str_slice k ) { return hash( k ); }

@@ -13,7 +13,7 @@ namespace styx {
 
     // The number of joints the world counts between two slots.
     inline uint32 joints_between( const world &w, uint32 a, uint32 b ) {
-      const uint32 *count = w.joined.find( ph::pair_key( a, b ) );
+      const uint32 *count = w.joined.find( styx::helpers::pair_key( a, b ) );
       return count != nullptr ? *count : 0;
     }
 

@@ -28,7 +28,7 @@ namespace styx {
       j.used                         = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
-      ++w.joined[helpers::pair_key( a.slot, b.slot )];
+      ++w.joined[styx::helpers::pair_key( a.slot, b.slot )];
       return id;
     }
 

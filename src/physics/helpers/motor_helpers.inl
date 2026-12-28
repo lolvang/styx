@@ -8,6 +8,8 @@
 namespace styx {
   namespace physics {
     namespace helpers {
+      using styx::helpers::pi;
+
       // How a motor with a target_time still has to turn B against A, a world vector: its axis
       // times the angle.
       inline vec3 left_to_target( const world &w, const joint &j ) {
@@ -15,8 +17,7 @@ namespace styx {
         if( !j.hinge ) {
           return rotation_delta( qa * j.target_pose, w.bodies[j.b].rotation );
         }
-        const fp64 pi   = 3.14159265358979323846;
-        fp64       left = j.target_angle - hinge_angle( w, j );
+        fp64 left = j.target_angle - hinge_angle( w, j );
         // the shorter way, but not through what the limits leave out
         if( !j.limit && std::fabs( left ) > pi ) {
           left -= left > 0 ? 2 * pi : -2 * pi;

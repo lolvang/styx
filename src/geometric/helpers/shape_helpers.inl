@@ -3,6 +3,7 @@
 namespace styx {
   namespace geometric {
     namespace helpers {
+      using styx::helpers::pi;
 
       // a scaled by 1 / |a| in the xz-plane (y dropped); 0 when a has no xz part.
       inline vec3 xz_unit( const vec3 &a ) {
@@ -237,7 +238,7 @@ namespace styx {
       // written as 4 pi RG( b^2 c^2, a^2 c^2, a^2 b^2 ) (RG is homogeneous of degree 1/2), which
       // holds for a zero radius too: twice the flat ellipse's area.
       inline fp64 ellipsoid_area( fp64 a, fp64 b, fp64 c ) {
-        return 4 * 3.14159265358979323846 *
+        return 4 * pi *
                carlson_rg( b * b * c * c, a * a * c * c, a * a * b * b );
       }
 
@@ -253,7 +254,6 @@ namespace styx {
       };
 
       inline core_measures measures_of( const shape_core &core ) {
-        const fp64          pi = 3.14159265358979323846;
         const shape_params &p  = core.params;
         core_measures       m  = { 0, 0, 0 };
         switch( core.type ) {
@@ -710,7 +710,6 @@ namespace styx {
       // with an arc at each corner between the two edges' normals; at the first and last corner
       // the arc runs to straight down and straight up, as the mirrored section's would.
       inline body_moments revolved_moments( const vec2 *pts, int count, fp64 r ) {
-        const fp64        pi = 3.14159265358979323846;
         section_integrals s  = { 0, 0, 0, 0 };
         fp64              in = -pi / 2; // the normal's angle coming into the current corner
         for( int i = 0; i < count; ++i ) {
@@ -763,7 +762,6 @@ namespace styx {
       // symmetry the centre is 0 and only the diagonal moments remain. A rectangle is the box
       // with h.y = 0.
       inline body_moments rounded_box_moments( const vec3 &h, fp64 r ) {
-        const fp64   pi = 3.14159265358979323846;
         body_moments m  = box_region_moments( -h, h );
         for( int a = 0; a < 3; ++a ) {
           vec3 lo = -h, hi = h;
@@ -815,7 +813,6 @@ namespace styx {
 
       // An ellipsoid's moments, unrounded: the integral of x^2 is V a^2 / 5.
       inline body_moments ellipsoid_moments( fp64 a, fp64 b, fp64 c ) {
-        const fp64   pi = 3.14159265358979323846;
         body_moments m  = no_moments();
         m.volume        = 4 * pi / 3 * a * b * c;
         m.xx            = m.volume * a * a / 5;
@@ -831,7 +828,6 @@ namespace styx {
       // Steps stop once none moves more than 1e-15 (the last step's size is rounding noise near
       // 1e-16). x and w hold n values; p0 and p1 n / 2 of scratch.
       inline void gauss_legendre( uint32 n, fp64 *x, fp64 *w, fp64 *p0, fp64 *p1 ) {
-        const fp64   pi = 3.14159265358979323846;
         const uint32 m  = n / 2;
         fp64        *z  = x, *dp = w; // the roots and P_n' at them, spread to x and w at the end
         for( uint32 i = 0; i < m; ++i ) {
@@ -897,7 +893,6 @@ namespace styx {
       inline body_moments ellipsoid_shell_moments(
         fp64 a, fp64 b, fp64 c, fp64 r, uint32 n, const fp64 *x, const fp64 *w, fp64 *sn, fp64 *cs
       ) {
-        const fp64 pi    = 3.14159265358979323846;
         const fp64 q     = pi / 2;
         const fp64 abc   = a * b * c;
         const fp64 a2    = a * a, b2 = b * b, c2 = c * c;
@@ -949,7 +944,6 @@ namespace styx {
       inline body_moments ellipse_tube_moments(
         fp64 a, fp64 c, fp64 r, uint32 n, const fp64 *x, const fp64 *w
       ) {
-        const fp64 pi = 3.14159265358979323846;
         const fp64 q  = pi / 2;
         const fp64 k0 = pi * r * r / 2, k1 = 2 * r * r * r / 3, k2 = pi * r * r * r * r / 8;
         const fp64 k3 = 4 * r * r * r * r * r / 15, y2 = pi * r * r * r * r / 8;
@@ -1023,7 +1017,6 @@ namespace styx {
       // An ellipse of radii a (along x) and c (along z) rounded by r: the slab of thickness 2 r
       // over it (the integral of x^2 over the ellipse is pi a^3 c / 4) and the tube round its rim.
       inline body_moments rounded_ellipse_moments( fp64 a, fp64 c, fp64 r, mem::arena_ref scratch ) {
-        const fp64   pi = 3.14159265358979323846;
         body_moments m  = no_moments();
         if( r <= 0 ) {
           return m;
@@ -1097,7 +1090,6 @@ namespace styx {
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         uint32 dimension, fp64 r, bool inertia, mem::arena_ref scratch
       ) {
-        const fp64       pi  = 3.14159265358979323846;
         hull_moments_res res = { no_moments(), 0 };
         body_moments    &m   = res.moments;
         if( vertices == 0 ) {

@@ -1,9 +1,6 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
-#if defined( _MSC_VER ) && !defined( __clang__ )
-#include <intrin.h>
-#endif
 
 // The hash map's slot table, kept apart from the map's template so the growth strategy can be
 // swapped without touching it. A slot is 64 bits: the entry's index in the high half, its hash
@@ -62,19 +59,6 @@ namespace styx {
           }
         }
         return t;
-      }
-
-      // The index of the lowest set bit of w, which isn't 0.
-      inline usize lowest_bit( uint64 w ) {
-#if defined( _MSC_VER ) && !defined( __clang__ )
-        unsigned long bit;
-        _BitScanForward64( &bit, w );
-        return usize( bit );
-#elif defined( __GNUC__ ) || defined( __clang__ )
-        return usize( __builtin_ctzll( w ) );
-#else
-#error "styx: lowest_bit needs a count of trailing zero bits for this compiler"
-#endif
       }
 
       [[noreturn]] inline void map_too_many_entries() {

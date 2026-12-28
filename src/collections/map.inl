@@ -139,7 +139,7 @@ namespace styx {
           return;
         }
       }
-      i_ = j_ * 64 + helpers::lowest_bit( w_ );
+      i_ = j_ * 64 + styx::helpers::lowest_bit( w_ );
       w_ &= w_ - 1;
     }
 

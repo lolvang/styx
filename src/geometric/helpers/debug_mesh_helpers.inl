@@ -1,6 +1,9 @@
 #pragma once
 #include <utility>
 
+#include "../../helpers/bits.inl"
+#include "segment_helpers.inl"
+
 namespace styx {
   namespace geometric {
     namespace helpers {
@@ -11,22 +14,6 @@ namespace styx {
       struct dm_tri {
         uint32 v[3]; // counter-clockwise seen from outside
       };
-
-      inline uint64 dm_edge_key( uint32 a, uint32 b ) {
-        return a < b ? ( uint64( a ) << 32 ) | b : ( uint64( b ) << 32 ) | a;
-      }
-
-      // Distance from p to the segment from a to b.
-      inline fp64 dm_segment_distance( const vec3 &p, const vec3 &a, const vec3 &b ) {
-        vec3 ab = b - a;
-        fp64 l2 = len_sqr( ab );
-        fp64 t  = 0;
-        if( l2 > 0 ) {
-          t = dot( p - a, ab ) / l2;
-          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
-        }
-        return len( p - ( a + ab * t ) );
-      }
 
       // Distance from p to the triangle a, b, c.
       inline fp64 dm_triangle_distance(
@@ -40,9 +27,9 @@ namespace styx {
         ) {
           return fabs( dot( p - a, n ) ) / sqrt( n2 );
         }
-        fp64 ab = dm_segment_distance( p, a, b );
-        fp64 bc = dm_segment_distance( p, b, c );
-        fp64 ca = dm_segment_distance( p, c, a );
+        fp64 ab = segment_distance( p, a, b );
+        fp64 bc = segment_distance( p, b, c );
+        fp64 ca = segment_distance( p, c, a );
         fp64 m  = ab < bc ? ab : bc;
         return m < ca ? m : ca;
       }
@@ -75,7 +62,7 @@ namespace styx {
 
         // The edge's midpoint vertex, made the first time it is asked for.
         uint32 split( uint32 a, uint32 b ) {
-          uint64 key = dm_edge_key( a, b );
+          uint64 key = styx::helpers::pair_key( a, b );
           if( uint32 *m = mids.find( key ) ) {
             return *m;
           }
@@ -123,7 +110,7 @@ namespace styx {
           for( int e = 0; e < 3; ++e ) {
             uint32 a = t.v[e], b = t.v[( e + 1 ) % 3], c = t.v[( e + 2 ) % 3];
             fp64   x = s.edge_error( a, b, c );
-            uint64 k = dm_edge_key( a, b );
+            uint64 k = styx::helpers::pair_key( a, b );
             if( fp64 *old = best.find( k ) ) {
               *old = x < *old ? x : *old;
             } else {
@@ -134,7 +121,7 @@ namespace styx {
         for( usize i = 0; i < tris.count; ++i ) {
           const dm_tri &t = tris[i];
           for( int e = 0; e < 3; ++e ) {
-            if( *best.find( dm_edge_key( t.v[e], t.v[( e + 1 ) % 3] ) ) > max_error ) {
+            if( *best.find( styx::helpers::pair_key( t.v[e], t.v[( e + 1 ) % 3] ) ) > max_error ) {
               return true;
             }
           }
@@ -270,12 +257,12 @@ namespace styx {
             if( j > 0 ) {
               vec3 b   = support( core, dm_grid_dir( az[( i + 1 ) % na], el[j] ) );
               vec3 p   = support( core, dm_grid_dir( az2[2 * i + 1], el[j] ) );
-              fp64 x   = dm_segment_distance( p, a, b );
+              fp64 x   = segment_distance( p, a, b );
               r.around = x > r.around ? x : r.around;
             }
             vec3 b = support( core, dm_grid_dir( az[i], el[j + 1] ) );
             vec3 p = support( core, dm_grid_dir( az[i], el2[2 * j + 1] ) );
-            fp64 x = dm_segment_distance( p, a, b );
+            fp64 x = segment_distance( p, a, b );
             r.up   = x > r.up ? x : r.up;
           }
         }
