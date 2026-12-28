@@ -63,7 +63,7 @@ namespace styx {
       // Which bodies swing freely, which step by BDF2, and the trees.
       inline void begin_joints(
         joint_step &j, const world &w, const avbd_state &state, const avbd_contact *pairs,
-        const algo::edge *pair_ends, uint32 pair_count, const avbd_options &o, fp64 h,
+        const algo::edge *pair_ends, uint32 pair_count, const avbd_options &o,
         mem::arena_ref scratch
       ) {
         const joint_rows &js = j.rows;
@@ -626,7 +626,7 @@ namespace styx {
         const algo::key_groups by_pair = touching_of( w, ends, pair_count, scratch );
         joint_step            *joints  = with_joints.rows.count > 0 ? &with_joints : nullptr;
         if( joints != nullptr ) {
-          begin_joints( *joints, w, state, pairs, ends, pair_count, o, h, scratch );
+          begin_joints( *joints, w, state, pairs, ends, pair_count, o, scratch );
         }
         set_stiffnesses( w, pairs, ends, pair_count, by_pair, joints, state.bodies, o, h, scratch );
         // The order: bodies on a static one last, as the ground should have the last word, then by

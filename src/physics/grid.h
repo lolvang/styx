@@ -84,28 +84,28 @@ namespace styx {
     struct cell_grid {
       grid_options   options;
       mem::arena_ref memory;
-      bool           closing; // everything is to leave, as when the game is saved
-      bool           open;    // it has a middle
-      bool           emptied; // it has closed, and what left was listed
-      grid_cell      middle;  // its centre is at 0
-      bool           any_loaded;
-      grid_cell      lower, upper; // the first and last cell of w.loaded, if any
-      grid_place    *places;       // those of the cells round the middle; everywhere is the last
-      uint32         place_count;
+      bool           closing    = false; // everything is to leave, as when the game is saved
+      bool           open       = false; // it has a middle
+      bool           emptied    = false; // it has closed, and what left was listed
+      grid_cell      middle     = {};    // its centre is at 0
+      bool           any_loaded = false;
+      grid_cell      lower = {}, upper = {}; // the first and last cell of w.loaded, if any
+      grid_place *places = nullptr; // those of the cells round the middle; everywhere is the last
+      uint32      place_count = 0;
 
       // What is leaving: all of it is saved before any is removed, so that what the bodies gave
       // each other is stored with both
-      body_id  *leaving;
-      uint32   *leaving_group; // where each one's joined bodies begin in the list
-      place_id *leaving_place;
-      uint32    leaving_count, saved, removed;
+      body_id  *leaving       = nullptr;
+      uint32   *leaving_group = nullptr; // where each one's joined bodies begin in the list
+      place_id *leaving_place = nullptr;
+      uint32    leaving_count = 0, saved = 0, removed = 0;
 
-      bool       loading;
-      grid_place now; // being loaded
-      usize      next_block;
-      bool       in_block;
-      body_load  block;
-      usize      mark;
+      bool       loading    = false;
+      grid_place now        = {}; // being loaded
+      usize      next_block = 0;
+      bool       in_block   = false;
+      body_load  block      = {};
+      usize      mark       = 0;
     };
 
     // The memory, for as long as the grid is used, holds 48 bytes per place: ( 2 N + 1 )^2 of them,

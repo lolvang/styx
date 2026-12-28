@@ -41,16 +41,24 @@ namespace styx {
       b.upper = helpers::rounded_up( vec3( b.upper ) + by );
     }
 
+    // These compare both corners always, without a branch in between; as numbers, since compilers
+    // warn of & between bools.
     inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-      return all_at_most( a.lower, b.upper ) & all_at_most( b.lower, a.upper );
+      const int below = all_at_most( a.lower, b.upper );
+      const int above = all_at_most( b.lower, a.upper );
+      return ( below & above ) != 0;
     }
 
     inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
-      return all_at_most( b.lower - vec3( gap ), p ) & all_at_most( p, b.upper + vec3( gap ) );
+      const int above = all_at_most( b.lower - vec3( gap ), p );
+      const int below = all_at_most( p, b.upper + vec3( gap ) );
+      return ( above & below ) != 0;
     }
 
     inline bool holds( const axis_boxf &a, const axis_box &b ) {
-      return all_at_most( vec3( a.lower ), b.lower ) & all_at_most( b.upper, vec3( a.upper ) );
+      const int lower = all_at_most( vec3( a.lower ), b.lower );
+      const int upper = all_at_most( b.upper, vec3( a.upper ) );
+      return ( lower & upper ) != 0;
     }
 
     inline axis_boxf rounded_out( const axis_box &b ) {

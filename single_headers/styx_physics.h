@@ -32078,16 +32078,24 @@ namespace styx {
       b.upper = helpers::rounded_up( vec3( b.upper ) + by );
     }
 
+    // These compare both corners always, without a branch in between; as numbers, since compilers
+    // warn of & between bools.
     inline bool boxes_meet( const axis_box &a, const axis_box &b ) {
-      return all_at_most( a.lower, b.upper ) & all_at_most( b.lower, a.upper );
+      const int below = all_at_most( a.lower, b.upper );
+      const int above = all_at_most( b.lower, a.upper );
+      return ( below & above ) != 0;
     }
 
     inline bool in_box( const vec3 &p, const axis_box &b, fp64 gap ) {
-      return all_at_most( b.lower - vec3( gap ), p ) & all_at_most( p, b.upper + vec3( gap ) );
+      const int above = all_at_most( b.lower - vec3( gap ), p );
+      const int below = all_at_most( p, b.upper + vec3( gap ) );
+      return ( above & below ) != 0;
     }
 
     inline bool holds( const axis_boxf &a, const axis_box &b ) {
-      return all_at_most( vec3( a.lower ), b.lower ) & all_at_most( b.upper, vec3( a.upper ) );
+      const int lower = all_at_most( vec3( a.lower ), b.lower );
+      const int upper = all_at_most( b.upper, vec3( a.upper ) );
+      return ( lower & upper ) != 0;
     }
 
     inline axis_boxf rounded_out( const axis_box &b ) {
@@ -55128,7 +55136,7 @@ namespace styx {
       // Which bodies swing freely, which step by BDF2, and the trees.
       inline void begin_joints(
         joint_step &j, const world &w, const avbd_state &state, const avbd_contact *pairs,
-        const algo::edge *pair_ends, uint32 pair_count, const avbd_options &o, fp64 h,
+        const algo::edge *pair_ends, uint32 pair_count, const avbd_options &o,
         mem::arena_ref scratch
       ) {
         const joint_rows &js = j.rows;
@@ -55691,7 +55699,7 @@ namespace styx {
         const algo::key_groups by_pair = touching_of( w, ends, pair_count, scratch );
         joint_step            *joints  = with_joints.rows.count > 0 ? &with_joints : nullptr;
         if( joints != nullptr ) {
-          begin_joints( *joints, w, state, pairs, ends, pair_count, o, h, scratch );
+          begin_joints( *joints, w, state, pairs, ends, pair_count, o, scratch );
         }
         set_stiffnesses( w, pairs, ends, pair_count, by_pair, joints, state.bodies, o, h, scratch );
         // The order: bodies on a static one last, as the ground should have the last word, then by
@@ -58008,28 +58016,28 @@ namespace styx {
     struct cell_grid {
       grid_options   options;
       mem::arena_ref memory;
-      bool           closing; // everything is to leave, as when the game is saved
-      bool           open;    // it has a middle
-      bool           emptied; // it has closed, and what left was listed
-      grid_cell      middle;  // its centre is at 0
-      bool           any_loaded;
-      grid_cell      lower, upper; // the first and last cell of w.loaded, if any
-      grid_place    *places;       // those of the cells round the middle; everywhere is the last
-      uint32         place_count;
+      bool           closing    = false; // everything is to leave, as when the game is saved
+      bool           open       = false; // it has a middle
+      bool           emptied    = false; // it has closed, and what left was listed
+      grid_cell      middle     = {};    // its centre is at 0
+      bool           any_loaded = false;
+      grid_cell      lower = {}, upper = {}; // the first and last cell of w.loaded, if any
+      grid_place *places = nullptr; // those of the cells round the middle; everywhere is the last
+      uint32      place_count = 0;
 
       // What is leaving: all of it is saved before any is removed, so that what the bodies gave
       // each other is stored with both
-      body_id  *leaving;
-      uint32   *leaving_group; // where each one's joined bodies begin in the list
-      place_id *leaving_place;
-      uint32    leaving_count, saved, removed;
+      body_id  *leaving       = nullptr;
+      uint32   *leaving_group = nullptr; // where each one's joined bodies begin in the list
+      place_id *leaving_place = nullptr;
+      uint32    leaving_count = 0, saved = 0, removed = 0;
 
-      bool       loading;
-      grid_place now; // being loaded
-      usize      next_block;
-      bool       in_block;
-      body_load  block;
-      usize      mark;
+      bool       loading    = false;
+      grid_place now        = {}; // being loaded
+      usize      next_block = 0;
+      bool       in_block   = false;
+      body_load  block      = {};
+      usize      mark       = 0;
     };
 
     // The memory, for as long as the grid is used, holds 48 bytes per place: ( 2 N + 1 )^2 of them,
@@ -58615,7 +58623,7 @@ namespace styx {
 namespace styx {
   namespace physics {
     inline cell_grid make_grid( const grid_options &o, mem::arena_ref memory ) {
-      cell_grid g{ o, memory }; // the rest is 0
+      cell_grid g{ o, memory };
       g.middle       = o.start;
       g.now          = grid_place{ place_everywhere, place_absent, { nullptr, 0 } };
       const uint32 n = helpers::places_across( g );

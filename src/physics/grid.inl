@@ -5,7 +5,7 @@
 namespace styx {
   namespace physics {
     inline cell_grid make_grid( const grid_options &o, mem::arena_ref memory ) {
-      cell_grid g{ o, memory }; // the rest is 0
+      cell_grid g{ o, memory };
       g.middle       = o.start;
       g.now          = grid_place{ place_everywhere, place_absent, { nullptr, 0 } };
       const uint32 n = helpers::places_across( g );
