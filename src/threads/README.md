@@ -158,6 +158,11 @@ thr::keep_awake( p, false );
 The call takes 1.7 us and the threads are awake after about 20. They use their CPUs fully until the
 second call. The calls can be nested: the threads may sleep when each has had its second one.
 
+Leave some CPUs free when you do this. With 16 threads kept awake on 16 CPUs, Windows now and then
+stopped one of them for 10 ms or more, and all that waited for it stood still. That made the worst
+physics step in [`scenes`](../../explorations/scenes/README.md) 4 to 15 times as long. With 12
+threads kept awake, or with 16 that may sleep, it never happened.
+
 ## What it costs
 
 | | 2 threads | 4 | 8 | 16 |

@@ -325,14 +325,21 @@ namespace styx {
         return s;
       }
 
-      // Adds a contact after the others. Nothing else pushes to the arena, so they lie in a row.
-      inline void add_contact( contact_set &s, const contact_pair &c ) {
-        void         *place = s.arena.push_bytes( sizeof( contact_pair ), alignof( contact_pair ) );
-        contact_pair *added = new( place ) contact_pair( c );
+      // Room for n contacts after the others, for the caller to fill. Nothing else pushes to the
+      // arena, so they lie in a row.
+      inline contact_pair *add_room( contact_set &s, uint32 n ) {
+        contact_pair *room = static_cast<contact_pair *>(
+          s.arena.push_bytes( n * sizeof( contact_pair ), alignof( contact_pair ) )
+        );
         if( s.count == 0 ) {
-          s.items = added;
+          s.items = room;
         }
-        ++s.count;
+        s.count += n;
+        return room;
+      }
+
+      inline void add_contact( contact_set &s, const contact_pair &c ) {
+        new( add_room( s, 1 ) ) contact_pair( c );
       }
 
       // The order of contacts and pairs, by a, then b.

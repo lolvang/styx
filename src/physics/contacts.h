@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../threads/pool.h"
 #include "world.h"
 
 namespace styx {
@@ -81,9 +82,14 @@ namespace styx {
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the work. The contacts are the same to the bit. The manifold
+    // of a pair is then made in each thread's own scratch, and `scratch` holds up to 2048 contacts
+    // more.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
-      mem::arena_ref scratch
+      mem::arena_ref scratch, thr::worker *threads = nullptr
     );
   } // namespace physics
 } // namespace styx

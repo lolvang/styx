@@ -7603,7 +7603,9 @@ namespace styx {
 
     // Wakes all threads and keeps them looking for work, for a part of the program with many small
     // jobs, until it is called with false: one for each call with true. The caller goes on at once;
-    // the threads take some 20 us to wake. Meanwhile they keep their CPUs busy.
+    // the threads take some 20 us to wake. Meanwhile they keep their CPUs busy, so leave some CPUs
+    // free: with a thread on every one the OS now and then stops one of them, and all that wait
+    // for it, for 10 ms or more.
     void keep_awake( pool &p, bool on );
 
     // Asks for the cache lines of `bytes` at p, without waiting for them.
@@ -58159,9 +58161,14 @@ namespace styx {
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the work. The contacts are the same to the bit. The manifold
+    // of a pair is then made in each thread's own scratch, and `scratch` holds up to 2048 contacts
+    // more.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
-      mem::arena_ref scratch
+      mem::arena_ref scratch, thr::worker *threads = nullptr
     );
   } // namespace physics
 } // namespace styx
@@ -58491,14 +58498,21 @@ namespace styx {
         return s;
       }
 
-      // Adds a contact after the others. Nothing else pushes to the arena, so they lie in a row.
-      inline void add_contact( contact_set &s, const contact_pair &c ) {
-        void         *place = s.arena.push_bytes( sizeof( contact_pair ), alignof( contact_pair ) );
-        contact_pair *added = new( place ) contact_pair( c );
+      // Room for n contacts after the others, for the caller to fill. Nothing else pushes to the
+      // arena, so they lie in a row.
+      inline contact_pair *add_room( contact_set &s, uint32 n ) {
+        contact_pair *room = static_cast<contact_pair *>(
+          s.arena.push_bytes( n * sizeof( contact_pair ), alignof( contact_pair ) )
+        );
         if( s.count == 0 ) {
-          s.items = added;
+          s.items = room;
         }
-        ++s.count;
+        s.count += n;
+        return room;
+      }
+
+      inline void add_contact( contact_set &s, const contact_pair &c ) {
+        new( add_room( s, 1 ) ) contact_pair( c );
       }
 
       // The order of contacts and pairs, by a, then b.
@@ -58712,14 +58726,143 @@ namespace styx {
     }
 
     namespace helpers {
+      // What a search of pairs reads. None of it changes meanwhile.
+      struct pair_search {
+        const world           *w;
+        const body_pair       *pairs;
+        const uint8           *up;
+        const contact_options *o;
+        fp64                   ahead;
+      };
+
+      // The first contact from `from` on that doesn't come before the pair.
+      inline uint32 first_not_before( const contact_set &s, uint32 from, body_pair p ) {
+        uint32 to = s.count;
+        while( from < to ) {
+          const uint32 middle = from + ( to - from ) / 2;
+          if( comes_before( s.items[middle], p ) ) {
+            from = middle + 1;
+          } else {
+            to = middle;
+          }
+        }
+        return from;
+      }
+
+      // The contact of one pair, without points when they have none. `next` goes along the last
+      // contacts: the first that doesn't come before the pair.
+      inline contact_pair search_pair(
+        const pair_search &s, body_pair p, uint32 next, mem::arena_ref scratch
+      ) {
+        const world        &w    = *s.w;
+        const contact_set  &old  = w.last_contacts;
+        const contact_pair *from = nullptr;
+        uint32              at   = next;
+        if( next < old.count && continues( w, old.items[next], p ) ) {
+          from = &old.items[next];
+        } else if( w.resting.held > 0 ) {
+          at = resting_contact_of( w, p.a, p.b );
+          if( at != no_contact && continues( w, w.resting.items[at].contact, p ) ) {
+            from = &w.resting.items[at].contact;
+          }
+        }
+        contact_pair c = contact_of( w, p, from, *s.o, scratch );
+        if( c.m.count == 0 && s.ahead > 0 ) {
+          c = coming_contact( w, p, from, *s.o, s.ahead, scratch );
+        }
+        if( c.m.count != 0 && from != nullptr ) {
+          c.from         = at;
+          c.from_resting = from != old.items + next;
+          match_points( c, *from );
+          c.asleep_force  = from->asleep_force;
+          c.asleep_middle = from->asleep_middle;
+          c.asleep_slot   = from->asleep_slot;
+        }
+        return c;
+      }
+
+      // How many pairs a thread takes at a time, and all threads together before their contacts
+      // are put in a row.
+      constexpr uint32 pairs_at_once = 16, pairs_a_round = 2048;
+
+      // One round of a search on several threads.
+      struct search_round {
+        const pair_search *search;
+        contact_pair      *found; // the contacts of each piece, from its first pair's place on
+        contact_pair      *row;   // where they go
+        uint32             first; // pair
+        uint32             counts[pairs_a_round / pairs_at_once]; // of contacts, per piece
+        uint32             starts[pairs_a_round / pairs_at_once]; // in the row
+      };
+
+      inline void search_some( void *data, uint32 from, uint32 to, thr::worker &me ) {
+        search_round      &r    = **static_cast<search_round **>( data );
+        const pair_search &s    = *r.search;
+        const contact_set &old  = s.w->last_contacts;
+        const body_pair   *some = s.pairs + r.first;
+        uint32             next = first_not_before( old, 0, some[from] ), n = 0;
+        for( uint32 i = from; i < to; ++i ) {
+          if( rests( *s.w, s.up, some[i].a, some[i].b ) ) {
+            continue;
+          }
+          while( next < old.count && comes_before( old.items[next], some[i] ) ) {
+            ++next;
+          }
+          const contact_pair c = search_pair( s, some[i], next, me.scratch );
+          if( c.m.count != 0 ) {
+            new( r.found + from + n++ ) contact_pair( c );
+          }
+        }
+        r.counts[from / pairs_at_once] = n;
+      }
+
+      inline void put_in_row( void *data, uint32 from, uint32 to, thr::worker & ) {
+        search_round &r = **static_cast<search_round **>( data );
+        for( uint32 k = from; k < to; ++k ) {
+          for( uint32 i = 0; i < r.counts[k]; ++i ) {
+            new( r.row + r.starts[k] + i ) contact_pair( r.found[k * pairs_at_once + i] );
+          }
+        }
+      }
+
+      // The same as search_pairs, on the threads of the pool that `me` is one of.
+      inline void search_pairs_on(
+        thr::worker &me, world &w, const pair_search &s, uint32 count, mem::arena_ref scratch
+      ) {
+        const usize   mark = scratch.pos();
+        search_round  r;
+        search_round *at = &r;
+        r.search         = &s;
+        r.found = scratch.push_array<contact_pair>( count < pairs_a_round ? count : pairs_a_round );
+        for( r.first = 0; r.first < count; r.first += pairs_a_round ) {
+          const uint32 left   = count - r.first;
+          const uint32 some   = left < pairs_a_round ? left : pairs_a_round;
+          const uint32 pieces = ( some + pairs_at_once - 1 ) / pairs_at_once;
+          thr::run_pieces( me, search_some, at, some, pairs_at_once );
+          uint32 total = 0;
+          for( uint32 k = 0; k < pieces; ++k ) {
+            r.starts[k] = total;
+            total += r.counts[k];
+          }
+          r.row = add_room( w.contacts, total );
+          thr::run_pieces( me, put_in_row, at, pieces, pieces / me.of->threads + 1 );
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
       // The contacts of the pairs, without those of which neither body moves.
       inline void search_pairs(
         world &w, col::slice<body_pair> pairs, const uint8 *up, const contact_options &o,
-        fp64 ahead, mem::arena_ref scratch
+        fp64 ahead, mem::arena_ref scratch, thr::worker *me
       ) {
-        const contact_set &old = w.last_contacts;
+        const pair_search s = { &w, pairs.data, up, &o, ahead };
+        if( me != nullptr && me->of->threads > 1 && pairs.count > pairs_at_once ) {
+          search_pairs_on( *me, w, s, uint32( pairs.count ), scratch );
+          return;
+        }
         // both lists are sorted by slots, so they are walked side by side
-        uint32 next = 0;
+        const contact_set &old  = w.last_contacts;
+        uint32             next = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
           const body_pair p = pairs.data[i];
           if( rests( w, up, p.a, p.b ) ) {
@@ -58728,32 +58871,10 @@ namespace styx {
           while( next < old.count && comes_before( old.items[next], p ) ) {
             ++next;
           }
-          const contact_pair *from = nullptr;
-          uint32              at   = next;
-          if( next < old.count && continues( w, old.items[next], p ) ) {
-            from = &old.items[next];
-          } else if( w.resting.held > 0 ) {
-            at = resting_contact_of( w, p.a, p.b );
-            if( at != no_contact && continues( w, w.resting.items[at].contact, p ) ) {
-              from = &w.resting.items[at].contact;
-            }
+          const contact_pair c = search_pair( s, p, next, scratch );
+          if( c.m.count != 0 ) {
+            add_contact( w.contacts, c );
           }
-          contact_pair c = contact_of( w, p, from, o, scratch );
-          if( c.m.count == 0 && ahead > 0 ) {
-            c = coming_contact( w, p, from, o, ahead, scratch );
-          }
-          if( c.m.count == 0 ) {
-            continue;
-          }
-          if( from != nullptr ) {
-            c.from         = at;
-            c.from_resting = from != &old.items[next];
-            match_points( c, *from );
-            c.asleep_force  = from->asleep_force;
-            c.asleep_middle = from->asleep_middle;
-            c.asleep_slot   = from->asleep_slot;
-          }
-          add_contact( w.contacts, c );
         }
       }
 
@@ -58781,7 +58902,7 @@ namespace styx {
 
     inline void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
-      mem::arena_ref scratch
+      mem::arena_ref scratch, thr::worker *me
     ) {
       const contact_set out = helpers::emptied( w.last_contacts );
       w.last_contacts       = w.contacts;
@@ -58795,7 +58916,7 @@ namespace styx {
       raised.count = raised.done = 0;
       helpers::set_resting_aside( w, raised.up );
       helpers::raise_woken( w, raised );
-      helpers::search_pairs( w, pairs, raised.up, o, ahead, scratch );
+      helpers::search_pairs( w, pairs, raised.up, o, ahead, scratch, me );
       helpers::raise_touched( w, raised, 0 );
       // what wakes has contacts of its own, which may wake more
       while( raised.done < raised.count ) {
@@ -58807,7 +58928,7 @@ namespace styx {
         const uint32                found = w.contacts.count;
         const col::slice<body_pair> theirs =
           helpers::pairs_of_raised( w, raised.up, fresh, o.reach, scratch );
-        helpers::search_pairs( w, theirs, raised.up, o, ahead, scratch );
+        helpers::search_pairs( w, theirs, raised.up, o, ahead, scratch, me );
         for( usize i = 0; i < fresh.count; ++i ) {
           raised.up[fresh.data[i]] = 1;
         }
@@ -62831,8 +62952,13 @@ namespace styx {
     //
     // Scratch is given back. It holds the pairs and one manifold, and then the solver's: 1.3 KB per
     // contact with the soft step or 5 KB with AVBD, and what else soft_step and avbd_step say.
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the search for contacts, the rest is done by the caller
+    // alone. The world moves the same to the bit, with any number of threads.
     void step(
-      world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
+      world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
     );
   } // namespace physics
 } // namespace styx
@@ -62865,7 +62991,8 @@ namespace styx {
     } // namespace helpers
 
     inline void step(
-      world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
+      world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
+      thr::worker *threads
     ) {
       for( uint32 i = 0; i < w.body_count && !o.sleep.enabled; ++i ) {
         if( w.bodies[i].asleep ) {
@@ -62876,7 +63003,7 @@ namespace styx {
       const usize                 mark  = scratch.pos();
       const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
       const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
-      find_contacts( w, pairs, o.contacts, ahead, scratch );
+      find_contacts( w, pairs, o.contacts, ahead, scratch, threads );
       scratch.pop( scratch.pos() - mark );
       if( o.sleep.enabled ) {
         const uint32 *island = wake_islands( w, scratch );

@@ -17,7 +17,7 @@ table and has a folder here, except `base`, whose few files live in `helpers/`, 
 | [batch](batch/README.md) | SIMD scans over arrays | base, vecmath |
 | [algo](algo/README.md) | union-find, grouping by key, sorts | types, base, memory, collections, util |
 | [geometric](geometric/README.md) | shapes, hulls, distance and contact | base, os, memory, collections, util, vecmath, batch, algo |
-| [physics](physics/README.md) | a world of rigid bodies and joints | types, memory, collections, vecmath, batch, algo, geometric |
+| [physics](physics/README.md) | a world of rigid bodies and joints | types, memory, collections, threads, vecmath, batch, algo, geometric |
 
 The table lists what each layer includes directly; what those build on comes along.
 

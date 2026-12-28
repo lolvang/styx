@@ -7,13 +7,15 @@ It holds the world, its joints, two solvers, sleeping, searches, and the storing
 parts of a large world. Include `src/physics/physics.h`, or the single header
 `single_headers/styx_physics.h`. It builds on the shapes and contacts of
 [geometric](../geometric/README.md), with [vecmath](../vecmath/README.md),
-[memory](../memory/README.md), [collections](../collections/README.md) and
-[algo](../algo/README.md) under it.
+[memory](../memory/README.md), [collections](../collections/README.md),
+[threads](../threads/README.md) and [algo](../algo/README.md) under it. With gcc or clang on Linux,
+compile with `-pthread`.
 
 - [A first world](#a-first-world)
 - [Bodies](#bodies)
 - [Joints and motors](#joints-and-motors)
 - [Stepping](#stepping)
+- [Several threads](#several-threads)
 - [Sleeping](#sleeping)
 - [Big worlds](#big-worlds)
 - [Choosing a solver](#choosing-a-solver)
@@ -154,6 +156,38 @@ Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
 high. `o.seams.step` sets that height, and `o.seams.enabled = false` turns it off. Higher edges and
 walls stop a body as they should.
+
+## Several threads
+
+Everything runs on the thread that calls it, unless you give `step` a thread of a
+[pool](../threads/README.md). The pool's threads then share the search for contacts:
+
+```cpp
+thr::pool p( arena ); // once, a thread per CPU
+physics::step( w, nullptr, 1.0 / 60, o, scratch, &p.outside );
+```
+
+From a job in the pool, pass the worker that the job was given. `find_contacts` takes one in the
+same way. The solvers and the rest of the step still run on one thread.
+
+**The world moves the same to the bit**, with a pool or without, and with any number of threads. The
+one condition is that your own thread has the usual floating-point settings, as the pool's threads
+have. If you have turned on flushing of tiny numbers to zero, results may differ.
+
+| world | rest of the step | contacts alone | 2 threads | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|---:|
+| 384 bodies of every kind | 0.46 | 0.15 | 0.09 | 0.06 | 0.04 | 0.04 |
+| 3,000 in a heap | 3.8 | 4.5 | 2.7 | 1.5 | 0.82 | 0.47 |
+| stacks, 10,000 | 8.7 | 2.6 | 2.1 | 1.4 | 1.0 | 0.84 |
+| 10,000 in a storm | 5.5 | 4.4 | 2.4 | 1.4 | 0.77 | 0.44 |
+
+Legend: ms per step, lower is better, with the soft step and the threads kept awake; clang, v4, on
+one half of a Ryzen 9 9950X3D (8 cores with 16 threads). From
+[`physics-threads`](../../benchmarks/simulation/README.md#several-threads).
+
+Boxes at rest in stacks gain the least: their contacts are quick to compute, and reading and writing
+them takes most of the time. At 2,432 bytes each, those of this step and the last one don't fit in
+the cache.
 
 ## Sleeping
 
@@ -449,7 +483,8 @@ in two arenas by turns, and those of sleeping bodies 2,464 in the third, with no
 arenas' own; nothing else may push to those. AVBD's state takes 224 bytes more for each body, 320
 for each joint and 512 for each contact, the contacts' again in three arenas of their own. The
 scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 5 KB
-with AVBD. Each function's comment says what it takes.
+with AVBD. With several threads the contact search puts up to 2,048 contacts there too, and each
+thread makes its manifolds in its own scratch arena. Each function's comment says what it takes.
 
 A world can be moved but not copied. It points only into its arenas and at the hulls of
 its shapes, so one in a `mem::region` can be dumped and restored if the hulls are there too. Pass

@@ -49,8 +49,13 @@ namespace styx {
     //
     // Scratch is given back. It holds the pairs and one manifold, and then the solver's: 1.3 KB per
     // contact with the soft step or 5 KB with AVBD, and what else soft_step and avbd_step say.
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the search for contacts, the rest is done by the caller
+    // alone. The world moves the same to the bit, with any number of threads.
     void step(
-      world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
+      world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
     );
   } // namespace physics
 } // namespace styx

@@ -7603,7 +7603,9 @@ namespace styx {
 
     // Wakes all threads and keeps them looking for work, for a part of the program with many small
     // jobs, until it is called with false: one for each call with true. The caller goes on at once;
-    // the threads take some 20 us to wake. Meanwhile they keep their CPUs busy.
+    // the threads take some 20 us to wake. Meanwhile they keep their CPUs busy, so leave some CPUs
+    // free: with a thread on every one the OS now and then stops one of them, and all that wait
+    // for it, for 10 ms or more.
     void keep_awake( pool &p, bool on );
 
     // Asks for the cache lines of `bytes` at p, without waiting for them.

@@ -75,6 +75,7 @@ locals it is 0.33.
 | `physics-mixed` | as above | ns per moving body and step | 384 bodies of every kind, in piles, chains, on hinges and springs and alone |
 | `physics-worlds` | stacks, asleep, flying; 1,000, 10,000 and 100,000 bodies, up to 10,000 also all with all | ns per body and step | the search for pairs, `find_pairs` and `update_boxes`, as a world grows |
 | `physics-storm` | 100 replaced, pairs, contacts, solver | ns per body and step | 8,000 fast bodies in a whirl over a town of 2,000 static boxes, 100 of them replaced each step |
+| `physics-threads` | mixed, heap, stacks, storm: rest of the step, contacts without a pool and on 2 to 16 threads | ns per body and step | whole steps with the soft step, the search for contacts shared by the threads of a pool |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -263,3 +264,22 @@ rows is checked to have found as many pairs as the one with a broad phase.
 
 `physics-worlds` takes about 10 s a run in each of the step's ten programs, most of it untimed:
 whole steps are taken in between.
+
+### Several threads
+
+| world | rest of the step | contacts alone | 2 threads | 4 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|---:|
+| mixed, 384 bodies | 1155 | 378 | 227 | 158 | 108 | 95 |
+| heap, 3,005 bodies | 1255 | 1501 | 905 | 491 | 274 | 156 |
+| stacks, 10,000 bodies | 873 | 256 | 208 | 141 | 104 | 84 |
+| storm, 10,001 bodies | 553 | 435 | 236 | 139 | 77 | 44 |
+
+Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 5 runs,
+on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. Only the search for
+contacts uses the threads.
+
+The heap and the storm go 9.6 and 10 times as fast on 16 threads. Stacks gain 3 times: a contact
+takes 0.3 us there and is 2,432 bytes, so the threads wait for memory. Smaller or larger rounds, and
+copying only the points a contact has, didn't change that by more than the noise, or cost elsewhere.
+
+A note says if the bodies end anywhere else than without a pool. They never have.

@@ -37,7 +37,7 @@ int main() {
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |
 | `styx_algo.h` | algorithms on indices, keys and graphs (union-find, grouping by key, sorts) | types, base, os, memory, collections, util, algo |
 | `styx_geometric.h` | shapes, hulls, GJK, EPA, MPR, manifolds | types, base, os, memory, collections, util, vecmath, batch, algo, geometric |
-| `styx_physics.h` | a world of rigid bodies and joints | types, base, os, memory, collections, util, vecmath, batch, algo, geometric, physics |
+| `styx_physics.h` | a world of rigid bodies and joints | types, base, os, memory, collections, threads, util, vecmath, batch, algo, geometric, physics |
 
 The layers are styx's parts in the order they build on each other. types are the number types
 (int8 to uint64 of exactly their width, usize, isize, uintptr, fp32, fp64) and base the compiler

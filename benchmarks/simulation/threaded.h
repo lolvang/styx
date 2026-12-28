@@ -1,0 +1,138 @@
+// The physics layer on several threads: included by simulation.cpp after crowds.h.
+//
+// physics-threads: whole steps with the soft step, and the search for contacts alone timed, as
+// that is what a pool's threads share. The threads are kept awake.
+//   mixed: the 384 bodies of physics-mixed
+//   heap: 3,000 boxes, balls and hulls dropped into a pit of 10 x 10 m
+//   stacks: 10,000 bodies in the stacks of physics-worlds
+//   storm: physics-storm, without replacing
+//
+// Rows, in ns per body and step, static ones too. "alone" is without a pool; the row for the rest
+// of the step says what the other parts take. A note says when the bodies ended elsewhere than
+// without a pool.
+#pragma once
+
+static void build_heap( PhysicsWorld &p ) {
+  p.add_ground();
+  for( uint32 k = 0; k < 4; ++k ) {
+    const fp64 s = k % 2 == 0 ? 1 : -1;
+    const bool x = k < 2;
+    p.add(
+      geometric::make_box(
+        vec3( x ? 6 * s : 0, 20, x ? 0 : 6 * s ), quat::identity(),
+        vec3( x ? 1.0 : 7.0, 20, x ? 7.0 : 1.0 )
+      ),
+      0
+    );
+  }
+  for( uint32 i = 0; i < 3000; ++i ) {
+    const vec3 at( i % 9 - 4.0 + p.rng.drand( -0.1, 0.1 ), 0.6 + i / 81, i / 9 % 9 - 4.0 );
+    if( i % 3 == 0 ) {
+      p.cube( at );
+    } else if( i % 3 == 1 ) {
+      p.ball( at, 0.4 );
+    } else {
+      p.hull( at );
+    }
+  }
+}
+
+struct ThreadedTimes {
+  fp64   contacts, rest; // s
+  uint64 pairs;
+  vec3   middle; // of all bodies at the end
+};
+
+static ThreadedTimes time_steps( PhysicsWorld &p, uint32 steps, thr::worker *me ) {
+  physics::step_options o;
+  mem::arena_ref        scratch = p.scratch;
+  ThreadedTimes         r{ 0, 0, 0, vec3( 0, 0, 0 ) };
+  timer::Timer          t;
+  for( uint32 i = 0; i < steps; ++i ) {
+    const usize mark = scratch.pos();
+    t.tick();
+    const col::slice<physics::body_pair> pairs =
+      physics::find_pairs( p.w, o.contacts.reach, 1.0 / 60, scratch );
+    r.pairs += pairs.count;
+    r.rest += t.tick();
+    physics::find_contacts( p.w, pairs, o.contacts, 1.0 / 60, scratch, me );
+    r.contacts += t.tick();
+    physics::soft_step( p.w, 1.0 / 60, o.soft, scratch );
+    physics::update_boxes( p.w, scratch );
+    r.rest += t.tick();
+    scratch.pop( scratch.pos() - mark );
+  }
+  for( uint32 i = 0; i < p.w.body_count; ++i ) {
+    r.middle += p.w.bodies[i].position;
+  }
+  return r;
+}
+
+static void physics_threads( BenchBlock &, Runner &r ) {
+  const char  *kinds[4] = { "mixed", "heap", "stacks", "storm" };
+  const uint32 steps[4] = { 120, 60, 12, 12 };
+  const uint32 on[]     = { 0, 2, 4, 8, 16 }; // threads
+  CrowdArenas  arenas;
+  for( uint32 kind = 0; kind < 4; ++kind ) {
+    vec3   alone( 0, 0, 0 );
+    uint32 bodies = 0;
+    for( uint32 threads : on ) {
+      if( threads > os::cpu_count() ) {
+        continue;
+      }
+      ThreadedTimes best{ 1e300, 1e300, 0, alone };
+      for( int n = 0; n < r.runs; ++n ) {
+        arenas.reset();
+        mem::growing_arena pool_memory( 1 << 16, 1 << 16, 1 << 24 );
+        thr::pool_options  o;
+        o.threads = threads == 0 ? 1 : threads;
+        thr::pool pool( pool_memory, o );
+        thr::keep_awake( pool, true );
+        thr::worker  *me = threads == 0 ? nullptr : &pool.outside;
+        ThreadedTimes now;
+        if( kind == 3 ) {
+          Storm s( arenas );
+          s.blow();
+          now    = time_steps( s, steps[kind], me );
+          bodies = s.w.body_count;
+        } else {
+          PhysicsWorld p(
+            kind == 2 ? 10000 : 4000, 512, arenas.memory, arenas.scratch, arenas.contacts_a,
+            arenas.contacts_b, arenas.resting
+          );
+          if( kind == 0 ) {
+            build_mixed( p );
+          } else if( kind == 1 ) {
+            build_heap( p );
+          } else {
+            build_stacks( p, 10000 );
+          }
+          now    = time_steps( p, steps[kind], me );
+          bodies = p.w.body_count;
+        }
+        const double ms = 1000 * ( now.contacts + now.rest );
+        r.shortest      = ms < r.shortest ? ms : r.shortest;
+        r.longest       = ms > r.longest ? ms : r.longest;
+        best.contacts   = now.contacts < best.contacts ? now.contacts : best.contacts;
+        best.rest       = now.rest < best.rest ? now.rest : best.rest;
+        best.middle     = now.middle;
+        best.pairs      = now.pairs;
+      }
+      const fp64 unit = 1e9 / ( fp64( bodies ) * steps[kind] );
+      char       row[64];
+      if( threads == 0 ) {
+        alone = best.middle;
+        std::snprintf( row, sizeof( row ), "%s: rest of the step", kinds[kind] );
+        r.print( row, "vec3", best.rest * unit );
+        std::snprintf( row, sizeof( row ), "%s: contacts, alone", kinds[kind] );
+      } else {
+        std::snprintf( row, sizeof( row ), "%s: contacts, %u threads", kinds[kind], threads );
+      }
+      r.print( row, "vec3", best.contacts * unit );
+      if( std::memcmp( &alone, &best.middle, sizeof( vec3 ) ) != 0 ) {
+        std::printf( "note\t%s %s: %s: the bodies ended elsewhere\n", r.precision, r.sim, row );
+      }
+    }
+    checksum( &alone, sizeof( vec3 ) );
+  }
+}
