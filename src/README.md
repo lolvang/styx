@@ -8,7 +8,7 @@ table and has a folder here, except `base`, whose few files live in `helpers/`, 
 |---|---|---|
 | [types](#types) | the number types | nothing |
 | [base](#base) | compiler hints, the CPU level, `mem::copy` | types |
-| [os](os/README.md) | memory pages and the clock | types |
+| [os](os/README.md) | memory pages, the clock and threads | types |
 | [memory](memory/README.md) | arenas, copy, equal and compare | types, base, os |
 | [collections](collections/README.md) | views, arrays, hash maps, text | types, base, memory |
 | [util](util/README.md) | random numbers, timer, swap, CPU features | types, os |

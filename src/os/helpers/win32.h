@@ -24,6 +24,7 @@ typedef unsigned long styx_win32_size;
 extern "C" {
 union _LARGE_INTEGER;
 struct _SYSTEM_INFO;
+struct _SECURITY_ATTRIBUTES;
 __declspec( dllimport ) int __stdcall  QueryPerformanceCounter( union _LARGE_INTEGER *count );
 __declspec( dllimport ) int __stdcall  QueryPerformanceFrequency( union _LARGE_INTEGER *frequency );
 __declspec( dllimport ) void __stdcall GetSystemInfo( struct _SYSTEM_INFO *info );
@@ -33,18 +34,39 @@ __declspec( dllimport ) void *__stdcall VirtualAlloc(
 __declspec( dllimport ) int __stdcall VirtualFree(
   void *address, styx_win32_size size, unsigned long type
 );
+__declspec( dllimport ) void *__stdcall CreateThread(
+  struct _SECURITY_ATTRIBUTES *security, styx_win32_size stack,
+  unsigned long( __stdcall *start )( void * ), void *data, unsigned long flags, unsigned long *id
+);
+__declspec( dllimport ) unsigned long __stdcall WaitForSingleObject(
+  void *handle, unsigned long milliseconds
+);
+__declspec( dllimport ) int __stdcall   CloseHandle( void *handle );
+__declspec( dllimport ) void *__stdcall GetCurrentThread( void );
+__declspec( dllimport ) void *__stdcall GetCurrentProcess( void );
+__declspec( dllimport ) int __stdcall   GetProcessAffinityMask(
+  void *process, styx_win32_size *own, styx_win32_size *all
+);
+__declspec( dllimport ) int __stdcall   SetThreadPriority( void *thread, int priority );
+__declspec( dllimport ) void *__stdcall CreateSemaphoreA(
+  struct _SECURITY_ATTRIBUTES *security, long count, long most, const char *name
+);
+__declspec( dllimport ) int __stdcall ReleaseSemaphore( void *handle, long count, long *before );
 }
 
 namespace styx {
   namespace os {
     namespace helpers {
       // windows.h's values, under styx's own names.
-      constexpr unsigned long win32_mem_commit     = 0x1000;
-      constexpr unsigned long win32_mem_reserve    = 0x2000;
-      constexpr unsigned long win32_mem_decommit   = 0x4000;
-      constexpr unsigned long win32_mem_release    = 0x8000;
-      constexpr unsigned long win32_page_noaccess  = 0x01;
-      constexpr unsigned long win32_page_readwrite = 0x04;
+      constexpr unsigned long win32_mem_commit       = 0x1000;
+      constexpr unsigned long win32_mem_reserve      = 0x2000;
+      constexpr unsigned long win32_mem_decommit     = 0x4000;
+      constexpr unsigned long win32_mem_release      = 0x8000;
+      constexpr unsigned long win32_page_noaccess    = 0x01;
+      constexpr unsigned long win32_page_readwrite   = 0x04;
+      constexpr unsigned long win32_infinite         = 0xffffffff;
+      constexpr int           win32_priority_lowest  = -2;
+      constexpr int           win32_priority_highest = 2;
 
       // SYSTEM_INFO's layout, for GetSystemInfo.
       struct win32_system_info {

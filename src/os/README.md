@@ -1,9 +1,9 @@
-# OS: memory pages and the clock
+# OS: memory pages, the clock and threads
 
 `styx::os` holds the operating system calls styx is built on, one plain function per call, with a
-version for Windows and one for POSIX. All of styx's OS-specific code lives here. The
-[memory arenas](../memory/README.md) and the [timer](../util/README.md#timer) are written against
-these functions, and your code may call them too.
+version for Windows and one for POSIX. All of styx's OS-specific code lives here. The [memory
+arenas](../memory/README.md), the [timer](../util/README.md#timer) and the [thread
+pool](../threads/README.md) are written against these functions, and your code may call them too.
 
 Include `src/os/os.h`, or the single header `single_headers/styx_os.h`. The layer builds on
 [types](../README.md#types) only.
@@ -103,9 +103,53 @@ zero point is arbitrary, so use it to measure intervals. It is `QueryPerformance
 Windows and `std::chrono::steady_clock` elsewhere. `tick_seconds` is the length of one tick in
 seconds. [`timer::Timer`](../util/README.md#timer) wraps the two.
 
+## Threads
+
+For work on several threads, use the [thread pool](../threads/README.md). These are the calls it is
+built on:
+
+```cpp
+struct thread {
+  void ( *fn )( void *data );
+  void   *data;
+  uintptr handle;
+};
+
+bool   start_thread( thread &t );
+void   join_thread( thread &t );
+uint32 cpu_count();
+void   set_priority( priority p );
+void   pause();
+```
+
+`start_thread` runs `t.fn( t.data )` on a new thread, and returns false when the OS has no more. The
+struct must stay where it is until `join_thread`, which every started thread needs.
+
+`cpu_count` counts the logical CPUs the process may use, which can be fewer than the machine has.
+On macOS it is all of them.
+
+`set_priority` is for the thread that calls it: normal, low or high. Linux gives high only to those
+with the right to it, and on macOS the call does nothing.
+
+`pause` tells the CPU that the thread is in a loop that waits for another one.
+
+---
+
+### Semaphore
+
+```cpp
+os::semaphore s;
+s.wait();    // sleeps until there is a post to take
+s.post( 3 ); // lets three threads through
+```
+
+Posts are counted, so one made before anyone waits isn't lost. On Windows this is the fastest way
+to wake many threads: 15 of them run after 12 us, against 22 when they wait for an address or a
+condition variable ([explorations/thread_pool](../../explorations/thread_pool/README.md)).
+
 ## windows.h
 
-On Windows styx doesn't include `<windows.h>`: it declares the five Win32 functions it calls
+On Windows styx doesn't include `<windows.h>`: it declares the few Win32 functions it calls
 itself ([helpers/win32.h](helpers/win32.h)), with the same types windows.h gives them, so none of
 windows.h's macros (`min`, `max`, `near`, `far`, ...) reach your code through styx, and windows.h
 may still be included before or after styx.
@@ -118,7 +162,8 @@ break.
 
 | File or folder | What it holds |
 |---|---|
-| `os.h` | includes the two below |
+| `os.h` | includes the three below |
 | `memory.h`, `.inl` | the page calls, Windows and POSIX |
 | `clock.h`, `.inl` | `ticks` and `tick_seconds` |
+| `thread.h`, `.inl` | threads, priority and the semaphore; Windows, Linux and macOS |
 | `helpers/win32.h` | the Win32 calls and constants, declared instead of including windows.h |

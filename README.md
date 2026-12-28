@@ -78,7 +78,7 @@ stand here from the top down: each builds only on parts below it.
 | [util](src/util/README.md) | several | random numbers, a timer, the CPU's features |
 | [collections](src/collections/README.md) | `styx::col` | slices, arrays, rings, a heap, hash maps and text on arenas |
 | [memory](src/memory/README.md) | `styx::mem` | arenas, regions and their dumps, copying and comparing bytes |
-| [os](src/os/README.md) | `styx::os` | the few calls to the operating system: memory pages and the clock |
+| [os](src/os/README.md) | `styx::os` | the few calls to the operating system: memory pages, the clock, threads |
 
 [src/README.md](src/README.md) tells more of how the parts build on each other.
 
