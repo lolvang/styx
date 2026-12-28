@@ -40,12 +40,12 @@ namespace styx {
 #if defined( __x86_64__ ) || defined( _M_X64 )
     TEST_CASE( "cpuinfo_saved_state" ) {
       // x87, xmm, ymm, then AVX-512's masks and the two parts of zmm: all of them are needed
-      CHECK( styx_saves_state( 0x07, styx_avx_state ) );
-      CHECK( styx_saves_state( 0xe7, styx_avx_state ) );
-      CHECK( styx_saves_state( 0xe7, styx_avx512_state ) );
-      CHECK( !styx_saves_state( 0x03, styx_avx_state ) );    // xmm alone
-      CHECK( !styx_saves_state( 0x07, styx_avx512_state ) ); // no AVX-512
-      CHECK( !styx_saves_state( 0x67, styx_avx512_state ) ); // half of zmm missing
+      CHECK( helpers::saves_state( 0x07, helpers::avx_state ) );
+      CHECK( helpers::saves_state( 0xe7, helpers::avx_state ) );
+      CHECK( helpers::saves_state( 0xe7, helpers::avx512_state ) );
+      CHECK( !helpers::saves_state( 0x03, helpers::avx_state ) );    // xmm alone
+      CHECK( !helpers::saves_state( 0x07, helpers::avx512_state ) ); // no AVX-512
+      CHECK( !helpers::saves_state( 0x67, helpers::avx512_state ) ); // half of zmm missing
     }
 #endif
 

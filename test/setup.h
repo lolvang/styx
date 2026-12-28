@@ -141,8 +141,8 @@ inline int catch_session( int argc, char* argv[] ) { return Catch::Session().run
 
 // The instruction sets the build may use, against what the CPU has.
 inline bool check_compat() {
-  cpuinfo d;
-  bool    ok = true;
+  styx::cpuinfo d;
+  bool          ok = true;
 #if defined( VECMATH_HAS_SSE2 )
   if( !d.SSE2 ) {
     printf( "Tests built with SSE2 but cpu does not support this\n" );

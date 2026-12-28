@@ -2,7 +2,7 @@
 
 The util layer holds small tools the rest of styx and its users need: fast random number
 generators (`styx::xor_shift`, `styx::split_mix`), a timer (`styx::timer`), `styx::util::swap`
-and a struct that reads the CPU's features at run time (`cpuinfo`, in the global namespace).
+and a struct that reads the CPU's features at run time (`styx::cpuinfo`).
 
 Include `src/util/utils.h` or the single header `single_headers/styx_util.h`. The layer builds on
 [types](../README.md#types) and [os](../os/README.md).
