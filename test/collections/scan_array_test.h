@@ -61,35 +61,41 @@ namespace styx {
       }
     }
 
+    // Whether the search gives each entry with a key from least to most, in order, and no other.
+    template <class T>
+    bool finds(
+      const scan_array<T> &a, scan_search<T> s, const T *expected, usize n, fp32 least, fp32 most
+    ) {
+      for( usize i = 0; i < n; ++i ) {
+        if( expected[i].key >= least && expected[i].key <= most ) {
+          if( s.next() != &a[i] || s.index != i ) {
+            return false;
+          }
+        }
+      }
+      return s.next() == nullptr && s.next() == nullptr;
+    }
+
     // What the array should hold, looked at one by one, against what searches find.
     template <class T> bool agrees( const scan_array<T> &a, const T *expected, usize n ) {
       bool ok = a.count == n && a.blocks == ( n + 63 ) / 64;
       for( usize i = 0; i < n && ok; ++i ) {
         ok = std::memcmp( &a[i], expected + i, sizeof( T ) ) == 0;
       }
-      const fp32 limits[] = { -k_inf, -1, 0.5f, 0.999f, 2, 2.9f, 100, k_inf, k_nan };
-      for( fp32 x : limits ) {
-        scan_search<T> s  = a.search( x );
-        usize          at = 0;
-        while( ok ) {
-          while( at < n && !( expected[at].key >= x ) ) {
-            ++at;
-          }
-          const T *e = s.next();
-          if( at == n ) {
-            ok = e == nullptr && s.next() == nullptr;
-            break;
-          }
-          ok = e == &a[at] && s.index == at;
-          ++at;
+      const fp32 limits[] = { -k_inf, -1, 0, 0.001f, 0.5f, 0.501f, 0.999f, 2, 2.9f, k_inf, k_nan };
+      for( fp32 least : limits ) {
+        for( fp32 most : limits ) {
+          ok = ok && finds( a, a.search( least, most ), expected, n, least, most );
         }
+        ok = ok && finds( a, a.search( least ), expected, n, least, k_inf );
       }
-      for( usize k = 0; k < a.blocks; ++k ) { // exactly the largest, not only at least it
-        fp32 most = -k_inf;
+      for( usize k = 0; k < a.blocks; ++k ) { // exactly these, not only no less and no more
+        fp32 high = -k_inf, low = k_inf;
         for( const T &e : a.block( k ) ) {
-          most = e.key > most ? e.key : most;
+          high = e.key > high ? e.key : high;
+          low  = e.key < low ? e.key : low;
         }
-        ok = ok && a.largest[k] == most;
+        ok = ok && a.largest[k] == high && a.smallest[k] == low;
       }
       return ok;
     }
@@ -180,16 +186,31 @@ namespace styx {
         a.push( entry16{ 1, 0, i, 0 } ); // not hidden by the largest keys from before
       }
       CHECK( a.search( 2 ).next() == nullptr );
+      CHECK( a.search( -k_inf, 0.5f ).next() == nullptr );
       CHECK( a.largest[0] == 1 ); // else a search reads the block for nothing
+      CHECK( a.smallest[0] == 1 );
       CHECK( &a[0] == first );
       CHECK( arena.pos() == full );
       CHECK( !a.pop( 1001 ) );
       CHECK( a.count == 1000 );
       a.push( entry16{ 1, 0, 0, 0 } );
+      a.set( 70, entry16{ 0.25f, 0, 70, 0 } );
       arena.push_array<char>( 1 ); // others may use the arena in between
       a.resize( 5000 );
       CHECK( &a[0] == first ); // no entry moves
       CHECK( a[999].a == 999 );
+      for( usize k = 16; k < a.blocks; ++k ) {
+        for( entry16 &e : a.block( k ) ) {
+          e.key = 5;
+        }
+        a.update_block( k );
+      }
+      for( usize i = 1001; i < 1024; ++i ) {
+        a.set( i, entry16{ 5, 0, 0, 0 } );
+      }
+      scan_search<entry16> low = a.search( -k_inf, 0.5f ); // the smallest keys came along
+      CHECK( low.next() == &a[70] );
+      CHECK( low.next() == nullptr );
     }
 
     TEST_CASE( "col_scan_array_on_a_full_arena" ) {

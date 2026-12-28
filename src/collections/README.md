@@ -54,7 +54,7 @@ int main() {
 template <class T> struct slice { T *data; usize count; };   // a view of elements
 template <class T> struct fixed_array;                              // capacity fixed when made
 template <class T, usize BlockBytes = 4096> struct block_array; // grows in blocks
-template <class T> struct scan_array;                               // finds keys of at least x
+template <class T> struct scan_array;                               // finds keys in a range
 struct str_slice { const char *data; usize size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
@@ -107,7 +107,7 @@ for( usize k = 0; k < particles.blocks; ++k ) {
 
 ## Scan array
 
-A `scan_array<T>` is for finding the few entries with a key of at least some x among many, without
+A `scan_array<T>` is for finding the few entries with a key in some range among many, without
 reading them all: the contacts that hit hard, the timers that are due. The key is the `fp32` that
 an entry starts with.
 
@@ -123,22 +123,23 @@ col::scan_search<hit> s = hits.search( 2 ); // every hit of at least 2, in the a
 while( const hit *h = s.next() ) {
   ...
 }
+s = hits.search( 2, 5 );         // from 2 to 5, both included
+s = hits.search( -INFINITY, 2 ); // at most 2
 ```
 
-It is two arrays: the entries in blocks of 64, and the largest key of each block. A search sweeps
-the short one and reads only the blocks that hold something. Finding 10 of 50,000 entries takes
-0.14 us, where reading them all takes 4 to 5. When most blocks hold something it is no faster than
-a plain array.
+It is the entries in blocks of 64, and the largest and smallest key of each block. A search sweeps
+those and reads only the blocks that may hold something. Finding 10 of 50,000 entries takes
+0.14 us, where reading them all takes 4 to 5. When most blocks hold something, as for a middle
+range of keys that lie in no order, it is no faster than a plain array.
 
-`push_all( values, n )` adds many at once, and is some 5 to 8 times faster than `push` for each.
+`push_all( values, n )` adds many at once, and is some 5 to 9 times faster than `push` for each.
 `set( i, value )` changes an entry. `resize( n )` makes room for entries that are then written
 straight into the blocks, each finished with `update_block( k )`; several threads can each fill
 their own blocks that way. It grows as a block array does, so entries never move, and it too keeps
 its blocks when emptied.
 
-For the smallest keys, store them with the sign changed. A key that comes from an `fp64` must be
-rounded up, and the limit down, or one right at the limit can be missed. A key that is NaN is
-never found.
+Keys that come from an `fp64` can fall just outside a range whose ends were rounded too: round the
+ends outwards, or one right at an end can be missed. A key that is NaN is never found.
 
 The figures are from [explorations/max_tree](../../explorations/max_tree/README.md), which also
 tries a tree of largest keys. That is faster only among far more entries.
@@ -333,7 +334,7 @@ const styx::mem::region_layout layout = { styx::col::layout_fingerprint(), my_ve
 | `slice.h` | `slice<T>`, a view of elements |
 | `array.h` | `fixed_array`, `block_array`, `view` |
 | `heap.h` | `heap<T, Order>` |
-| `scan_array.h` | `scan_array<T>`, `scan_search<T>` |
+| `scan_array.h`, `scan_array.inl` | `scan_array<T>`, `scan_search<T>` |
 | `ring.h` | `ring_buffer`, `fifo_queue`, `block_ring` |
 | `map.h`, `map.inl` | `hash_map`, `key_hash`, `copy_live` |
 | `unstable_map.h`, `unstable_map.inl` | `fixed_unstable_map` |

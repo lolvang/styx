@@ -220,6 +220,19 @@ below the range and one above. The contacts of the heap are like that too.
 Filling takes 0.32 ns per entry with both keys, 0.28 with only the largest and 0.21 with none.
 For 50,000 entries the smallest key costs 2 us per fill.
 
+`scan_array` has both since this: `search( a, b )` compares both ends, and each block keeps its
+smallest key. Finding everything from a up takes as long as before.
+
+| entries | fill | before | with the smallest key |
+|---:|---|---:|---:|
+| 49,984 | push | 1.70 | 1.76 |
+| 49,984 | push_all | 0.21 | 0.23 |
+| 49,984 | in blocks | 0.26 | 0.28 |
+
+Legend: ns per entry of 16 bytes, lower is better; clang, v4. It stays this close because the four
+running largest and smallest keys are in one register each. As eight numbers of their own, writing
+in blocks took 0.38.
+
 ---
 
 ### A second level above the blocks

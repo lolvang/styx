@@ -11,7 +11,7 @@
 //   string_builder    appends text into an arena and finishes it as a str
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
-//   scan_array<T>     an array searched for keys of at least x without reading all of it
+//   scan_array<T>     an array searched for keys in a range without reading all of it
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
 //   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking

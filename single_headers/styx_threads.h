@@ -4488,7 +4488,7 @@ namespace styx {
 //   string_builder    appends text into an arena and finishes it as a str
 //   fixed_array<T>    an array whose capacity is given when it is made
 //   block_array<T>    an array that grows in fixed blocks behind a directory
-//   scan_array<T>     an array searched for keys of at least x without reading all of it
+//   scan_array<T>     an array searched for keys in a range without reading all of it
 //   (the dedicated array is mem::typed_growing_arena<T>, with view() for its slice)
 //   heap<T, Order>    a binary heap on one of the arrays: the item that comes first at the top
 //   hash_map<K, V>    a hash map with its entries in insertion order, erase by marking
@@ -6439,8 +6439,8 @@ namespace styx {
     };
   } // namespace col
 } // namespace styx
+#include <cmath> // INFINITY
 #include <cstddef>
-#include <new>
 #include <type_traits>
 
 #include <cmath> // INFINITY
@@ -6453,94 +6453,147 @@ namespace styx {
 namespace styx {
   namespace col {
     namespace helpers {
-      // Below every number; the largest key of no entries.
-      constexpr fp32 no_key = -INFINITY;
+      // The smallest and largest of some keys, passing by NaN.
+      struct key_range {
+        fp32 smallest, largest;
+      };
+      // Of none: no search finds anything in it.
+      constexpr key_range no_keys = { INFINITY, -INFINITY };
 
-      // most when key is NaN.
+      // least or most when key is NaN.
+      inline fp32 smaller_key( fp32 least, fp32 key ) { return key < least ? key : least; }
       inline fp32 larger_key( fp32 most, fp32 key ) { return key > most ? key : most; }
+
+      inline key_range with_key( key_range r, fp32 key ) {
+        return key_range{ smaller_key( r.smallest, key ), larger_key( r.largest, key ) };
+      }
+      inline key_range both_ranges( key_range a, key_range b ) {
+        return key_range{
+          smaller_key( a.smallest, b.smallest ), larger_key( a.largest, b.largest )
+        };
+      }
 
       template <class T> inline fp32 key_of( const T &entry ) {
         return *reinterpret_cast<const fp32 *>( &entry );
       }
 
-      // A bit for each of 16 values that is at least x; none for NaN.
-      inline uint32 at_least_16( const fp32 *p, fp32 x ) {
+      // A bit for each i below 16 with high[i] at least `least` and low[i] at most `most`; none for
+      // NaN. With both the same array, the values from least to most.
+      inline uint32 between_16( const fp32 *high, fp32 least, const fp32 *low, fp32 most ) {
 #if defined( VECMATH_HAS_AVX512 )
-        return _mm512_cmp_ps_mask( _mm512_loadu_ps( p ), _mm512_set1_ps( x ), _CMP_GE_OQ );
+        const __mmask16 up =
+          _mm512_cmp_ps_mask( _mm512_loadu_ps( high ), _mm512_set1_ps( least ), _CMP_GE_OQ );
+        return _mm512_mask_cmp_ps_mask(
+          up, _mm512_loadu_ps( low ), _mm512_set1_ps( most ), _CMP_LE_OQ
+        );
 #elif defined( VECMATH_HAS_AVX )
-        const __m256 limit = _mm256_set1_ps( x );
-        const __m256 low   = _mm256_cmp_ps( _mm256_loadu_ps( p ), limit, _CMP_GE_OQ );
-        const __m256 high  = _mm256_cmp_ps( _mm256_loadu_ps( p + 8 ), limit, _CMP_GE_OQ );
-        return uint32( _mm256_movemask_ps( low ) ) | uint32( _mm256_movemask_ps( high ) ) << 8;
+        const __m256 bottom = _mm256_set1_ps( least ), top = _mm256_set1_ps( most );
+        uint32       found = 0;
+        for( uint32 i = 0; i < 16; i += 8 ) {
+          const __m256 up   = _mm256_cmp_ps( _mm256_loadu_ps( high + i ), bottom, _CMP_GE_OQ );
+          const __m256 down = _mm256_cmp_ps( _mm256_loadu_ps( low + i ), top, _CMP_LE_OQ );
+          found |= uint32( _mm256_movemask_ps( _mm256_and_ps( up, down ) ) ) << i;
+        }
+        return found;
 #elif defined( VECMATH_HAS_SSE2 )
-        const __m128 limit = _mm_set1_ps( x );
+        const __m128 bottom = _mm_set1_ps( least ), top = _mm_set1_ps( most );
         uint32       found = 0;
         for( uint32 i = 0; i < 16; i += 4 ) {
-          const __m128 is = _mm_cmpge_ps( _mm_loadu_ps( p + i ), limit );
-          found |= uint32( _mm_movemask_ps( is ) ) << i;
+          const __m128 up   = _mm_cmpge_ps( _mm_loadu_ps( high + i ), bottom );
+          const __m128 down = _mm_cmple_ps( _mm_loadu_ps( low + i ), top );
+          found |= uint32( _mm_movemask_ps( _mm_and_ps( up, down ) ) ) << i;
         }
         return found;
 #elif defined( VECMATH_HAS_NEON )
         const uint32      bits[4] = { 1, 2, 4, 8 };
         const uint32x4_t  bit     = vld1q_u32( bits );
-        const float32x4_t limit   = vdupq_n_f32( x );
-        uint32            found   = 0;
+        const float32x4_t bottom = vdupq_n_f32( least ), top = vdupq_n_f32( most );
+        uint32            found = 0;
         for( uint32 i = 0; i < 16; i += 4 ) {
-          found |= vaddvq_u32( vandq_u32( vcgeq_f32( vld1q_f32( p + i ), limit ), bit ) ) << i;
+          const uint32x4_t up   = vcgeq_f32( vld1q_f32( high + i ), bottom );
+          const uint32x4_t down = vcleq_f32( vld1q_f32( low + i ), top );
+          found |= vaddvq_u32( vandq_u32( vandq_u32( up, down ), bit ) ) << i;
         }
         return found;
 #else
         uint32 found = 0;
         for( uint32 i = 0; i < 16; ++i ) {
-          found |= uint32( p[i] >= x ) << i;
+          found |= ( uint32( high[i] >= least ) & uint32( low[i] <= most ) ) << i;
         }
         return found;
 #endif
       }
 
-      // A bit for each of 64 entries whose key is at least x.
-      template <class T> inline uint64 keys_at_least( const T *entries, fp32 x ) {
+#if defined( VECMATH_HAS_SSE2 )
+      // The keys of four entries.
+      template <class T> inline __m128 keys_of_4( const T *e ) {
+        if constexpr( sizeof( T ) == sizeof( fp32 ) ) {
+          return _mm_loadu_ps( reinterpret_cast<const fp32 *>( e ) );
+        } else {
+          const __m128 a = _mm_load_ss( reinterpret_cast<const fp32 *>( e ) );
+          const __m128 b = _mm_load_ss( reinterpret_cast<const fp32 *>( e + 1 ) );
+          const __m128 c = _mm_load_ss( reinterpret_cast<const fp32 *>( e + 2 ) );
+          const __m128 d = _mm_load_ss( reinterpret_cast<const fp32 *>( e + 3 ) );
+          return _mm_movelh_ps( _mm_unpacklo_ps( a, b ), _mm_unpacklo_ps( c, d ) );
+        }
+      }
+#endif
+
+      // A bit for each of 64 entries with a key from least to most.
+      template <class T> inline uint64 keys_between( const T *entries, fp32 least, fp32 most ) {
         uint64 found = 0;
         if constexpr( sizeof( T ) == sizeof( fp32 ) ) { // the keys lie together
           const fp32 *keys = reinterpret_cast<const fp32 *>( entries );
           for( uint32 i = 0; i < 64; i += 16 ) {
-            found |= uint64( at_least_16( keys + i, x ) ) << i;
+            found |= uint64( between_16( keys + i, least, keys + i, most ) ) << i;
           }
         } else {
 #if defined( VECMATH_HAS_SSE2 )
-          const __m128 limit = _mm_set1_ps( x );
+          const __m128 bottom = _mm_set1_ps( least ), top = _mm_set1_ps( most );
           for( uint32 i = 0; i < 64; i += 4 ) {
-            const __m128 a    = _mm_load_ss( reinterpret_cast<const fp32 *>( entries + i ) );
-            const __m128 b    = _mm_load_ss( reinterpret_cast<const fp32 *>( entries + i + 1 ) );
-            const __m128 c    = _mm_load_ss( reinterpret_cast<const fp32 *>( entries + i + 2 ) );
-            const __m128 d    = _mm_load_ss( reinterpret_cast<const fp32 *>( entries + i + 3 ) );
-            const __m128 keys = _mm_movelh_ps( _mm_unpacklo_ps( a, b ), _mm_unpacklo_ps( c, d ) );
-            found |= uint64( _mm_movemask_ps( _mm_cmpge_ps( keys, limit ) ) ) << i;
+            const __m128 keys = keys_of_4( entries + i );
+            const __m128 is = _mm_and_ps( _mm_cmpge_ps( keys, bottom ), _mm_cmple_ps( keys, top ) );
+            found |= uint64( _mm_movemask_ps( is ) ) << i;
           }
 #else
           for( uint32 i = 0; i < 64; ++i ) {
-            found |= uint64( key_of( entries[i] ) >= x ) << i;
+            const fp32 key = key_of( entries[i] );
+            found |= uint64( uint32( key >= least ) & uint32( key <= most ) ) << i;
           }
 #endif
         }
         return found;
       }
 
-      // The largest key of n entries, passing by NaN; no_key for none. Four at a time, as one
-      // running largest would make each key wait for the one before.
-      template <class T> inline fp32 largest_key( const T *entries, usize n ) {
-        fp32  a = no_key, b = no_key, c = no_key, d = no_key;
-        usize i = 0;
+      // The range of n entries' keys. Four at a time, as one running range would make each key wait
+      // for the one before.
+      template <class T> inline key_range range_of( const T *entries, usize n ) {
+        key_range r[4] = { no_keys, no_keys, no_keys, no_keys };
+        usize     i    = 0;
+#if defined( VECMATH_HAS_SSE2 )
+        __m128 low = _mm_set1_ps( INFINITY ), high = _mm_set1_ps( -INFINITY );
         for( ; i + 4 <= n; i += 4 ) {
-          a = larger_key( a, key_of( entries[i] ) );
-          b = larger_key( b, key_of( entries[i + 1] ) );
-          c = larger_key( c, key_of( entries[i + 2] ) );
-          d = larger_key( d, key_of( entries[i + 3] ) );
+          const __m128 keys = keys_of_4( entries + i );
+          low               = _mm_min_ps( keys, low ); // the second one when a key is NaN
+          high              = _mm_max_ps( keys, high );
         }
+        alignas( 16 ) fp32 smallest[4], largest[4];
+        _mm_store_ps( smallest, low );
+        _mm_store_ps( largest, high );
+        for( uint32 k = 0; k < 4; ++k ) {
+          r[k] = key_range{ smallest[k], largest[k] };
+        }
+#else
+        for( ; i + 4 <= n; i += 4 ) {
+          for( uint32 k = 0; k < 4; ++k ) {
+            r[k] = with_key( r[k], key_of( entries[i + k] ) );
+          }
+        }
+#endif
         for( ; i < n; ++i ) {
-          a = larger_key( a, key_of( entries[i] ) );
+          r[0] = with_key( r[0], key_of( entries[i] ) );
         }
-        return larger_key( larger_key( a, b ), larger_key( c, d ) );
+        return both_ranges( both_ranges( r[0], r[1] ), both_ranges( r[2], r[3] ) );
       }
     } // namespace helpers
   } // namespace col
@@ -6554,7 +6607,7 @@ namespace styx {
     // change while it runs.
     template <class T> struct scan_search {
       const scan_array<T> *array;
-      fp32                 x;
+      fp32                 least, most;
       usize                index;   // of the entry next() gave last
       usize                block;   // the block being read
       uint64               entries; // a bit for each entry of it still to give
@@ -6562,13 +6615,13 @@ namespace styx {
       uint32               open;    // a bit for each of them still to open
       usize                ahead;   // the first block not yet looked at
 
-      // The next entry with a key of at least x, in the array's order; nullptr after the last.
+      // The next entry with a key from least to most, in the array's order; nullptr after the last.
       const T *next();
     };
 
-    // An array for finding the few entries with a key of at least some x without reading all of
-    // them: the contacts that hit hard, the timers that are due. An entry's key is the fp32 it
-    // starts with:
+    // An array for finding the few entries with a key in some range without reading all of them:
+    // the contacts that hit hard, the timers that are due. An entry's key is the fp32 it starts
+    // with:
     //
     //   struct hit {
     //     fp32   speed; // the key
@@ -6576,28 +6629,28 @@ namespace styx {
     //   };
     //   col::scan_array<hit> hits( arena );
     //   hits.push( hit{ 3, a, b } );
-    //   col::scan_search<hit> s = hits.search( 2 );
+    //   col::scan_search<hit> s = hits.search( 2 ); // at least 2; ( 2, 5 ) for 2 to 5
     //   while( const hit *h = s.next() ) { ... }
     //
-    // It is two arrays: the entries, in blocks of 64, and the largest key of each block. A search
-    // sweeps the short one and reads only the blocks that hold something. That is fast when few
-    // blocks do; when most of them do, a plain array is as good. One call of next() finds just
-    // the first.
+    // It is the entries, in blocks of 64, and the largest and smallest key of each block. A search
+    // sweeps those and reads only the blocks that may hold something. That is fast when few blocks
+    // do: for the largest or the smallest keys, and for any others when neighbours are alike. When
+    // most blocks do, as for a middle range of keys in no order, a plain array is as good. One call
+    // of next() finds just the first.
     //
-    // For the smallest keys, at most x, store them with the sign changed and search for -x. A key
-    // that is NaN is never found. A key rounded from an fp64 must be rounded up, and x down, for
-    // none to be missed.
+    // A key that is NaN is never found. Keys rounded from fp64 can fall just outside a range whose
+    // ends were rounded too: round the ends outwards, for none to be missed.
     //
     // It grows as block_array does: blocks from a shared arena behind a directory, so no entry
     // ever moves. pop(), clear() and a smaller resize() keep the blocks, and later pushes fill them
-    // again. It takes nothing before the first push; then 64 T at a time, and 12 bytes per block
-    // for the directory and the largest keys, which start with room for 16 blocks and double, the
-    // old ones staying in the arena.
+    // again. It takes nothing before the first push; then 64 T at a time, and 16 bytes per block
+    // for the directory and the largest and smallest keys, which start with room for 16 blocks and
+    // double, the old ones staying in the arena.
     //
-    // Entries are read through operator[] and changed with set(), which keeps the largest key
-    // right. The fields are public: many entries can also be written straight into the blocks,
-    // with update_block() after. Several threads can fill one array that way, after a resize(),
-    // each its own blocks.
+    // Entries are read through operator[] and changed with set(), which keeps its block's
+    // largest and smallest key right. The fields are public: many entries can also be written
+    // straight into the blocks, with update_block() after. Several threads can fill one array that
+    // way, after a resize(), each its own blocks.
     template <class T> struct scan_array {
       static_assert(
         std::is_trivially_copyable<T>::value && std::is_standard_layout<T>::value &&
@@ -6607,213 +6660,276 @@ namespace styx {
       static constexpr usize per_block = 64;
 
       mem::arena_ref arena;
-      T            **dir;     // the blocks, each T[per_block]; null before the first push
-      fp32          *largest; // the largest key of each block in use
-      usize          blocks;  // blocks in use
-      usize          taken;   // blocks taken from the arena: in use, then kept for reuse
-      usize          dir_cap; // blocks that dir and largest have room for, a multiple of 16
-      usize          count;   // entries
-      usize          resets;  // the arena's reset count when the directory was first taken
+      T            **dir;      // the blocks, each T[per_block]; null before the first push
+      fp32          *largest;  // the largest key of each block in use
+      fp32          *smallest; // and the smallest
+      usize          blocks;   // blocks in use
+      usize          taken;    // blocks taken from the arena: in use, then kept for reuse
+      usize          dir_cap;  // blocks that those three have room for, a multiple of 16
+      usize          count;    // entries
+      usize          resets;   // the arena's reset count when the directory was first taken
 
       explicit scan_array( mem::arena_ref a )
-      : arena( a ), dir( nullptr ), largest( nullptr ), blocks( 0 ), taken( 0 ), dir_cap( 0 ),
-        count( 0 ), resets( a.reset_count() ) {}
+      : arena( a ), dir( nullptr ), largest( nullptr ), smallest( nullptr ), blocks( 0 ),
+        taken( 0 ), dir_cap( 0 ), count( 0 ), resets( a.reset_count() ) {}
       scan_array( const scan_array & )            = delete;
       scan_array &operator=( const scan_array & ) = delete;
       scan_array( scan_array &&other ) noexcept : arena( other.arena ) { take( other ); }
       // The old entries stay in their arena until its reset.
-      scan_array &operator=( scan_array &&other ) noexcept {
-        if( this != &other ) {
-          arena = other.arena;
-          take( other );
-        }
-        return *this;
-      }
+      scan_array &operator=( scan_array &&other ) noexcept;
 
       // Adds one entry. Many at once are faster with push_all().
-      const T *push( const T &value ) {
-        if( count == taken * per_block ) {
-          make_room( taken + 1, true );
-        }
-        return add( value );
-      }
+      const T *push( const T &value );
       // nullptr, changing nothing, when the arena is full.
-      const T *try_push( const T &value ) {
-        if( count == taken * per_block && !make_room( taken + 1, false ) ) {
-          return nullptr;
-        }
-        return add( value );
-      }
-      void push_all( const T *values, usize n ) {
-        reserve( count + n );
-        while( n != 0 ) {
-          const usize in_block = count % per_block;
-          const usize left     = per_block - in_block;
-          const usize now      = n < left ? n : left;
-          mem::copy( dir[count / per_block] + in_block, values, now * sizeof( T ) );
-          if( in_block == 0 ) {
-            largest[blocks++] = helpers::no_key;
-          }
-          largest[blocks - 1] =
-            helpers::larger_key( largest[blocks - 1], helpers::largest_key( values, now ) );
-          count += now;
-          values += now;
-          n -= now;
-        }
-      }
+      const T *try_push( const T &value );
+      void     push_all( const T *values, usize n );
 
       // Takes the blocks for n entries in all, in one piece if there are several to take.
-      void reserve( usize n ) {
-        helpers::check_resets( arena, dir, resets, "scan_array" );
-        if( blocks_for( n ) > taken ) {
-          make_room( blocks_for( n ), true );
-        }
-      }
+      void reserve( usize n );
 
       // Makes the count n. Entries added are whatever the memory held: write each one, then call
       // update_block() for each block they are in, before the next search.
-      void resize( usize n ) {
-        reserve( n );
-        const usize old = blocks;
-        const bool  cut = n < count;
-        count           = n;
-        blocks          = blocks_for( n );
-        for( usize k = old; k < blocks; ++k ) {
-          largest[k] = helpers::no_key;
-        }
-        if( cut && n % per_block != 0 ) {
-          update_block( blocks - 1 );
-        }
-      }
+      void resize( usize n );
 
-      // Finds block k's largest key again, after its entries were written to directly.
-      void update_block( usize k ) {
-        const slice<T> b = block( k );
-        largest[k]       = helpers::largest_key( b.data, b.count );
-      }
+      // Finds block k's largest and smallest key again, after its entries were written to directly.
+      void update_block( usize k );
 
-      // Changes entry i. Reads its whole block again only when its key was the largest and became
-      // smaller.
-      void set( usize i, const T &value ) {
-        const T     v   = value; // which may be entry i itself
-        const fp32  was = helpers::key_of( ( *this )[i] ), key = helpers::key_of( v );
-        const usize k         = i / per_block;
-        dir[k][i % per_block] = v;
-        if( key >= largest[k] ) {
-          largest[k] = key;
-        } else if( was == largest[k] ) {
-          update_block( k );
-        }
-      }
+      // Changes entry i. Reads its whole block again only when its key was the largest or
+      // the smallest and isn't any more.
+      void set( usize i, const T &value );
 
       // Ends the last n entries; false, changing nothing, when fewer are there.
-      bool pop( usize n = 1 ) {
-        if( n > count ) {
-          return false;
-        }
-        resize( count - n );
-        return true;
-      }
-      void clear() {
-        count  = 0;
-        blocks = 0;
-      }
+      bool pop( usize n = 1 );
+      void clear();
 
-      const T &operator[]( usize i ) const {
-        helpers::check_resets( arena, dir, resets, "scan_array" );
-        helpers::check_index( i, count, "scan_array" );
-        return dir[i / per_block][i % per_block];
-      }
+      const T &operator[]( usize i ) const;
 
       // Block k's entries: per_block of them, fewer in the last block.
-      slice<T> block( usize k ) const {
-        helpers::check_resets( arena, dir, resets, "scan_array" );
-        helpers::check_index( k, blocks, "scan_array block" );
-        return slice<T>{ dir[k], k + 1 < blocks ? per_block : count - k * per_block };
-      }
+      slice<T> block( usize k ) const;
 
       // The entries with a key of at least x, in the array's order, through next().
-      scan_search<T> search( fp32 x ) const {
-        helpers::check_resets( arena, dir, resets, "scan_array" );
-        return scan_search<T>{ this, x, 0, 0, 0, 0, 0, 0 };
-      }
+      scan_search<T> search( fp32 x ) const { return search( x, INFINITY ); }
+
+      // Those with a key from least to most, both included. search( -INFINITY, x ) gives all of at
+      // most x.
+      scan_search<T> search( fp32 least, fp32 most ) const;
 
       private:
-      static constexpr usize blocks_for( usize n ) {
-        return n / per_block + ( n % per_block != 0 ? 1 : 0 );
-      }
-
-      void take( scan_array &other ) {
-        dir           = other.dir;
-        largest       = other.largest;
-        blocks        = other.blocks;
-        taken         = other.taken;
-        dir_cap       = other.dir_cap;
-        count         = other.count;
-        resets        = other.resets;
-        other.dir     = nullptr;
-        other.largest = nullptr;
-        other.blocks  = 0;
-        other.taken   = 0;
-        other.dir_cap = 0;
-        other.count   = 0;
-      }
-
-      const T *add( const T &value ) {
-        helpers::check_resets( arena, dir, resets, "scan_array" );
-        const usize k = count / per_block;
-        const T    *e = new( dir[k] + count % per_block ) T( value );
-        if( k == blocks ) {
-          largest[k] = helpers::no_key;
-          ++blocks;
-        }
-        largest[k] = helpers::larger_key( largest[k], helpers::key_of( *e ) );
-        ++count;
-        return e;
-      }
-
-      void *bytes( usize n, usize size, usize align, bool must ) {
-        const usize all = mem::helpers::element_bytes( n, size, "scan_array" );
-        return must ? arena.push_bytes( all, align ) : arena.try_push_bytes( all, align );
-      }
+      static constexpr usize blocks_for( usize n );
+      helpers::key_range     range_of_block( usize k ) const;
+      void                   keep_range( usize k, helpers::key_range r );
+      void                   take( scan_array &other );
+      const T               *add( const T &value );
+      void                  *bytes( usize n, usize size, usize align, bool must );
 
       // Takes blocks up to `want` in all. When the arena is full: false, with nothing changed that
       // shows, or its failure if it must.
-      STYX_NOINLINE bool make_room( usize want, bool must ) {
-        helpers::check_resets( arena, dir, resets, "scan_array" );
-        if( dir == nullptr ) {
-          resets = arena.reset_count();
+      bool make_room( usize want, bool must );
+    };
+  } // namespace col
+} // namespace styx
+
+#include <cmath> // INFINITY
+#include <new>
+
+namespace styx {
+  namespace col {
+    template <class T>
+    inline scan_array<T> &scan_array<T>::operator=( scan_array &&other ) noexcept {
+      if( this != &other ) {
+        arena = other.arena;
+        take( other );
+      }
+      return *this;
+    }
+
+    template <class T> inline const T *scan_array<T>::push( const T &value ) {
+      if( count == taken * per_block ) {
+        make_room( taken + 1, true );
+      }
+      return add( value );
+    }
+
+    template <class T> inline const T *scan_array<T>::try_push( const T &value ) {
+      if( count == taken * per_block && !make_room( taken + 1, false ) ) {
+        return nullptr;
+      }
+      return add( value );
+    }
+
+    template <class T> inline void scan_array<T>::push_all( const T *values, usize n ) {
+      reserve( count + n );
+      while( n != 0 ) {
+        const usize in_block = count % per_block;
+        const usize left     = per_block - in_block;
+        const usize now      = n < left ? n : left;
+        mem::copy( dir[count / per_block] + in_block, values, now * sizeof( T ) );
+        if( in_block == 0 ) {
+          keep_range( blocks++, helpers::no_keys );
         }
-        if( want > dir_cap ) {
-          const usize twice = dir_cap * 2;
-          const usize cap   = ( ( want > twice ? want : twice ) + 15 ) / 16 * 16;
-          T         **d = static_cast<T **>( bytes( cap, sizeof( T * ), alignof( T * ), must ) );
-          fp32       *l =
-            d == nullptr ? nullptr : static_cast<fp32 *>( bytes( cap, sizeof( fp32 ), 64, must ) );
-          if( l == nullptr ) {
-            return false;
-          }
-          if( taken != 0 ) {
-            mem::copy( d, dir, taken * sizeof( T * ) );
-            mem::copy( l, largest, blocks * sizeof( fp32 ) );
-          }
-          dir     = d;
-          largest = l;
-          dir_cap = cap;
-        }
-        const usize line  = alignof( T ) < 64 ? 64 : alignof( T );
-        const usize n     = want - taken;
-        T          *fresh = static_cast<T *>( bytes( n, per_block * sizeof( T ), line, must ) );
-        if( fresh == nullptr ) {
+        const helpers::key_range more = helpers::range_of( values, now );
+        keep_range( blocks - 1, helpers::both_ranges( range_of_block( blocks - 1 ), more ) );
+        count += now;
+        values += now;
+        n -= now;
+      }
+    }
+
+    template <class T> inline void scan_array<T>::reserve( usize n ) {
+      helpers::check_resets( arena, dir, resets, "scan_array" );
+      if( blocks_for( n ) > taken ) {
+        make_room( blocks_for( n ), true );
+      }
+    }
+
+    template <class T> inline void scan_array<T>::resize( usize n ) {
+      reserve( n );
+      const usize old = blocks;
+      const bool  cut = n < count;
+      count           = n;
+      blocks          = blocks_for( n );
+      for( usize k = old; k < blocks; ++k ) {
+        keep_range( k, helpers::no_keys );
+      }
+      if( cut && n % per_block != 0 ) {
+        update_block( blocks - 1 );
+      }
+    }
+
+    template <class T> inline void scan_array<T>::update_block( usize k ) {
+      const slice<T> b = block( k );
+      keep_range( k, helpers::range_of( b.data, b.count ) );
+    }
+
+    template <class T> inline void scan_array<T>::set( usize i, const T &value ) {
+      const T     v   = value; // which may be entry i itself
+      const fp32  was = helpers::key_of( ( *this )[i] ), key = helpers::key_of( v );
+      const usize k         = i / per_block;
+      dir[k][i % per_block] = v;
+      if( ( was == largest[k] && !( key >= was ) ) || ( was == smallest[k] && !( key <= was ) ) ) {
+        update_block( k );
+      } else {
+        keep_range( k, helpers::with_key( range_of_block( k ), key ) );
+      }
+    }
+
+    template <class T> inline bool scan_array<T>::pop( usize n ) {
+      if( n > count ) {
+        return false;
+      }
+      resize( count - n );
+      return true;
+    }
+
+    template <class T> inline void scan_array<T>::clear() {
+      count  = 0;
+      blocks = 0;
+    }
+
+    template <class T> inline const T &scan_array<T>::operator[]( usize i ) const {
+      helpers::check_resets( arena, dir, resets, "scan_array" );
+      helpers::check_index( i, count, "scan_array" );
+      return dir[i / per_block][i % per_block];
+    }
+
+    template <class T> inline slice<T> scan_array<T>::block( usize k ) const {
+      helpers::check_resets( arena, dir, resets, "scan_array" );
+      helpers::check_index( k, blocks, "scan_array block" );
+      return slice<T>{ dir[k], k + 1 < blocks ? per_block : count - k * per_block };
+    }
+
+    template <class T> inline scan_search<T> scan_array<T>::search( fp32 least, fp32 most ) const {
+      helpers::check_resets( arena, dir, resets, "scan_array" );
+      return scan_search<T>{ this, least, most, 0, 0, 0, 0, 0, 0 };
+    }
+
+    template <class T> constexpr usize scan_array<T>::blocks_for( usize n ) {
+      return n / per_block + ( n % per_block != 0 ? 1 : 0 );
+    }
+
+    template <class T> inline helpers::key_range scan_array<T>::range_of_block( usize k ) const {
+      return helpers::key_range{ smallest[k], largest[k] };
+    }
+
+    template <class T> inline void scan_array<T>::keep_range( usize k, helpers::key_range r ) {
+      smallest[k] = r.smallest;
+      largest[k]  = r.largest;
+    }
+
+    template <class T> inline void scan_array<T>::take( scan_array &other ) {
+      dir            = other.dir;
+      largest        = other.largest;
+      smallest       = other.smallest;
+      blocks         = other.blocks;
+      taken          = other.taken;
+      dir_cap        = other.dir_cap;
+      count          = other.count;
+      resets         = other.resets;
+      other.dir      = nullptr;
+      other.largest  = nullptr;
+      other.smallest = nullptr;
+      other.blocks   = 0;
+      other.taken    = 0;
+      other.dir_cap  = 0;
+      other.count    = 0;
+    }
+
+    template <class T> inline const T *scan_array<T>::add( const T &value ) {
+      helpers::check_resets( arena, dir, resets, "scan_array" );
+      const usize k = count / per_block;
+      const T    *e = new( dir[k] + count % per_block ) T( value );
+      if( k == blocks ) {
+        keep_range( k, helpers::no_keys );
+        ++blocks;
+      }
+      keep_range( k, helpers::with_key( range_of_block( k ), helpers::key_of( *e ) ) );
+      ++count;
+      return e;
+    }
+
+    template <class T>
+    inline void *scan_array<T>::bytes( usize n, usize size, usize align, bool must ) {
+      const usize all = mem::helpers::element_bytes( n, size, "scan_array" );
+      return must ? arena.push_bytes( all, align ) : arena.try_push_bytes( all, align );
+    }
+
+    template <class T> STYX_NOINLINE bool scan_array<T>::make_room( usize want, bool must ) {
+      helpers::check_resets( arena, dir, resets, "scan_array" );
+      if( dir == nullptr ) {
+        resets = arena.reset_count();
+      }
+      if( want > dir_cap ) {
+        const usize twice = dir_cap * 2;
+        const usize cap   = ( ( want > twice ? want : twice ) + 15 ) / 16 * 16;
+        T         **d     = static_cast<T **>( bytes( cap, sizeof( T * ), alignof( T * ), must ) );
+        fp32       *l     = // the largest, then the smallest
+          d == nullptr ? nullptr :
+                         static_cast<fp32 *>( bytes( cap, 2 * sizeof( fp32 ), 64, must ) );
+        if( l == nullptr ) {
           return false;
         }
-        for( usize i = 0; i < n; ++i ) {
-          dir[taken + i] = fresh + i * per_block;
+        if( taken != 0 ) {
+          mem::copy( d, dir, taken * sizeof( T * ) );
+          mem::copy( l, largest, blocks * sizeof( fp32 ) );
+          mem::copy( l + cap, smallest, blocks * sizeof( fp32 ) );
         }
-        taken = want;
-        return true;
+        dir      = d;
+        largest  = l;
+        smallest = l + cap;
+        dir_cap  = cap;
       }
-    };
+      const usize line  = alignof( T ) < 64 ? 64 : alignof( T );
+      const usize n     = want - taken;
+      T          *fresh = static_cast<T *>( bytes( n, per_block * sizeof( T ), line, must ) );
+      if( fresh == nullptr ) {
+        return false;
+      }
+      for( usize i = 0; i < n; ++i ) {
+        dir[taken + i] = fresh + i * per_block;
+      }
+      taken = want;
+      return true;
+    }
 
     template <class T> inline const T *scan_search<T>::next() {
       const scan_array<T> &a = *array;
@@ -6823,14 +6939,14 @@ namespace styx {
             return nullptr;
           }
           const usize left = a.blocks - ahead;
-          open             = helpers::at_least_16( a.largest + ahead, x );
+          open = helpers::between_16( a.largest + ahead, least, a.smallest + ahead, most );
           open &= left < 16 ? ( uint32( 1 ) << left ) - 1 : 0xffffu; // the rest hold anything
           group = ahead;
           ahead += 16;
         }
         block = group + styx::helpers::lowest_bit( open );
         open &= open - 1;
-        entries              = helpers::keys_at_least( a.dir[block], x );
+        entries              = helpers::keys_between( a.dir[block], least, most );
         const usize in_block = a.count - block * a.per_block;
         if( in_block < a.per_block ) {
           entries &= ( uint64( 1 ) << in_block ) - 1;
