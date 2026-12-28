@@ -17,7 +17,7 @@ namespace styx {
       ) {
         for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
           const uint32        at   = s.pair_index[k];
-          const avbd_contact &c    = s.pairs[at];
+          const avbd_contact &c    = record_of( s, at );
           const int           side = c.a == i ? 0 : 1;
           body_sum            sum  = empty_sum();
           add_pair( sum, c, side, s, st, t );
@@ -36,8 +36,8 @@ namespace styx {
         uint8 *uneven = scratch.push_array_zeroed<uint8>( w.body_count );
         bool   any    = false;
         for( uint32 i = 0; i < count; ++i ) {
-          const avbd_contact &c  = s.pairs[i];
-          const fp64          ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
+          const algo::edge c  = s.ends[i];
+          const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
           if( ia == 0 || ib == 0 || !s.hit[c.a] ) {
             continue;
           }
@@ -70,7 +70,7 @@ namespace styx {
 
       // The impulses of a contact that still change: its points', their sum and the friction's.
       struct held_contact {
-        uint32 pair;
+        uint32 record; // where its shape is
         fp64   push[geometric::manifold_point_room];
         fp64   all, drag[2];
       };
@@ -80,14 +80,12 @@ namespace styx {
       // two moving bodies the lighter one's force counts for more, by their masses, else only the
       // moving one's.
       inline held_contact share_force(
-        world &w, uint32 pair, const step_rows &s, const uint8 *afresh, fp64 h
+        world &w, const avbd_contact &c, const pair_force &f, const uint8 *afresh, fp64 h
       ) {
-        const avbd_contact &c = s.pairs[pair];
-        const pair_force   &f = s.forces[pair];
-        body               &a = w.bodies[c.a], &b = w.bodies[c.b];
-        const fp64          to_a      = a.inverse_mass / ( a.inverse_mass + b.inverse_mass );
-        const bool          both      = a.inverse_mass > 0 && b.inverse_mass > 0;
-        const vec3          couple[2] = {
+        body      &a = w.bodies[c.a], &b = w.bodies[c.b];
+        const fp64 to_a      = a.inverse_mass / ( a.inverse_mass + b.inverse_mass );
+        const bool both      = a.inverse_mass > 0 && b.inverse_mass > 0;
+        const vec3 couple[2] = {
           f.twist[0] - cross( c.arm_a[0], f.push[0] ), f.twist[1] - cross( c.arm_b[0], f.push[1] )
         };
         // on A, and the opposite on B; the sums hold the forces' negatives
@@ -110,7 +108,6 @@ namespace styx {
           to.angular_velocity = to.angular_velocity + to.inverse_inertia * dl;
         }
         held_contact out;
-        out.pair    = pair;
         out.all     = std::fmax( -dot( push, c.normal ) * h, 0.0 );
         out.drag[0] = -dot( push, c.tangent[0] ) * h;
         out.drag[1] = -dot( push, c.tangent[1] ) * h;
@@ -152,10 +149,11 @@ namespace styx {
       // Gives the bodies on contacts that were pushed unequally their velocities anew: from where
       // they would go by themselves and each contact's shared force, then in uneven_passes passes
       // over those contacts. Joined bodies keep theirs and get the difference. by_joint is null in
-      // a world without joints. Takes 1 byte per body and a held_contact per such contact from
-      // scratch.
+      // a world without joints. contact: per pair, the world's contact. Takes 1 byte per body, and
+      // 2.2 KB per such contact, from scratch.
       inline void even_velocities(
-        world &w, const step_rows &s, const avbd_start &st, uint32 count,
+        world &w, const step_rows &s, const avbd_start &st, const moved_points &points,
+        const avbd_contact_memory *memory, const uint32 *contact, uint32 count,
         const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
         const uint8 *uneven = mark_uneven( w, s, count, t, scratch );
@@ -173,18 +171,31 @@ namespace styx {
             afresh[i]          = 1;
           }
         }
-        held_contact *held = scratch.push_array<held_contact>( count );
-        uint32        kept = 0;
+        uint32 *pair = scratch.push_array<uint32>( count );
+        uint32  kept = 0;
         for( uint32 i = 0; i < count; ++i ) {
-          if( uneven[s.pairs[i].a] || uneven[s.pairs[i].b] ) {
-            held[kept++] = share_force( w, i, s, afresh, h );
+          if( uneven[s.ends[i].a] || uneven[s.ends[i].b] ) {
+            pair[kept++] = i;
           }
+        }
+        // their shape as the step began, and the points' forces as it left them
+        avbd_contact *shape = scratch.push_array<avbd_contact>( kept );
+        held_contact *held  = scratch.push_array<held_contact>( kept );
+        for( uint32 q = 0; q < kept; ++q ) {
+          const uint32  at = contact[pair[q]];
+          avbd_contact &c  = shape[q];
+          set_shape( c, w, points_of( w.contacts, points, at ), st, at );
+          for( uint32 k = 0; k < c.count; ++k ) {
+            c.push[k].lambda = memory[at].point[k].lambda_n;
+          }
+          held[q]        = share_force( w, c, s.forces[pair[q]], afresh, h );
+          held[q].record = q;
         }
         // back and forth, so that a push gets through a row of bodies either way
         for( uint32 pass = 0; pass < t.uneven_passes; ++pass ) {
           for( uint32 i = 0; i < kept; ++i ) {
             held_contact &g = held[pass % 2 == 0 ? i : kept - 1 - i];
-            hold_contact( w, s.pairs[g.pair], g, h );
+            hold_contact( w, shape[g.record], g, h );
           }
         }
       }

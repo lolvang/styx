@@ -214,24 +214,24 @@ have. If you have turned on flushing of tiny numbers to zero, results may differ
 |---|---|---:|---:|---:|---:|---:|
 | 384 bodies of every kind | contacts | 0.15 | 0.10 | 0.07 | 0.04 | 0.04 |
 | | soft step | 0.43 | 0.39 | 0.37 | 0.34 | 0.35 |
-| | AVBD | 0.35 | 0.35 | 0.28 | 0.25 | 0.23 |
+| | AVBD | 0.30 | 0.25 | 0.24 | 0.23 | 0.21 |
 | | whole step, soft step | 0.61 | 0.52 | 0.46 | 0.41 | 0.41 |
-| | whole step, AVBD | 0.53 | 0.48 | 0.37 | 0.32 | 0.29 |
+| | whole step, AVBD | 0.47 | 0.38 | 0.33 | 0.30 | 0.28 |
 | 3,000 in a heap | contacts | 4.5 | 2.7 | 1.6 | 0.85 | 0.45 |
 | | soft step | 3.6 | 2.5 | 1.8 | 1.1 | 0.75 |
-| | AVBD | 5.4 | 4.6 | 3.0 | 2.1 | 1.4 |
+| | AVBD | 4.2 | 3.3 | 2.4 | 1.6 | 1.1 |
 | | whole step, soft step | 8.8 | 5.9 | 4.0 | 2.5 | 1.8 |
-| | whole step, AVBD | 10.5 | 7.9 | 5.1 | 3.6 | 2.5 |
+| | whole step, AVBD | 9.3 | 6.7 | 4.6 | 3.1 | 2.2 |
 | stacks, 10,000 | contacts | 2.0 | 1.5 | 1.2 | 0.91 | 0.73 |
 | | soft step | 9.2 | 6.0 | 4.2 | 2.3 | 1.3 |
-| | AVBD | 9.9 | 8.2 | 5.8 | 4.3 | 3.3 |
+| | AVBD | 6.5 | 4.2 | 3.7 | 2.8 | 2.2 |
 | | whole step, soft step | 11.7 | 8.0 | 5.8 | 3.7 | 2.5 |
-| | whole step, AVBD | 12.4 | 10.1 | 7.4 | 5.7 | 4.5 |
+| | whole step, AVBD | 9.0 | 6.1 | 5.4 | 4.1 | 3.4 |
 | 10,000 in a storm | contacts | 4.7 | 2.6 | 1.5 | 0.82 | 0.46 |
 | | soft step | 4.1 | 2.4 | 1.6 | 1.0 | 0.61 |
-| | AVBD | 1.9 | 1.3 | 0.94 | 0.78 | 0.63 |
+| | AVBD | 1.8 | 1.1 | 1.0 | 0.77 | 0.62 |
 | | whole step, soft step | 10.5 | 6.8 | 4.9 | 3.6 | 2.8 |
-| | whole step, AVBD | 8.4 | 5.7 | 4.2 | 3.4 | 2.9 |
+| | whole step, AVBD | 8.2 | 5.5 | 4.2 | 3.3 | 2.8 |
 
 Legend: ms per step, lower is better, with the threads kept awake; clang, v4, on
 one half of a Ryzen 9 9950X3D (8 cores with 16 threads). What the whole step has besides the two
@@ -536,7 +536,7 @@ in two arenas by turns, with room for up to 5/4 of the pairs that the search is 
 sleeping bodies take 2,208 in the third. There is no limit but the arenas' own, and nothing else may
 push to those. AVBD's state takes 224 bytes more for each body, 320
 for each joint and 512 for each contact, the contacts' again in three arenas of their own. The
-scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 5 KB
+scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 2.7 KB
 with AVBD. With several threads the contact search puts up to 2,048 contacts there too, and each
 thread makes its manifolds in its own scratch arena. Each function's comment says what it takes.
 

@@ -432,7 +432,7 @@ namespace styx {
       inline mat6 coupling_of( uint32 i, uint32 parent, const step_rows &s, const joint_rows &js ) {
         mat6 out = {};
         for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const avbd_contact &c    = s.pairs[s.pair_index[k]];
+          const avbd_contact &c    = record_of( s, s.pair_index[k] );
           const int           side = c.a == i ? 0 : 1;
           if( parent == ( side == 0 ? c.b : c.a ) ) {
             const coupled_lines l = lines_of( c );
@@ -476,9 +476,9 @@ namespace styx {
           const uint32        k     = t.inside.index[q];
           const bool          joint = k < js.count;
           const coupled_lines lines =
-            joint ? lines_of( js.items[k] ) : lines_of( s.pairs[k - js.count] );
-          const uint32 a = joint ? js.items[k].a : s.pairs[k - js.count].a;
-          const uint32 b = joint ? js.items[k].b : s.pairs[k - js.count].b;
+            joint ? lines_of( js.items[k] ) : lines_of( record_of( s, k - js.count ) );
+          const uint32 a = joint ? js.items[k].a : s.ends[k - js.count].a;
+          const uint32 b = joint ? js.items[k].b : s.ends[k - js.count].b;
           for( uint32 x = 0; x < lines.count; ++x ) {
             couple_line( l, lines.line[x], last - t.place[a], last - t.place[b] );
           }

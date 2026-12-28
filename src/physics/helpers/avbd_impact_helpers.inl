@@ -110,15 +110,14 @@ namespace styx {
       // The normal row of contact i's point k. It may close its gap within the step, and bounces
       // where it would close it faster than the world's threshold.
       inline impact_row point_row(
-        const world &w, uint32 i, const contact_points &points, uint32 k, fp64 h
+        const world &w, uint32 i, const geometric::manifold_point &p, fp64 h
       ) {
-        const contact_key               &c  = w.contacts.keys[i];
-        const geometric::manifold_point &p  = points.p[k];
-        const body                      &ba = w.bodies[c.a];
-        const body                      &bb = w.bodies[c.b];
-        const vec3                       n  = w.contacts.manifolds[i].normal;
-        const vec3                       ra = p.point_a - ba.position, rb = p.point_b - bb.position;
-        impact_row                       r =
+        const contact_key &c  = w.contacts.keys[i];
+        const body        &ba = w.bodies[c.a];
+        const body        &bb = w.bodies[c.b];
+        const vec3         n  = w.contacts.manifolds[i].normal;
+        const vec3         ra = p.point_a - ba.position, rb = p.point_b - bb.position;
+        impact_row         r =
           impact_row_of( w, c.a, c.b, impact_push, n, cross( ra, n ), -cross( rb, n ) );
         r.target         = -std::fmax( p.distance, 0.0 ) / h;
         const fp64 speed = speed_of( w, r );
@@ -136,22 +135,19 @@ namespace styx {
       }
 
       // The friction row of the same point, along the way it slides.
-      inline impact_row slide_row(
-        const world &w, uint32 i, const contact_points &points, uint32 k
-      ) {
-        const contact_key               &c    = w.contacts.keys[i];
-        const geometric::manifold_point &p    = points.p[k];
-        const body                      &ba   = w.bodies[c.a];
-        const body                      &bb   = w.bodies[c.b];
-        const vec3                       n    = w.contacts.manifolds[i].normal;
-        const vec3                       half = n * ( p.distance * 0.5 );
-        const vec3 ra = p.point_a - half - ba.position, rb = p.point_b + half - bb.position;
-        const vec3 slip  = ba.velocity + cross( ba.angular_velocity, ra ) - bb.velocity -
-                           cross( bb.angular_velocity, rb );
-        const vec3 along = slip - n * dot( slip, n );
-        const fp64 speed = len( along );
-        const vec3 t     = speed > 1e-6 ? along / speed : any_perpendicular( n );
-        impact_row r =
+      inline impact_row slide_row( const world &w, uint32 i, const geometric::manifold_point &p ) {
+        const contact_key &c    = w.contacts.keys[i];
+        const body        &ba   = w.bodies[c.a];
+        const body        &bb   = w.bodies[c.b];
+        const vec3         n    = w.contacts.manifolds[i].normal;
+        const vec3         half = n * ( p.distance * 0.5 );
+        const vec3         ra = p.point_a - half - ba.position, rb = p.point_b + half - bb.position;
+        const vec3         slip  = ba.velocity + cross( ba.angular_velocity, ra ) - bb.velocity -
+                                   cross( bb.angular_velocity, rb );
+        const vec3         along = slip - n * dot( slip, n );
+        const fp64         speed = len( along );
+        const vec3         t     = speed > 1e-6 ? along / speed : any_perpendicular( n );
+        impact_row         r =
           impact_row_of( w, c.a, c.b, impact_slide, t, cross( ra, t ), -cross( rb, t ) );
         r.friction = std::sqrt( ba.friction * bb.friction );
         return r;
@@ -186,7 +182,7 @@ namespace styx {
       // a tree is hit a row of 192 bytes for each line of its joints and two for each point of its
       // contacts, 48 bytes per body and 32 per contact from scratch.
       inline const fp64 *take_impacts(
-        world &w, avbd_state &state, const joint_rows &js, const contact_points *points,
+        world &w, avbd_state &state, const joint_rows &js, const moved_points &points,
         const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set  &cs    = w.contacts;
@@ -207,7 +203,7 @@ namespace styx {
           }
           room += 2 * c.count;
           for( uint32 k = 0; k < c.count; ++k ) {
-            const impact_row r = point_row( w, i, points[i], k, h );
+            const impact_row r = point_row( w, i, points_of( cs, points, i )[k], h );
             if( speed_of( w, r ) - r.target < -t.impact_speed ) {
               hit[root[c.a]] |= joined_a ? 1 : 0;
               hit[root[c.b]] |= joined_b ? 1 : 0;
@@ -242,8 +238,8 @@ namespace styx {
           const bool         in_b = is_joined( js, c.b ) && hit[root[c.b]];
           for( uint32 k = 0; k < c.count && ( in_a || in_b ); ++k ) {
             point[count]         = most * i + k;
-            rows[count]          = point_row( w, i, points[i], k, h );
-            rows[count + 1]      = slide_row( w, i, points[i], k );
+            rows[count]          = point_row( w, i, points_of( cs, points, i )[k], h );
+            rows[count + 1]      = slide_row( w, i, points_of( cs, points, i )[k] );
             rows[count + 1].push = count;
             count += 2;
           }

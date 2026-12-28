@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../algo/algo.h"
 #include "avbd_contact_helpers.inl"
 #include "avbd_matrix_helpers.inl"
 
@@ -136,8 +137,12 @@ namespace styx {
       // predicted pose, its inertia in the world, and the mass term's 1 / step^2. With joints, also
       // which bodies step by BDF2, whose step is shorter there, and each one's joint tree.
       struct step_rows {
-        avbd_contact *pairs;
-        const uint32 *first_pair, *pair_index;
+        const algo::edge *ends;                    // per pair, its bodies
+        const uint32     *first_pair, *pair_index; // per body, its pairs
+        // the records, of the pairs with a body that isn't solved in lanes, and each pair's place
+        // among them
+        avbd_contact *records;
+        const uint32 *record;
         vec3         *inertial;
         quat         *turn;
         mat3         *inertia;
@@ -148,7 +153,12 @@ namespace styx {
         pair_force   *forces; // per pair, noted as those bodies move
       };
 
-      constexpr uint32 no_tree = 0xFFFFFFFFu;
+      constexpr uint32 no_tree   = 0xFFFFFFFFu;
+      constexpr uint32 no_record = 0xFFFFFFFFu;
+
+      inline avbd_contact &record_of( const step_rows &s, uint32 pair ) {
+        return s.records[s.record[pair]];
+      }
 
       inline fp64 weight_of( const step_rows &s, uint32 i ) {
         return s.smooth != nullptr && s.smooth[i] ? s.smooth_weight : s.weight;
@@ -197,7 +207,7 @@ namespace styx {
         sum.push  = ( b.position - s.inertial[i] ) * mh;
         sum.twist = inertia * rotation_delta( b.rotation, s.turn[i] ) * ih2;
         for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const avbd_contact &c = s.pairs[s.pair_index[k]];
+          const avbd_contact &c = record_of( s, s.pair_index[k] );
           add_pair( sum, c, c.a == i ? 0 : 1, s, st, t );
         }
         return sum;

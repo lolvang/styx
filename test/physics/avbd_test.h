@@ -786,5 +786,166 @@ namespace styx {
       CHECK( s.state.joints[0].generation != before );
       CHECK( len( s.w.joints[0].impulse.force ) < 1e-6 * held );
     }
+
+    // How far x is from what it should be, beside its own size and `unit`.
+    inline fp64 off_by( fp64 x, fp64 want, fp64 unit = 1 ) {
+      return std::fabs( x - want ) / ( std::fabs( want ) + unit );
+    }
+
+    template <class V> fp64 off_by( const V &v, uint32 i, const vec3 &want ) {
+      using batch::wide::lane;
+      return std::fmax(
+        std::fmax( off_by( lane( v.x, i ), want.x ), off_by( lane( v.y, i ), want.y ) ),
+        off_by( lane( v.z, i ), want.z )
+      );
+    }
+
+    // Bodies in lanes have their pairs' rows built several at a time, and others one by one. Both
+    // must come to the same, seen from either body.
+    TEST_CASE( "physics_avbd_rows_in_lanes" ) {
+      namespace help = physics::helpers;
+      using F        = help::f64x4;
+      using batch::wide::lane;
+      using batch::wide::set_lane;
+      avbd_scene       s( 41 );
+      split_mix::Rng64 rng( 5 );
+      s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
+      for( uint32 i = 0; i < 40; ++i ) {
+        const vec3 at( i % 3 * 0.9, 0.6 + 1.1 * ( i / 9 ), i / 3 % 3 * 0.9 );
+        body      &b = s.add(
+          i % 3 == 0 ? geo::make_sphere( at, 0.5 ) :
+                       geo::make_box( at, quat::rotation_y( 0.1 * i ), vec3( 0.4 ) ),
+          i % 5 == 0 ? 5000 : 500
+        );
+        b.rolling          = i % 2 == 0 ? 0.3 : 0;
+        b.friction         = rng.drand( 0.2, 1 );
+        b.angular_velocity = vec3( rng.drand( -3, 3 ), rng.drand( -3, 3 ), rng.drand( -3, 3 ) );
+      }
+      fp64   worst = 0;
+      uint32 seen = 0, hit = 0;
+      for( uint32 step = 0; step < 60; ++step ) {
+        s.run( 1 );
+        const world       &w     = s.w;
+        const uint32       count = w.contacts.count;
+        const usize        mark  = s.scratch.pos();
+        mem::arena_ref     room  = s.scratch;
+        const avbd_options o     = s.o.avbd;
+        algo::edge        *ends  = room.push_array<algo::edge>( count );
+        uint32            *self  = room.push_array<uint32>( count );
+        help::avbd_start   start;
+        start.position = room.push_array<vec3>( w.body_count );
+        for( uint32 i = 0; i < w.body_count; ++i ) {
+          start.position[i] = w.bodies[i].position;
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const contact_key &c = w.contacts.keys[i];
+          ends[i] =
+            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+          self[i] = i;
+        }
+        const algo::key_groups by_body = algo::edges_by_node( { ends, count }, w.body_count, room );
+        help::row_source       from    = {};
+        from.w                         = &w;
+        from.o                         = &o;
+        from.h                         = s.dt;
+        from.start                     = &start;
+        from.contact                   = self;
+        from.memory                    = s.state.contacts.items;
+        from.loads                     = help::add_loads( w, ends, by_body, nullptr, room );
+        from.spares                    = help::make_spares( room );
+        from.marks                     = room.push_array<uint8>( count + 1 );
+        for( uint32 first = 0; first + F::width <= count; ++first ) {
+          // the contacts from `first`, every other lane seen from B
+          help::wide_pair<F>  p;
+          help::wide_push<F>  push[geometric::manifold_point_room];
+          help::wide_taken<F> of;
+          const body         *bodies[2][F::width];
+          const vec3         *at[2][F::width];
+          p.push  = push;
+          p.count = 0;
+          for( uint32 i = 0; i < F::width; ++i ) {
+            const contact_key     &c      = w.contacts.keys[first + i];
+            const uint32           side   = ( first + i ) % 2;
+            const uint32           own    = side == 0 ? c.a : c.b;
+            const uint32           other  = side == 0 ? c.b : c.a;
+            const help::pair_share mine   = help::share_of( from, own, other );
+            const help::pair_share theirs = help::share_of( from, other, own );
+            of.normal[i]                  = &w.contacts.manifolds[first + i].normal;
+            of.points[i]                  = w.contacts.manifolds[first + i].points;
+            of.memory[i]                  = &from.memory[first + i];
+            of.count[i]                   = c.count;
+            p.count                       = c.count > p.count ? c.count : p.count;
+            set_lane( p.side, i, side );
+            set_lane( of.calm_own, i, mine.calm );
+            set_lane( of.calm_other, i, theirs.calm );
+            set_lane( of.hit_own, i, mine.hit );
+            set_lane( of.hit_other, i, theirs.hit );
+            set_lane( of.per_step, i, 1 / ( s.dt * s.dt ) );
+            bodies[0][i] = &w.bodies[own];
+            bodies[1][i] = &w.bodies[other];
+            at[0][i]     = &start.position[own];
+            at[1][i]     = &start.position[other];
+          }
+          const uint32 hits = help::set_rows(
+            p, of, help::take_end<F>( bodies[0], at[0] ), help::take_end<F>( bodies[1], at[1] ),
+            from
+          );
+          for( uint32 i = 0; i < F::width; ++i ) {
+            const uint32 contact = first + i;
+            if( of.count[i] == 0 ) {
+              continue;
+            }
+            help::avbd_contact c;
+            help::set_contact( c, w, of.points[i], start, *of.memory[i], contact, o );
+            help::share_stiffness( c, from, contact );
+            const int  b       = int( contact % 2 );
+            const fp64 sign    = b == 0 ? 1 : -1;
+            const fp64 ramp[2] = { o.tuning.ramp, o.tuning.ramp * o.tuning.friction_ramp };
+            const fp64 slid    = 1 - o.tuning.slip_left;
+            const help::avbd_line *one[5] =
+              { &c.drag[0], &c.drag[1], &c.twist, &c.roll[0], &c.roll[1] };
+            const help::wide_line<F> *lanes[5] =
+              { &p.drag[0], &p.drag[1], &p.twist, &p.roll[0], &p.roll[1] };
+            for( uint32 k = 0; k < 5 + c.count; ++k ) {
+              const help::avbd_line    &want = k < 5 ? *one[k] : c.push[k - 5];
+              const help::wide_line<F> &got  = k < 5 ? *lanes[k] : push[k - 5].line;
+              const fp64 share = k < 5 ? slid : want.c0 < 0 ? 1 - o.tuning.overlap_left : 1;
+              worst = std::fmax( worst, off_by( lane( got.start, i ), want.c0 * share ) );
+              worst = std::fmax( worst, off_by( lane( got.lambda, i ), want.lambda ) );
+              worst = std::fmax( worst, off_by( lane( got.own, i ), want.penalty[b] ) );
+              worst = std::fmax( worst, off_by( lane( got.other, i ), want.penalty[1 - b] ) );
+              const fp64 by = ramp[k < 3 ? 1 : 0];
+              worst = std::fmax( worst, off_by( lane( got.soft_own, i ) * by, want.ramp[b] ) );
+              worst =
+                std::fmax( worst, off_by( lane( got.soft_other, i ) * by, want.ramp[1 - b] ) );
+              worst =
+                std::fmax( worst, off_by( lane( got.soft_own, i ) * o.tuning.most, want.most[b] ) );
+            }
+            for( uint32 k = 0; k < c.count; ++k ) {
+              worst = std::fmax( worst, off_by( push[k].turn_own, i, c.turn[k][b] ) );
+              worst = std::fmax( worst, off_by( push[k].turn_other, i, c.turn[k][1 - b] ) );
+              worst = std::fmax( worst, off_by( lane( push[k].last, i ), c.last[k] ) );
+              worst = std::fmax( worst, off_by( lane( push[k].lever, i ), c.lever[k] ) );
+            }
+            for( int x = 0; x < 2; ++x ) {
+              worst = std::fmax( worst, off_by( p.tangent[x], i, c.tangent[x] * sign ) );
+              worst = std::fmax( worst, off_by( p.slide_own[x], i, c.slide[x][b] ) );
+              worst = std::fmax( worst, off_by( p.slide_other[x], i, c.slide[x][1 - b] ) );
+            }
+            worst                   = std::fmax( worst, off_by( lane( p.bound_t, i ), c.bound_t ) );
+            worst                   = std::fmax( worst, off_by( lane( p.bound_w, i ), c.bound_w ) );
+            worst                   = std::fmax( worst, off_by( lane( p.bound_r, i ), c.bound_r ) );
+            const uint32 hits_alone = from.marks[contact] & help::mark_hit ? 1 : 0;
+            worst = std::fmax( worst, hits_alone != ( hits >> i & 1 ) ? 1.0 : 0.0 );
+            hit += hits_alone;
+            ++seen;
+          }
+        }
+        s.scratch.pop( s.scratch.pos() - mark );
+      }
+      CHECK( seen > 1000 );
+      CHECK( hit > 10 );
+      CHECK( worst < 1e-8 );
+    }
   } // namespace physics_test
 } // namespace styx

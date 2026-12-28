@@ -198,11 +198,12 @@ namespace styx {
     // chain at a time, and one that swings freely keeps its energy.
     //
     // The result depends only on the world, the state and the options, not on addresses or on what
-    // scratch held. Meanwhile scratch holds about 320 bytes per body, 5 KB per contact of four
-    // points between two bodies that move, and 2.5 KB per joint. Bodies whose joints or contacts
-    // make loops take more: 1 KB per link in a ring, and up to the square of the bodies held
-    // together where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5
-    // KB more per joint and per contact of joined bodies. It is given back.
+    // scratch held. Meanwhile scratch holds about 320 bytes per body, 2.7 KB per contact of four
+    // points between two bodies that move, 2.1 KB more where one of them is on a joint, and 2.5 KB
+    // per joint. Bodies whose joints or contacts make loops take more: 1 KB per link in a ring, and
+    // up to the square of the bodies held together where many touch, 288 bytes for every two. In a
+    // step where a joined body is hit, 1.5 KB more per joint and per contact of joined bodies. It
+    // is given back.
     //
     // With `threads`, the calling thread's worker in a pool, the pool's threads share the work: the
     // bodies one colour at a time, a colour being bodies that don't touch, and most loops before

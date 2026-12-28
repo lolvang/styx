@@ -37,23 +37,25 @@ namespace styx {
       // Moves contact i's points with its bodies' moves da and db: the points with each body, the
       // distance by the change along the normal (B to A).
       inline void move_points(
-        const contact_set &cs, uint32 i, contact_points &at, const vec3 &da, const vec3 &db
+        const contact_set &cs, uint32 i, const moved_points &points, const vec3 &da, const vec3 &db
       ) {
-        const fp64 along = dot( cs.manifolds[i].normal, da - db );
+        geometric::manifold_point *at    = copy_of( cs, points, i );
+        const fp64                 along = dot( cs.manifolds[i].normal, da - db );
         for( uint32 k = 0; k < cs.keys[i].count; ++k ) {
-          at.p[k].point_a = at.p[k].point_a + da;
-          at.p[k].point_b = at.p[k].point_b + db;
-          at.p[k].distance += along;
+          at[k].point_a = at[k].point_a + da;
+          at[k].point_b = at[k].point_b + db;
+          at[k].distance += along;
         }
       }
 
       // How deep a contact's points are, beyond what holds its load: 0 or below.
       inline fp64 depth_of(
-        const contact_points &at, uint32 count, const avbd_contact_memory &memory, fp64 held
+        const geometric::manifold_point *at, uint32 count, const avbd_contact_memory &memory,
+        fp64 held
       ) {
         fp64 deepest = 0;
         for( uint32 k = 0; k < count; ++k ) {
-          deepest = std::fmin( deepest, at.p[k].distance + load_overlap( memory.point[k], held ) );
+          deepest = std::fmin( deepest, at[k].distance + load_overlap( memory.point[k], held ) );
         }
         return deepest;
       }
@@ -63,7 +65,7 @@ namespace styx {
       // Moves the bodies apart, and `points` with them. depth: each contact's as they are now
       // (depth_of), so that those with nothing to push, most of them, need not be read again.
       inline void push_overlaps_apart(
-        world &w, contact_points *points, const fp64 *depth, const avbd_contact_memory *memory,
+        world &w, const moved_points &points, const fp64 *depth, const avbd_contact_memory *memory,
         const avbd_options &o, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set &cs    = w.contacts;
@@ -156,13 +158,13 @@ namespace styx {
           const vec3 &n = cs.manifolds[order[q]].normal;
           // bring the points up to the bodies' moves so far
           move_points(
-            cs, order[q], points[order[q]], moved[c.a] - seen_a[order[q]],
-            moved[c.b] - seen_b[order[q]]
+            cs, order[q], points, moved[c.a] - seen_a[order[q]], moved[c.b] - seen_b[order[q]]
           );
-          seen_a[order[q]] = moved[c.a];
-          seen_b[order[q]] = moved[c.b];
-          const fp64 deepest =
-            depth_of( points[order[q]], cs.keys[order[q]].count, memory[order[q]], held );
+          seen_a[order[q]]   = moved[c.a];
+          seen_b[order[q]]   = moved[c.b];
+          const fp64 deepest = depth_of(
+            points_of( cs, points, order[q] ), cs.keys[order[q]].count, memory[order[q]], held
+          );
           const fp64 overlap = -deepest * o.tuning.push_apart;
           if( overlap <= 0 ) {
             continue;
@@ -184,7 +186,7 @@ namespace styx {
           const vec3 da = n * ( overlap * sa ), db = n * ( -overlap * sb );
           moved[c.a] = moved[c.a] + da;
           moved[c.b] = moved[c.b] + db;
-          move_points( cs, order[q], points[order[q]], da, db );
+          move_points( cs, order[q], points, da, db );
           seen_a[order[q]] = moved[c.a];
           seen_b[order[q]] = moved[c.b];
         }
@@ -200,7 +202,7 @@ namespace styx {
           }
           const vec3 da = moved[c.a] - seen_a[i], db = moved[c.b] - seen_b[i];
           if( !is_zero( da ) || !is_zero( db ) ) {
-            move_points( cs, i, points[i], da, db );
+            move_points( cs, i, points, da, db );
           }
         }
         if( some ) {
@@ -214,7 +216,7 @@ namespace styx {
             const vec3 da = w.bodies[c.a].position - from[c.a] - moved[c.a];
             const vec3 db = w.bodies[c.b].position - from[c.b] - moved[c.b];
             if( dot( da, da ) + dot( db, db ) > 1e-24 ) {
-              move_points( cs, i, points[i], da, db );
+              move_points( cs, i, points, da, db );
             }
           }
           for( uint32 nth = 0; nth < w.active.count; ++nth ) {

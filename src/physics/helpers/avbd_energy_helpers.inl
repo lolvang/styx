@@ -24,7 +24,7 @@ namespace styx {
       };
 
       inline joint_groups group_joined(
-        const world &w, const avbd_contact *pairs, uint32 pair_count, const joint_rows &js,
+        const world &w, const algo::edge *pairs, uint32 pair_count, const joint_rows &js,
         mem::arena_ref scratch
       ) {
         algo::disjoint_sets groups = algo::make_disjoint_sets( w.body_count, scratch );

@@ -299,7 +299,7 @@ namespace styx {
       // contacts, then over the joints out and back. In a contact the lower body (by level) stands
       // still, as in the loose bodies' pass; a loose body only moves, a jointed one turns too.
       inline void push_joined_apart(
-        world &w, contact_points *points, const uint8 *joined, const uint32 *level,
+        world &w, const moved_points &points, const uint8 *joined, const uint32 *level,
         const avbd_tuning &t, mem::arena_ref scratch
       ) {
         const contact_set &cs = w.contacts;
@@ -310,7 +310,7 @@ namespace styx {
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_key &c = cs.keys[i];
           for( uint32 k = 0; k < c.count && ( joined[c.a] || joined[c.b] ); ++k ) {
-            const fp64 distance = points[i].p[k].distance;
+            const fp64 distance = points_of( cs, points, i )[k].distance;
             const fp64 over     = -distance;
             target[geometric::manifold_point_room * i + k] =
               over > 0 ? distance + over * t.push_apart : 0;
@@ -470,8 +470,9 @@ namespace styx {
           if( !joined[c.a] && !joined[c.b] ) {
             continue;
           }
+          geometric::manifold_point *own = copy_of( cs, points, i );
           for( uint32 k = 0; k < c.count; ++k ) {
-            geometric::manifold_point &m = points[i].p[k];
+            geometric::manifold_point &m = own[k];
             m.point_a                    = ba.position + rotate( anchors.local_a[k], ba.rotation );
             m.point_b                    = bb.position + rotate( anchors.local_b[k], bb.rotation );
             m.distance                   = dot( m.point_a - m.point_b, n );

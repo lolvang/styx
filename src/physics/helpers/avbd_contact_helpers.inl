@@ -13,11 +13,34 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      // A contact's points as a solve starts from them: the manifold's, moved with their bodies
-      // when overlaps were pushed apart.
+      // The contacts' points as a solve starts from them: the manifold's, or where overlaps were
+      // pushed apart, a copy that moved with its bodies. Most contacts have none, and no memory is
+      // touched for them.
       struct contact_points {
         geometric::manifold_point p[geometric::manifold_point_room];
       };
+      struct moved_points {
+        contact_points *copies;
+        uint8          *copied; // per contact
+      };
+
+      inline const geometric::manifold_point *points_of(
+        const contact_set &cs, const moved_points &moved, uint32 i
+      ) {
+        return moved.copied[i] ? moved.copies[i].p : cs.manifolds[i].points;
+      }
+
+      // Contact i's own copy, made now if it has none.
+      inline geometric::manifold_point *copy_of(
+        const contact_set &cs, const moved_points &moved, uint32 i
+      ) {
+        geometric::manifold_point *own = moved.copies[i].p;
+        for( uint32 k = 0; k < cs.keys[i].count && !moved.copied[i]; ++k ) {
+          own[k] = cs.manifolds[i].points[k];
+        }
+        moved.copied[i] = 1;
+        return own;
+      }
 
       // What is left of a contact's normal stiffness after a step's fading.
       inline fp64 normal_keep( const avbd_options &o ) {
@@ -31,10 +54,12 @@ namespace styx {
         fp64 penalty[2], ramp[2], most[2];
       };
 
-      // A touching pair: its points' normals, two tangents and the twist at the friction centre,
-      // and the rolling resistance, the relative rotation about the tangents. One record, since the
-      // points share the normal, so a body's matrix takes their linear parts once, and a pile's
-      // pairs stay in the cache. All of it is linearised at the step's start.
+      // A touching pair, for the bodies that are solved one at a time; those in lanes are built
+      // straight from the contacts (avbd_wide_helpers.inl). Its points' normals, two tangents and
+      // the twist at the friction centre, and the rolling resistance, the relative rotation about
+      // the tangents. One record, since the points share the normal, so a body's matrix takes their
+      // linear parts once, and a pile's pairs stay in the cache. All of it is linearised at the
+      // step's start.
       struct avbd_contact {
         uint32 a, b;
         uint32 count; // points
@@ -55,11 +80,10 @@ namespace styx {
                                                     // last step, 0 or more, less when sliding
         fp64 lever[geometric::manifold_point_room]; // each point's distance from the friction
                                                     // centre
-        // what only the step's start and end read
+        // what only the step's start and even_velocities read
         vec3 arm_a[geometric::manifold_point_room]; // the points from the centres of mass, world
         vec3 arm_b[geometric::manifold_point_room];
         fp64 approach[geometric::manifold_point_room]; // the normal velocity, below 0 approaching
-        fp64 restitution;                              // the larger of the two bodies'
       };
 
       // The bodies' poses at the step's start, which the contacts' linearisation reads, and each
@@ -215,62 +239,83 @@ namespace styx {
         return l;
       }
 
-      // A pair's record: its points from the manifold, the tangents and the twist at the friction
-      // centre, the mean of the points' midpoints, with what the last step left carried over.
-      // Built in place, as it is large.
-      inline void set_contact(
-        avbd_contact &c, const world &w, const contact_points &points,
-        const avbd_contact_memory &memory, uint32 pair, const avbd_options &o
+      // The parts of a pair's record that are its shape: its points from the manifold, and the
+      // tangents and the twist at the friction centre, the mean of the points' midpoints. For the
+      // bodies' positions at the step's start. Returns that centre from each body's.
+      struct pair_centre {
+        vec3 a, b;
+      };
+
+      inline pair_centre set_shape(
+        avbd_contact &c, const world &w, const geometric::manifold_point *points,
+        const avbd_start &st, uint32 pair
       ) {
-        const contact_key &p    = w.contacts.keys[pair];
-        const body        &ba   = w.bodies[p.a];
-        const body        &bb   = w.bodies[p.b];
-        const vec3         n    = w.contacts.manifolds[pair].normal;
-        const fp64         keep = o.tuning.force_kept, push = normal_keep( o );
-        c.a           = p.a;
-        c.b           = p.b;
-        c.count       = p.count;
-        c.pair        = pair;
-        c.friction    = std::sqrt( ba.friction * bb.friction );
-        c.rolling     = std::fmax( ba.rolling, bb.rolling );
-        c.restitution = std::fmax( ba.restitution, bb.restitution );
-        c.normal      = n;
-        c.tangent[0]  = any_perpendicular( n );
-        c.tangent[1]  = cross( n, c.tangent[0] );
+        const contact_key &p  = w.contacts.keys[pair];
+        const body        &ba = w.bodies[p.a];
+        const body        &bb = w.bodies[p.b];
+        const vec3         n  = w.contacts.manifolds[pair].normal;
+        c.a                   = p.a;
+        c.b                   = p.b;
+        c.count               = p.count;
+        c.pair                = pair;
+        c.friction            = std::sqrt( ba.friction * bb.friction );
+        c.rolling             = std::fmax( ba.rolling, bb.rolling );
+        c.normal              = n;
+        c.tangent[0]          = any_perpendicular( n );
+        c.tangent[1]          = cross( n, c.tangent[0] );
         vec3 mid[geometric::manifold_point_room], centre( 0, 0, 0 );
         // the same on each body: another place while the pair has yet to meet
-        vec3 centre_a( 0, 0, 0 ), centre_b( 0, 0, 0 );
+        pair_centre out = { vec3( 0, 0, 0 ), vec3( 0, 0, 0 ) };
         for( uint32 k = 0; k < c.count; ++k ) {
-          const geometric::manifold_point &mp   = points.p[k];
-          const avbd_point_memory         &s    = memory.point[k];
+          const geometric::manifold_point &mp   = points[k];
           const vec3                       half = n * ( mp.distance * 0.5 );
           mid[k]                                = ( mp.point_a + mp.point_b ) * 0.5;
           centre                                = centre + mid[k];
-          c.arm_a[k]                            = mp.point_a - ba.position;
-          c.arm_b[k]                            = mp.point_b - bb.position;
-          centre_a                              = centre_a + ( c.arm_a[k] - half );
-          centre_b                              = centre_b + ( c.arm_b[k] + half );
+          c.arm_a[k]                            = mp.point_a - st.position[p.a];
+          c.arm_b[k]                            = mp.point_b - st.position[p.b];
+          out.a                                 = out.a + ( c.arm_a[k] - half );
+          out.b                                 = out.b + ( c.arm_b[k] + half );
           c.turn[k][0]                          = cross( c.arm_a[k], n );
           c.turn[k][1]                          = -cross( c.arm_b[k], n );
-          c.approach[k]                         = dot( n, ba.velocity - bb.velocity ) +
-                                                  dot( c.turn[k][0], ba.angular_velocity ) +
-                                                  dot( c.turn[k][1], bb.angular_velocity );
-          c.last[k]                             = s.push;
-          c.push[k] =
-            line_of( mp.distance, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push );
+          c.push[k].c0                          = mp.distance;
         }
-        centre   = centre / fp64( c.count );
-        centre_a = centre_a / fp64( c.count );
-        centre_b = centre_b / fp64( c.count );
+        centre = centre / fp64( c.count );
+        out.a  = out.a / fp64( c.count );
+        out.b  = out.b / fp64( c.count );
         for( uint32 k = 0; k < c.count; ++k ) {
           const vec3 d = mid[k] - centre;
           c.lever[k]   = len( d - n * dot( d, n ) );
         }
+        for( int i = 0; i < 2; ++i ) {
+          c.slide[i][0] = cross( out.a, c.tangent[i] );
+          c.slide[i][1] = -cross( out.b, c.tangent[i] );
+        }
+        return out;
+      }
+
+      // A pair's record, with what the last step left carried over. Built in place, as it is
+      // large, and before the bodies' velocities change.
+      inline void set_contact(
+        avbd_contact &c, const world &w, const geometric::manifold_point *points,
+        const avbd_start &st, const avbd_contact_memory &memory, uint32 pair, const avbd_options &o
+      ) {
+        const pair_centre centre = set_shape( c, w, points, st, pair );
+        const body       &ba     = w.bodies[c.a];
+        const body       &bb     = w.bodies[c.b];
+        const vec3        n      = c.normal;
+        const fp64        keep = o.tuning.force_kept, push = normal_keep( o );
+        for( uint32 k = 0; k < c.count; ++k ) {
+          const avbd_point_memory &s = memory.point[k];
+          c.approach[k]              = dot( n, ba.velocity - bb.velocity ) +
+                                       dot( c.turn[k][0], ba.angular_velocity ) +
+                                       dot( c.turn[k][1], bb.angular_velocity );
+          c.last[k]                  = s.push;
+          c.push[k] =
+            line_of( c.push[k].c0, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push );
+        }
         const avbd_friction_memory &held = memory.friction;
         for( int i = 0; i < 2; ++i ) {
-          c.slide[i][0] = cross( centre_a, c.tangent[i] );
-          c.slide[i][1] = -cross( centre_b, c.tangent[i] );
-          c.drag[i]     = line_of(
+          c.drag[i] = line_of(
             dot( c.tangent[i], held.slid ), dot( held.lambda_t, c.tangent[i] ) * keep,
             held.penalty[0][i], held.penalty[1][i]
           );
@@ -282,8 +327,8 @@ namespace styx {
         c.twist =
           line_of( held.twisted, held.lambda_w * keep, held.penalty[0][2], held.penalty[1][2] );
         // the last step's pushes count less the faster the pair slides (avbd_tuning)
-        const vec3 slip  = ba.velocity + cross( ba.angular_velocity, centre_a ) - bb.velocity -
-                           cross( bb.angular_velocity, centre_b );
+        const vec3 slip  = ba.velocity + cross( ba.angular_velocity, centre.a ) - bb.velocity -
+                           cross( bb.angular_velocity, centre.b );
         const fp64 speed = len( slip - n * dot( slip, n ) );
         const fp64 fade  = 2 - speed / o.tuning.slide_speed;
         for( uint32 k = 0; k < c.count; ++k ) {
@@ -392,13 +437,12 @@ namespace styx {
         store_slip( c, m, to.friction );
       }
 
-      // The impulse that a pair gave A over `h`, from its memory: a row's force on A is minus its
-      // multiplier along its Jacobian.
+      // The impulse that a pair of `count` points gave A over `h`, from its memory: a row's force
+      // on A is minus its multiplier along its Jacobian.
       inline void store_impulse(
-        const avbd_contact &c, const avbd_contact_memory &m, contact_impulse &to,
-        contact_blow &blow, fp64 h
+        uint32 count, const avbd_contact_memory &m, contact_impulse &to, contact_blow &blow, fp64 h
       ) {
-        for( uint32 k = 0; k < c.count; ++k ) {
+        for( uint32 k = 0; k < count; ++k ) {
           to.normal[k]  = std::fmax( -m.point[k].lambda_n, 0.0 ) * h;
           blow.given[k] = to.normal[k];
         }
