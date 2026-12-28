@@ -7,6 +7,7 @@
 
 #include "arena.h"
 #include "byte_stream.h"
+#include "checksum.h"
 #include "compare.h"
 #include "copy.h"
 #include "equal.h"

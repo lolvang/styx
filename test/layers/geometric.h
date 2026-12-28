@@ -14,3 +14,4 @@
 #include "../geometric/scene_file_test.h"
 #include "../geometric/shape_bytes_test.h"
 #include "../geometric/shape_test.h"
+#include "../geometric/triangle_test.h"

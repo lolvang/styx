@@ -2631,6 +2631,29 @@ namespace styx {
     }
   } // namespace mem
 } // namespace styx
+#include <cstring>
+
+
+namespace styx {
+  namespace mem {
+    // A 64-bit sum of the bytes, to tell damaged data from whole: two blocks of one size that
+    // differ within one 8-byte word, counted from the start, never have the same sum, and others
+    // all but never. It is no protection against someone who changes both. The size isn't in it:
+    // zeros added at the end may leave it as it is. To sum several blocks as one, give each the sum
+    // of those before as `start`.
+    inline uint64 checksum( const uint8 *data, usize size, uint64 start = 0 ) {
+      uint64 h = start;
+      for( usize at = 0; at < size; at += 8 ) {
+        uint64      word = 0;
+        const usize left = size - at;
+        std::memcpy( &word, data + at, left < 8 ? left : 8 );
+        h = ( h ^ word ) * 0x9e3779b97f4a7c15ull;
+        h ^= h >> 32;
+      }
+      return h;
+    }
+  } // namespace mem
+} // namespace styx
 #include <cstddef>
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #include <intrin.h> // _BitScanForward64
@@ -44770,25 +44793,6 @@ namespace styx {
         return n;
       }
 
-      // Whether ( qu, qv ) lies in the counter-clockwise polygon ou / ov of n corners.
-      inline bool in_polygon( const fp64 *ou, const fp64 *ov, uint32 n, fp64 qu, fp64 qv ) {
-        bool in = n >= 3;
-        for( uint32 i = 0; i < n && in; ++i ) {
-          const uint32 j = i + 1 < n ? i + 1 : 0;
-          in = ( ou[j] - ou[i] ) * ( qv - ov[i] ) - ( ov[j] - ov[i] ) * ( qu - ou[i] ) >= 0;
-        }
-        return in;
-      }
-
-      inline fp64 polygon_area( const fp64 *ou, const fp64 *ov, uint32 n ) {
-        fp64 a = 0;
-        for( uint32 i = 0; i < n; ++i ) {
-          const uint32 j = i + 1 < n ? i + 1 : 0;
-          a += ou[i] * ov[j] - ou[j] * ov[i];
-        }
-        return 0.5 * std::fabs( a );
-      }
-
       // The frame of the contact plane: origin o, axes e1 and e2, normal n (from B towards A).
       struct cap_frame {
         vec3 o, e1, e2, n;
@@ -48704,9 +48708,13 @@ namespace styx {
   } // namespace geometric
 } // namespace styx
 
+
+// Points and lines against one triangle.
+
 namespace styx {
   namespace geometric {
-
+    // The weights u, v, w with p = u a + v b + w c: for a p in the triangle's plane, its
+    // barycentric coordinates. The plane must not go through the origin.
     inline vec3 barycentric( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c ) {
       fp64 abc = 1 / dot( a, cross( b, c ) );
       fp64 bcp = dot( b, cross( c, p ) );
@@ -48716,10 +48724,6 @@ namespace styx {
       fp64 v   = cap * abc;
       fp64 w   = abp * abc;
       return vec3( u, v, w );
-    }
-
-    inline vec3 maxsupport( const vec3 &dir, const vec3 &sup1, const vec3 &sup2 ) {
-      return dot( dir, sup1 ) > dot( dir, sup2 ) ? sup1 : sup2;
     }
 
     // Result of line_triangle_test. point and barycentric are only meaningful when hit is true
@@ -57383,20 +57387,9 @@ namespace styx {
         mem::pass( s, h.sum ); // last: of all the others and what follows
       }
 
-      // Differs for any two blocks that differ in one place, and all but surely for others.
-      inline uint64 sum_of( const uint8 *data, usize size, uint64 h ) {
-        for( usize at = 0; at < size; at += 8 ) {
-          uint64      word = 0;
-          const usize left = size - at;
-          std::memcpy( &word, data + at, left < 8 ? left : 8 );
-          h = ( h ^ word ) * 0x9e3779b97f4a7c15ull;
-          h ^= h >> 32;
-        }
-        return h;
-      }
       inline uint64 sum_of_stored( const uint8 *data, usize size ) {
-        const uint64 h = sum_of( data, header_size - 8, stored_mark );
-        return sum_of( data + header_size, size - header_size, h );
+        const uint64 h = mem::checksum( data, header_size - 8, stored_mark );
+        return mem::checksum( data + header_size, size - header_size, h );
       }
 
       enum stored_kind : uint8 {

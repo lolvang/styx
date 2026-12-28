@@ -1,6 +1,7 @@
 #pragma once
 #include "../memory/arena_test.h"
 #include "../memory/byte_stream_test.h"
+#include "../memory/checksum_test.h"
 #include "../memory/compare_test.h"
 #include "../memory/copy_test.h"
 #include "../memory/equal_test.h"

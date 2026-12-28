@@ -401,7 +401,7 @@ correctly rounded (0 ulp) with both. `explorations/sincos` has the variant
   v3 and scalar) finds no `fmuladd` left in any library function.
 - **`util`'s `Rng::frand( lower, upper )`** was the last implicit fusion (`frand() * range +
   lower`, outside `vecmath.h`): the product is now its own statement, plain on every compiler.
-- **`geometric`** (`barycentric`, `line_triangle_test`, `maxsupport`) has no multiply-add of its
+- **`geometric`** (`barycentric`, `line_triangle_test`) has no multiply-add of its
   own: it fuses through `dot` and `cross`.
 
 ## Running

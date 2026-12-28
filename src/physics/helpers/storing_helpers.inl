@@ -36,20 +36,9 @@ namespace styx {
         mem::pass( s, h.sum ); // last: of all the others and what follows
       }
 
-      // Differs for any two blocks that differ in one place, and all but surely for others.
-      inline uint64 sum_of( const uint8 *data, usize size, uint64 h ) {
-        for( usize at = 0; at < size; at += 8 ) {
-          uint64      word = 0;
-          const usize left = size - at;
-          std::memcpy( &word, data + at, left < 8 ? left : 8 );
-          h = ( h ^ word ) * 0x9e3779b97f4a7c15ull;
-          h ^= h >> 32;
-        }
-        return h;
-      }
       inline uint64 sum_of_stored( const uint8 *data, usize size ) {
-        const uint64 h = sum_of( data, header_size - 8, stored_mark );
-        return sum_of( data + header_size, size - header_size, h );
+        const uint64 h = mem::checksum( data, header_size - 8, stored_mark );
+        return mem::checksum( data + header_size, size - header_size, h );
       }
 
       enum stored_kind : uint8 {

@@ -365,6 +365,10 @@ When there is no room for something passed, the stream's `ended` flag is set, no
 and what was being read is zeroed. The bytes are the machine's own, little-endian on everything
 styx supports.
 
+`checksum( data, size )` gives a 64-bit sum of bytes, to store beside them and compare when they
+are read back. It catches damage, but not someone who changes both the bytes and the sum. The size
+isn't part of it, so store and compare that too.
+
 ## Files
 
 | File | What is in it |
@@ -378,4 +382,5 @@ styx supports.
 | `equal.h` | `mem::equal` |
 | `compare.h` | `mem::compare` |
 | `byte_stream.h` | numbers packed into bytes and read back |
+| `checksum.h` | a 64-bit sum of bytes, to find damage |
 | `helpers/` | the arenas' and tracker's shared internals, namespace `styx::mem::helpers` |

@@ -223,11 +223,10 @@ much, here 1.5 times, and over how many calls the work is spread, here 16.
 
 ## Small helpers
 
-`geometric.h` also has three free functions that no shape is needed for.
+`triangle.h` has two functions for a single triangle.
 
 ```cpp
 vec3 barycentric( const vec3 &p, const vec3 &a, const vec3 &b, const vec3 &c );
-vec3 maxsupport( const vec3 &dir, const vec3 &sup1, const vec3 &sup2 );
 
 struct line_triangle_res {
   bool hit;         // the line crosses the triangle
@@ -242,9 +241,8 @@ line_triangle_res line_triangle_test( const vec3 &p, const vec3 &d, const vec3 &
 these are its barycentric coordinates. It divides by the triple product of a, b and c, so it does
 not work for a triangle whose plane goes through the origin.
 
-`maxsupport` returns whichever of two points is furthest in a direction. `line_triangle_test`
-crosses the whole line through p along d, in both directions, with the triangle. `point` and
-`barycentric` are 0 when it misses or the line is parallel to the triangle.
+`line_triangle_test` crosses the whole line through p along d, in both directions, with the
+triangle. `point` and `barycentric` are 0 when it misses or the line is parallel to the triangle.
 
 ## Shapes as bytes
 
@@ -278,7 +276,7 @@ layer's `layout_fingerprint()`.
 
 | File | What is in it |
 |---|---|
-| `geometric.h` | includes the layer; `barycentric`, `maxsupport`, `line_triangle_test` |
+| `geometric.h` | includes the layer |
 | `shape.h` | the shapes, the hulls' structs, support functions, volume, mass properties |
 | `axis_box.h` | boxes along the world's axes: a shape's box, and what is done with boxes |
 | `box_tree.h` | trees of boxes, eight to a node, which the physics layer searches |
@@ -290,6 +288,7 @@ layer's `layout_fingerprint()`.
 | `debug_mesh.h` | triangle meshes of shapes, for drawing ([drawing.md](drawing.md)) |
 | `scene_file.h` | scenes as text, for a renderer ([drawing.md](drawing.md)) |
 | `shape_bytes.h` | shapes as bytes, to store them |
+| `triangle.h` | `barycentric`, `line_triangle_test` |
 | `layout.h` | the layer's layout fingerprint |
 | `*.inl` | the headers' implementations |
 | `helpers/` | the shapes' internals, namespace `styx::geometric::helpers` |

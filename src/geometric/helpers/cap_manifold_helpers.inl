@@ -270,25 +270,6 @@ namespace styx {
         return n;
       }
 
-      // Whether ( qu, qv ) lies in the counter-clockwise polygon ou / ov of n corners.
-      inline bool in_polygon( const fp64 *ou, const fp64 *ov, uint32 n, fp64 qu, fp64 qv ) {
-        bool in = n >= 3;
-        for( uint32 i = 0; i < n && in; ++i ) {
-          const uint32 j = i + 1 < n ? i + 1 : 0;
-          in = ( ou[j] - ou[i] ) * ( qv - ov[i] ) - ( ov[j] - ov[i] ) * ( qu - ou[i] ) >= 0;
-        }
-        return in;
-      }
-
-      inline fp64 polygon_area( const fp64 *ou, const fp64 *ov, uint32 n ) {
-        fp64 a = 0;
-        for( uint32 i = 0; i < n; ++i ) {
-          const uint32 j = i + 1 < n ? i + 1 : 0;
-          a += ou[i] * ov[j] - ou[j] * ov[i];
-        }
-        return 0.5 * std::fabs( a );
-      }
-
       // The frame of the contact plane: origin o, axes e1 and e2, normal n (from B towards A).
       struct cap_frame {
         vec3 o, e1, e2, n;
