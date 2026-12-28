@@ -185,9 +185,9 @@ namespace styx {
       uint32 pairs = 0;
       for( uint32 i = 0; i < 3; ++i ) {
         for( step_scene *s : { &alone, &shared } ) {
-          const usize                 mark  = s->scratch.pos();
-          const col::slice<body_pair> found = find_pairs( s->w, 0.03, 0, s->scratch );
           thr::worker                *me    = s == &shared ? &pool.outside : nullptr;
+          const usize                 mark  = s->scratch.pos();
+          const col::slice<body_pair> found = find_pairs( s->w, 0.03, 0, s->scratch, me );
           pairs                             = uint32( found.count );
           find_contacts( s->w, found, s->o.contacts, 0, s->scratch, me );
           s->scratch.pop( s->scratch.pos() - mark );
@@ -197,6 +197,86 @@ namespace styx {
       CHECK( pairs > physics::helpers::pairs_a_round );
       CHECK( alone.w.contacts.count > 1000 );
       CHECK( alone.w.contacts.count < pairs );
+    }
+
+    inline bool same_pairs( col::slice<body_pair> a, col::slice<body_pair> b ) {
+      return a.count == b.count &&
+             ( a.count == 0 || std::memcmp( a.data, b.data, a.count * sizeof( body_pair ) ) == 0 );
+    }
+
+    // Bodies whose larger box, or place in a tree, isn't the same in the two worlds.
+    inline uint32 boxes_that_differ( const world &a, const world &b ) {
+      uint32 wrong = a.active.count == b.active.count ? 0 : 1;
+      for( uint32 i = 0; i < a.body_count; ++i ) {
+        const geometric::tree_item &p = a.broad.trees.items[i], &q = b.broad.trees.items[i];
+        const bool                  same_place = p.tree == geometric::no_tree || p.place == q.place;
+        wrong += p.tree != q.tree || !same_place ||
+                 ( p.tree != geometric::no_tree && std::memcmp( &p.box, &q.box, 24 ) != 0 );
+      }
+      return wrong;
+    }
+
+    // The search for pairs in a crowd of fast balls that starts so dense that a piece finds more
+    // than it has room for, while balls come, go and fall asleep and the reach grows; with room for
+    // the pairs that are kept, and without.
+    TEST_CASE( "physics_threads_pairs" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
+      thr::pool_options  how;
+      how.threads = 4;
+      thr::pool pool( memory, how );
+      for( uint32 per_body : { 64u, 1u } ) {
+        mem::growing_arena  room( 1 << 16, 1 << 16, 1 << 28 ), scratch( 1 << 16, 1 << 16, 1 << 28 );
+        contact_arenas      of[2];
+        broad_phase_options o;
+        o.pairs_per_body = per_body;
+        world w[2] =
+          { make_world( 700, 0, room, of[0].a, of[0].b, of[0].resting, o ),
+            make_world( 700, 0, room, of[1].a, of[1].b, of[1].resting, o ) };
+        uint32 wrong = 0;
+        usize  most = 0, fewest = ~usize( 0 );
+        for( uint32 step = 0; step < 12; ++step ) {
+          col::slice<body_pair> found[2];
+          const usize           mark = scratch.pos();
+          for( uint32 k = 0; k < 2; ++k ) {
+            split_mix::Rng64 rng( 100 + step );
+            for( uint32 i = 0; i < ( step == 0 ? 600u : 5u ); ++i ) {
+              const vec3    at   = 1.5 * random_vec3( rng );
+              const fp64    mass = i % 8 == 0 ? 0 : 1000;
+              const body_id id   = add_body( w[k], geo::make_sphere( at, 0.3 ), mass, scratch );
+              if( mass > 0 ) {
+                find_body( w[k], id )->velocity = 40.0 * random_vec3( rng );
+              }
+            }
+            for( uint32 i = 0; i < 5 && step > 0; ++i ) {
+              const uint32 slot = uint32( rng.next() % 600 );
+              if( w[k].bodies[slot].used ) {
+                remove_body( w[k], id_of_body( w[k], slot ) );
+              }
+              body &b = w[k].bodies[rng.next() % 600];
+              if( b.used && b.inverse_mass > 0 ) {
+                physics::helpers::sleep_body( b );
+              }
+            }
+            thr::worker *me    = k == 1 ? &pool.outside : nullptr;
+            const fp64   reach = step < 8 ? 0.02 : 0.1;
+            found[k]           = find_pairs( w[k], reach, 1.0 / 60, scratch, me );
+            for( uint32 i = 0; i < w[k].body_count; ++i ) {
+              w[k].bodies[i].position += w[k].bodies[i].velocity * ( 1.0 / 60 );
+            }
+          }
+          wrong += same_pairs( found[0], found[1] ) ? 0 : 1;
+          most   = found[0].count > most ? found[0].count : most;
+          fewest = found[0].count < fewest ? found[0].count : fewest;
+          scratch.pop( scratch.pos() - mark );
+          update_boxes( w[0], scratch );
+          update_boxes( w[1], scratch, &pool.outside );
+          wrong += boxes_that_differ( w[0], w[1] );
+        }
+        CHECK( wrong == 0 );
+        // so some piece had to be searched again
+        CHECK( most > 600 * physics::helpers::pairs_a_piece / physics::helpers::changed_at_once );
+        CHECK( fewest > 0 );
+      }
     }
   } // namespace physics_test
 } // namespace styx

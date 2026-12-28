@@ -175,9 +175,9 @@ namespace styx {
       }
     }
 
-    inline void update_boxes( world &w, mem::arena_ref scratch ) {
+    inline void update_boxes( world &w, mem::arena_ref scratch, thr::worker *threads ) {
       if( w.broad.options.enabled ) {
-        helpers::update_trees( w, w.broad.reach, 0, scratch );
+        helpers::update_trees( w, w.broad.reach, 0, scratch, threads );
       } else {
         helpers::drop_idle( w );
       }

@@ -51181,9 +51181,12 @@ namespace styx {
     // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
     // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
     // step, add_body, remove_body and find_pairs see to it themselves. Looks at the
-    // bodies that move and those that wake was called for. Scratch holds 16 bytes per body, or up
-    // to 48 when many are new, and is given back.
-    void update_boxes( world &w, mem::arena_ref scratch );
+    // bodies that move and those that wake was called for. Scratch holds 17 bytes per body, or up
+    // to 49 when many are new, and is given back.
+    //
+    // With `threads`, the calling thread's worker in a pool, the pool's threads share the look at
+    // the bodies. All that follows is the same to the bit.
+    void update_boxes( world &w, mem::arena_ref scratch, thr::worker *threads = nullptr );
 
     // The body's shape where it is now.
     geometric::shape shape_of( const body &b );
@@ -51572,6 +51575,70 @@ namespace styx {
 #include <cstring>
 
 
+
+// How many threads a loop of a step is worth.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Loops of less than so many threads' worth are done by the caller alone: calling the others
+      // and waiting for them costs more than they save.
+      constexpr uint32 least_shares = 4;
+
+      // How many bodies a thread should have at least in a short loop: some tenths of a microsecond
+      // of work.
+      constexpr uint32 least_bodies = 64;
+
+      // How many pairs of bodies, where each only has its boxes compared.
+      constexpr uint32 least_checks = 64;
+
+      // At most the pool's, and no more than leaves each `least` things to do. 1 without a pool.
+      inline uint32 threads_for( const thr::worker *me, uint32 count, uint32 least ) {
+        const uint32 worth = count / least;
+        const uint32 most  = me != nullptr ? me->of->threads : 1;
+        return worth < least_shares || most < 2 ? 1 : worth < most ? worth : most;
+      }
+
+      // How many things a thread takes at a time: a part each.
+      inline uint32 piece_for( uint32 count, uint32 threads ) {
+        return ( count + threads - 1 ) / threads;
+      }
+
+      // A part of a solver's step: do_pass( work, pass, from, to ) for the things from `first` on.
+      template <class W, class P> struct shared_part {
+        const W *work;
+        uint32   first;
+        P        pass;
+      };
+
+      template <class W, class P>
+      inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
+        const shared_part<W, P> &p = *static_cast<const shared_part<W, P> *>( data );
+        do_pass( *p.work, p.pass, p.first + from, p.first + to );
+      }
+
+      // A pass whose parts have nothing to do with each other, on so many threads.
+      template <class W, class P>
+      inline void run_on( uint32 threads, const W &s, P pass, uint32 from, uint32 to ) {
+        if( threads < 2 ) {
+          do_pass( s, pass, from, to );
+          return;
+        }
+        const shared_part<W, P> part = { &s, from, pass };
+        thr::run_pieces(
+          *s.threads, do_part<W, P>, part, to - from, piece_for( to - from, threads ), threads
+        );
+      }
+
+      // The same on as many as it is worth, each with `least` things to do or more.
+      template <class W, class P>
+      inline void run_pass( const W &s, P pass, uint32 from, uint32 to, uint32 least ) {
+        run_on( threads_for( s.threads, to - from, least ), s, pass, from, to );
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
 // What the broad phase does with a world's bodies (namespace styx::physics::helpers, not part of
 // the API).
 
@@ -51683,83 +51750,141 @@ namespace styx {
         return rounded_out( r );
       }
 
+      // What looking at a body found, a bit each: that the next step has to look at it too
+      // (stays_active), that it is to be searched for, what its tree has to do, and which tree it
+      // belongs in.
+      constexpr uint8 fate_active = 1, fate_changed = 2, fate_take_out = 4, fate_move = 8,
+                      fate_add = 16, fate_tree = 32;
+
+      // Brings what the broad phase holds of one body up to date, its larger box too, but not the
+      // trees and the list of changed bodies.
+      STYX_FORCE_INLINE uint8
+        look_after( const world &w, broad_phase &p, uint32 i, fp64 ahead, bool wider ) {
+        const body           &b    = w.bodies[i];
+        geometric::tree_item &k    = p.trees.items[i];
+        uint8                 fate = stays_active( w, i ) ? fate_active : 0;
+        if( !b.used ) {
+          p.moves[i] = false;
+          return k.tree != geometric::no_tree ? fate | fate_take_out | fate_changed : fate;
+        }
+        if( p.moves[i] != ( b.inverse_mass != 0 ) ) {
+          p.moves[i] = !p.moves[i]; // its pairs come or go
+          fate |= fate_changed;
+        }
+        const uint32 tree  = is_static( b ) ? 0 : 1;
+        const bool   still = k.tree != geometric::no_tree && lies_still( p.bodies[i], b );
+        const travel t     = travel_of( b, ahead );
+        const bool   stays = dot( t.along, t.along ) == 0 && t.turned == 0;
+        if( still && stays && k.tree == tree && !wider ) {
+          return fate;
+        }
+        if( !still ) {
+          look_at( p, i, b );
+        }
+        const geometric::axis_box needed =
+          swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
+        if( k.tree == tree && holds( k.box, needed ) ) {
+          return fate;
+        }
+        k.box = larger_box( p, i, b, tree, needed );
+        fate |= fate_changed | ( tree == 1 ? fate_tree : 0 );
+        if( k.tree == tree ) {
+          return fate | fate_move;
+        }
+        return fate | fate_add | ( k.tree != geometric::no_tree ? fate_take_out : 0 );
+      }
+
       // Bodies of one tree in a list.
       struct tree_list {
         uint32 *slots;
         uint32  count;
       };
 
+      // Bringing the boxes of the active bodies up to date, or of all.
+      struct box_update {
+        world       *w;
+        thr::worker *threads;
+        fp64         ahead;
+        bool         wider;              // than before is searched for, so all are looked at
+        uint8       *fate;               // per body looked at, on several threads
+        tree_list    moved[2], added[2]; // per tree, those whose larger boxes are new
+        uint32       kept;               // of the active ones
+      };
+
+      enum box_pass : uint8 { do_look };
+
+      inline void do_pass( const box_update &s, box_pass, uint32 from, uint32 to ) {
+        for( uint32 at = from; at < to; ++at ) {
+          const uint32 i = s.wider ? at : s.w->active.slots[at];
+          s.fate[at]     = look_after( *s.w, s.w->broad, i, s.ahead, s.wider );
+        }
+      }
+
+      // What follows from a look at a body for the lists that all bodies share. In the bodies'
+      // order.
+      STYX_FORCE_INLINE void act_on( box_update &s, uint32 i, uint8 fate ) {
+        world       &w = *s.w;
+        broad_phase &p = w.broad;
+        if( !s.wider ) { // as drop_idle
+          if( ( fate & fate_active ) != 0 ) {
+            w.active.slots[s.kept++] = i;
+          } else {
+            w.active.listed[i] = 0;
+          }
+        }
+        if( ( fate & fate_changed ) == 0 ) {
+          return;
+        }
+        mark_changed( p, i );
+        if( ( fate & fate_take_out ) != 0 ) {
+          take_out_box( p.trees, i );
+        }
+        if( ( fate & ( fate_move | fate_add ) ) != 0 ) {
+          const uint32 tree    = ( fate & fate_tree ) != 0 ? 1 : 0;
+          tree_list   &to      = ( fate & fate_move ) != 0 ? s.moved[tree] : s.added[tree];
+          to.slots[to.count++] = i;
+        }
+      }
+
       // Brings the trees up to date with where the active bodies are, or all when they are searched
       // for further away than before, and lists those whose larger boxes are new.
-      inline void update_trees( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch ) {
+      inline void update_trees(
+        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads
+      ) {
         broad_phase &p     = w.broad;
         const usize  mark  = scratch.pos();
         const bool   wider = reach > p.reach;
         p.reach            = wider ? reach : p.reach;
         ++p.updates;
-        tree_list moved[2], added[2];
+        box_update s;
+        s.w       = &w;
+        s.threads = threads;
+        s.ahead   = ahead;
+        s.wider   = wider;
+        s.kept    = 0;
         for( uint32 i = 0; i < 2; ++i ) {
-          moved[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
-          added[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
+          s.moved[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
+          s.added[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
         }
         sort_active( w, scratch );
         const uint32 looked = wider ? w.body_count : w.active.count;
-        uint32       kept   = 0;
+        const uint32 most   = threads_for( threads, looked, least_bodies );
+        s.fate              = most > 1 ? scratch.push_array<uint8>( looked ) : nullptr;
+        if( most > 1 ) {
+          run_on( most, s, do_look, 0, looked );
+        }
         for( uint32 at = 0; at < looked; ++at ) {
-          const uint32          i = wider ? at : w.active.slots[at];
-          const body           &b = w.bodies[i];
-          geometric::tree_item &k = p.trees.items[i];
-          if( !wider ) {
-            // as drop_idle, while the body is at hand
-            if( stays_active( w, i ) ) {
-              w.active.slots[kept++] = i;
-            } else {
-              w.active.listed[i] = 0;
-            }
-          }
-          if( !b.used ) {
-            if( k.tree != geometric::no_tree ) {
-              take_out_box( p.trees, i );
-              mark_changed( p, i );
-            }
-            p.moves[i] = false;
-            continue;
-          }
-          if( p.moves[i] != ( b.inverse_mass != 0 ) ) {
-            p.moves[i] = !p.moves[i]; // its pairs come or go
-            mark_changed( p, i );
-          }
-          const uint32 tree  = is_static( b ) ? 0 : 1;
-          const bool   still = k.tree != geometric::no_tree && lies_still( p.bodies[i], b );
-          const travel t     = travel_of( b, ahead );
-          const bool   stays = dot( t.along, t.along ) == 0 && t.turned == 0;
-          if( still && stays && k.tree == tree && !wider ) {
-            continue;
-          }
-          if( !still ) {
-            look_at( p, i, b );
-          }
-          const geometric::axis_box needed =
-            swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
-          if( k.tree == tree && holds( k.box, needed ) ) {
-            continue;
-          }
-          mark_changed( p, i );
-          tree_list &to = k.tree == tree ? moved[tree] : added[tree];
-          if( k.tree != tree && k.tree != geometric::no_tree ) {
-            take_out_box( p.trees, i );
-          }
-          k.box                = larger_box( p, i, b, tree, needed );
-          to.slots[to.count++] = i;
+          const uint32 i = wider ? at : w.active.slots[at];
+          act_on( s, i, most > 1 ? s.fate[at] : look_after( w, p, i, ahead, wider ) );
         }
         for( uint32 tree = 0; tree < 2; ++tree ) {
-          move_boxes( p.trees, tree, moved[tree].slots, moved[tree].count, scratch );
-          add_boxes( p.trees, tree, added[tree].slots, added[tree].count, scratch );
+          move_boxes( p.trees, tree, s.moved[tree].slots, s.moved[tree].count, scratch );
+          add_boxes( p.trees, tree, s.added[tree].slots, s.added[tree].count, scratch );
         }
         if( wider ) {
           drop_idle( w );
         } else {
-          w.active.count = w.active.sorted = kept;
+          w.active.count = w.active.sorted = s.kept;
         }
         scratch.pop( scratch.pos() - mark );
       }
@@ -51799,14 +51924,15 @@ namespace styx {
         uint64 key( const body_pair &p ) const { return uint64( p.a ) << 32 | p.b; }
       };
 
-      // The pairs whose larger boxes meet and that have a changed body and one that moves, each
-      // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
-      // it.
-      inline col::slice<body_pair> changed_pairs( const broad_phase &p, mem::arena_ref scratch ) {
-        usize               *ends  = scratch.push_array<usize>( p.changed_count );
-        geometric::slot_list found = geometric::no_slots( scratch );
-        for( uint32 i = 0; i < p.changed_count; ++i ) {
-          const uint32                slot  = p.changed_slots[i];
+      // Adds the bodies whose larger boxes meet those of `count` changed ones, where one of the two
+      // moves, but not those that find the pair themselves. ends: per changed one, where its own
+      // end in the list.
+      inline void find_around(
+        const broad_phase &p, const uint32 *slots, uint32 count, usize *ends,
+        geometric::slot_list &found
+      ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32                slot  = slots[i];
           const geometric::tree_item &k     = p.trees.items[slot];
           const bool                  moves = p.moves[slot];
           const usize                 from  = found.count;
@@ -51827,23 +51953,109 @@ namespace styx {
           found.count = kept;
           ends[i]     = kept;
         }
-        body_pair *pairs = scratch.push_array<body_pair>( found.count );
-        usize      j     = 0;
-        for( uint32 i = 0; i < p.changed_count; ++i ) {
-          const uint32 slot = p.changed_slots[i];
+      }
+
+      // What find_around found, as pairs.
+      inline void write_pairs(
+        const uint32 *slots, uint32 count, const usize *ends, const uint32 *found, body_pair *pairs
+      ) {
+        usize j = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 slot = slots[i];
           for( ; j < ends[i]; ++j ) {
-            const uint32 other = found.data[j];
+            const uint32 other = found[j];
             pairs[j]           = other < slot ? body_pair{ other, slot } : body_pair{ slot, other };
           }
         }
-        algo::radix_sort( pairs, found.count, by_slots(), scratch );
-        return col::slice<body_pair>{ pairs, found.count };
+      }
+
+      // How many changed bodies a thread takes at a time, and the room for pairs that each piece
+      // has. A piece that finds more is searched again by the caller, who can make room.
+      constexpr uint32 changed_at_once = 16, pairs_a_piece = 16 * changed_at_once;
+
+      struct changed_search {
+        const broad_phase *p;
+        body_pair         *pairs;  // pairs_a_piece for each piece
+        uint32            *counts; // per piece, all that it found
+      };
+
+      inline void search_changed( void *data, uint32 from, uint32 to, thr::worker &me ) {
+        const changed_search &s     = **static_cast<const changed_search **>( data );
+        const uint32         *slots = s.p->changed_slots + from;
+        const uint32          piece = from / changed_at_once;
+        usize                 ends[changed_at_once];
+        geometric::slot_list  found = geometric::no_slots( me.scratch );
+        find_around( *s.p, slots, to - from, ends, found );
+        s.counts[piece] = uint32( found.count );
+        if( found.count <= pairs_a_piece ) {
+          write_pairs( slots, to - from, ends, found.data, s.pairs + piece * pairs_a_piece );
+        }
+      }
+
+      // changed_pairs on several threads, in no order.
+      inline col::slice<body_pair> changed_pairs_on(
+        thr::worker &me, uint32 threads, const broad_phase &p, mem::arena_ref scratch
+      ) {
+        const uint32          pieces = ( p.changed_count + changed_at_once - 1 ) / changed_at_once;
+        changed_search        s;
+        const changed_search *at = &s;
+        s.p                      = &p;
+        s.pairs                  = scratch.push_array<body_pair>( usize( pieces ) * pairs_a_piece );
+        s.counts                 = scratch.push_array<uint32>( pieces );
+        thr::run_pieces( me, search_changed, at, p.changed_count, changed_at_once, threads );
+        usize count = 0;
+        for( uint32 k = 0; k < pieces; ++k ) {
+          count += s.counts[k];
+        }
+        body_pair *pairs = scratch.push_array<body_pair>( count );
+        usize      to    = 0;
+        for( uint32 k = 0; k < pieces; ++k ) {
+          if( s.counts[k] <= pairs_a_piece ) {
+            std::memcpy(
+              pairs + to, s.pairs + usize( k ) * pairs_a_piece, s.counts[k] * sizeof( body_pair )
+            );
+          } else {
+            const usize          mark = scratch.pos();
+            const uint32         from = k * changed_at_once, left = p.changed_count - from;
+            const uint32         some = left < changed_at_once ? left : changed_at_once;
+            usize                ends[changed_at_once];
+            geometric::slot_list found = geometric::no_slots( scratch );
+            find_around( p, p.changed_slots + from, some, ends, found );
+            write_pairs( p.changed_slots + from, some, ends, found.data, pairs + to );
+            scratch.pop( scratch.pos() - mark );
+          }
+          to += s.counts[k];
+        }
+        return col::slice<body_pair>{ pairs, count };
+      }
+
+      // The pairs whose larger boxes meet and that have a changed body and one that moves, each
+      // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
+      // it, or on several threads 129 per changed body.
+      inline col::slice<body_pair> changed_pairs(
+        const broad_phase &p, mem::arena_ref scratch, thr::worker *threads
+      ) {
+        const uint32          most = threads_for( threads, p.changed_count, changed_at_once );
+        col::slice<body_pair> pairs{ nullptr, 0 };
+        if( most > 1 ) {
+          pairs = changed_pairs_on( *threads, most, p, scratch );
+        } else {
+          usize               *ends  = scratch.push_array<usize>( p.changed_count );
+          geometric::slot_list found = geometric::no_slots( scratch );
+          find_around( p, p.changed_slots, p.changed_count, ends, found );
+          pairs = { scratch.push_array<body_pair>( found.count ), found.count };
+          write_pairs( p.changed_slots, p.changed_count, ends, found.data, pairs.data );
+        }
+        algo::radix_sort( pairs.data, pairs.count, by_slots(), scratch );
+        return pairs;
       }
 
       // All pairs with a body that moves whose larger boxes meet, sorted: the kept ones without
       // those of the changed bodies, and these bodies' pairs of now. They lie in the broad phase,
       // or in scratch when there is no room for them there.
-      inline col::slice<body_pair> bring_pairs_up_to_date( world &w, mem::arena_ref scratch ) {
+      inline col::slice<body_pair> bring_pairs_up_to_date(
+        world &w, mem::arena_ref scratch, thr::worker *threads
+      ) {
         broad_phase &p = w.broad;
         if( !p.pairs_known ) {
           p.pair_count = 0;
@@ -51855,7 +52067,7 @@ namespace styx {
           return col::slice<body_pair>{ p.pairs, p.pair_count };
         }
         const usize                 mark  = scratch.pos();
-        const col::slice<body_pair> fresh = changed_pairs( p, scratch );
+        const col::slice<body_pair> fresh = changed_pairs( p, scratch, threads );
         usize                       stay  = 0;
         for( usize i = 0; i < p.pair_count; ++i ) {
           const body_pair q = p.pairs[i];
@@ -52397,9 +52609,9 @@ namespace styx {
       }
     }
 
-    inline void update_boxes( world &w, mem::arena_ref scratch ) {
+    inline void update_boxes( world &w, mem::arena_ref scratch, thr::worker *threads ) {
       if( w.broad.options.enabled ) {
-        helpers::update_trees( w, w.broad.reach, 0, scratch );
+        helpers::update_trees( w, w.broad.reach, 0, scratch, threads );
       } else {
         helpers::drop_idle( w );
       }
@@ -58132,67 +58344,6 @@ namespace styx {
   } // namespace physics
 } // namespace styx
 
-
-// How many threads a loop of a step is worth.
-
-namespace styx {
-  namespace physics {
-    namespace helpers {
-      // Loops of less than so many threads' worth are done by the caller alone: calling the others
-      // and waiting for them costs more than they save.
-      constexpr uint32 least_shares = 4;
-
-      // How many bodies a thread should have at least in a short loop: some tenths of a microsecond
-      // of work.
-      constexpr uint32 least_bodies = 64;
-
-      // At most the pool's, and no more than leaves each `least` things to do. 1 without a pool.
-      inline uint32 threads_for( const thr::worker *me, uint32 count, uint32 least ) {
-        const uint32 worth = count / least;
-        const uint32 most  = me != nullptr ? me->of->threads : 1;
-        return worth < least_shares || most < 2 ? 1 : worth < most ? worth : most;
-      }
-
-      // How many things a thread takes at a time: a part each.
-      inline uint32 piece_for( uint32 count, uint32 threads ) {
-        return ( count + threads - 1 ) / threads;
-      }
-
-      // A part of a solver's step: do_pass( work, pass, from, to ) for the things from `first` on.
-      template <class W, class P> struct shared_part {
-        const W *work;
-        uint32   first;
-        P        pass;
-      };
-
-      template <class W, class P>
-      inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
-        const shared_part<W, P> &p = *static_cast<const shared_part<W, P> *>( data );
-        do_pass( *p.work, p.pass, p.first + from, p.first + to );
-      }
-
-      // A pass whose parts have nothing to do with each other, on so many threads.
-      template <class W, class P>
-      inline void run_on( uint32 threads, const W &s, P pass, uint32 from, uint32 to ) {
-        if( threads < 2 ) {
-          do_pass( s, pass, from, to );
-          return;
-        }
-        const shared_part<W, P> part = { &s, from, pass };
-        thr::run_pieces(
-          *s.threads, do_part<W, P>, part, to - from, piece_for( to - from, threads ), threads
-        );
-      }
-
-      // The same on as many as it is worth, each with `least` things to do or more.
-      template <class W, class P>
-      inline void run_pass( const W &s, P pass, uint32 from, uint32 to, uint32 least ) {
-        run_on( threads_for( s.threads, to - from, least ), s, pass, from, to );
-      }
-    } // namespace helpers
-  } // namespace physics
-} // namespace styx
-
 // The AVBD step: one implicit Euler step, minimised one body at a time. Each body takes a Newton
 // step on its 6 x 6 system, where its mass pulls it to where it would go by itself, and every row
 // touching it pushes with its stiffness and the force found so far. After each sweep over the
@@ -59540,7 +59691,13 @@ namespace styx {
     // The list lies in scratch, for the caller to give back: 8 bytes per pair. Without a broad
     // phase, or while it has no room for the pairs it keeps (broad_phase_options), other things lie
     // before it: up to 85 bytes per body and 300 more, or 28 for each pair that would be kept.
-    col::slice<body_pair> find_pairs( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch );
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the work, but not in a world without a broad phase. The list
+    // is the same. Scratch then holds up to 130 bytes more for each body that is searched for.
+    col::slice<body_pair> find_pairs(
+      world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads = nullptr
+    );
 
     // Finds the contacts of the pairs, from where the bodies are now, into w.contacts; those that
     // were there become w.last_contacts, and the ones before them are gone.
@@ -59776,25 +59933,59 @@ namespace styx {
         return col::slice<body_pair>{ pairs, count };
       }
 
-      // Of the pairs whose larger boxes meet, those that find_pairs gives.
-      inline col::slice<body_pair> find_kept_pairs(
-        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
-      ) {
-        update_trees( w, reach, ahead, scratch );
-        tend_trees( w.broad.trees, scratch );
-        const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
-        body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
-        usize                       count = 0;
-        for( usize i = 0; i < kept.count; ++i ) {
-          const body_pair q    = kept.data[i];
+      // Asking which of the kept pairs may meet. Each piece puts its own from its first one's place
+      // on.
+      struct kept_check {
+        const world     *w;
+        thr::worker     *threads;
+        const body_pair *kept;
+        body_pair       *pairs;
+        uint32           piece;  // how many each takes
+        uint32          *counts; // per piece
+        fp64             reach, ahead;
+      };
+
+      enum kept_pass : uint8 { do_check };
+
+      inline void do_pass( const kept_check &s, kept_pass, uint32 from, uint32 to ) {
+        const world &w  = *s.w;
+        uint32       at = from;
+        for( uint32 i = from; i < to; ++i ) {
+          const body_pair q    = s.kept[i];
           const bool      meet = may_meet(
-            w.bodies[q.a], w.broad.exact[q.a], w.bodies[q.b], w.broad.exact[q.b], reach, ahead
+            w.bodies[q.a], w.broad.exact[q.a], w.bodies[q.b], w.broad.exact[q.b], s.reach, s.ahead
           );
           if( meet && may_collide( w, q.a, q.b ) ) {
-            pairs[count++] = q;
+            s.pairs[at++] = q;
           }
         }
-        scratch.resize_last( pairs, kept.count * sizeof( body_pair ), count * sizeof( body_pair ) );
+        s.counts[from / s.piece] = at - from;
+      }
+
+      // Of the pairs whose larger boxes meet, those that find_pairs gives.
+      inline col::slice<body_pair> find_kept_pairs(
+        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads
+      ) {
+        update_trees( w, reach, ahead, scratch, threads );
+        tend_trees( w.broad.trees, scratch );
+        const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch, threads );
+        const uint32                many  = uint32( kept.count );
+        body_pair                  *pairs = scratch.push_array<body_pair>( many );
+        if( many == 0 ) {
+          return col::slice<body_pair>{ pairs, 0 };
+        }
+        uint32           counts[64]; // no pool has more threads
+        const uint32     most  = threads_for( threads, many, least_checks );
+        const uint32     piece = piece_for( many, most );
+        const kept_check check = { &w, threads, kept.data, pairs, piece, counts, reach, ahead };
+        run_on( most, check, do_check, 0, many );
+        usize count = counts[0];
+        for( uint32 from = piece; from < many; from += piece ) {
+          const uint32 some = counts[from / piece];
+          std::memmove( pairs + count, pairs + from, some * sizeof( body_pair ) );
+          count += some;
+        }
+        scratch.resize_last( pairs, many * sizeof( body_pair ), count * sizeof( body_pair ) );
         return col::slice<body_pair>{ pairs, count };
       }
 
@@ -60182,10 +60373,11 @@ namespace styx {
 namespace styx {
   namespace physics {
     inline col::slice<body_pair> find_pairs(
-      world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
+      world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads
     ) {
-      return w.broad.options.enabled ? helpers::find_kept_pairs( w, reach, ahead, scratch ) :
-                                       helpers::compare_all( w, reach, ahead, scratch );
+      return w.broad.options.enabled ?
+               helpers::find_kept_pairs( w, reach, ahead, scratch, threads ) :
+               helpers::compare_all( w, reach, ahead, scratch );
     }
 
     namespace helpers {
@@ -64611,8 +64803,8 @@ namespace styx {
     // contact with the soft step or 5 KB with AVBD, and what else soft_step and avbd_step say.
     //
     // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
-    // given), the pool's threads share the search for contacts and the solver, the rest is done by
-    // the caller alone. The world moves the same to the bit, with any number of threads.
+    // given), the pool's threads share the search for pairs and contacts and the solver, the rest
+    // is done by the caller alone. The world moves the same to the bit, with any number of threads.
     void step(
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
       thr::worker *threads = nullptr
@@ -64660,7 +64852,8 @@ namespace styx {
       freeze_outside( w, scratch );
       const usize                 mark  = scratch.pos();
       const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
-      const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
+      const col::slice<body_pair> pairs =
+        find_pairs( w, o.contacts.reach, ahead, scratch, threads );
       find_contacts( w, pairs, o.contacts, ahead, scratch, threads );
       scratch.pop( scratch.pos() - mark );
       if( o.sleep.enabled ) {
@@ -64673,7 +64866,7 @@ namespace styx {
         helpers::solve( w, state, dt, o, scratch, threads );
       }
       scratch.pop( scratch.pos() - mark );
-      update_boxes( w, scratch );
+      update_boxes( w, scratch, threads );
     }
   } // namespace physics
 } // namespace styx

@@ -183,16 +183,18 @@ walls stop a body as they should.
 ## Several threads
 
 Everything runs on the thread that calls it, unless you give `step` a thread of a
-[pool](../threads/README.md). The pool's threads then share the search for contacts, and the
-solver:
+[pool](../threads/README.md). The pool's threads then share the search for pairs and contacts,
+and the solver:
 
 ```cpp
 thr::pool p( arena ); // once, a thread per CPU
 physics::step( w, nullptr, 1.0 / 60, o, scratch, &p.outside );
 ```
 
-From a job in the pool, pass the worker that the job was given. `find_contacts`, `soft_step` and
-`avbd_step` take one in the same way. The rest of the step still runs on one thread.
+From a job in the pool, pass the worker that the job was given. `find_pairs`,
+`find_contacts`, `soft_step`, `avbd_step` and `update_boxes` take one in the same way. The rest of
+the step still runs on one thread: which bodies sleep and wake, the seams, and keeping the trees of
+boxes good for searches.
 
 No more threads take part than the work is worth. The soft step goes through the contacts one colour
 at a time, a colour being contacts that share no moving body, and each colour is shared on its own.
@@ -213,30 +215,34 @@ have. If you have turned on flushing of tiny numbers to zero, results may differ
 
 | world | part | alone | 2 threads | 4 | 8 | 16 |
 |---|---|---:|---:|---:|---:|---:|
-| 384 bodies of every kind | contacts | 0.15 | 0.10 | 0.07 | 0.04 | 0.04 |
+| 384 bodies of every kind | pairs and boxes | 0.027 | 0.019 | 0.017 | 0.015 | 0.015 |
+| | contacts | 0.15 | 0.10 | 0.07 | 0.04 | 0.04 |
 | | soft step | 0.43 | 0.39 | 0.37 | 0.34 | 0.35 |
 | | AVBD | 0.30 | 0.25 | 0.24 | 0.23 | 0.21 |
-| | whole step, soft step | 0.61 | 0.52 | 0.46 | 0.41 | 0.41 |
-| | whole step, AVBD | 0.47 | 0.38 | 0.33 | 0.30 | 0.28 |
-| 3,000 in a heap | contacts | 4.5 | 2.7 | 1.6 | 0.85 | 0.45 |
+| | whole step, soft step | 0.61 | 0.51 | 0.45 | 0.40 | 0.40 |
+| | whole step, AVBD | 0.47 | 0.37 | 0.32 | 0.29 | 0.26 |
+| 3,000 in a heap | pairs and boxes | 0.60 | 0.38 | 0.31 | 0.23 | 0.19 |
+| | contacts | 4.5 | 2.7 | 1.6 | 0.85 | 0.45 |
 | | soft step | 3.6 | 2.5 | 1.8 | 1.1 | 0.75 |
 | | AVBD | 4.2 | 3.3 | 2.4 | 1.6 | 1.1 |
-| | whole step, soft step | 8.8 | 5.9 | 4.0 | 2.5 | 1.8 |
-| | whole step, AVBD | 9.3 | 6.7 | 4.6 | 3.1 | 2.2 |
-| stacks, 10,000 | contacts | 2.0 | 1.5 | 1.2 | 0.91 | 0.73 |
+| | whole step, soft step | 8.7 | 5.6 | 3.7 | 2.1 | 1.4 |
+| | whole step, AVBD | 9.3 | 6.4 | 4.3 | 2.7 | 1.8 |
+| stacks, 10,000 | pairs and boxes | 0.46 | 0.31 | 0.31 | 0.24 | 0.20 |
+| | contacts | 2.0 | 1.5 | 1.2 | 0.91 | 0.73 |
 | | soft step | 9.2 | 6.0 | 4.2 | 2.3 | 1.3 |
 | | AVBD | 6.5 | 4.2 | 3.7 | 2.8 | 2.2 |
-| | whole step, soft step | 11.7 | 8.0 | 5.8 | 3.7 | 2.5 |
-| | whole step, AVBD | 9.0 | 6.1 | 5.4 | 4.1 | 3.4 |
-| 10,000 in a storm | contacts | 4.7 | 2.6 | 1.5 | 0.82 | 0.46 |
+| | whole step, soft step | 11.7 | 7.8 | 5.7 | 3.4 | 2.2 |
+| | whole step, AVBD | 9.0 | 5.9 | 5.2 | 3.9 | 3.1 |
+| 10,000 in a storm | pairs and boxes | 1.6 | 1.0 | 0.83 | 0.63 | 0.53 |
+| | contacts | 4.7 | 2.6 | 1.5 | 0.82 | 0.46 |
 | | soft step | 4.1 | 2.4 | 1.6 | 1.0 | 0.61 |
 | | AVBD | 1.5 | 0.90 | 0.71 | 0.47 | 0.33 |
-| | whole step, soft step | 10.5 | 6.8 | 4.9 | 3.6 | 2.8 |
-| | whole step, AVBD | 8.0 | 5.3 | 4.0 | 3.1 | 2.6 |
+| | whole step, soft step | 10.4 | 6.1 | 3.9 | 2.5 | 1.6 |
+| | whole step, AVBD | 7.9 | 4.6 | 3.0 | 1.9 | 1.3 |
 
-Legend: ms per step, lower is better, with the threads kept awake; clang, v4, on
-one half of a Ryzen 9 9950X3D (8 cores with 16 threads). What the whole step has besides the two
-parts runs on one thread. From
+Legend: ms per step, lower is better, with the threads kept awake; clang, v4, on one half of a Ryzen
+9 9950X3D (8 cores with 16 threads). The whole step is the sum of the pairs, the contacts and one of
+the solvers, without sleep and seams. From
 [`physics-threads`](../../benchmarks/simulation/README.md#several-threads).
 
 The contacts of boxes at rest in stacks gain the least: they are quick to compute, and reading and

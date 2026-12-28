@@ -39,7 +39,8 @@ namespace styx {
       freeze_outside( w, scratch );
       const usize                 mark  = scratch.pos();
       const fp64                  ahead = o.contacts.look_ahead ? dt : 0;
-      const col::slice<body_pair> pairs = find_pairs( w, o.contacts.reach, ahead, scratch );
+      const col::slice<body_pair> pairs =
+        find_pairs( w, o.contacts.reach, ahead, scratch, threads );
       find_contacts( w, pairs, o.contacts, ahead, scratch, threads );
       scratch.pop( scratch.pos() - mark );
       if( o.sleep.enabled ) {
@@ -52,7 +53,7 @@ namespace styx {
         helpers::solve( w, state, dt, o, scratch, threads );
       }
       scratch.pop( scratch.pos() - mark );
-      update_boxes( w, scratch );
+      update_boxes( w, scratch, threads );
     }
   } // namespace physics
 } // namespace styx

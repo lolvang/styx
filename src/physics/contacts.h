@@ -49,7 +49,13 @@ namespace styx {
     // The list lies in scratch, for the caller to give back: 8 bytes per pair. Without a broad
     // phase, or while it has no room for the pairs it keeps (broad_phase_options), other things lie
     // before it: up to 85 bytes per body and 300 more, or 28 for each pair that would be kept.
-    col::slice<body_pair> find_pairs( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch );
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the work, but not in a world without a broad phase. The list
+    // is the same. Scratch then holds up to 130 bytes more for each body that is searched for.
+    col::slice<body_pair> find_pairs(
+      world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads = nullptr
+    );
 
     // Finds the contacts of the pairs, from where the bodies are now, into w.contacts; those that
     // were there become w.last_contacts, and the ones before them are gone.

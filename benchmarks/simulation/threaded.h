@@ -1,15 +1,15 @@
 // The physics layer on several threads: included by simulation.cpp after crowds.h.
 //
-// physics-threads: whole steps with either solver. The search for contacts and the solver, which a
-// pool's threads share, are timed each. The threads are kept awake.
+// physics-threads: whole steps with either solver. The search for pairs with the boxes it needs,
+// the search for contacts and the solver are timed each. A pool's threads share all three. The
+// threads are kept awake.
 //   mixed: the 384 bodies of physics-mixed
 //   heap: 3,000 boxes, balls and hulls dropped into a pit of 10 x 10 m
 //   stacks: 10,000 bodies in the stacks of physics-worlds
 //   storm: physics-storm, without replacing
 //
-// Rows, in ns per body and step, static ones too. "alone" is without a pool; the row for the rest
-// of the step says what the other parts take. That and the contacts are from the steps with the
-// soft step. A note says when the bodies ended elsewhere than
+// Rows, in ns per body and step, static ones too. "alone" is without a pool. The pairs and the
+// contacts are from the steps with the soft step. A note says when the bodies ended elsewhere than
 // without a pool.
 #pragma once
 
@@ -56,7 +56,7 @@ static ThreadedTimes time_steps(
     const usize mark = scratch.pos();
     t.tick();
     const col::slice<physics::body_pair> pairs =
-      physics::find_pairs( p.w, o.contacts.reach, 1.0 / 60, scratch );
+      physics::find_pairs( p.w, o.contacts.reach, 1.0 / 60, scratch, me );
     r.pairs += pairs.count;
     r.rest += t.tick();
     physics::find_contacts( p.w, pairs, o.contacts, 1.0 / 60, scratch, me );
@@ -67,7 +67,7 @@ static ThreadedTimes time_steps(
       physics::soft_step( p.w, 1.0 / 60, o.soft, scratch, me );
     }
     r.solver += t.tick();
-    physics::update_boxes( p.w, scratch );
+    physics::update_boxes( p.w, scratch, me );
     r.rest += t.tick();
     scratch.pop( scratch.pos() - mark );
   }
@@ -160,11 +160,9 @@ static void physics_threads( BenchBlock &, Runner &r ) {
         if( threads == 0 ) {
           alone[avbd] = best.middle;
         }
-        if( threads == 0 && avbd == 0 ) {
-          std::snprintf( row, sizeof( row ), "%s: rest of the step", kinds[kind] );
-          r.print( row, "vec3", best.rest * unit );
-        }
         if( avbd == 0 ) {
+          std::snprintf( row, sizeof( row ), "%s: pairs and boxes, %s", kinds[kind], with );
+          r.print( row, "vec3", best.rest * unit );
           std::snprintf( row, sizeof( row ), "%s: contacts, %s", kinds[kind], with );
           r.print( row, "vec3", best.contacts * unit );
         }

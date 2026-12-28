@@ -50,7 +50,7 @@ static step_times timed_step(
   t.ms[part_grid]                            = clock.tick();
   const fp64                           ahead = o.contacts.look_ahead ? dt : 0;
   const col::slice<physics::body_pair> pairs =
-    physics::find_pairs( s.w, o.contacts.reach, ahead, s.scratch );
+    physics::find_pairs( s.w, o.contacts.reach, ahead, s.scratch, s.threads );
   t.ms[part_pairs] = clock.tick();
   physics::find_contacts( s.w, pairs, o.contacts, ahead, s.scratch, s.threads );
   t.ms[part_contacts]  = clock.tick();
@@ -68,7 +68,7 @@ static step_times timed_step(
   }
   s.scratch.pop( s.scratch.pos() - mark );
   t.ms[part_islands] += clock.tick();
-  physics::update_boxes( s.w, s.scratch );
+  physics::update_boxes( s.w, s.scratch, s.threads );
   t.ms[part_pairs] += clock.tick();
   for( fp64 &ms : t.ms ) {
     ms *= 1000;

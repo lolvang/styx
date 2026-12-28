@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "active_helpers.inl"
+#include "threads_helpers.inl"
 #include "world_helpers.inl"
 
 // What the broad phase does with a world's bodies (namespace styx::physics::helpers, not part of
@@ -116,83 +117,141 @@ namespace styx {
         return rounded_out( r );
       }
 
+      // What looking at a body found, a bit each: that the next step has to look at it too
+      // (stays_active), that it is to be searched for, what its tree has to do, and which tree it
+      // belongs in.
+      constexpr uint8 fate_active = 1, fate_changed = 2, fate_take_out = 4, fate_move = 8,
+                      fate_add = 16, fate_tree = 32;
+
+      // Brings what the broad phase holds of one body up to date, its larger box too, but not the
+      // trees and the list of changed bodies.
+      STYX_FORCE_INLINE uint8
+        look_after( const world &w, broad_phase &p, uint32 i, fp64 ahead, bool wider ) {
+        const body           &b    = w.bodies[i];
+        geometric::tree_item &k    = p.trees.items[i];
+        uint8                 fate = stays_active( w, i ) ? fate_active : 0;
+        if( !b.used ) {
+          p.moves[i] = false;
+          return k.tree != geometric::no_tree ? fate | fate_take_out | fate_changed : fate;
+        }
+        if( p.moves[i] != ( b.inverse_mass != 0 ) ) {
+          p.moves[i] = !p.moves[i]; // its pairs come or go
+          fate |= fate_changed;
+        }
+        const uint32 tree  = is_static( b ) ? 0 : 1;
+        const bool   still = k.tree != geometric::no_tree && lies_still( p.bodies[i], b );
+        const travel t     = travel_of( b, ahead );
+        const bool   stays = dot( t.along, t.along ) == 0 && t.turned == 0;
+        if( still && stays && k.tree == tree && !wider ) {
+          return fate;
+        }
+        if( !still ) {
+          look_at( p, i, b );
+        }
+        const geometric::axis_box needed =
+          swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
+        if( k.tree == tree && holds( k.box, needed ) ) {
+          return fate;
+        }
+        k.box = larger_box( p, i, b, tree, needed );
+        fate |= fate_changed | ( tree == 1 ? fate_tree : 0 );
+        if( k.tree == tree ) {
+          return fate | fate_move;
+        }
+        return fate | fate_add | ( k.tree != geometric::no_tree ? fate_take_out : 0 );
+      }
+
       // Bodies of one tree in a list.
       struct tree_list {
         uint32 *slots;
         uint32  count;
       };
 
+      // Bringing the boxes of the active bodies up to date, or of all.
+      struct box_update {
+        world       *w;
+        thr::worker *threads;
+        fp64         ahead;
+        bool         wider;              // than before is searched for, so all are looked at
+        uint8       *fate;               // per body looked at, on several threads
+        tree_list    moved[2], added[2]; // per tree, those whose larger boxes are new
+        uint32       kept;               // of the active ones
+      };
+
+      enum box_pass : uint8 { do_look };
+
+      inline void do_pass( const box_update &s, box_pass, uint32 from, uint32 to ) {
+        for( uint32 at = from; at < to; ++at ) {
+          const uint32 i = s.wider ? at : s.w->active.slots[at];
+          s.fate[at]     = look_after( *s.w, s.w->broad, i, s.ahead, s.wider );
+        }
+      }
+
+      // What follows from a look at a body for the lists that all bodies share. In the bodies'
+      // order.
+      STYX_FORCE_INLINE void act_on( box_update &s, uint32 i, uint8 fate ) {
+        world       &w = *s.w;
+        broad_phase &p = w.broad;
+        if( !s.wider ) { // as drop_idle
+          if( ( fate & fate_active ) != 0 ) {
+            w.active.slots[s.kept++] = i;
+          } else {
+            w.active.listed[i] = 0;
+          }
+        }
+        if( ( fate & fate_changed ) == 0 ) {
+          return;
+        }
+        mark_changed( p, i );
+        if( ( fate & fate_take_out ) != 0 ) {
+          take_out_box( p.trees, i );
+        }
+        if( ( fate & ( fate_move | fate_add ) ) != 0 ) {
+          const uint32 tree    = ( fate & fate_tree ) != 0 ? 1 : 0;
+          tree_list   &to      = ( fate & fate_move ) != 0 ? s.moved[tree] : s.added[tree];
+          to.slots[to.count++] = i;
+        }
+      }
+
       // Brings the trees up to date with where the active bodies are, or all when they are searched
       // for further away than before, and lists those whose larger boxes are new.
-      inline void update_trees( world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch ) {
+      inline void update_trees(
+        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads
+      ) {
         broad_phase &p     = w.broad;
         const usize  mark  = scratch.pos();
         const bool   wider = reach > p.reach;
         p.reach            = wider ? reach : p.reach;
         ++p.updates;
-        tree_list moved[2], added[2];
+        box_update s;
+        s.w       = &w;
+        s.threads = threads;
+        s.ahead   = ahead;
+        s.wider   = wider;
+        s.kept    = 0;
         for( uint32 i = 0; i < 2; ++i ) {
-          moved[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
-          added[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
+          s.moved[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
+          s.added[i] = tree_list{ scratch.push_array<uint32>( w.body_count ), 0 };
         }
         sort_active( w, scratch );
         const uint32 looked = wider ? w.body_count : w.active.count;
-        uint32       kept   = 0;
+        const uint32 most   = threads_for( threads, looked, least_bodies );
+        s.fate              = most > 1 ? scratch.push_array<uint8>( looked ) : nullptr;
+        if( most > 1 ) {
+          run_on( most, s, do_look, 0, looked );
+        }
         for( uint32 at = 0; at < looked; ++at ) {
-          const uint32          i = wider ? at : w.active.slots[at];
-          const body           &b = w.bodies[i];
-          geometric::tree_item &k = p.trees.items[i];
-          if( !wider ) {
-            // as drop_idle, while the body is at hand
-            if( stays_active( w, i ) ) {
-              w.active.slots[kept++] = i;
-            } else {
-              w.active.listed[i] = 0;
-            }
-          }
-          if( !b.used ) {
-            if( k.tree != geometric::no_tree ) {
-              take_out_box( p.trees, i );
-              mark_changed( p, i );
-            }
-            p.moves[i] = false;
-            continue;
-          }
-          if( p.moves[i] != ( b.inverse_mass != 0 ) ) {
-            p.moves[i] = !p.moves[i]; // its pairs come or go
-            mark_changed( p, i );
-          }
-          const uint32 tree  = is_static( b ) ? 0 : 1;
-          const bool   still = k.tree != geometric::no_tree && lies_still( p.bodies[i], b );
-          const travel t     = travel_of( b, ahead );
-          const bool   stays = dot( t.along, t.along ) == 0 && t.turned == 0;
-          if( still && stays && k.tree == tree && !wider ) {
-            continue;
-          }
-          if( !still ) {
-            look_at( p, i, b );
-          }
-          const geometric::axis_box needed =
-            swept( grown( p.exact[i], p.reach / 2 + t.turned ), t.along );
-          if( k.tree == tree && holds( k.box, needed ) ) {
-            continue;
-          }
-          mark_changed( p, i );
-          tree_list &to = k.tree == tree ? moved[tree] : added[tree];
-          if( k.tree != tree && k.tree != geometric::no_tree ) {
-            take_out_box( p.trees, i );
-          }
-          k.box                = larger_box( p, i, b, tree, needed );
-          to.slots[to.count++] = i;
+          const uint32 i = wider ? at : w.active.slots[at];
+          act_on( s, i, most > 1 ? s.fate[at] : look_after( w, p, i, ahead, wider ) );
         }
         for( uint32 tree = 0; tree < 2; ++tree ) {
-          move_boxes( p.trees, tree, moved[tree].slots, moved[tree].count, scratch );
-          add_boxes( p.trees, tree, added[tree].slots, added[tree].count, scratch );
+          move_boxes( p.trees, tree, s.moved[tree].slots, s.moved[tree].count, scratch );
+          add_boxes( p.trees, tree, s.added[tree].slots, s.added[tree].count, scratch );
         }
         if( wider ) {
           drop_idle( w );
         } else {
-          w.active.count = w.active.sorted = kept;
+          w.active.count = w.active.sorted = s.kept;
         }
         scratch.pop( scratch.pos() - mark );
       }
@@ -232,14 +291,15 @@ namespace styx {
         uint64 key( const body_pair &p ) const { return uint64( p.a ) << 32 | p.b; }
       };
 
-      // The pairs whose larger boxes meet and that have a changed body and one that moves, each
-      // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
-      // it.
-      inline col::slice<body_pair> changed_pairs( const broad_phase &p, mem::arena_ref scratch ) {
-        usize               *ends  = scratch.push_array<usize>( p.changed_count );
-        geometric::slot_list found = geometric::no_slots( scratch );
-        for( uint32 i = 0; i < p.changed_count; ++i ) {
-          const uint32                slot  = p.changed_slots[i];
+      // Adds the bodies whose larger boxes meet those of `count` changed ones, where one of the two
+      // moves, but not those that find the pair themselves. ends: per changed one, where its own
+      // end in the list.
+      inline void find_around(
+        const broad_phase &p, const uint32 *slots, uint32 count, usize *ends,
+        geometric::slot_list &found
+      ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32                slot  = slots[i];
           const geometric::tree_item &k     = p.trees.items[slot];
           const bool                  moves = p.moves[slot];
           const usize                 from  = found.count;
@@ -260,23 +320,109 @@ namespace styx {
           found.count = kept;
           ends[i]     = kept;
         }
-        body_pair *pairs = scratch.push_array<body_pair>( found.count );
-        usize      j     = 0;
-        for( uint32 i = 0; i < p.changed_count; ++i ) {
-          const uint32 slot = p.changed_slots[i];
+      }
+
+      // What find_around found, as pairs.
+      inline void write_pairs(
+        const uint32 *slots, uint32 count, const usize *ends, const uint32 *found, body_pair *pairs
+      ) {
+        usize j = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 slot = slots[i];
           for( ; j < ends[i]; ++j ) {
-            const uint32 other = found.data[j];
+            const uint32 other = found[j];
             pairs[j]           = other < slot ? body_pair{ other, slot } : body_pair{ slot, other };
           }
         }
-        algo::radix_sort( pairs, found.count, by_slots(), scratch );
-        return col::slice<body_pair>{ pairs, found.count };
+      }
+
+      // How many changed bodies a thread takes at a time, and the room for pairs that each piece
+      // has. A piece that finds more is searched again by the caller, who can make room.
+      constexpr uint32 changed_at_once = 16, pairs_a_piece = 16 * changed_at_once;
+
+      struct changed_search {
+        const broad_phase *p;
+        body_pair         *pairs;  // pairs_a_piece for each piece
+        uint32            *counts; // per piece, all that it found
+      };
+
+      inline void search_changed( void *data, uint32 from, uint32 to, thr::worker &me ) {
+        const changed_search &s     = **static_cast<const changed_search **>( data );
+        const uint32         *slots = s.p->changed_slots + from;
+        const uint32          piece = from / changed_at_once;
+        usize                 ends[changed_at_once];
+        geometric::slot_list  found = geometric::no_slots( me.scratch );
+        find_around( *s.p, slots, to - from, ends, found );
+        s.counts[piece] = uint32( found.count );
+        if( found.count <= pairs_a_piece ) {
+          write_pairs( slots, to - from, ends, found.data, s.pairs + piece * pairs_a_piece );
+        }
+      }
+
+      // changed_pairs on several threads, in no order.
+      inline col::slice<body_pair> changed_pairs_on(
+        thr::worker &me, uint32 threads, const broad_phase &p, mem::arena_ref scratch
+      ) {
+        const uint32          pieces = ( p.changed_count + changed_at_once - 1 ) / changed_at_once;
+        changed_search        s;
+        const changed_search *at = &s;
+        s.p                      = &p;
+        s.pairs                  = scratch.push_array<body_pair>( usize( pieces ) * pairs_a_piece );
+        s.counts                 = scratch.push_array<uint32>( pieces );
+        thr::run_pieces( me, search_changed, at, p.changed_count, changed_at_once, threads );
+        usize count = 0;
+        for( uint32 k = 0; k < pieces; ++k ) {
+          count += s.counts[k];
+        }
+        body_pair *pairs = scratch.push_array<body_pair>( count );
+        usize      to    = 0;
+        for( uint32 k = 0; k < pieces; ++k ) {
+          if( s.counts[k] <= pairs_a_piece ) {
+            std::memcpy(
+              pairs + to, s.pairs + usize( k ) * pairs_a_piece, s.counts[k] * sizeof( body_pair )
+            );
+          } else {
+            const usize          mark = scratch.pos();
+            const uint32         from = k * changed_at_once, left = p.changed_count - from;
+            const uint32         some = left < changed_at_once ? left : changed_at_once;
+            usize                ends[changed_at_once];
+            geometric::slot_list found = geometric::no_slots( scratch );
+            find_around( p, p.changed_slots + from, some, ends, found );
+            write_pairs( p.changed_slots + from, some, ends, found.data, pairs + to );
+            scratch.pop( scratch.pos() - mark );
+          }
+          to += s.counts[k];
+        }
+        return col::slice<body_pair>{ pairs, count };
+      }
+
+      // The pairs whose larger boxes meet and that have a changed body and one that moves, each
+      // once, sorted: scratch's last block, with 12 bytes per pair and 4 per changed body before
+      // it, or on several threads 129 per changed body.
+      inline col::slice<body_pair> changed_pairs(
+        const broad_phase &p, mem::arena_ref scratch, thr::worker *threads
+      ) {
+        const uint32          most = threads_for( threads, p.changed_count, changed_at_once );
+        col::slice<body_pair> pairs{ nullptr, 0 };
+        if( most > 1 ) {
+          pairs = changed_pairs_on( *threads, most, p, scratch );
+        } else {
+          usize               *ends  = scratch.push_array<usize>( p.changed_count );
+          geometric::slot_list found = geometric::no_slots( scratch );
+          find_around( p, p.changed_slots, p.changed_count, ends, found );
+          pairs = { scratch.push_array<body_pair>( found.count ), found.count };
+          write_pairs( p.changed_slots, p.changed_count, ends, found.data, pairs.data );
+        }
+        algo::radix_sort( pairs.data, pairs.count, by_slots(), scratch );
+        return pairs;
       }
 
       // All pairs with a body that moves whose larger boxes meet, sorted: the kept ones without
       // those of the changed bodies, and these bodies' pairs of now. They lie in the broad phase,
       // or in scratch when there is no room for them there.
-      inline col::slice<body_pair> bring_pairs_up_to_date( world &w, mem::arena_ref scratch ) {
+      inline col::slice<body_pair> bring_pairs_up_to_date(
+        world &w, mem::arena_ref scratch, thr::worker *threads
+      ) {
         broad_phase &p = w.broad;
         if( !p.pairs_known ) {
           p.pair_count = 0;
@@ -288,7 +434,7 @@ namespace styx {
           return col::slice<body_pair>{ p.pairs, p.pair_count };
         }
         const usize                 mark  = scratch.pos();
-        const col::slice<body_pair> fresh = changed_pairs( p, scratch );
+        const col::slice<body_pair> fresh = changed_pairs( p, scratch, threads );
         usize                       stay  = 0;
         for( usize i = 0; i < p.pair_count; ++i ) {
           const body_pair q = p.pairs[i];

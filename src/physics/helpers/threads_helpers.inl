@@ -15,6 +15,9 @@ namespace styx {
       // of work.
       constexpr uint32 least_bodies = 64;
 
+      // How many pairs of bodies, where each only has its boxes compared.
+      constexpr uint32 least_checks = 64;
+
       // At most the pool's, and no more than leaves each `least` things to do. 1 without a pool.
       inline uint32 threads_for( const thr::worker *me, uint32 count, uint32 least ) {
         const uint32 worth = count / least;

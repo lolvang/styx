@@ -6,10 +6,11 @@
 namespace styx {
   namespace physics {
     inline col::slice<body_pair> find_pairs(
-      world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
+      world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads
     ) {
-      return w.broad.options.enabled ? helpers::find_kept_pairs( w, reach, ahead, scratch ) :
-                                       helpers::compare_all( w, reach, ahead, scratch );
+      return w.broad.options.enabled ?
+               helpers::find_kept_pairs( w, reach, ahead, scratch, threads ) :
+               helpers::compare_all( w, reach, ahead, scratch );
     }
 
     namespace helpers {

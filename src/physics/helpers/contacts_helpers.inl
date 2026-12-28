@@ -190,25 +190,59 @@ namespace styx {
         return col::slice<body_pair>{ pairs, count };
       }
 
-      // Of the pairs whose larger boxes meet, those that find_pairs gives.
-      inline col::slice<body_pair> find_kept_pairs(
-        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch
-      ) {
-        update_trees( w, reach, ahead, scratch );
-        tend_trees( w.broad.trees, scratch );
-        const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch );
-        body_pair                  *pairs = scratch.push_array<body_pair>( kept.count );
-        usize                       count = 0;
-        for( usize i = 0; i < kept.count; ++i ) {
-          const body_pair q    = kept.data[i];
+      // Asking which of the kept pairs may meet. Each piece puts its own from its first one's place
+      // on.
+      struct kept_check {
+        const world     *w;
+        thr::worker     *threads;
+        const body_pair *kept;
+        body_pair       *pairs;
+        uint32           piece;  // how many each takes
+        uint32          *counts; // per piece
+        fp64             reach, ahead;
+      };
+
+      enum kept_pass : uint8 { do_check };
+
+      inline void do_pass( const kept_check &s, kept_pass, uint32 from, uint32 to ) {
+        const world &w  = *s.w;
+        uint32       at = from;
+        for( uint32 i = from; i < to; ++i ) {
+          const body_pair q    = s.kept[i];
           const bool      meet = may_meet(
-            w.bodies[q.a], w.broad.exact[q.a], w.bodies[q.b], w.broad.exact[q.b], reach, ahead
+            w.bodies[q.a], w.broad.exact[q.a], w.bodies[q.b], w.broad.exact[q.b], s.reach, s.ahead
           );
           if( meet && may_collide( w, q.a, q.b ) ) {
-            pairs[count++] = q;
+            s.pairs[at++] = q;
           }
         }
-        scratch.resize_last( pairs, kept.count * sizeof( body_pair ), count * sizeof( body_pair ) );
+        s.counts[from / s.piece] = at - from;
+      }
+
+      // Of the pairs whose larger boxes meet, those that find_pairs gives.
+      inline col::slice<body_pair> find_kept_pairs(
+        world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads
+      ) {
+        update_trees( w, reach, ahead, scratch, threads );
+        tend_trees( w.broad.trees, scratch );
+        const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch, threads );
+        const uint32                many  = uint32( kept.count );
+        body_pair                  *pairs = scratch.push_array<body_pair>( many );
+        if( many == 0 ) {
+          return col::slice<body_pair>{ pairs, 0 };
+        }
+        uint32           counts[64]; // no pool has more threads
+        const uint32     most  = threads_for( threads, many, least_checks );
+        const uint32     piece = piece_for( many, most );
+        const kept_check check = { &w, threads, kept.data, pairs, piece, counts, reach, ahead };
+        run_on( most, check, do_check, 0, many );
+        usize count = counts[0];
+        for( uint32 from = piece; from < many; from += piece ) {
+          const uint32 some = counts[from / piece];
+          std::memmove( pairs + count, pairs + from, some * sizeof( body_pair ) );
+          count += some;
+        }
+        scratch.resize_last( pairs, many * sizeof( body_pair ), count * sizeof( body_pair ) );
         return col::slice<body_pair>{ pairs, count };
       }
 

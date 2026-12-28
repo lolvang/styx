@@ -75,7 +75,7 @@ locals it is 0.33.
 | `physics-mixed` | as above | ns per moving body and step | 384 bodies of every kind, in piles, chains, on hinges and springs and alone |
 | `physics-worlds` | stacks, asleep, flying; 1,000, 10,000 and 100,000 bodies, up to 10,000 also all with all | ns per body and step | the search for pairs, `find_pairs` and `update_boxes`, as a world grows |
 | `physics-storm` | 100 replaced, pairs, contacts, solver | ns per body and step | 8,000 fast bodies in a whirl over a town of 2,000 static boxes, 100 of them replaced each step |
-| `physics-threads` | mixed, heap, stacks, storm: rest of the step, contacts and each solver without a pool and on 2 to 16 threads | ns per body and step | whole steps with either solver, the search for contacts and the solver shared by the threads of a pool |
+| `physics-threads` | mixed, heap, stacks, storm: pairs and boxes, contacts and each solver without a pool and on 2 to 16 threads | ns per body and step | whole steps with either solver, the search for pairs and contacts and the solver shared by the threads of a pool |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -269,22 +269,32 @@ whole steps are taken in between.
 
 | world | part | alone | 2 threads | 4 | 8 | 16 |
 |---|---|---:|---:|---:|---:|---:|
-| mixed, 384 bodies | contacts | 391 | 260 | 173 | 110 | 93 |
+| mixed, 384 bodies | pairs and boxes | 70 | 49 | 44 | 40 | 40 |
+| | contacts | 391 | 260 | 173 | 110 | 93 |
 | | soft step | 1132 | 1015 | 966 | 894 | 905 |
 | | AVBD | 770 | 660 | 619 | 596 | 557 |
-| heap, 3,005 bodies | contacts | 1500 | 895 | 520 | 282 | 151 |
+| heap, 3,005 bodies | pairs and boxes | 200 | 127 | 102 | 76 | 63 |
+| | contacts | 1500 | 895 | 520 | 282 | 151 |
 | | soft step | 1205 | 846 | 598 | 354 | 250 |
 | | AVBD | 1392 | 1115 | 805 | 548 | 382 |
-| stacks, 10,000 bodies | contacts | 203 | 146 | 117 | 91 | 73 |
+| stacks, 10,000 bodies | pairs and boxes | 46 | 31 | 31 | 24 | 20 |
+| | contacts | 203 | 146 | 117 | 91 | 73 |
 | | soft step | 919 | 605 | 419 | 229 | 129 |
 | | AVBD | 647 | 415 | 373 | 277 | 221 |
-| storm, 10,001 bodies | contacts | 468 | 265 | 148 | 82 | 46 |
+| storm, 10,001 bodies | pairs and boxes | 163 | 103 | 83 | 63 | 53 |
+| | contacts | 468 | 265 | 148 | 82 | 46 |
 | | soft step | 409 | 244 | 163 | 104 | 61 |
 | | AVBD | 155 | 90 | 71 | 47 | 33 |
 
-Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 18
-runs, on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. The rest of the
-step uses no threads: 70 in mixed, 210 in the heap, 46 in the stacks and 176 in the storm.
+Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 18 runs,
+or of 15 for the pairs, on 8 cores with 16 threads that are kept awake. "Alone" is without a pool.
+The steps are taken without sleep and seams.
+
+The search for pairs, with the boxes it needs, goes 3 times as fast on 16 threads in the heap and
+the storm. The threads share the look at the bodies, the search in the trees and the last check of
+each pair, which together were 75 to 80 % of the time. What is left on one thread is mostly keeping
+the trees good: in the storm rebuilding them takes 0.2 ms a step, and refitting their boxes 0.08.
+The kept pairs are also sorted and merged by one thread.
 
 The search goes about 10 times as fast on 16 threads in the heap and the storm. Stacks gain 3 times:
 a contact is quick to compute there and is 2,160 bytes, so the threads wait for memory. Smaller or

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../geometric/geometric.h"
+#include "../threads/pool.h"
 
 #include "broad_phase.h"
 
@@ -370,9 +371,12 @@ namespace styx {
     // Tells the broad phase where the bodies are now, for the searches in queries.h. Needed after
     // changing a body's position, rotation, core or inverse mass, or calling a solver by itself;
     // step, add_body, remove_body and find_pairs see to it themselves. Looks at the
-    // bodies that move and those that wake was called for. Scratch holds 16 bytes per body, or up
-    // to 48 when many are new, and is given back.
-    void update_boxes( world &w, mem::arena_ref scratch );
+    // bodies that move and those that wake was called for. Scratch holds 17 bytes per body, or up
+    // to 49 when many are new, and is given back.
+    //
+    // With `threads`, the calling thread's worker in a pool, the pool's threads share the look at
+    // the bodies. All that follows is the same to the bit.
+    void update_boxes( world &w, mem::arena_ref scratch, thr::worker *threads = nullptr );
 
     // The body's shape where it is now.
     geometric::shape shape_of( const body &b );
