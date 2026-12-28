@@ -22,6 +22,7 @@
 // until the job was waited for. Arguments given as a slice are not copied. Every job started must
 // be waited for before the pool ends.
 #pragma once
+#include <cstring>
 #include <new>
 #include <type_traits>
 
@@ -42,46 +43,56 @@ namespace thr {
     mem::arena_ref scratch; // its own; put back to where it was after every piece
   };
 
+  // `data` is the thread's own copy of what run_pieces was given.
   typedef void ( *piece_fn )( void *data, uint32 from, uint32 to, worker &me );
 
-  constexpr uint32 slot_room = 32; // groups that can be under way at once
-  constexpr uint32 no_slot   = ~0u;
+  constexpr uint32 slot_room    = 32; // groups that can be under way at once
+  constexpr uint32 no_slot      = ~0u;
+  constexpr usize  message_room = 32; // bytes
 
-  // `count` things to do, cut into pieces of `grain`.
-  struct alignas( 64 ) group {
+  // What one thread is told about a group, and what it tells back: all in one cache line, so that
+  // one trip brings it everything. There is one for each thread in each slot.
+  struct alignas( 64 ) line {
+    // The next piece of this thread's part, and in the upper half the end of the part. Any thread
+    // may take pieces from it.
+    std::atomic<uint64> pieces;
+    // These belong to the group whose pieces are above. Read only by one who has taken a piece and
+    // not yet counted it as done: until then the group can't end, and nobody writes them.
     piece_fn fn;
-    void    *data;
-    uint32   count, grain;
-    uint32   parts; // 0: one counter for all; else each thread below it has a range of its own
-    uint32   slot;  // where the pool keeps it, or no_slot
-    bool     closes_itself; // nobody waits for it yet, so whoever finds it empty closes it
-    alignas( 64 ) std::atomic<uint32> next; // with parts 0
+    alignas( 8 ) unsigned char what[message_room];
+    uint32 count, grain;
+    // For the thread itself:
+    std::atomic<uint16> look; // whose parts to look through after its own: all below this index
+    std::atomic<uint16> turn; // changes when there is something new
+    std::atomic<uint32> done; // pieces this thread has done in the slot, ever
+  };
+  static_assert( sizeof( line ) == 64, "one trip" );
+
+  // For the one who waits, when it has to sleep.
+  struct alignas( 64 ) bed {
+    std::atomic<uint32> in_use;
+    std::atomic<uint32> calls;
   };
 
-  // A thread's own part of a group. The others take from it when they are out of work.
-  struct alignas( 64 ) range {
-    std::atomic<uint32> next;
-    uint32              end;
+  // Only for the one who has the slot.
+  struct alignas( 64 ) slot_past {
+    uint32 pieces; // in all its groups, ever
+    uint16 turn;
   };
 
-  // Written by the thread that starts a group, then only read.
-  struct alignas( 64 ) slot {
-    group              *g;
-    std::atomic<uint32> turn; // changes with each group, so that a thread enters it once
-    std::atomic<uint32> most; // only threads with an index below it may help
+  // A group under way.
+  struct group {
+    uint32 slot;   // or no_slot when it is over
+    uint32 target; // the sum of all threads' `done` when it is over
+    uint32 most;   // threads that have a part
   };
-
-  // Which slot a thread is at work in, plus 1; 0 for none. Written by that thread, but for
-  // someone_waits.
-  struct alignas( 64 ) seat {
-    std::atomic<uint32> in;
-  };
-  constexpr uint32 someone_waits = 1u << 31;
 
   struct pool_options {
-    uint32   threads = 0;    // with the one that asks; 0: as many as the machine has
-    fp64     spin    = 5e-5; // s that a thread without work keeps looking before it sleeps
-    priority level   = priority_normal;
+    uint32   threads     = 0;    // with the one that asks; 0: as many as the machine has
+    fp64     spin        = 5e-5; // s that a thread without work keeps looking before it sleeps
+    priority level       = priority_normal;
+    bool     always_look = false; // see open_group; for the measurements
+    uint32   jobs_ahead  = 4;     // how far ahead to call a job's fetch function
   };
 
   struct pool {
@@ -89,16 +100,15 @@ namespace thr {
     pool_options options;
     uint32       threads;
 
-    // Below: a bit for each open slot, whose group threads may enter. Above: a number that changes
-    // with every group opened. One value, so that opening is one write to a line all others read.
-    alignas( 64 ) std::atomic<uint64> open;
+    alignas( 64 ) std::atomic<uint32> bell; // changes with every group; threads sleep on it
     alignas( 64 ) std::atomic<uint32> sleepers;
-    std::atomic<bool> ending;
+    std::atomic<uint32> slots_used; // threads look at the slots below it
+    std::atomic<bool>   ending;
     alignas( 64 ) std::atomic<uint32> taken; // a bit for each slot in use; only starters look
 
-    slot  *slots;  // slot_room
-    seat  *seats;  // one per thread
-    range *ranges; // one per thread for each slot
+    line      *lines; // for each slot one per thread
+    bed       *beds;  // one per slot, as the next
+    slot_past *past;
 
     std::thread        *running;
     mem::growing_arena *scratches; // one per thread
@@ -109,57 +119,89 @@ namespace thr {
     pool &operator=( const pool & ) = delete;
   };
 
-  constexpr uint64 one_opening = uint64( 1 ) << 32;
-  // The upper half of `open`, which threads sleep on (little-endian).
-  inline std::atomic<uint32> *opening_of( pool &p ) {
-    return reinterpret_cast<std::atomic<uint32> *>( &p.open ) + 1;
+  inline line &line_of( pool &p, uint32 slot, uint32 thread ) {
+    return p.lines[slot * p.threads + thread];
   }
 
   // ---- Groups ----
 
-  inline range &range_of( pool &p, const group &g, uint32 part ) {
-    return p.ranges[g.slot * p.threads + part];
-  }
-
-  inline void do_piece( const group &g, uint32 from, uint32 end, worker &me ) {
-    const usize mark = me.scratch.pos();
-    g.fn( g.data, from, end - from < g.grain ? end : from + g.grain, me );
-    me.scratch.pop( me.scratch.pos() - mark );
-  }
-
-  // Takes pieces until none are left.
-  inline void take_from( std::atomic<uint32> &next, uint32 end, const group &g, worker &me ) {
-    while( next.load( std::memory_order_relaxed ) < end ) {
-      const uint32 from = next.fetch_add( g.grain, std::memory_order_release ); // is_done()
-      if( from >= end ) {
-        break;
-      }
-      do_piece( g, from, end, me );
-    }
-  }
-  inline void do_pieces( group &g, worker &me ) {
-    if( g.parts == 0 ) {
-      take_from( g.next, g.count, g, me );
-    }
-    for( uint32 k = 0; k < g.parts; ++k ) { // its own, then the others'
-      range &r = range_of( *me.of, g, ( me.index + k ) % g.parts );
-      take_from( r.next, r.end, g, me );
-    }
-  }
-
   inline uint32 pieces_of( uint32 count, uint32 grain ) { return ( count + grain - 1 ) / grain; }
 
-  // Opens a group for the other threads, up to `most_threads` with this one. Without room for it,
-  // or others to help, it is left to the one who waits; one that nobody waits for yet is done at
-  // once.
-  inline void open_group( worker &me, group &g, uint32 most_threads, bool own_ranges ) {
-    pool        &p       = *me.of;
-    const uint32 pieces  = pieces_of( g.count, g.grain );
-    const uint32 threads = most_threads < p.threads ? most_threads : p.threads;
-    g.parts              = 0;
-    g.slot               = no_slot;
-    g.next.store( 0, std::memory_order_relaxed );
-    if( threads > 1 && pieces > ( g.closes_itself ? 0u : 1u ) ) {
+  // Takes pieces from one thread's part until none are left. Returns how many.
+  inline uint32 take_from( line &l, worker &me ) {
+    uint32                     n     = 0;
+    piece_fn                   fn    = nullptr;
+    uint32                     count = 0, grain = 0;
+    alignas( 8 ) unsigned char what[message_room];
+    for( ;; ) {
+      const uint64 before = l.pieces.load( std::memory_order_relaxed );
+      if( uint32( before ) >= uint32( before >> 32 ) ) {
+        return n;
+      }
+      const uint64 now   = l.pieces.fetch_add( 1, std::memory_order_acquire );
+      const uint32 piece = uint32( now );
+      if( piece >= uint32( now >> 32 ) ) {
+        return n;
+      }
+      if( n++ == 0 ) {
+        fn    = l.fn;
+        count = l.count;
+        grain = l.grain;
+        std::memcpy( what, l.what, message_room );
+      }
+      const usize  mark = me.scratch.pos();
+      const uint32 from = piece * grain;
+      fn( what, from, count - from < grain ? count : from + grain, me );
+      me.scratch.pop( me.scratch.pos() - mark );
+    }
+  }
+
+  // Its own part first, then those of the threads below `look`. Then counts them all as done, after
+  // which the group may be over and its slot in use for another.
+  inline void do_pieces( uint32 slot, uint32 look, worker &me ) {
+    pool  &p = *me.of;
+    uint32 n = take_from( line_of( p, slot, me.index ), me );
+    for( uint32 k = 1; k <= look; ++k ) {
+      n += take_from( line_of( p, slot, ( me.index + k ) % look ), me );
+    }
+    if( n != 0 ) {
+      line_of( p, slot, me.index ).done.fetch_add( n, std::memory_order_seq_cst );
+      bed &b = p.beds[slot];
+      if( b.in_use.load( std::memory_order_seq_cst ) != 0 ) {
+        b.calls.fetch_add( 1, std::memory_order_seq_cst );
+        wake_all( &b.calls );
+      }
+    }
+  }
+
+  inline bool is_done( worker &me, const group &g ) {
+    if( g.slot == no_slot ) {
+      return true;
+    }
+    uint32 done = 0;
+    for( uint32 i = 0; i < me.of->threads; ++i ) {
+      done += line_of( *me.of, g.slot, i ).done.load( std::memory_order_seq_cst );
+    }
+    return done == g.target;
+  }
+
+  // Tells the other threads about fn over 0 to count, `grain` at a time, on `most_threads` at most.
+  // Without others to help, or a slot, it does everything at once. `data` is copied. `waits`: the
+  // caller goes on to wait for it, so it gets a part too even when there are few pieces.
+  template <class D>
+  inline group open_group(
+    worker &me, piece_fn fn, const D &data, uint32 count, uint32 grain, uint32 most_threads,
+    bool waits
+  ) {
+    static_assert(
+      sizeof( D ) <= message_room && std::is_trivially_copyable<D>::value,
+      "data is copied into each thread's line: give a pointer to something larger"
+    );
+    pool        &p      = *me.of;
+    const uint32 pieces = pieces_of( count, grain );
+    const uint32 most   = most_threads < p.threads ? most_threads : p.threads;
+    group        g      = { no_slot, 0, most };
+    if( most > 1 && pieces > ( waits ? 1u : 0u ) ) {
       uint32 taken = p.taken.load( std::memory_order_relaxed );
       while( taken != ~0u && g.slot == no_slot ) {
         const uint32 s = styx::helpers::lowest_bit( taken ^ ~0u );
@@ -169,160 +211,145 @@ namespace thr {
       }
     }
     if( g.slot == no_slot ) {
-      if( g.closes_itself ) {
-        do_pieces( g, me );
+      D copy = data;
+      for( uint32 from = 0; from < count; from += grain ) {
+        const usize mark = me.scratch.pos();
+        fn( &copy, from, count - from < grain ? count : from + grain, me );
+        me.scratch.pop( me.scratch.pos() - mark );
       }
-      return;
+      return g;
     }
-    if( own_ranges && pieces >= threads ) {
-      g.parts = threads;
-      for( uint32 i = 0; i < threads; ++i ) {
-        const uint64 from = uint64( pieces ) * i / threads * g.grain;
-        const uint64 to   = uint64( pieces ) * ( i + 1 ) / threads * g.grain;
-        range       &r    = range_of( p, g, i );
-        r.next.store( uint32( from ), std::memory_order_relaxed );
-        r.end = uint32( to < g.count ? to : g.count );
-      }
+    slot_past &past = p.past[g.slot];
+    past.pieces += pieces;
+    ++past.turn;
+    g.target = past.pieces;
+    // To look through the others' lines costs as much as all the rest. When none has more than one
+    // piece, only the one who waits does it, for threads that sleep or are late.
+    const uint32 look = waits && pieces <= most && !p.options.always_look ? 0 : most;
+    // with fewer pieces than threads, the others get them before the one who asks
+    const uint32 shift = !waits && pieces < most ? me.index + 1 : 0;
+    for( uint32 k = most; k-- > 0; ) {
+      const uint32 to_thread = ( k + shift ) % most;
+      const uint32 parts     = pieces < most ? pieces : most;
+      const uint64 from      = k < parts ? uint64( pieces ) * k / parts : 0;
+      const uint64 to        = k < parts ? uint64( pieces ) * ( k + 1 ) / parts : 0;
+      line        &l         = line_of( p, g.slot, to_thread );
+      l.fn                   = fn;
+      l.count                = count;
+      l.grain                = grain;
+      std::memcpy( l.what, &data, sizeof( D ) );
+      l.look.store( uint16( look ), std::memory_order_relaxed );
+      l.pieces.store( to << 32 | from, std::memory_order_release );
+      l.turn.store( past.turn, std::memory_order_release );
     }
-    slot &s = p.slots[g.slot];
-    s.g     = &g;
-    s.most.store( threads, std::memory_order_relaxed );
-    s.turn.fetch_add( 1, std::memory_order_relaxed );
-    p.open.fetch_add( one_opening | uint64( 1 ) << g.slot, std::memory_order_seq_cst );
+    uint32 used = p.slots_used.load( std::memory_order_relaxed );
+    while( used <= g.slot && !p.slots_used.compare_exchange_weak( used, g.slot + 1 ) ) {
+    }
+    p.bell.fetch_add( 1, std::memory_order_seq_cst );
 
     const uint32 asleep = p.sleepers.load( std::memory_order_seq_cst );
     // which of them wake can't be chosen, so all do when not all may help
-    const uint32 wanted = threads < p.threads ? p.threads : g.closes_itself ? pieces : pieces - 1;
+    const uint32 wanted = most < p.threads ? p.threads : waits ? pieces - 1 : pieces;
     if( asleep != 0 && wanted >= asleep ) {
-      wake_all( opening_of( p ) );
+      wake_all( &p.bell );
     } else {
       for( uint32 i = 0; i < wanted && i < asleep; ++i ) {
-        wake_one( opening_of( p ) );
+        wake_one( &p.bell );
       }
     }
-  }
-
-  // No more threads enter it. Those inside stay.
-  inline void close_group( pool &p, const group &g ) {
-    p.open.fetch_and( ~( uint64( 1 ) << g.slot ), std::memory_order_seq_cst );
+    return g;
   }
 
   // Helps until every piece is taken, then waits for the threads still at work on theirs.
   inline void wait_for( worker &me, group &g ) {
-    pool &p = *me.of;
-    do_pieces( g, me );
     if( g.slot == no_slot ) {
       return;
     }
-    close_group( p, g );
-    const uint32 here = g.slot + 1;
-    for( uint32 i = 1; i < p.threads; ++i ) {
-      std::atomic<uint32> &in = p.seats[i].in;
-      if( i == me.index ) {
-        continue;
+    pool &p = *me.of;
+    do_pieces( g.slot, g.most, me );
+    spin_clock c;
+    bool       more = true;
+    while( more && !is_done( me, g ) ) {
+      more = c.turn( p.options.spin );
+    }
+    if( !more ) {
+      bed &b = p.beds[g.slot];
+      b.in_use.store( 1, std::memory_order_seq_cst );
+      uint32 calls = b.calls.load( std::memory_order_seq_cst );
+      while( !is_done( me, g ) ) {
+        sleep_on( b.calls, calls ); // not at all if one was done since
+        calls = b.calls.load( std::memory_order_seq_cst );
       }
-      spin_clock c;
-      bool       more = true;
-      uint32     now  = in.load( std::memory_order_seq_cst );
-      while( ( now & ~someone_waits ) == here ) {
-        if( more ) {
-          more = c.turn( p.options.spin );
-        } else if(
-          ( now & someone_waits ) != 0 || in.compare_exchange_strong( now, now | someone_waits )
-        ) {
-          sleep_on( in, here | someone_waits );
-        }
-        now = in.load( std::memory_order_seq_cst );
-      }
+      b.in_use.store( 0, std::memory_order_seq_cst );
     }
     p.taken.fetch_and( ~( 1u << g.slot ), std::memory_order_release );
     g.slot = no_slot;
   }
 
-  // The loop below the jobs: fn over 0 to count, `grain` at a time, on `most_threads` at most.
-  // Blocks. Each thread has a range of its own, unless own_ranges is false.
+  // The loop below the jobs. Blocks.
+  template <class D>
   inline void run_pieces(
-    worker &me, piece_fn fn, void *data, uint32 count, uint32 grain, bool own_ranges = true,
-    uint32 most_threads = ~0u
+    worker &me, piece_fn fn, const D &data, uint32 count, uint32 grain, uint32 most_threads = ~0u
   ) {
-    group g;
-    g.fn            = fn;
-    g.data          = data;
-    g.count         = count;
-    g.grain         = grain;
-    g.closes_itself = false;
-    open_group( me, g, most_threads, own_ranges );
+    group g = open_group( me, fn, data, count, grain, most_threads, true );
     wait_for( me, g );
   }
 
   // ---- The threads ----
 
-  // Enters the open slots it hasn't been in yet, one after another. Returns whether it did any.
-  inline bool visit_slots( pool &p, worker &me, uint32 *last_turn ) {
-    std::atomic<uint32> &in  = p.seats[me.index].in;
-    bool                 did = false;
-    for( uint32 left = uint32( p.open.load( std::memory_order_acquire ) ); left != 0;
-         left &= left - 1 ) {
-      const uint32 k = styx::helpers::lowest_bit( left );
-      slot        &s = p.slots[k];
-      if(
-        me.index >= s.most.load( std::memory_order_relaxed ) ||
-        last_turn[k] == s.turn.load( std::memory_order_relaxed )
-      ) {
-        continue;
-      }
-      // Says where it is first, and then looks whether the slot is still open. Whoever closes one
-      // does so first, and then looks who is there. So one of them always sees the other.
-      in.store( k + 1, std::memory_order_seq_cst );
-      if( ( p.open.load( std::memory_order_seq_cst ) >> k & 1 ) != 0 ) {
-        last_turn[k] = s.turn.load( std::memory_order_relaxed );
-        do_pieces( *s.g, me );
-        if( s.g->closes_itself && ( p.open.load( std::memory_order_relaxed ) >> k & 1 ) != 0 ) {
-          close_group( p, *s.g );
-        }
-        did = true;
-      }
-      if( ( in.exchange( 0, std::memory_order_acq_rel ) & someone_waits ) != 0 ) {
-        wake_all( &in );
-      }
-    }
-    return did;
-  }
-
   inline void work( pool *p, uint32 index ) {
     set_priority( p->options.level );
     worker me                   = { p, index, mem::arena_ref( p->scratches[index] ) };
-    uint32 last_turn[slot_room] = {};
-    while( !p->ending.load( std::memory_order_acquire ) ) {
-      const uint32 seen = uint32( p->open.load( std::memory_order_seq_cst ) >> 32 );
-      if( visit_slots( *p, me, last_turn ) ) {
+    uint16 last_turn[slot_room] = {};
+    for( ;; ) {
+      // The bell first: it rings after `ending` is set, so one who sees no end sees it ring later.
+      const uint32 seen = p->bell.load( std::memory_order_seq_cst );
+      if( p->ending.load( std::memory_order_seq_cst ) ) {
+        return;
+      }
+      const uint32 used = p->slots_used.load( std::memory_order_relaxed );
+      bool         did  = false;
+      for( uint32 s = 0; s < used; ++s ) {
+        line        &l    = line_of( *p, s, index );
+        const uint16 turn = l.turn.load( std::memory_order_acquire );
+        if( turn != last_turn[s] ) {
+          last_turn[s] = turn;
+          do_pieces( s, l.look.load( std::memory_order_relaxed ), me );
+          did = true;
+        }
+      }
+      if( did ) {
         continue;
       }
       spin_clock c;
       bool       more = true;
-      while( more && uint32( p->open.load( std::memory_order_relaxed ) >> 32 ) == seen ) {
+      while( more && p->bell.load( std::memory_order_relaxed ) == seen ) {
         more = c.turn( p->options.spin );
       }
       if( !more ) {
         p->sleepers.fetch_add( 1, std::memory_order_seq_cst );
-        sleep_on( *opening_of( *p ), seen ); // not at all if a group came since
+        sleep_on( p->bell, seen ); // not at all if a group came since
         p->sleepers.fetch_sub( 1, std::memory_order_seq_cst );
       }
     }
   }
 
-  template <class T> T *lines_of( usize count, mem::arena_ref arena ) {
+  template <class T> T *lines_for( usize count, mem::arena_ref arena ) {
     static_assert( sizeof( T ) == 64, "one line each" );
-    return new( arena.push_bytes_zeroed( count * sizeof( T ), 64 ) ) T[count]();
+    T *all = static_cast<T *>( arena.push_bytes_zeroed( count * sizeof( T ), 64 ) );
+    for( usize i = 0; i < count; ++i ) {
+      new( all + i ) T();
+    }
+    return all;
   }
 
   inline pool::pool( mem::arena_ref arena, const pool_options &o )
   : outside{ this, 0, arena }, options( o ),
-    threads( o.threads != 0 ? o.threads : std::thread::hardware_concurrency() ), open( 0 ),
-    sleepers( 0 ), ending( false ), taken( 0 ) {
-    slots   = lines_of<slot>( slot_room, arena );
-    seats   = lines_of<seat>( threads, arena );
-    ranges  = lines_of<range>( usize( threads ) * slot_room, arena );
+    threads( o.threads != 0 ? o.threads : std::thread::hardware_concurrency() ), bell( 0 ),
+    sleepers( 0 ), slots_used( 0 ), ending( false ), taken( 0 ) {
+    lines   = lines_for<line>( usize( threads ) * slot_room, arena );
+    beds    = lines_for<bed>( slot_room, arena );
+    past    = lines_for<slot_past>( slot_room, arena );
     running = static_cast<std::thread *>(
       arena.push_bytes( threads * sizeof( std::thread ), alignof( std::thread ) )
     );
@@ -340,8 +367,8 @@ namespace thr {
 
   inline pool::~pool() {
     ending.store( true, std::memory_order_seq_cst );
-    open.fetch_add( one_opening, std::memory_order_seq_cst );
-    wake_all( opening_of( *this ) );
+    bell.fetch_add( 1, std::memory_order_seq_cst );
+    wake_all( &bell );
     for( uint32 i = 1; i < threads; ++i ) {
       running[i].join();
       running[i].~thread();
@@ -375,14 +402,29 @@ namespace thr {
     typedef T type;
   };
 
+  // Asks for the memory that a job with these arguments will read, with fetch(). The pool calls it
+  // for the jobs a few places ahead of the one a thread is at. For arguments that point to memory
+  // spread out; the arguments themselves, and arrays in order, the processor fetches ahead by
+  // itself.
+  template <class A> using fetch_fn = void ( * )( const A & );
+
+  // Goes along in each thread's line, whole.
   template <class R, class A> struct call {
     R ( *fn )( const A &, worker & );
-    const A *args;
-    R       *results; // nullptr for void
+    fetch_fn<A> ahead; // or nullptr
+    const A    *args;
+    R          *results; // nullptr for void
 
     static void piece( void *data, uint32 from, uint32 to, worker &me ) {
-      const call &c = *static_cast<const call *>( data );
+      const call   c  = *static_cast<const call *>( data );
+      const uint32 by = c.ahead != nullptr ? me.of->options.jobs_ahead : 0;
+      for( uint32 i = from; i < to && i < from + by; ++i ) {
+        c.ahead( c.args[i] );
+      }
       for( uint32 i = from; i < to; ++i ) {
+        if( by != 0 && to - i > by ) {
+          c.ahead( c.args[i + by] );
+        }
         if constexpr( std::is_void<R>::value ) {
           c.fn( c.args[i], me );
         } else {
@@ -410,23 +452,17 @@ namespace thr {
   template <class R, class A>
   jobs<R> start_all(
     worker &me, R ( *fn )( const A &, worker & ), typename given<col::slice<const A>>::type args,
-    mem::arena_ref arena, uint32 grain = 0
+    mem::arena_ref arena, uint32 grain = 0, typename given<fetch_fn<A>>::type ahead = nullptr
   ) {
-    const uint32 count = uint32( args.count );
-    group       *g     = new( arena.push_bytes( sizeof( group ), 64 ) ) group;
-    call<R, A>  *c     = arena.push_array<call<R, A>>( 1 );
-    *c                 = call<R, A>{ fn, args.data, room_for<R>( count, arena ) };
-    grain              = grain_for( count, grain, me.of->threads );
-    g->fn              = call<R, A>::piece;
-    g->data            = c;
-    g->count           = count;
-    g->grain           = grain;
-    g->closes_itself   = true;
-    open_group( me, *g, ~0u, true );
+    const uint32     count = uint32( args.count );
+    group           *g     = arena.push_array<group>( 1 );
+    const call<R, A> c     = { fn, ahead, args.data, room_for<R>( count, arena ) };
+    grain                  = grain_for( count, grain, me.of->threads );
+    *g                     = open_group( me, call<R, A>::piece, c, count, grain, ~0u, false );
     if constexpr( std::is_void<R>::value ) {
       return jobs<R>{ g, count };
     } else {
-      return jobs<R>{ g, c->results, count };
+      return jobs<R>{ g, c.results, count };
     }
   }
 
@@ -443,24 +479,6 @@ namespace thr {
     } else {
       return job<R>{ js.g, js.results };
     }
-  }
-
-  // True once waiting for it would return at once.
-  inline bool is_done( worker &me, const group &g ) {
-    pool &p = *me.of;
-    if( g.slot == no_slot ) {
-      return g.next.load( std::memory_order_acquire ) >= g.count || g.parts != 0;
-    }
-    bool taken = g.parts != 0 || g.next.load( std::memory_order_acquire ) >= g.count;
-    for( uint32 i = 0; i < g.parts; ++i ) {
-      const range &r = range_of( p, g, i );
-      taken          = taken && r.next.load( std::memory_order_acquire ) >= r.end;
-    }
-    for( uint32 i = 1; i < p.threads; ++i ) {
-      const uint32 in = p.seats[i].in.load( std::memory_order_acquire );
-      taken           = taken && ( in & ~someone_waits ) != g.slot + 1;
-    }
-    return taken;
   }
 
   template <class R> R &wait( worker &me, const job<R> &j ) {
@@ -482,21 +500,21 @@ namespace thr {
   template <class R, class A>
   col::slice<R> run_all(
     worker &me, R ( *fn )( const A &, worker & ), typename given<col::slice<const A>>::type args,
-    mem::arena_ref arena, uint32 grain = 0
+    mem::arena_ref arena, uint32 grain = 0, typename given<fetch_fn<A>>::type ahead = nullptr
   ) {
-    const uint32 count = uint32( args.count );
-    call<R, A>   c     = { fn, args.data, room_for<R>( count, arena ) };
-    run_pieces( me, call<R, A>::piece, &c, count, grain_for( count, grain, me.of->threads ) );
+    const uint32     count = uint32( args.count );
+    const call<R, A> c     = { fn, ahead, args.data, room_for<R>( count, arena ) };
+    run_pieces( me, call<R, A>::piece, c, count, grain_for( count, grain, me.of->threads ) );
     return col::slice<R>{ c.results, count };
   }
   template <class A>
   void run_all(
     worker &me, void ( *fn )( const A &, worker & ), typename given<col::slice<const A>>::type args,
-    uint32 grain = 0
+    uint32 grain = 0, typename given<fetch_fn<A>>::type ahead = nullptr
   ) {
-    const uint32  count = uint32( args.count );
-    call<void, A> c     = { fn, args.data, nullptr };
-    run_pieces( me, call<void, A>::piece, &c, count, grain_for( count, grain, me.of->threads ) );
+    const uint32        count = uint32( args.count );
+    const call<void, A> c     = { fn, ahead, args.data, nullptr };
+    run_pieces( me, call<void, A>::piece, c, count, grain_for( count, grain, me.of->threads ) );
   }
 } // namespace thr
 

@@ -86,6 +86,18 @@ namespace thr {
 #endif
   }
 
+  // Asks for the cache lines of `bytes` at p, without waiting for them.
+  inline void fetch( const void *p, usize bytes = 1 ) {
+    const uintptr first = reinterpret_cast<uintptr>( p ) / 64 * 64;
+    for( uintptr at = first; at < reinterpret_cast<uintptr>( p ) + bytes; at += 64 ) {
+#if defined( __clang__ ) || defined( __GNUC__ )
+      __builtin_prefetch( reinterpret_cast<const void *>( at ) );
+#else
+      _mm_prefetch( reinterpret_cast<const char *>( at ), _MM_HINT_T0 );
+#endif
+    }
+  }
+
   // Seconds of spinning, looked up now and then only, as reading the clock takes longer than a
   // pause.
   struct spin_clock {
