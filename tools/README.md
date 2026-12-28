@@ -185,7 +185,7 @@ python build.py test -Drun=false -Dcompiler=msvc
 
 With MSVC, `-Dcpu` picks the `-arch` switch: `x86_64_v3` → `-arch:AVX2`, `x86_64_v4` →
 `-arch:AVX512`, `sandybridge` → `-arch:AVX`, none for older CPUs. Debug test builds use `-W4 -WX`
-on MSVC, so warnings fail them.
+on MSVC, so warnings fail them. With clang only `test-headers` does that, with `-Wall -Wextra`.
 
 ## Steps
 
@@ -198,7 +198,7 @@ on MSVC, so warnings fail them.
 | `test` | Build and run the Catch tests, or one layer's: test physics | `-Dlevel`, for the target CPU |
 | `test-all` | Build and run the tests, or one layer's, for every CPU level the target CPU has | every level the target CPU has, for the target CPU |
 | `test-min-cpu` | Build and run the tests, or one layer's, for every CPU level, each built for the oldest CPU it runs on | every level, each for its oldest CPU |
-| `test-headers` | Build and run `test/single_headers/`: each single header compiled alone and in mixes, each layer it holds used once, so a missing layer fails to compile | `-Dlevel` and scalar, for the target CPU |
+| `test-headers` | Build and run `test/single_headers/`: each single header compiled alone and in mixes, each layer it holds used once, so a missing layer fails to compile; warnings are errors (clang's -Wall -Wextra, MSVC's -W4) | `-Dlevel` and scalar, and `styx.h` at every level, for the target CPU |
 
 **Validations**
 

@@ -57,7 +57,10 @@ and the platforms are in [Building and tools](../tools/README.md).
 
 `test-headers` builds and runs the programs in `single_headers/` here: each single header compiled
 alone, and a few mixes of them. Each program uses every layer its headers hold once, so a missing
-layer fails to compile. It builds them at `-Dlevel` and at scalar.
+layer fails to compile. It builds them at `-Dlevel` and at scalar, and `styx.h` at every level.
+
+Warnings are errors here, so that a program that includes styx gets none from it: `-Wall -Wextra`
+with clang, `-W4` with MSVC.
 
 ```sh
 python build.py test-headers

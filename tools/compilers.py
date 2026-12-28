@@ -66,6 +66,7 @@ class Settings:
     macros: tuple[str, ...] = ()     # NAME=VALUE
     includes: tuple[str, ...] = ()   # folders
     tests: bool = False              # a test program: warnings are errors where the compiler is strict
+    strict: bool = False             # clang: -Wall -Wextra, and warnings are errors
     asan: bool = False
     favor: str = ""                  # MSVC's -favor
     listing: bool = False            # also write the asm, where the compiler can
@@ -225,7 +226,8 @@ class Clang(Compiler):
         # as Gcc.compile's
         linux = "__linux__" in self.cpu_macros(s.cpu)
         tests = ["-DCATCH_CONFIG_NO_POSIX_SIGNALS"] if s.tests and linux else []
-        return [self.zig, "c++", *self.flags(s), *tests, *(f"-D{m}" for m in s.macros), *(f"-I{i}" for i in s.includes),
+        strict = ["-Wall", "-Wextra", "-Werror"] if s.strict else []
+        return [self.zig, "c++", *self.flags(s), *strict, *tests, *(f"-D{m}" for m in s.macros), *(f"-I{i}" for i in s.includes),
                 "-c", source, "-o", str(obj), "-MD", "-MF", f"{obj}.d"]
 
     def link(self, objs: list[Path], exe: Path, s: Settings) -> list[str]:

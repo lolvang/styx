@@ -451,10 +451,11 @@ class Build:
     def test_program(self, step: str, name: str, level: str, cpu: str, source: str = "", default_mode: str = "debug") -> Program:
         """A test program for the level: every test, or one source's."""
         c, mode = self.compiler, self.mode(default_mode)
-        plain = Settings(cpu=cpu, mode=mode, tests=True, asan=self.opts.get("asan") is True)
+        headers = source.startswith("test/single_headers/")
+        plain = Settings(cpu=cpu, mode=mode, tests=True, strict=headers, asan=self.opts.get("asan") is True)
         macros = self.macros(level) + (("STYX_MEM_POISON=1",) if self.opts.get("mem-poison") else ())
         label = f"{name} ({mode}, level {level}, {cpu})"
-        if not c.split_tests or source.startswith("test/single_headers/"):
+        if not c.split_tests or headers:
             return Program(c, step, name, [source or "test/tests.cpp"], settings(plain, macros), label=label)
         # Catch is an object of its own, the same for every level and layer. All tests are the layers'
         # objects, so that they compile in parallel.
@@ -497,11 +498,13 @@ class Build:
 
     def test_headers(self) -> None:
         """Every source in test/single_headers/ (one single header or a mix each), at -Dlevel and at
-        scalar. A source checks that its headers compile alone and hold every layer they should."""
+        scalar, and styx.h at every level. A source checks that its headers compile alone, without
+        warnings, and hold every layer they should."""
+        few = list(dict.fromkeys([self.level, "scalar"]))
         self.finish_tests([
             self.test_program("test-headers", f"{src.stem}-{level}", level, self.cpu, f"test/single_headers/{src.name}")
             for src in sorted((ROOT / "test" / "single_headers").glob("*.cpp"))
-            for level in dict.fromkeys([self.level, "scalar"])
+            for level in (self.levels if src.stem == "styx" else few)
         ])
 
     def validate(self) -> None:
@@ -678,7 +681,7 @@ class Build:
 
 
 def settings(s: Settings, macros: tuple[str, ...]) -> Settings:
-    return Settings(cpu=s.cpu, mode=s.mode, macros=macros, tests=s.tests, asan=s.asan)
+    return Settings(cpu=s.cpu, mode=s.mode, macros=macros, tests=s.tests, strict=s.strict, asan=s.asan)
 
 
 # Each benchmark's program name, source and the start of its title.
