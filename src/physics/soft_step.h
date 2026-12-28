@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../threads/pool.h"
 #include "world.h"
 
 namespace styx {
@@ -49,7 +50,14 @@ namespace styx {
     // The result depends only on the world and the options, not on addresses or on what scratch
     // held. Meanwhile scratch holds about 170 bytes per body, 1 KB per joint and 1.3 KB per contact
     // of four points, more where few contacts can be solved together. It is given back.
-    void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch );
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the bodies, joints and contacts, no more of them than those are
+    // worth. The result is the same to the bit.
+    void soft_step(
+      world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
+    );
   } // namespace physics
 } // namespace styx
 

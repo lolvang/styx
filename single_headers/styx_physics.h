@@ -52778,14 +52778,15 @@ namespace styx {
 
 
 // How bodies move by themselves over a time h. Static and sleeping bodies, and free slots, have no
-// mass and stay as they are.
+// mass and stay as they are. Each function takes the active slots from `from` up to `to`, a part of
+// them that one thread does.
 
 namespace styx {
   namespace physics {
     namespace helpers {
       // The inverse inertias in the world, from the rotations now.
-      inline void update_inertia( world &w ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void update_inertia( world &w, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
@@ -52794,6 +52795,8 @@ namespace styx {
           b.inverse_inertia = world_inverse_inertia( b );
         }
       }
+
+      inline void update_inertia( world &w ) { update_inertia( w, 0, w.active.count ); }
 
       // Box3D's implicit gyroscopic step: one Newton iteration on I ( w2 - w1 ) + h w2 x I w2 = 0
       // in the body's frame.
@@ -52812,8 +52815,8 @@ namespace styx {
       }
 
       // Velocities by gravity over h, and the gyroscopic step.
-      inline void integrate_velocities( world &w, fp64 h ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void integrate_velocities( world &w, fp64 h, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
@@ -52831,8 +52834,8 @@ namespace styx {
         return norm( q + quat( w * ( 0.5 * h ), 0 ) * q );
       }
 
-      inline void integrate_poses( world &w, fp64 h ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void integrate_poses( world &w, fp64 h, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
@@ -61813,7 +61816,14 @@ namespace styx {
     // The result depends only on the world and the options, not on addresses or on what scratch
     // held. Meanwhile scratch holds about 170 bytes per body, 1 KB per joint and 1.3 KB per contact
     // of four points, more where few contacts can be solved together. It is given back.
-    void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch );
+    //
+    // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
+    // given), the pool's threads share the bodies, joints and contacts, no more of them than those are
+    // worth. The result is the same to the bit.
+    void soft_step(
+      world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
+    );
   } // namespace physics
 } // namespace styx
 
@@ -61876,7 +61886,8 @@ namespace styx {
         quat *surface; // surface_turn, for the contacts
       };
 
-      inline step_motion start_motion( const world &w, mem::arena_ref scratch ) {
+      // Room for it; begin_motion fills in the bodies'.
+      inline step_motion make_motion( const world &w, mem::arena_ref scratch ) {
         const uint32 count = w.body_count;
         step_motion  m;
         m.start_position = scratch.push_array<vec3>( count );
@@ -61884,7 +61895,15 @@ namespace styx {
         m.moved          = scratch.push_array<vec3>( count + 1 );
         m.turned         = scratch.push_array<quat>( count + 1 );
         m.surface        = scratch.push_array<quat>( count + 1 );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+        m.moved[count]   = vec3( 0, 0, 0 );
+        m.turned[count]  = quat::identity();
+        m.surface[count] = quat::identity();
+        return m;
+      }
+
+      // Both for the active slots from `from` up to `to`.
+      inline void begin_motion( const world &w, const step_motion &m, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i      = w.active.slots[nth];
           m.start_position[i] = w.bodies[i].position;
           m.start_rotation[i] = w.bodies[i].rotation;
@@ -61892,14 +61911,10 @@ namespace styx {
           m.turned[i]         = quat::identity();
           m.surface[i]        = quat::identity();
         }
-        m.moved[count]   = vec3( 0, 0, 0 );
-        m.turned[count]  = quat::identity();
-        m.surface[count] = quat::identity();
-        return m;
       }
 
-      inline void update_motion( const world &w, step_motion &m ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void update_motion( const world &w, const step_motion &m, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           const body  &b = w.bodies[i];
           if( b.inverse_mass > 0 ) {
@@ -61916,6 +61931,11 @@ namespace styx {
 // The soft step's joints, solved one at a time in the order of their slots: Box3D's spherical and
 // revolute joints, the anchors held by three rows solved together, a hinge's axes by two more, and
 // the limits by one each. Friction goes first, so that what holds the joint gets the last word.
+//
+// Several threads take them in rounds: each joint in the first one after those of all joints before
+// it that share a moving body with it. So the joints of a round have nothing to do with each other,
+// and the result is the same as in the order of their slots. Nobody writes to a body that doesn't
+// move, as many joints may hold on to it.
 
 namespace styx {
   namespace physics {
@@ -61966,10 +61986,14 @@ namespace styx {
       };
 
       inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
-        a.velocity         = a.velocity - p * a.inverse_mass;
-        a.angular_velocity = a.angular_velocity - a.inverse_inertia * cross( ra, p );
-        b.velocity         = b.velocity + p * b.inverse_mass;
-        b.angular_velocity = b.angular_velocity + b.inverse_inertia * cross( rb, p );
+        if( a.inverse_mass != 0 ) {
+          a.velocity         = a.velocity - p * a.inverse_mass;
+          a.angular_velocity = a.angular_velocity - a.inverse_inertia * cross( ra, p );
+        }
+        if( b.inverse_mass != 0 ) {
+          b.velocity         = b.velocity + p * b.inverse_mass;
+          b.angular_velocity = b.angular_velocity + b.inverse_inertia * cross( rb, p );
+        }
       }
 
       inline vec3 velocity_at( const body &b, const vec3 &r ) {
@@ -61978,8 +62002,12 @@ namespace styx {
 
       // Turns B by the angular impulse p, and A against it.
       inline void turn_pair( body &a, body &b, const vec3 &p ) {
-        a.angular_velocity = a.angular_velocity - a.inverse_inertia * p;
-        b.angular_velocity = b.angular_velocity + b.inverse_inertia * p;
+        if( a.inverse_mass != 0 ) {
+          a.angular_velocity = a.angular_velocity - a.inverse_inertia * p;
+        }
+        if( b.inverse_mass != 0 ) {
+          b.angular_velocity = b.angular_velocity + b.inverse_inertia * p;
+        }
       }
 
       // The joint's rows as the step begins, for substeps of h.
@@ -62021,8 +62049,12 @@ namespace styx {
       }
 
       inline void turn_by( body &a, body &b, const turn_row &r, fp64 impulse ) {
-        a.angular_velocity = a.angular_velocity - r.spin_a * impulse;
-        b.angular_velocity = b.angular_velocity + r.spin_b * impulse;
+        if( a.inverse_mass != 0 ) {
+          a.angular_velocity = a.angular_velocity - r.spin_a * impulse;
+        }
+        if( b.inverse_mass != 0 ) {
+          b.angular_velocity = b.angular_velocity + r.spin_b * impulse;
+        }
       }
 
       inline joint_turns joint_turns_of( const world &w, const joint &j ) {
@@ -62257,23 +62289,74 @@ namespace styx {
       // ---- All of them ----
 
       struct soft_joints {
-        joint_row *rows; // only of joints with a body to move
-        uint32     count;
+        joint_row    *rows; // only of joints with a body to move, round by round
+        uint32        count;
+        const uint32 *from; // each round's first row, and the count
+        uint32        rounds;
       };
 
+      // Each joint's round, and how many there are. list_touched has been called.
+      inline uint32 find_rounds(
+        const world &w, const uint32 *slots, uint32 count, uint32 *round, mem::arena_ref scratch
+      ) {
+        const usize mark = scratch.pos();
+        uint32     *next = scratch.push_array<uint32>( w.body_count ); // that a body is free in
+        uint32      most = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          next[w.joints[slots[i]].a] = next[w.joints[slots[i]].b] = 0;
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const joint &j       = w.joints[slots[i]];
+          const bool   moves_a = w.bodies[j.a].inverse_mass != 0;
+          const bool   moves_b = w.bodies[j.b].inverse_mass != 0;
+          const uint32 a = moves_a ? next[j.a] : 0, b = moves_b ? next[j.b] : 0;
+          round[i] = a > b ? a : b;
+          if( moves_a ) {
+            next[j.a] = round[i] + 1;
+          }
+          if( moves_b ) {
+            next[j.b] = round[i] + 1;
+          }
+          most = round[i] + 1 > most ? round[i] + 1 : most;
+        }
+        scratch.pop( scratch.pos() - mark );
+        return most;
+      }
+
+      // In rounds, or all in one for a thread that takes them in order.
       inline soft_joints make_soft_joints(
-        const world &w, const step_motion &st, fp64 h, fp64 share, mem::arena_ref scratch
+        const world &w, const step_motion &st, fp64 h, fp64 share, bool in_rounds,
+        mem::arena_ref scratch
       ) {
         soft_joints out;
-        out.rows  = scratch.push_array<joint_row>( w.joint_count );
-        out.count = 0;
+        out.rows      = scratch.push_array<joint_row>( w.joint_count );
+        uint32 *slots = scratch.push_array<uint32>( w.joint_count );
+        out.count     = 0;
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
-          if( !j.used || ( w.bodies[j.a].inverse_mass == 0 && w.bodies[j.b].inverse_mass == 0 ) ) {
-            continue;
+          if( j.used && ( w.bodies[j.a].inverse_mass != 0 || w.bodies[j.b].inverse_mass != 0 ) ) {
+            slots[out.count++] = i;
           }
-          joint_row &r = out.rows[out.count++];
-          r            = prepare_joint( w, j, h, share );
+        }
+        const uint32 *order = nullptr;
+        if( in_rounds && out.count > 0 ) {
+          uint32 *round = scratch.push_array<uint32>( out.count );
+          out.rounds    = find_rounds( w, slots, out.count, round, scratch );
+          const algo::key_groups all =
+            algo::group_by_key( { round, out.count }, out.rounds, scratch );
+          order    = all.index.data;
+          out.from = all.first.data;
+        } else {
+          uint32 *from = scratch.push_array<uint32>( 2 );
+          from[0]      = 0;
+          from[1]      = out.count;
+          out.from     = from;
+          out.rounds   = 1;
+        }
+        for( uint32 i = 0; i < out.count; ++i ) {
+          const joint &j = w.joints[slots[order != nullptr ? order[i] : i]];
+          joint_row   &r = out.rows[i];
+          r              = prepare_joint( w, j, h, share );
           if( holds_turns( j ) ) {
             r.turns = scratch.push_array<joint_turns>( 1 );
           }
@@ -62282,36 +62365,24 @@ namespace styx {
         return out;
       }
 
-      inline void warm_start( world &w, const soft_joints &joints ) {
-        for( uint32 i = 0; i < joints.count; ++i ) {
-          warm_start_joint( w, joints.rows[i] );
-        }
-      }
-
-      // The substep's first pass, with the soft bias.
-      inline void push_joints( world &w, soft_joints &joints, const softness &soft, fp64 inv_h ) {
-        for( uint32 i = 0; i < joints.count; ++i ) {
-          joint_row &r = joints.rows[i];
-          solve_joint_friction( w, r );
-          solve_joint( w, r, soft, true );
-          if( r.turns != nullptr ) {
-            solve_turns( w, r, soft, inv_h, true );
-          }
+      // A substep's first pass over a joint, with the soft bias.
+      inline void push_joint( world &w, joint_row &r, const softness &soft, fp64 inv_h ) {
+        solve_joint_friction( w, r );
+        solve_joint( w, r, soft, true );
+        if( r.turns != nullptr ) {
+          solve_turns( w, r, soft, inv_h, true );
         }
       }
 
       // Its second, at the poses now and without the bias.
-      inline void relax_joints(
-        world &w, const step_motion &st, soft_joints &joints, const softness &soft, fp64 inv_h
+      inline void relax_joint(
+        world &w, const step_motion &st, joint_row &r, const softness &soft, fp64 inv_h
       ) {
-        for( uint32 i = 0; i < joints.count; ++i ) {
-          joint_row &r = joints.rows[i];
-          update_joint( w, st, r );
-          solve_joint_friction( w, r );
-          solve_joint( w, r, soft, false );
-          if( r.turns != nullptr ) {
-            solve_turns( w, r, soft, inv_h, false );
-          }
+        update_joint( w, st, r );
+        solve_joint_friction( w, r );
+        solve_joint( w, r, soft, false );
+        if( r.turns != nullptr ) {
+          solve_turns( w, r, soft, inv_h, false );
         }
       }
 
@@ -62333,9 +62404,38 @@ namespace styx {
   } // namespace physics
 } // namespace styx
 
+
+// How many threads a loop of a step is worth.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Loops of less than so many threads' worth are done by the caller alone: calling the others
+      // and waiting for them costs more than they save.
+      constexpr uint32 least_shares = 4;
+
+      // At most the pool's, and no more than leaves each `least` things to do. 1 without a pool.
+      inline uint32 threads_for( const thr::worker *me, uint32 count, uint32 least ) {
+        const uint32 worth = count / least;
+        const uint32 most  = me != nullptr ? me->of->threads : 1;
+        return worth < least_shares || most < 2 ? 1 : worth < most ? worth : most;
+      }
+
+      // How many things a thread takes at a time: a part each.
+      inline uint32 piece_for( uint32 count, uint32 threads ) {
+        return ( count + threads - 1 ) / threads;
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
 // The soft step's contacts in lanes: several pairs solved at once, one per lane. Pairs in one group
 // may not share a moving body, so the pairs are coloured first, and each colour is cut into groups.
 // Everything is a template over the lane type (batch/wide.h).
+//
+// Several threads can solve one colour's groups at the same time for the same reason, and the
+// result doesn't depend on who solves which. A body that doesn't move can be in many of them, so
+// nobody writes to it.
 
 namespace styx {
   namespace physics {
@@ -62375,7 +62475,8 @@ namespace styx {
         uint32           source[F::width];               // the pair, or no_contact in an empty lane
         uint32           count;                          // the most points of its pairs
         bool             bounces;                        // one of them has restitution
-        bool             hits; // one of them closed fast as the step began
+        bool             hits;  // one of them closed fast as the step began
+        uint16           fixed; // a bit for each lane whose A doesn't move, then for each B
         wide_point<F>   *p;
         F                mass_a, mass_b; // inverse
         vec3x<F>         normal;         // from A towards B
@@ -62409,17 +62510,29 @@ namespace styx {
         };
       }
 
+      // The lanes of bodies that don't move are written to `nowhere`.
       template <class F>
       STYX_FORCE_INLINE void give_velocities(
         const wide_contact<F> &r, const wide_velocities<F> &v
       ) {
         vec3 *p[4][F::width];
+        vec3  nowhere;
         for( uint32 i = 0; i < F::width; ++i ) {
           body &ba = *r.a[i], &bb = *r.b[i];
           p[0][i] = &ba.velocity;
           p[1][i] = &ba.angular_velocity;
           p[2][i] = &bb.velocity;
           p[3][i] = &bb.angular_velocity;
+        }
+        if( r.fixed != 0 ) {
+          for( uint32 i = 0; i < F::width; ++i ) {
+            if( ( r.fixed >> i & 1 ) != 0 ) {
+              p[0][i] = p[1][i] = &nowhere;
+            }
+            if( ( r.fixed >> ( F::width + i ) & 1 ) != 0 ) {
+              p[2][i] = p[3][i] = &nowhere;
+            }
+          }
         }
         give_vec3( p[0], v.va );
         give_vec3( p[1], v.wa );
@@ -62833,6 +62946,7 @@ namespace styx {
       template <class F> struct wide_contacts {
         wide_contact<F> *items;
         uint32           count;
+        uint32           from[colour_count + 2]; // each colour's first group, as the pairs'
       };
 
       // Whether a point of one of the pairs closed faster than `speed`, m/s, as the step began.
@@ -62845,12 +62959,9 @@ namespace styx {
         return false;
       }
 
-      // The contacts with a body to move as groups, prepared.
+      // The contacts with a body to move as groups, for prepare_wide to fill in.
       template <class F>
-      inline wide_contacts<F> make_wide_contacts(
-        world &w, const softness &soft, const softness &static_soft, fp64 share, fp64 impact_speed,
-        mem::arena_ref scratch
-      ) {
+      inline wide_contacts<F> group_contacts( world &w, mem::arena_ref scratch ) {
         uint32 *source = scratch.push_array<uint32>( w.contacts.count + 1 );
         uint32  count  = 0;
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
@@ -62872,9 +62983,11 @@ namespace styx {
         uint32 g    = 0;
         for( uint32 c = 0; c <= colour_count; ++c ) {
           const uint32 lanes = c == colour_count ? 1 : F::width;
+          out.from[c]        = g;
           for( uint32 k = by.from[c]; k < by.from[c + 1]; k += lanes ) {
             wide_contact<F> &r = out.items[g++];
             r.count            = 0;
+            r.fixed            = 0;
             bool rolls         = false;
             for( uint32 i = 0; i < F::width; ++i ) {
               const bool some = i < lanes && k + i < by.from[c + 1];
@@ -62892,130 +63005,250 @@ namespace styx {
                 r.count                 = pair.count > r.count ? pair.count : r.count;
                 rolls                   = rolls || r.a[i]->rolling > 0 || r.b[i]->rolling > 0;
               }
+              const uint32 still_a = r.a[i]->inverse_mass == 0 ? 1 : 0;
+              const uint32 still_b = r.b[i]->inverse_mass == 0 ? 1 : 0;
+              r.fixed              = uint16( r.fixed | still_a << i | still_b << ( F::width + i ) );
             }
             r.p       = scratch.push_array<wide_point<F>>( r.count );
             r.rolling = rolls ? scratch.push_array<wide_rolling<F>>( 1 ) : nullptr;
-            prepare_wide( w, r, soft, static_soft, share );
-            r.hits = closes_faster( r, impact_speed );
           }
         }
+        out.from[colour_count + 1] = g;
         return out;
-      }
-
-      template <class F> inline void warm_start( const wide_contacts<F> &rows ) {
-        for( uint32 i = 0; i < rows.count; ++i ) {
-          warm_start( rows.items[i] );
-        }
-      }
-
-      // The substep's first pass: the normals with the soft bias.
-      template <class F>
-      inline void push_contacts( wide_contacts<F> &rows, fp64 inv_h, const soft_options &o ) {
-        for( uint32 i = 0; i < rows.count; ++i ) {
-          wide_contact<F>   &r = rows.items[i];
-          wide_velocities<F> v = take_velocities( r );
-          solve_normals( v, r, inv_h, o.tuning.push_out, true );
-          give_velocities( r, v );
-        }
-      }
-
-      // Its second: the normals at the poses now without the bias, then the friction, and where a
-      // body hit another the normals again (soft_tuning's impact_speed).
-      template <class F>
-      inline void relax_contacts(
-        const step_motion &st, wide_contacts<F> &rows, fp64 inv_h, const soft_options &o
-      ) {
-        for( uint32 i = 0; i < rows.count; ++i ) {
-          wide_contact<F> &r = rows.items[i];
-          update_separations( st, r );
-          wide_velocities<F> v = take_velocities( r );
-          solve_normals( v, r, inv_h, o.tuning.push_out, false );
-          solve_friction( v, r );
-          if( r.hits ) {
-            solve_normals( v, r, inv_h, o.tuning.push_out, false );
-          }
-          give_velocities( r, v );
-          for( uint32 k = 0; k < r.count; ++k ) {
-            r.p[k].given = r.p[k].given + r.p[k].normal_impulse;
-          }
-        }
-      }
-
-      template <class F> inline void bounce_contacts( wide_contacts<F> &rows, fp64 threshold ) {
-        for( uint32 i = 0; i < rows.count; ++i ) {
-          if( rows.items[i].bounces ) {
-            solve_restitution( rows.items[i], threshold );
-          }
-        }
-      }
-
-      // The impulses back to the world's pairs, times the substeps n.
-      template <class F>
-      inline void store_contacts( world &w, const wide_contacts<F> &rows, fp64 n ) {
-        for( uint32 g = 0; g < rows.count; ++g ) {
-          const wide_contact<F> &r = rows.items[g];
-          const vec3x<F>         f =
-            mul_add( r.t1, r.friction_impulse[0], r.t2 * r.friction_impulse[1] ) * F( -n );
-          vec3x<F> turn{ F( 0.0 ), F( 0.0 ), F( 0.0 ) };
-          if( r.rolling != nullptr ) {
-            turn = mul_add( r.t1, r.rolling->impulse[0], r.t2 * r.rolling->impulse[1] ) * F( -n );
-          }
-          for( uint32 i = 0; i < F::width; ++i ) {
-            if( r.source[i] == no_contact ) {
-              continue;
-            }
-            contact_impulse &gave = w.contacts.impulses[r.source[i]];
-            contact_blow    &blow = w.contacts.blows[r.source[i]];
-            for( uint32 k = 0; k < w.contacts.keys[r.source[i]].count; ++k ) {
-              gave.normal[k] = lane( r.p[k].normal_impulse, i ) * n;
-              blow.given[k]  = lane( r.p[k].given, i );
-            }
-            gave.friction = vec3( lane( f.x, i ), lane( f.y, i ), lane( f.z, i ) );
-            gave.twist    = lane( r.twist_impulse, i ) * n;
-            gave.rolling  = vec3( lane( turn.x, i ), lane( turn.y, i ), lane( turn.z, i ) );
-          }
-        }
       }
 
       // ---- The step ----
 
+      // What the parts of a step do to the bodies, the joints and the groups of contacts.
+      enum soft_pass : uint8 {
+        pass_begin,       // bodies: the inertia, and the pose they start from
+        pass_velocity,    // gravity
+        pass_pose,        // go on by their velocities
+        pass_warm_joints, // what the last substep ended with
+        pass_push_joints,
+        pass_relax_joints,
+        pass_prepare, // contacts: the rows
+        pass_warm,    // what the last substep ended with
+        pass_push,    // the normals with the soft bias
+        pass_relax,   // without it, at the poses now, and the friction
+        pass_bounce,  // restitution
+        pass_store    // the impulses back to the world
+      };
+
+      template <class F> struct soft_work {
+        world              *w;
+        const soft_options *o;
+        thr::worker        *threads;
+        fp64                h, inv_h, share;
+        softness            soft, static_soft, joint_soft;
+        step_motion         motion;
+        wide_contacts<F>    contacts;
+        soft_joints         joints;
+      };
+
+      // At the poses now the normals without the bias, then the friction, and where a body hit
+      // another the normals again (soft_tuning's impact_speed).
+      template <class F> inline void relax_contact( const soft_work<F> &s, wide_contact<F> &r ) {
+        const fp64 push_out = s.o->tuning.push_out;
+        update_separations( s.motion, r );
+        wide_velocities<F> v = take_velocities( r );
+        solve_normals( v, r, s.inv_h, push_out, false );
+        solve_friction( v, r );
+        if( r.hits ) {
+          solve_normals( v, r, s.inv_h, push_out, false );
+        }
+        give_velocities( r, v );
+        for( uint32 k = 0; k < r.count; ++k ) {
+          r.p[k].given = r.p[k].given + r.p[k].normal_impulse;
+        }
+      }
+
+      // The impulses back to the world's pairs, times the substeps n.
+      template <class F> inline void store_contact( world &w, const wide_contact<F> &r, fp64 n ) {
+        const vec3x<F> f =
+          mul_add( r.t1, r.friction_impulse[0], r.t2 * r.friction_impulse[1] ) * F( -n );
+        vec3x<F> turn{ F( 0.0 ), F( 0.0 ), F( 0.0 ) };
+        if( r.rolling != nullptr ) {
+          turn = mul_add( r.t1, r.rolling->impulse[0], r.t2 * r.rolling->impulse[1] ) * F( -n );
+        }
+        for( uint32 i = 0; i < F::width; ++i ) {
+          if( r.source[i] == no_contact ) {
+            continue;
+          }
+          contact_impulse &gave = w.contacts.impulses[r.source[i]];
+          contact_blow    &blow = w.contacts.blows[r.source[i]];
+          for( uint32 k = 0; k < w.contacts.keys[r.source[i]].count; ++k ) {
+            gave.normal[k] = lane( r.p[k].normal_impulse, i ) * n;
+            blow.given[k]  = lane( r.p[k].given, i );
+          }
+          gave.friction = vec3( lane( f.x, i ), lane( f.y, i ), lane( f.z, i ) );
+          gave.twist    = lane( r.twist_impulse, i ) * n;
+          gave.rolling  = vec3( lane( turn.x, i ), lane( turn.y, i ), lane( turn.z, i ) );
+        }
+      }
+
+      // One pass over the active slots, the joints or the groups, from `from` up to `to`.
+      template <class F>
+      inline void do_pass( const soft_work<F> &s, soft_pass pass, uint32 from, uint32 to ) {
+        world           &w = *s.w;
+        wide_contact<F> *r = s.contacts.items;
+        switch( pass ) {
+          case pass_begin: {
+            update_inertia( w, from, to );
+            begin_motion( w, s.motion, from, to );
+          } break;
+          case pass_velocity: {
+            integrate_velocities( w, s.h, from, to );
+          } break;
+          case pass_pose: {
+            integrate_poses( w, s.h, from, to );
+            update_motion( w, s.motion, from, to );
+          } break;
+          case pass_warm_joints: {
+            for( uint32 i = from; i < to; ++i ) {
+              warm_start_joint( w, s.joints.rows[i] );
+            }
+          } break;
+          case pass_push_joints: {
+            for( uint32 i = from; i < to; ++i ) {
+              push_joint( w, s.joints.rows[i], s.joint_soft, s.inv_h );
+            }
+          } break;
+          case pass_relax_joints: {
+            for( uint32 i = from; i < to; ++i ) {
+              relax_joint( w, s.motion, s.joints.rows[i], s.joint_soft, s.inv_h );
+            }
+          } break;
+          case pass_prepare: {
+            for( uint32 i = from; i < to; ++i ) {
+              prepare_wide( w, r[i], s.soft, s.static_soft, s.share );
+              r[i].hits = closes_faster( r[i], s.o->tuning.impact_speed );
+            }
+          } break;
+          case pass_warm: {
+            for( uint32 i = from; i < to; ++i ) {
+              warm_start( r[i] );
+            }
+          } break;
+          case pass_push: {
+            for( uint32 i = from; i < to; ++i ) {
+              wide_velocities<F> v = take_velocities( r[i] );
+              solve_normals( v, r[i], s.inv_h, s.o->tuning.push_out, true );
+              give_velocities( r[i], v );
+            }
+          } break;
+          case pass_relax: {
+            for( uint32 i = from; i < to; ++i ) {
+              relax_contact( s, r[i] );
+            }
+          } break;
+          case pass_bounce: {
+            for( uint32 i = from; i < to; ++i ) {
+              if( r[i].bounces ) {
+                solve_restitution( r[i], w.restitution_threshold );
+              }
+            }
+          } break;
+          case pass_store: {
+            for( uint32 i = from; i < to; ++i ) {
+              store_contact( w, r[i], s.o->substeps );
+            }
+          } break;
+        }
+      }
+
+      template <class F> struct soft_part {
+        const soft_work<F> *work;
+        uint32              first;
+        soft_pass           pass;
+      };
+
+      template <class F> inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
+        const soft_part<F> &p = *static_cast<const soft_part<F> *>( data );
+        do_pass( *p.work, p.pass, p.first + from, p.first + to );
+      }
+
+      // What a thread should have at least: some tenths of a microsecond of work.
+      constexpr uint32 least_bodies = 64, least_joints = 4, least_groups = 4;
+
+      // A pass whose parts have nothing to do with each other, shared by the threads.
+      template <class F>
+      inline void run_pass(
+        const soft_work<F> &s, soft_pass pass, uint32 from, uint32 to, uint32 least
+      ) {
+        const uint32 threads = threads_for( s.threads, to - from, least );
+        if( threads < 2 ) {
+          do_pass( s, pass, from, to );
+          return;
+        }
+        const soft_part<F> part = { &s, from, pass };
+        thr::run_pieces(
+          *s.threads, do_part<F>, part, to - from, piece_for( to - from, threads ), threads
+        );
+      }
+
+      template <class F> inline void each_body( const soft_work<F> &s, soft_pass pass ) {
+        run_pass( s, pass, 0, s.w->active.count, least_bodies );
+      }
+
+      // One round after another.
+      template <class F> inline void each_joint( const soft_work<F> &s, soft_pass pass ) {
+        for( uint32 k = 0; k < s.joints.rounds; ++k ) {
+          run_pass( s, pass, s.joints.from[k], s.joints.from[k + 1], least_joints );
+        }
+      }
+
+      // One colour after another. What found none free goes one by one.
+      template <class F> inline void each_colour( const soft_work<F> &s, soft_pass pass ) {
+        const uint32 *from = s.contacts.from;
+        for( uint32 c = 0; c < colour_count && from[c] < from[colour_count]; ++c ) {
+          run_pass( s, pass, from[c], from[c + 1], least_groups );
+        }
+        do_pass( s, pass, from[colour_count], from[colour_count + 1] );
+      }
+
       template <class F>
       inline void soft_step_in_lanes(
-        world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch
+        world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch, thr::worker *threads
       ) {
         const usize  mark = scratch.pos();
         const uint32 n    = o.substeps;
         const fp64   h = dt / n, inv_h = 1 / h;
+        const fp64   hertz = o.tuning.contact_rate * inv_h;
+        list_touched( w, scratch );
+        soft_work<F> s;
+        s.w       = &w;
+        s.o       = &o;
+        s.threads = threads;
+        s.h       = h;
+        s.inv_h   = inv_h;
         // The rows hold the impulses of one substep, which the next one starts from, and the world
         // those of the whole step.
-        const fp64 share = 1.0 / n;
-        list_touched( w, scratch );
-        update_inertia( w );
-        const fp64       hertz       = o.tuning.contact_rate * inv_h;
-        const softness   soft        = make_soft( hertz, o.tuning.contact_damping, h );
-        const softness   static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
-        wide_contacts<F> contacts =
-          make_wide_contacts<F>( w, soft, static_soft, share, o.tuning.impact_speed, scratch );
-        const softness joint_soft =
-          make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
-        step_motion motion = start_motion( w, scratch );
-        soft_joints joints = make_soft_joints( w, motion, h, share, scratch );
-        for( uint32 s = 0; s < n; ++s ) {
-          integrate_velocities( w, h );
-          warm_start( w, joints );
-          warm_start( contacts );
-          push_joints( w, joints, joint_soft, inv_h );
-          push_contacts( contacts, inv_h, o );
-          integrate_poses( w, h );
-          update_motion( w, motion );
-          relax_joints( w, motion, joints, joint_soft, inv_h );
-          relax_contacts( motion, contacts, inv_h, o );
+        s.share       = 1.0 / n;
+        s.soft        = make_soft( hertz, o.tuning.contact_damping, h );
+        s.static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
+        s.contacts    = group_contacts<F>( w, scratch );
+        s.motion      = make_motion( w, scratch );
+        each_body( s, pass_begin );
+        run_pass( s, pass_prepare, 0, s.contacts.count, least_groups );
+        const bool shared = threads != nullptr && threads->of->threads > 1;
+        s.joint_soft      = make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
+        s.joints          = make_soft_joints( w, s.motion, h, s.share, shared, scratch );
+        for( uint32 i = 0; i < n; ++i ) {
+          each_body( s, pass_velocity );
+          each_joint( s, pass_warm_joints );
+          each_colour( s, pass_warm );
+          each_joint( s, pass_push_joints );
+          each_colour( s, pass_push );
+          each_body( s, pass_pose );
+          each_joint( s, pass_relax_joints );
+          each_colour( s, pass_relax );
         }
         for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
-          bounce_contacts( contacts, w.restitution_threshold );
+          each_colour( s, pass_bounce );
         }
-        store_contacts( w, contacts, n );
-        store_joints( w, joints, n );
+        run_pass( s, pass_store, 0, s.contacts.count, least_groups );
+        store_joints( w, s.joints, n );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers
@@ -63024,14 +63257,16 @@ namespace styx {
 
 namespace styx {
   namespace physics {
-    inline void soft_step( world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch ) {
+    inline void soft_step(
+      world &w, fp64 dt, const soft_options &o, mem::arena_ref scratch, thr::worker *threads
+    ) {
 #if defined( VECMATH_HAS_AVX512 )
       if( o.lanes >= 8 ) {
-        helpers::soft_step_in_lanes<helpers::f64x8>( w, dt, o, scratch );
+        helpers::soft_step_in_lanes<helpers::f64x8>( w, dt, o, scratch, threads );
         return;
       }
 #endif
-      helpers::soft_step_in_lanes<helpers::f64x4>( w, dt, o, scratch );
+      helpers::soft_step_in_lanes<helpers::f64x4>( w, dt, o, scratch, threads );
     }
   } // namespace physics
 } // namespace styx
@@ -63081,8 +63316,8 @@ namespace styx {
     // contact with the soft step or 5 KB with AVBD, and what else soft_step and avbd_step say.
     //
     // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
-    // given), the pool's threads share the search for contacts, the rest is done by the caller
-    // alone. The world moves the same to the bit, with any number of threads.
+    // given), the pool's threads share the search for contacts and the soft step's solver, the rest
+    // is done by the caller alone. The world moves the same to the bit, with any number of threads.
     void step(
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
       thr::worker *threads = nullptr
@@ -63101,11 +63336,12 @@ namespace styx {
       }
 
       inline void solve(
-        world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch
+        world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
+        thr::worker *threads
       ) {
         switch( o.solver ) {
           case solver_soft: {
-            soft_step( w, dt, o.soft, scratch );
+            soft_step( w, dt, o.soft, scratch, threads );
           } break;
           case solver_avbd: {
             if( state == nullptr ) {
@@ -63135,11 +63371,11 @@ namespace styx {
       if( o.sleep.enabled ) {
         const uint32 *island = wake_islands( w, scratch );
         helpers::smooth_seams( w, o, scratch );
-        helpers::solve( w, state, dt, o, scratch );
+        helpers::solve( w, state, dt, o, scratch, threads );
         sleep_islands( w, island, dt, o.sleep, scratch );
       } else {
         helpers::smooth_seams( w, o, scratch );
-        helpers::solve( w, state, dt, o, scratch );
+        helpers::solve( w, state, dt, o, scratch, threads );
       }
       scratch.pop( scratch.pos() - mark );
       update_boxes( w, scratch );

@@ -206,15 +206,14 @@ namespace styx {
       CHECK( std::fabs( speed[1] - ( 1 - 0.5 * 0.6 * 10 * 0.05 / ( 1.5 * 0.5 ) ) ) < 0.02 );
     }
 
-    // No group holds a moving body twice, each contact is in one group, and a body with more
-    // contacts than there are colours is still solved right.
+    // No group holds a moving body twice, and no colour but the last, whose groups are solved one
+    // by one: threads solve a colour's at the same time. Each contact is in one group, and a body
+    // with more contacts than there are colours is still solved right.
     template <class F> inline void check_groups( soft_scene &s ) {
-      const usize                mark = s.scratch.pos();
-      const ph::softness         soft = ph::make_soft( 30, 10, 1.0 / 240 );
-      const ph::wide_contacts<F> c =
-        ph::make_wide_contacts<F>( s.w, soft, soft, 1, 0.5, s.scratch );
-      uint32 *seen  = s.scratch.push_array_zeroed<uint32>( s.w.contacts.count );
-      uint32  twice = 0, wrong = 0;
+      const usize                mark  = s.scratch.pos();
+      const ph::wide_contacts<F> c     = ph::group_contacts<F>( s.w, s.scratch );
+      uint32                    *seen  = s.scratch.push_array_zeroed<uint32>( s.w.contacts.count );
+      uint32                     twice = 0, wrong = 0;
       for( uint32 g = 0; g < c.count; ++g ) {
         const ph::wide_contact<F> &r = c.items[g];
         for( uint32 i = 0; i < F::width; ++i ) {
@@ -232,6 +231,21 @@ namespace styx {
       for( uint32 i = 0; i < s.w.contacts.count; ++i ) {
         wrong += seen[i] == 1 ? 0 : 1;
       }
+      uint32 *had = s.scratch.push_array_zeroed<uint32>( s.w.body_count ); // the last colour + 1
+      for( uint32 colour = 0; colour < ph::colour_count; ++colour ) {
+        for( uint32 g = c.from[colour]; g < c.from[colour + 1]; ++g ) {
+          for( uint32 i = 0; i < 2 * F::width; ++i ) {
+            const ph::wide_contact<F> &r    = c.items[g];
+            const uint32               lane = i % F::width;
+            const uint32               slot = i < F::width ? r.at_a[lane] : r.at_b[lane];
+            if( r.source[lane] != no_contact && s.w.bodies[slot].inverse_mass > 0 ) {
+              twice += had[slot] == colour + 1 ? 1 : 0;
+              had[slot] = colour + 1;
+            }
+          }
+        }
+      }
+      CHECK( c.from[ph::colour_count + 1] == c.count );
       CHECK( twice == 0 );
       CHECK( wrong == 0 );
       s.scratch.pop( s.scratch.pos() - mark );

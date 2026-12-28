@@ -75,7 +75,7 @@ locals it is 0.33.
 | `physics-mixed` | as above | ns per moving body and step | 384 bodies of every kind, in piles, chains, on hinges and springs and alone |
 | `physics-worlds` | stacks, asleep, flying; 1,000, 10,000 and 100,000 bodies, up to 10,000 also all with all | ns per body and step | the search for pairs, `find_pairs` and `update_boxes`, as a world grows |
 | `physics-storm` | 100 replaced, pairs, contacts, solver | ns per body and step | 8,000 fast bodies in a whirl over a town of 2,000 static boxes, 100 of them replaced each step |
-| `physics-threads` | mixed, heap, stacks, storm: rest of the step, contacts without a pool and on 2 to 16 threads | ns per body and step | whole steps with the soft step, the search for contacts shared by the threads of a pool |
+| `physics-threads` | mixed, heap, stacks, storm: rest of the step, contacts and solver each without a pool and on 2 to 16 threads | ns per body and step | whole steps with the soft step, the search for contacts and the solver shared by the threads of a pool |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -267,25 +267,38 @@ whole steps are taken in between.
 
 ### Several threads
 
-| world | rest of the step | contacts alone | 2 threads | 4 | 8 | 16 |
-|---|---:|---:|---:|---:|---:|---:|
-| mixed, 384 bodies | 1180 | 387 | 228 | 160 | 108 | 92 |
-| heap, 3,005 bodies | 1299 | 1482 | 849 | 463 | 280 | 149 |
-| stacks, 10,000 bodies | 847 | 210 | 143 | 106 | 86 | 69 |
-| storm, 10,001 bodies | 574 | 463 | 228 | 140 | 77 | 45 |
+| world | part | alone | 2 threads | 4 | 8 | 16 |
+|---|---|---:|---:|---:|---:|---:|
+| mixed, 384 bodies | contacts | 377 | 229 | 136 | 106 | 94 |
+| | solver | 1113 | 903 | 791 | 863 | 878 |
+| heap, 3,005 bodies | contacts | 1451 | 789 | 468 | 251 | 150 |
+| | solver | 1144 | 742 | 534 | 346 | 241 |
+| stacks, 10,000 bodies | contacts | 206 | 129 | 102 | 82 | 69 |
+| | solver | 885 | 454 | 308 | 222 | 127 |
+| storm, 10,001 bodies | contacts | 463 | 231 | 120 | 75 | 45 |
+| | solver | 409 | 225 | 119 | 103 | 60 |
 
-Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 6 runs,
-on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. Only the search for
-contacts uses the threads.
+Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 10
+runs, on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. The rest of the
+step uses no threads: 78 in mixed, 207 in the heap, 54 in the stacks and 176 in the storm.
 
-The heap and the storm go about 10 times as fast on 16 threads. Stacks gain 3 times: a contact is
-quick to compute there and is 2,160 bytes, so the threads wait for memory. Smaller or larger rounds,
-and copying only the points a contact has, didn't change that by more than the noise, or cost
-elsewhere.
+The search goes about 10 times as fast on 16 threads in the heap and the storm. Stacks gain 3 times:
+a contact is quick to compute there and is 2,160 bytes, so the threads wait for memory. Smaller or
+larger rounds, and copying only the points a contact has, didn't change that by more than the noise,
+or cost elsewhere.
+
+The solver, which is the soft step, goes 7 times as fast in the stacks and the storm, and 5 times in
+the heap, whose contacts need 11 colours, the last ones with few contacts each. In mixed most colours
+are too few contacts to share. A loop is shared from four threads' worth of 4 groups of contacts,
+4 joints or 64 bodies: sharing loops of only two made the solver take a quarter longer in the scene
+`dance`, with its 22 bodies.
+
+A run varies by 5 % and more from one time to the next, the stacks the most: compare two programs by
+turns, with one of them in twice, to see how much is noise.
 
 Each part of a contact lies in an array of its own, so that a pass reads only what it needs. While
 a contact was one struct of 2,432 bytes, the search took 1.2 to 1.3 times as long in the stacks,
-up to 1.1 times in the heap, and the same in the storm. The solver, which takes most of the rest of
-the step, didn't change by more than the noise.
+up to 1.1 times in the heap, and the same in the storm. The solver didn't change by
+more than the noise.
 
 A note says if the bodies end anywhere else than without a pool. They never have.

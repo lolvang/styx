@@ -56,7 +56,8 @@ namespace styx {
         quat *surface; // surface_turn, for the contacts
       };
 
-      inline step_motion start_motion( const world &w, mem::arena_ref scratch ) {
+      // Room for it; begin_motion fills in the bodies'.
+      inline step_motion make_motion( const world &w, mem::arena_ref scratch ) {
         const uint32 count = w.body_count;
         step_motion  m;
         m.start_position = scratch.push_array<vec3>( count );
@@ -64,7 +65,15 @@ namespace styx {
         m.moved          = scratch.push_array<vec3>( count + 1 );
         m.turned         = scratch.push_array<quat>( count + 1 );
         m.surface        = scratch.push_array<quat>( count + 1 );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+        m.moved[count]   = vec3( 0, 0, 0 );
+        m.turned[count]  = quat::identity();
+        m.surface[count] = quat::identity();
+        return m;
+      }
+
+      // Both for the active slots from `from` up to `to`.
+      inline void begin_motion( const world &w, const step_motion &m, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i      = w.active.slots[nth];
           m.start_position[i] = w.bodies[i].position;
           m.start_rotation[i] = w.bodies[i].rotation;
@@ -72,14 +81,10 @@ namespace styx {
           m.turned[i]         = quat::identity();
           m.surface[i]        = quat::identity();
         }
-        m.moved[count]   = vec3( 0, 0, 0 );
-        m.turned[count]  = quat::identity();
-        m.surface[count] = quat::identity();
-        return m;
       }
 
-      inline void update_motion( const world &w, step_motion &m ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void update_motion( const world &w, const step_motion &m, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           const body  &b = w.bodies[i];
           if( b.inverse_mass > 0 ) {

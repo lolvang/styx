@@ -51,8 +51,8 @@ namespace styx {
     // contact with the soft step or 5 KB with AVBD, and what else soft_step and avbd_step say.
     //
     // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
-    // given), the pool's threads share the search for contacts, the rest is done by the caller
-    // alone. The world moves the same to the bit, with any number of threads.
+    // given), the pool's threads share the search for contacts and the soft step's solver, the rest
+    // is done by the caller alone. The world moves the same to the bit, with any number of threads.
     void step(
       world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
       thr::worker *threads = nullptr

@@ -183,34 +183,50 @@ walls stop a body as they should.
 ## Several threads
 
 Everything runs on the thread that calls it, unless you give `step` a thread of a
-[pool](../threads/README.md). The pool's threads then share the search for contacts:
+[pool](../threads/README.md). The pool's threads then share the search for contacts, and the soft
+step's solver:
 
 ```cpp
 thr::pool p( arena ); // once, a thread per CPU
 physics::step( w, nullptr, 1.0 / 60, o, scratch, &p.outside );
 ```
 
-From a job in the pool, pass the worker that the job was given. `find_contacts` takes one in the
-same way. The solvers and the rest of the step still run on one thread.
+From a job in the pool, pass the worker that the job was given. `find_contacts` and `soft_step` take
+one in the same way. AVBD and the rest of the step still run on one thread.
+
+No more threads take part than the work is worth. The solver goes through the contacts one colour at
+a time, a colour being contacts that share no moving body, and each colour is shared on its own. So
+a small world gains little: most of its colours are too few contacts for a second thread. Joints go
+in rounds in the same way, where those of one round share no moving body. Joints in one long chain
+are solved one by one, and those of many short ones side by side.
 
 **The world moves the same to the bit**, with a pool or without, and with any number of threads. The
 one condition is that your own thread has the usual floating-point settings, as the pool's threads
 have. If you have turned on flushing of tiny numbers to zero, results may differ.
 
-| world | rest of the step | contacts alone | 2 threads | 4 | 8 | 16 |
-|---|---:|---:|---:|---:|---:|---:|
-| 384 bodies of every kind | 0.45 | 0.15 | 0.09 | 0.06 | 0.04 | 0.04 |
-| 3,000 in a heap | 3.9 | 4.5 | 2.6 | 1.4 | 0.84 | 0.45 |
-| stacks, 10,000 | 8.5 | 2.1 | 1.4 | 1.1 | 0.86 | 0.69 |
-| 10,000 in a storm | 5.7 | 4.6 | 2.3 | 1.4 | 0.77 | 0.45 |
+| world | part | alone | 2 threads | 4 | 8 | 16 |
+|---|---|---:|---:|---:|---:|---:|
+| 384 bodies of every kind | contacts | 0.14 | 0.09 | 0.05 | 0.04 | 0.04 |
+| | solver | 0.43 | 0.35 | 0.30 | 0.33 | 0.34 |
+| | whole step | 0.60 | 0.46 | 0.39 | 0.40 | 0.40 |
+| 3,000 in a heap | contacts | 4.4 | 2.4 | 1.4 | 0.75 | 0.45 |
+| | solver | 3.4 | 2.2 | 1.6 | 1.0 | 0.73 |
+| | whole step | 8.4 | 5.2 | 3.6 | 2.4 | 1.8 |
+| stacks, 10,000 | contacts | 2.1 | 1.3 | 1.0 | 0.82 | 0.69 |
+| | solver | 8.9 | 4.5 | 3.1 | 2.2 | 1.3 |
+| | whole step | 11.5 | 6.4 | 4.7 | 3.6 | 2.5 |
+| 10,000 in a storm | contacts | 4.6 | 2.3 | 1.2 | 0.75 | 0.45 |
+| | solver | 4.1 | 2.3 | 1.2 | 1.0 | 0.60 |
+| | whole step | 10.5 | 6.3 | 4.2 | 3.6 | 2.8 |
 
 Legend: ms per step, lower is better, with the soft step and the threads kept awake; clang, v4, on
-one half of a Ryzen 9 9950X3D (8 cores with 16 threads). From
+one half of a Ryzen 9 9950X3D (8 cores with 16 threads). What the whole step has besides the two
+parts runs on one thread. From
 [`physics-threads`](../../benchmarks/simulation/README.md#several-threads).
 
-Boxes at rest in stacks gain the least: their contacts are quick to compute, and reading and writing
-them takes most of the time. At 2,160 bytes each, those of this step and the last one don't fit in
-the cache.
+The contacts of boxes at rest in stacks gain the least: they are quick to compute, and reading and
+writing them takes most of the time. At 2,160 bytes each, those of this step and the last one don't
+fit in the cache.
 
 ## Sleeping
 

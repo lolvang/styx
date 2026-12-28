@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../algo/algo.h"
 #include "../joints.h"
 #include "motor_helpers.inl"
 #include "soft_spring_helpers.inl"
@@ -7,6 +8,11 @@
 // The soft step's joints, solved one at a time in the order of their slots: Box3D's spherical and
 // revolute joints, the anchors held by three rows solved together, a hinge's axes by two more, and
 // the limits by one each. Friction goes first, so that what holds the joint gets the last word.
+//
+// Several threads take them in rounds: each joint in the first one after those of all joints before
+// it that share a moving body with it. So the joints of a round have nothing to do with each other,
+// and the result is the same as in the order of their slots. Nobody writes to a body that doesn't
+// move, as many joints may hold on to it.
 
 namespace styx {
   namespace physics {
@@ -57,10 +63,14 @@ namespace styx {
       };
 
       inline void apply_impulse( body &a, body &b, const vec3 &ra, const vec3 &rb, const vec3 &p ) {
-        a.velocity         = a.velocity - p * a.inverse_mass;
-        a.angular_velocity = a.angular_velocity - a.inverse_inertia * cross( ra, p );
-        b.velocity         = b.velocity + p * b.inverse_mass;
-        b.angular_velocity = b.angular_velocity + b.inverse_inertia * cross( rb, p );
+        if( a.inverse_mass != 0 ) {
+          a.velocity         = a.velocity - p * a.inverse_mass;
+          a.angular_velocity = a.angular_velocity - a.inverse_inertia * cross( ra, p );
+        }
+        if( b.inverse_mass != 0 ) {
+          b.velocity         = b.velocity + p * b.inverse_mass;
+          b.angular_velocity = b.angular_velocity + b.inverse_inertia * cross( rb, p );
+        }
       }
 
       inline vec3 velocity_at( const body &b, const vec3 &r ) {
@@ -69,8 +79,12 @@ namespace styx {
 
       // Turns B by the angular impulse p, and A against it.
       inline void turn_pair( body &a, body &b, const vec3 &p ) {
-        a.angular_velocity = a.angular_velocity - a.inverse_inertia * p;
-        b.angular_velocity = b.angular_velocity + b.inverse_inertia * p;
+        if( a.inverse_mass != 0 ) {
+          a.angular_velocity = a.angular_velocity - a.inverse_inertia * p;
+        }
+        if( b.inverse_mass != 0 ) {
+          b.angular_velocity = b.angular_velocity + b.inverse_inertia * p;
+        }
       }
 
       // The joint's rows as the step begins, for substeps of h.
@@ -112,8 +126,12 @@ namespace styx {
       }
 
       inline void turn_by( body &a, body &b, const turn_row &r, fp64 impulse ) {
-        a.angular_velocity = a.angular_velocity - r.spin_a * impulse;
-        b.angular_velocity = b.angular_velocity + r.spin_b * impulse;
+        if( a.inverse_mass != 0 ) {
+          a.angular_velocity = a.angular_velocity - r.spin_a * impulse;
+        }
+        if( b.inverse_mass != 0 ) {
+          b.angular_velocity = b.angular_velocity + r.spin_b * impulse;
+        }
       }
 
       inline joint_turns joint_turns_of( const world &w, const joint &j ) {
@@ -348,23 +366,74 @@ namespace styx {
       // ---- All of them ----
 
       struct soft_joints {
-        joint_row *rows; // only of joints with a body to move
-        uint32     count;
+        joint_row    *rows; // only of joints with a body to move, round by round
+        uint32        count;
+        const uint32 *from; // each round's first row, and the count
+        uint32        rounds;
       };
 
+      // Each joint's round, and how many there are. list_touched has been called.
+      inline uint32 find_rounds(
+        const world &w, const uint32 *slots, uint32 count, uint32 *round, mem::arena_ref scratch
+      ) {
+        const usize mark = scratch.pos();
+        uint32     *next = scratch.push_array<uint32>( w.body_count ); // that a body is free in
+        uint32      most = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          next[w.joints[slots[i]].a] = next[w.joints[slots[i]].b] = 0;
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const joint &j       = w.joints[slots[i]];
+          const bool   moves_a = w.bodies[j.a].inverse_mass != 0;
+          const bool   moves_b = w.bodies[j.b].inverse_mass != 0;
+          const uint32 a = moves_a ? next[j.a] : 0, b = moves_b ? next[j.b] : 0;
+          round[i] = a > b ? a : b;
+          if( moves_a ) {
+            next[j.a] = round[i] + 1;
+          }
+          if( moves_b ) {
+            next[j.b] = round[i] + 1;
+          }
+          most = round[i] + 1 > most ? round[i] + 1 : most;
+        }
+        scratch.pop( scratch.pos() - mark );
+        return most;
+      }
+
+      // In rounds, or all in one for a thread that takes them in order.
       inline soft_joints make_soft_joints(
-        const world &w, const step_motion &st, fp64 h, fp64 share, mem::arena_ref scratch
+        const world &w, const step_motion &st, fp64 h, fp64 share, bool in_rounds,
+        mem::arena_ref scratch
       ) {
         soft_joints out;
-        out.rows  = scratch.push_array<joint_row>( w.joint_count );
-        out.count = 0;
+        out.rows      = scratch.push_array<joint_row>( w.joint_count );
+        uint32 *slots = scratch.push_array<uint32>( w.joint_count );
+        out.count     = 0;
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
-          if( !j.used || ( w.bodies[j.a].inverse_mass == 0 && w.bodies[j.b].inverse_mass == 0 ) ) {
-            continue;
+          if( j.used && ( w.bodies[j.a].inverse_mass != 0 || w.bodies[j.b].inverse_mass != 0 ) ) {
+            slots[out.count++] = i;
           }
-          joint_row &r = out.rows[out.count++];
-          r            = prepare_joint( w, j, h, share );
+        }
+        const uint32 *order = nullptr;
+        if( in_rounds && out.count > 0 ) {
+          uint32 *round = scratch.push_array<uint32>( out.count );
+          out.rounds    = find_rounds( w, slots, out.count, round, scratch );
+          const algo::key_groups all =
+            algo::group_by_key( { round, out.count }, out.rounds, scratch );
+          order    = all.index.data;
+          out.from = all.first.data;
+        } else {
+          uint32 *from = scratch.push_array<uint32>( 2 );
+          from[0]      = 0;
+          from[1]      = out.count;
+          out.from     = from;
+          out.rounds   = 1;
+        }
+        for( uint32 i = 0; i < out.count; ++i ) {
+          const joint &j = w.joints[slots[order != nullptr ? order[i] : i]];
+          joint_row   &r = out.rows[i];
+          r              = prepare_joint( w, j, h, share );
           if( holds_turns( j ) ) {
             r.turns = scratch.push_array<joint_turns>( 1 );
           }
@@ -373,36 +442,24 @@ namespace styx {
         return out;
       }
 
-      inline void warm_start( world &w, const soft_joints &joints ) {
-        for( uint32 i = 0; i < joints.count; ++i ) {
-          warm_start_joint( w, joints.rows[i] );
-        }
-      }
-
-      // The substep's first pass, with the soft bias.
-      inline void push_joints( world &w, soft_joints &joints, const softness &soft, fp64 inv_h ) {
-        for( uint32 i = 0; i < joints.count; ++i ) {
-          joint_row &r = joints.rows[i];
-          solve_joint_friction( w, r );
-          solve_joint( w, r, soft, true );
-          if( r.turns != nullptr ) {
-            solve_turns( w, r, soft, inv_h, true );
-          }
+      // A substep's first pass over a joint, with the soft bias.
+      inline void push_joint( world &w, joint_row &r, const softness &soft, fp64 inv_h ) {
+        solve_joint_friction( w, r );
+        solve_joint( w, r, soft, true );
+        if( r.turns != nullptr ) {
+          solve_turns( w, r, soft, inv_h, true );
         }
       }
 
       // Its second, at the poses now and without the bias.
-      inline void relax_joints(
-        world &w, const step_motion &st, soft_joints &joints, const softness &soft, fp64 inv_h
+      inline void relax_joint(
+        world &w, const step_motion &st, joint_row &r, const softness &soft, fp64 inv_h
       ) {
-        for( uint32 i = 0; i < joints.count; ++i ) {
-          joint_row &r = joints.rows[i];
-          update_joint( w, st, r );
-          solve_joint_friction( w, r );
-          solve_joint( w, r, soft, false );
-          if( r.turns != nullptr ) {
-            solve_turns( w, r, soft, inv_h, false );
-          }
+        update_joint( w, st, r );
+        solve_joint_friction( w, r );
+        solve_joint( w, r, soft, false );
+        if( r.turns != nullptr ) {
+          solve_turns( w, r, soft, inv_h, false );
         }
       }
 

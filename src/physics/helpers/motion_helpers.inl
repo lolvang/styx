@@ -3,14 +3,15 @@
 #include "world_helpers.inl"
 
 // How bodies move by themselves over a time h. Static and sleeping bodies, and free slots, have no
-// mass and stay as they are.
+// mass and stay as they are. Each function takes the active slots from `from` up to `to`, a part of
+// them that one thread does.
 
 namespace styx {
   namespace physics {
     namespace helpers {
       // The inverse inertias in the world, from the rotations now.
-      inline void update_inertia( world &w ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void update_inertia( world &w, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
@@ -19,6 +20,8 @@ namespace styx {
           b.inverse_inertia = world_inverse_inertia( b );
         }
       }
+
+      inline void update_inertia( world &w ) { update_inertia( w, 0, w.active.count ); }
 
       // Box3D's implicit gyroscopic step: one Newton iteration on I ( w2 - w1 ) + h w2 x I w2 = 0
       // in the body's frame.
@@ -37,8 +40,8 @@ namespace styx {
       }
 
       // Velocities by gravity over h, and the gyroscopic step.
-      inline void integrate_velocities( world &w, fp64 h ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void integrate_velocities( world &w, fp64 h, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {
@@ -56,8 +59,8 @@ namespace styx {
         return norm( q + quat( w * ( 0.5 * h ), 0 ) * q );
       }
 
-      inline void integrate_poses( world &w, fp64 h ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void integrate_poses( world &w, fp64 h, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i = w.active.slots[nth];
           body        &b = w.bodies[i];
           if( b.inverse_mass == 0 ) {

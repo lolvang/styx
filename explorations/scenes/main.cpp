@@ -60,7 +60,7 @@ static step_times timed_step(
   if( o.solver == physics::solver_avbd ) {
     physics::avbd_step( s.w, state, dt, o.avbd, s.scratch );
   } else {
-    physics::soft_step( s.w, dt, o.soft, s.scratch );
+    physics::soft_step( s.w, dt, o.soft, s.scratch, s.threads );
   }
   t.ms[part_solver] = clock.tick();
   if( island != nullptr ) {

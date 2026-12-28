@@ -153,7 +153,7 @@ namespace styx {
           );
           const uint32 *island = wake_islands( s.w, s.scratch );
           faults += faults_of_resting( s.w );
-          ph::solve( s.w, &s.state, s.dt, s.o, s.scratch );
+          ph::solve( s.w, &s.state, s.dt, s.o, s.scratch, nullptr );
           sleep_islands( s.w, island, s.dt, s.o.sleep, s.scratch );
           s.scratch.pop( s.scratch.pos() - mark );
           for( uint32 j = 0; j < s.w.body_count; ++j ) {

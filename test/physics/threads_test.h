@@ -108,6 +108,55 @@ namespace styx {
       }
     }
 
+    // Enough in the soft step's every pass for more than one thread: two layers of crates that
+    // touch, some hard to roll, under chains that fall on them, and doors on one frame.
+    inline void add_shared_scene( avbd_scene &s ) {
+      const uint32 frame = s.w.body_count;
+      s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
+      for( uint32 i = 0; i < 200; ++i ) {
+        const vec3 at( i % 10, 0.5 + 0.995 * ( i / 100 ), i / 10 % 10 );
+        body      &b = s.add( geo::make_box( at, quat::identity(), vec3( 0.5 ) ), 1000 );
+        b.rolling    = i % 7 == 0 ? 0.5 : 0;
+      }
+      for( uint32 i = 0; i < 12; ++i ) {
+        s.add_chain( vec3( -0.5, 2.3 + 0.1 * ( i % 3 ), 0.75 * i ), 5, i % 2 == 0 );
+        const vec3 post( i - 6.0, 1, -4 );
+        s.add( geo::make_box( post, quat::identity(), vec3( 0.4, 0.8, 0.05 ) ), 500 )
+          .angular_velocity = vec3( 0, i * 0.3, 0 );
+        add_hinge(
+          s.w, id_of_body( s.w, frame ), id_of_body( s.w, s.w.body_count - 1 ), post,
+          vec3( 0, 1, 0 )
+        );
+      }
+    }
+
+    TEST_CASE( "physics_threads_soft_step" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
+      thr::pool_options  how;
+      how.threads = 4;
+      thr::pool pool( memory, how );
+      for( uint32 lanes : { 4, 8 } ) {
+        avbd_scene alone( 320 ), shared( 320 );
+        for( avbd_scene *s : { &alone, &shared } ) {
+          add_shared_scene( *s );
+          s->o.solver     = solver_soft;
+          s->o.soft.lanes = lanes;
+        }
+        uint32 different = 0;
+        for( uint32 i = 0; i < 40; ++i ) {
+          step( alone.w, nullptr, alone.dt, alone.o, alone.scratch );
+          step( shared.w, nullptr, shared.dt, shared.o, shared.scratch, &pool.outside );
+          different += differences( alone.w, shared.w ) != 0 ? 1 : 0;
+          for( uint32 k = 0; k < alone.w.joint_count; ++k ) {
+            const joint_impulse &a = alone.w.joints[k].impulse, &b = shared.w.joints[k].impulse;
+            different += !same( a.force, b.force ) || a.align[0] != b.align[0] ? 1 : 0;
+          }
+        }
+        CHECK( different == 0 );
+        CHECK( alone.w.contacts.count > 400 );
+      }
+    }
+
     // A search in more than one round, with and without contacts to continue: a carpet of balls.
     TEST_CASE( "physics_threads_many_pairs" ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
