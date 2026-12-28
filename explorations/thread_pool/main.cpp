@@ -28,10 +28,10 @@ namespace {
     uint32 from, to, depth;
   };
 
-  uint64 mixed( const number_args &a, thr::worker & ) { return styx::helpers::mix( a.value ); }
+  uint64 mixed( const number_args &a, trial::worker & ) { return styx::helpers::mix( a.value ); }
 
   // The sum of mixed( from .. to ), split in halves that are jobs of their own.
-  uint64 split_sum( const sum_args &a, thr::worker &me ) {
+  uint64 split_sum( const sum_args &a, trial::worker &me ) {
     if( a.depth == 0 || a.to - a.from < 2 ) {
       uint64 all = 0;
       for( uint32 i = a.from; i < a.to; ++i ) {
@@ -39,19 +39,19 @@ namespace {
       }
       return all;
     }
-    const uint32           middle = a.from + ( a.to - a.from ) / 2;
-    const thr::job<uint64> left =
-      thr::start( me, split_sum, { a.from, middle, a.depth - 1 }, me.scratch );
+    const uint32             middle = a.from + ( a.to - a.from ) / 2;
+    const trial::job<uint64> left =
+      trial::start( me, split_sum, { a.from, middle, a.depth - 1 }, me.scratch );
     const sum_args rest  = { middle, a.to, a.depth - 1 };
     const uint64   right = split_sum( rest, me );
-    return right + thr::wait( me, left );
+    return right + trial::wait( me, left );
   }
 
   struct mark_args {
     std::atomic<uint32> *seen;
     std::atomic<uint32> *busy; // per thread: whether it is in a job
   };
-  void mark( const mark_args &a, thr::worker &me ) {
+  void mark( const mark_args &a, trial::worker &me ) {
     if( a.busy[me.index].exchange( 1 ) != 0 ) { // two at once with one index
       a.seen->fetch_add( 1000 );
     }
@@ -61,14 +61,14 @@ namespace {
 
   // Wrong answers in `rounds` rounds of random work.
   uint32 count_faults( uint32 threads, fp64 spin, uint32 rounds, mem::arena_ref arena ) {
-    const usize       mark_at = arena.pos();
-    uint32            faults  = 0;
-    thr::pool_options o;
+    const usize         mark_at = arena.pos();
+    uint32              faults  = 0;
+    trial::pool_options o;
     o.threads = threads;
     o.spin    = spin;
     {
-      thr::pool            p( arena, o );
-      thr::worker         &me   = p.outside;
+      trial::pool          p( arena, o );
+      trial::worker       &me   = p.outside;
       constexpr uint32     most = 300;
       number_args         *n    = arena.push_array<number_args>( most );
       mark_args           *m    = arena.push_array<mark_args>( most );
@@ -89,25 +89,25 @@ namespace {
         }
         const col::slice<const number_args> args{ n, count };
         // several kinds under way at once, waited for in another order
-        const thr::jobs<uint64> js   = thr::start_all( me, mixed, args, arena, grain );
-        const thr::job<uint64>  tree = thr::start( me, split_sum, { 0, count * 4, 5 }, arena );
-        thr::run_all( me, mark, { m, count }, grain );
-        const thr::job<uint64> one = thr::start( me, mixed, { round }, arena );
+        const trial::jobs<uint64> js   = trial::start_all( me, mixed, args, arena, grain );
+        const trial::job<uint64>  tree = trial::start( me, split_sum, { 0, count * 4, 5 }, arena );
+        trial::run_all( me, mark, { m, count }, grain );
+        const trial::job<uint64> one = trial::start( me, mixed, { round }, arena );
         if( r >> 60 == 0 ) {  // long enough for them to fall asleep
           timer::Timer clock; // asking the system to sleep would take ms
           for( fp64 waited = 0; waited < 1e-4; waited += clock.tick() ) {
-            thr::pause();
+            trial::pause();
           }
         }
-        thr::wait_all( me, one, tree );
+        trial::wait_all( me, one, tree );
         faults += *one.result != styx::helpers::mix( round );
         uint64 all = 0;
         for( uint32 i = 0; i < count * 4; ++i ) {
           all += styx::helpers::mix( i );
         }
         faults += *tree.result != all;
-        const col::slice<uint64> res = thr::wait( me, js );
-        faults += !thr::is_done( me, *js.g );
+        const col::slice<uint64> res = trial::wait( me, js );
+        faults += !trial::is_done( me, *js.g );
         for( uint32 i = 0; i < count; ++i ) {
           faults += res[i] != styx::helpers::mix( round + i );
           faults += seen[i].load() != 1; // each once
@@ -125,17 +125,17 @@ namespace {
     for( uint32 round = 0; round < rounds; ++round ) {
       const usize mark = arena.pos();
       {
-        thr::pool_options o;
+        trial::pool_options o;
         o.threads = 4;
         o.spin    = round % 2 == 0 ? 0 : 2e-6;
-        thr::pool    p( arena, o );
+        trial::pool  p( arena, o );
         const uint64 r = styx::helpers::mix( round );
         number_args  a = { round };
         if( r % 4 != 0 ) {
-          thr::run_all( p.outside, mixed, { &a, 1 }, arena );
+          trial::run_all( p.outside, mixed, { &a, 1 }, arena );
         }
         for( uint32 i = 0; i < uint32( r >> 8 ) % 2000; ++i ) {
-          thr::pause();
+          trial::pause();
         }
       }
       arena.pop( arena.pos() - mark );
@@ -178,7 +178,7 @@ namespace {
     uint32  turns; // per item
     uint64 *out;
   };
-  void do_loop( void *data, uint32 from, uint32 to, thr::worker & ) {
+  void do_loop( void *data, uint32 from, uint32 to, trial::worker & ) {
     const loop_data &d = *static_cast<const loop_data *>( data );
     for( uint32 i = from; i < to; ++i ) {
       d.out[i] = turn_over( i, d.turns );
@@ -204,7 +204,7 @@ namespace {
   // Loops of `count` items after one another, with `gap` seconds of work alone in between. Without
   // a gap, each sample is the mean of `at_once` loops, as the clock is too coarse for one.
   times time_loops(
-    thr::pool &p, const loop_data &d, uint32 count, uint32 grain, fp64 gap, uint32 runs,
+    trial::pool &p, const loop_data &d, uint32 count, uint32 grain, fp64 gap, uint32 runs,
     uint32 most = ~0u, uint32 at_once = 1
   ) {
     static fp64  t[most_samples];
@@ -215,15 +215,15 @@ namespace {
       }
       clock.tick();
       for( uint32 k = 0; k < at_once; ++k ) {
-        thr::run_pieces( p.outside, do_loop, d, count, grain, most );
+        trial::run_pieces( p.outside, do_loop, d, count, grain, most );
       }
       t[i < runs / 10 ? 0 : i - runs / 10] = clock.tick() / at_once;
     }
     return sorted_times( t, runs );
   }
 
-  thr::pool_options with( uint32 threads, fp64 spin ) {
-    thr::pool_options o;
+  trial::pool_options with( uint32 threads, fp64 spin ) {
+    trial::pool_options o;
     o.threads = threads;
     o.spin    = spin;
     return o;
@@ -248,7 +248,7 @@ namespace {
       for( uint32 k = 0; k < 4; ++k ) {
         const usize mark = arena.pos();
         {
-          thr::pool   p( arena, with( threads, spins[k] ) );
+          trial::pool p( arena, with( threads, spins[k] ) );
           const times t = k == 0 ? time_loops( p, d, threads, 1, 0, 1000, ~0u, 50 ) :
                                    time_loops( p, d, threads, 1, 2e-4, 1000 );
           if( k == 0 ) {
@@ -277,9 +277,9 @@ namespace {
       for( bool all : { true, false } ) {
         const usize mark = arena.pos();
         {
-          thr::pool_options o = with( threads, 5e-5 );
-          o.always_look       = all;
-          thr::pool p( arena, o );
+          trial::pool_options o = with( threads, 5e-5 );
+          o.always_look         = all;
+          trial::pool p( arena, o );
           std::printf( " %8.3f", time_loops( p, d, threads, 1, 0, 1000, ~0u, 50 ).middle * 1e6 );
         }
         arena.pop( arena.pos() - mark );
@@ -306,7 +306,7 @@ namespace {
       const uint32    runs = us > 100 ? 200 : 500, at_once = us < 20 ? uint32( 20 / us ) : 1;
       static fp64     t[samples];
       timer::Timer    clock;
-      thr::worker     none = { nullptr, 0, arena };
+      trial::worker   none = { nullptr, 0, arena };
       for( uint32 i = 0; i < runs; ++i ) {
         clock.tick();
         for( uint32 k = 0; k < at_once; ++k ) {
@@ -321,7 +321,7 @@ namespace {
         const uint32 threads = k < 4 ? 2u << k : k == 5 ? 8 : 16, most = k == 4 ? 4 : threads;
         const usize  mark = arena.pos();
         {
-          thr::pool    p( arena, with( threads, 5e-5 ) );
+          trial::pool  p( arena, with( threads, 5e-5 ) );
           const uint32 grain = items / ( most * ( k > 4 ? 1 : 4 ) );
           const times  took  = time_loops( p, d, items, grain, 0, runs, most, at_once );
           std::printf( " %*.2f", k == 4 ? 12 : 9, alone / took.middle );
@@ -348,18 +348,18 @@ namespace {
     uint32        turns; // of work for each
     fetching      how;
   };
-  void read_written( void *data, uint32 from, uint32 to, thr::worker & ) {
+  void read_written( void *data, uint32 from, uint32 to, trial::worker & ) {
     const written_data &d = *static_cast<const written_data *>( data );
     const auto at = [&]( uint32 i ) { return d.s + ( d.order != nullptr ? d.order[i] : i ); };
     if( d.how == fetching_all ) {
       for( uint32 i = from; i < to; ++i ) {
-        thr::fetch( at( i ) );
+        trial::fetch( at( i ) );
       }
     }
     uint64 all = 0;
     for( uint32 i = from; i < to; ++i ) {
       if( d.how == fetching_ahead && i + 8 < to ) {
-        thr::fetch( at( i + 8 ) );
+        trial::fetch( at( i + 8 ) );
       }
       // each waits for the one before, as in work that a core can't overlap
       const state *s = at( i );
@@ -393,7 +393,7 @@ namespace {
           for( fetching how : { fetching_none, fetching_all, fetching_ahead } ) {
             const usize mark = arena.pos();
             {
-              thr::pool          p( arena, with( 8, 5e-5 ) );
+              trial::pool        p( arena, with( 8, 5e-5 ) );
               const written_data d = { s, spread ? order : nullptr, turns, how };
               static fp64        t[samples];
               const uint32       runs = count > 1000 ? 200 : 1000;
@@ -405,7 +405,7 @@ namespace {
                   }
                 }
                 clock.tick();
-                thr::run_pieces( p.outside, read_written, d, count, std::max( 1u, count / 8 ) );
+                trial::run_pieces( p.outside, read_written, d, count, std::max( 1u, count / 8 ) );
                 t[run] = clock.tick();
               }
               std::printf( " %9.1f", sorted_times( t, runs ).middle * 1e6 );
@@ -423,7 +423,7 @@ namespace {
   struct contact_args {
     const geometric::shape *a, *b;
   };
-  geometric::manifold_res find_contact( const contact_args &a, thr::worker &me ) {
+  geometric::manifold_res find_contact( const contact_args &a, trial::worker &me ) {
     return geometric::manifold( *a.a, *a.b, me.scratch );
   }
 
@@ -477,7 +477,7 @@ namespace {
       const uint32             tries    = count > 5000 ? 10 : 60;
       timer::Timer             clock;
       mem::growing_arena       scratch( 1 << 16, 1 << 16, 1 << 26 );
-      thr::worker              none = { nullptr, 0, mem::arena_ref( scratch ) };
+      trial::worker            none = { nullptr, 0, mem::arena_ref( scratch ) };
       fp64                     loop = 1e9;
       for( uint32 i = 0; i < tries; ++i ) {
         clock.tick();
@@ -491,13 +491,13 @@ namespace {
       for( uint32 n = 0; n < 5; ++n ) {
         const usize before = arena.pos();
         {
-          thr::pool p( arena, with( 1u << n, 5e-5 ) );
+          trial::pool p( arena, with( 1u << n, 5e-5 ) );
           best[n] = 1e9;
           for( uint32 i = 0; i < tries; ++i ) {
             const usize at = arena.pos();
             clock.tick();
             const col::slice<geometric::manifold_res> found =
-              thr::run_all( p.outside, find_contact, { args, count }, arena );
+              trial::run_all( p.outside, find_contact, { args, count }, arena );
             best[n] = std::min( best[n], clock.tick() );
             for( uint32 k = 0; k < count; ++k ) {
               right = right && same_contact( found[k], expected[k] );
@@ -517,11 +517,11 @@ namespace {
   // ---- 4b. Fetching the next contacts' shapes ----
 
   void fetch_shapes( const contact_args &a ) {
-    thr::fetch( a.a, sizeof( geometric::shape ) );
-    thr::fetch( a.b, sizeof( geometric::shape ) );
+    trial::fetch( a.a, sizeof( geometric::shape ) );
+    trial::fetch( a.b, sizeof( geometric::shape ) );
   }
   // About as little as a pair can need: whether their bounding spheres meet.
-  uint32 bounds_meet( const contact_args &a, thr::worker & ) {
+  uint32 bounds_meet( const contact_args &a, trial::worker & ) {
     const vec3 d = a.a->position - a.b->position;
     return dot( d, d ) < 1.5 ? 1 : 0;
   }
@@ -546,13 +546,13 @@ namespace {
         for( uint32 k = 0; k < 2; ++k ) {
           const usize before = arena.pos();
           {
-            thr::pool    p( arena, with( threads, 5e-5 ) );
+            trial::pool  p( arena, with( threads, 5e-5 ) );
             timer::Timer clock;
             best[k] = 1e9;
             for( uint32 i = 0; i < tries; ++i ) {
               const usize at = arena.pos();
               clock.tick();
-              thr::run_all(
+              trial::run_all(
                 p.outside, fn, { args, count }, arena, 0, k == 0 ? nullptr : fetch_shapes
               );
               best[k] = std::min( best[k], clock.tick() );
@@ -591,15 +591,15 @@ namespace {
     for( uint32 threads : { 1u, 2u, 8u, 16u } ) {
       const usize mark = arena.pos();
       {
-        thr::pool    p( arena, with( threads, 5e-5 ) );
+        trial::pool  p( arena, with( threads, 5e-5 ) );
         static fp64  first[samples], both[samples];
         timer::Timer clock;
         for( uint32 i = 0; i < samples; ++i ) {
           const usize at = arena.pos();
           clock.tick();
-          const thr::job<uint64> j = thr::start( p.outside, mixed, { i }, arena );
-          first[i]                 = clock.tick();
-          keep_value( thr::wait( p.outside, j ) );
+          const trial::job<uint64> j = trial::start( p.outside, mixed, { i }, arena );
+          first[i]                   = clock.tick();
+          keep_value( trial::wait( p.outside, j ) );
           both[i] = first[i] + clock.tick();
           arena.pop( arena.pos() - at );
         }
@@ -630,17 +630,17 @@ namespace {
     for( uint32 k = 0; k < 4; ++k ) {
       const usize mark = arena.pos();
       {
-        thr::pool_options step = with( most_threads, 5e-5 ), other = with( 3, 5e-5 );
-        step.level  = k == 3 ? thr::priority_high : thr::priority_normal;
-        other.level = k == 2 ? thr::priority_low : thr::priority_normal;
-        thr::pool p( arena, step ), q( arena, other );
+        trial::pool_options step = with( most_threads, 5e-5 ), other = with( 3, 5e-5 );
+        step.level  = k == 3 ? trial::priority_high : trial::priority_normal;
+        other.level = k == 2 ? trial::priority_low : trial::priority_normal;
+        trial::pool p( arena, step ), q( arena, other );
         // jobs of about 20 ms, enough to last throughout
         constexpr uint32 slow_jobs = 150;
         uint64          *sink      = arena.push_array<uint64>( slow_jobs );
         loop_data        slow      = { uint32( 20e-3 / turn_time ), sink };
-        thr::group       g         = { thr::no_slot, 0, 0 };
+        trial::group     g         = { trial::no_slot, 0, 0 };
         if( k != 0 ) {
-          g = thr::open_group( q.outside, do_loop, slow, slow_jobs, 1, 3, false );
+          g = trial::open_group( q.outside, do_loop, slow, slow_jobs, 1, 3, false );
         }
         const times t = time_loops( p, d, 256, 4, 0, most_samples / 2 );
         std::printf(
@@ -648,7 +648,7 @@ namespace {
           t.longest * 1e6
         );
         if( k != 0 ) {
-          thr::wait_for( q.outside, g );
+          trial::wait_for( q.outside, g );
         }
       }
       arena.pop( arena.pos() - mark );

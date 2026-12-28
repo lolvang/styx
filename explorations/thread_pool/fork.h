@@ -58,9 +58,9 @@ namespace forks {
   };
 
   struct pool_options {
-    uint32        threads = 0; // with the one that asks; 0: as many as the machine has
-    fp64          spin    = 5e-5;
-    thr::priority level   = thr::priority_normal;
+    uint32          threads = 0; // with the one that asks; 0: as many as the machine has
+    fp64            spin    = 5e-5;
+    trial::priority level   = trial::priority_normal;
   };
 
   struct pool {
@@ -91,7 +91,7 @@ namespace forks {
   inline void wake_some( pool &p ) {
     if( p.sleepers.load( std::memory_order_seq_cst ) != 0 ) {
       p.bell.fetch_add( 1, std::memory_order_seq_cst );
-      thr::wake_one( &p.bell );
+      trial::wake_one( &p.bell );
     }
   }
 
@@ -182,7 +182,7 @@ namespace forks {
     uint32 state = j.state.load( std::memory_order_acquire );
     while( state != job_done ) {
       if( state < job_taken || !take_from( me, state - job_taken ) ) {
-        thr::pause();
+        trial::pause();
       }
       state = j.state.load( std::memory_order_acquire );
     }
@@ -255,9 +255,9 @@ namespace forks {
   // ---- The threads ----
 
   inline void work( pool *p, uint32 index ) {
-    thr::set_priority( p->options.level );
-    worker          me = { p, index, 0, 0, 0, p->jobs + index * most_jobs, p->requests + index };
-    thr::spin_clock c;
+    trial::set_priority( p->options.level );
+    worker            me = { p, index, 0, 0, 0, p->jobs + index * most_jobs, p->requests + index };
+    trial::spin_clock c;
     while( !p->ending.load( std::memory_order_acquire ) ) {
       bool did = take_from( me, me.last );
       if( !did ) { // another one next time
@@ -265,13 +265,13 @@ namespace forks {
         me.last = me.last == index ? ( me.last + 1 ) % p->threads : me.last;
       }
       if( did ) {
-        c = thr::spin_clock();
+        c = trial::spin_clock();
         continue;
       }
       // To look disturbs the one looked at, and all others who look there. 7 pauses more made a
       // single job among 16 threads take a fifth of the time.
       for( uint32 i = 0; i < 7; ++i ) {
-        thr::pause();
+        trial::pause();
       }
       if( c.turn( p->options.spin ) || p->awake.load( std::memory_order_relaxed ) ) {
         continue;
@@ -286,10 +286,10 @@ namespace forks {
         found          = found || uint32( e ) < uint32( e >> 32 );
       }
       if( !found ) {
-        thr::sleep_on( p->bell, seen );
+        trial::sleep_on( p->bell, seen );
       }
       p->sleepers.fetch_sub( 1, std::memory_order_seq_cst );
-      c = thr::spin_clock();
+      c = trial::spin_clock();
     }
   }
 
@@ -297,7 +297,7 @@ namespace forks {
     p.awake.store( on, std::memory_order_seq_cst );
     if( on ) {
       p.bell.fetch_add( 1, std::memory_order_seq_cst );
-      thr::wake_all( &p.bell );
+      trial::wake_all( &p.bell );
     }
   }
 
@@ -327,7 +327,7 @@ namespace forks {
   inline pool::~pool() {
     ending.store( true, std::memory_order_seq_cst );
     bell.fetch_add( 1, std::memory_order_seq_cst );
-    thr::wake_all( &bell );
+    trial::wake_all( &bell );
     for( uint32 i = 1; i < threads; ++i ) {
       running[i].join();
       running[i].~thread();

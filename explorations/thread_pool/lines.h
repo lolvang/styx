@@ -174,7 +174,7 @@ namespace lines {
     uint32               sum  = 0;
     for( uint32 round = 1; round <= t->rounds; ++round ) {
       while( l.turn.load( std::memory_order_acquire ) != round ) {
-        thr::pause();
+        trial::pause();
       }
       for( uint32 w : l.what ) {
         sum += w;
@@ -210,7 +210,7 @@ namespace lines {
         for( uint32 i = 1; i < threads; ++i ) {
           const std::atomic<uint32> &done = by_core ? t->all[i / 2].done[i % 2] : t->all[i].done[0];
           while( done.load( std::memory_order_acquire ) != round ) {
-            thr::pause();
+            trial::pause();
           }
         }
       }

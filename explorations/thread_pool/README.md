@@ -16,24 +16,24 @@ A job is a function from an argument struct to a result. It can be started and w
 a promise in TypeScript, or run at once:
 
 ```cpp
-cell_data load_cell( const load_args &a, thr::worker &me );
+cell_data load_cell( const load_args &a, trial::worker &me );
 
-thr::pool    p( arena, options );
-thr::worker &me = p.outside; // the thread that made the pool
+trial::pool    p( arena, options );
+trial::worker &me = p.outside; // the thread that made the pool
 
 // one job; start() doesn't block
-thr::job<cell_data> j = thr::start( me, load_cell, { "a.bin", 7 }, arena );
-cell_data          &c = thr::wait( me, j );
+trial::job<cell_data> j = trial::start( me, load_cell, { "a.bin", 7 }, arena );
+cell_data          &c = trial::wait( me, j );
 
 // many of one kind, with the results in the arguments' order
-thr::jobs<contact>  js = thr::start_all( me, find_contact, arguments, arena );
-col::slice<contact> cs = thr::wait( me, js );
+trial::jobs<contact>  js = trial::start_all( me, find_contact, arguments, arena );
+col::slice<contact> cs = trial::wait( me, js );
 
 // several kinds; the results are then in j and js
-thr::wait_all( me, j, js );
+trial::wait_all( me, j, js );
 
 // starts and waits
-col::slice<contact> cs = thr::run_all( me, find_contact, arguments, arena );
+col::slice<contact> cs = trial::run_all( me, find_contact, arguments, arena );
 ```
 
 The pool has threads and no types. The types belong to each call, so one pool runs jobs of any kind.
@@ -55,9 +55,9 @@ sleeps, and a priority. Work of different kinds, such as a step and loading, get
 looking for work until it is over:
 
 ```cpp
-thr::keep_awake( p, true );
+trial::keep_awake( p, true );
 // many small jobs
-thr::keep_awake( p, false );
+trial::keep_awake( p, false );
 ```
 
 **Fetching ahead.** `start_all` and `run_all` can take a function that asks for the memory a job
@@ -65,11 +65,11 @@ will read. The pool calls it for the job 4 places ahead of the one a thread is a
 
 ```cpp
 void fetch_shapes( const contact_args &a ) {
-  thr::fetch( a.a, sizeof( shape ) );
-  thr::fetch( a.b, sizeof( shape ) );
+  trial::fetch( a.a, sizeof( shape ) );
+  trial::fetch( a.b, sizeof( shape ) );
 }
 
-thr::run_all( me, find_contact, arguments, arena, 0, fetch_shapes );
+trial::run_all( me, find_contact, arguments, arena, 0, fetch_shapes );
 ```
 
 ## How it works

@@ -52,11 +52,11 @@ namespace {
 
   // pool.h
   struct today {
-    thr::pool p;
-    uint32    pieces; // per thread
+    trial::pool p;
+    uint32      pieces; // per thread
 
-    static thr::pool_options with( uint32 threads, fp64 spin, uint32 apart ) {
-      thr::pool_options o;
+    static trial::pool_options with( uint32 threads, fp64 spin, uint32 apart ) {
+      trial::pool_options o;
       o.threads = threads;
       o.spin    = spin;
       o.apart   = apart;
@@ -65,27 +65,27 @@ namespace {
     today( mem::arena_ref arena, uint32 threads, fp64 spin, uint32 way )
     : p( arena, with( threads, spin, way & 1 ? 2 : 1 ) ), pieces( way & 2 ? 4 : 1 ) {}
 
-    void   awake( bool on ) { thr::keep_awake( p, on ); }
+    void   awake( bool on ) { trial::keep_awake( p, on ); }
     uint32 sleeping() { return p.sleepers.load(); }
     void   loop( const loop_data &d, uint32 count, uint32 least ) {
       const uint32 grain = std::max( least, count / ( p.threads * pieces ) );
-      thr::run_pieces( p.outside, do_items<thr::worker>, d, count, grain );
+      trial::run_pieces( p.outside, do_items<trial::worker>, d, count, grain );
     }
     // Item 0 as a job, while the caller does item 8.
     void pair( const loop_data &d ) {
-      thr::group g = thr::open_group( p.outside, do_items<thr::worker>, d, 1, 1, ~0u, false );
+      trial::group g = trial::open_group( p.outside, do_items<trial::worker>, d, 1, 1, ~0u, false );
       do_items( const_cast<loop_data *>( &d ), 8, 9, p.outside );
-      thr::wait_for( p.outside, g );
+      trial::wait_for( p.outside, g );
     }
-    static uint64 grow( const tree_args &a, thr::worker &me ) {
+    static uint64 grow( const tree_args &a, trial::worker &me ) {
       if( a.depth == 0 ) {
         return leaf( a );
       }
-      const usize            mark = me.scratch.pos();
-      const thr::job<uint64> other =
-        thr::start( me, grow, { a.at * 2 + 1, a.depth - 1, a.turns }, me.scratch );
+      const usize              mark = me.scratch.pos();
+      const trial::job<uint64> other =
+        trial::start( me, grow, { a.at * 2 + 1, a.depth - 1, a.turns }, me.scratch );
       const tree_args mine = { a.at * 2, a.depth - 1, a.turns };
-      const uint64    sum  = grow( mine, me ) + thr::wait( me, other );
+      const uint64    sum  = grow( mine, me ) + trial::wait( me, other );
       me.scratch.pop( me.scratch.pos() - mark );
       return sum;
     }
@@ -210,7 +210,7 @@ namespace {
   void wait_a_while( fp64 seconds ) {
     timer::Timer clock;
     for( fp64 waited = 0; waited < seconds; waited += clock.tick() ) {
-      thr::pause();
+      trial::pause();
     }
   }
 
@@ -389,12 +389,12 @@ namespace {
             const fp64      items = uneven ? most_items * 1.9 : most_items;
             const loop_data d =
               { uint32( lengths[k] / turn_time / items ) + 1, heavy, out, nullptr };
-            thr::worker  none    = { nullptr, 0, arena };
-            const uint32 at_once = std::max( 1u, uint32( 20e-6 / lengths[k] ) );
-            const fp64   alone   = median( 150, at_once, 0, [&] {
+            trial::worker none    = { nullptr, 0, arena };
+            const uint32  at_once = std::max( 1u, uint32( 20e-6 / lengths[k] ) );
+            const fp64    alone   = median( 150, at_once, 0, [&] {
               do_items( const_cast<loop_data *>( &d ), 0, most_items, none );
             } );
-            const fp64   took    = median( 300, at_once, 0, [&] { p.loop( d, most_items, 8 ); } );
+            const fp64    took    = median( 300, at_once, 0, [&] { p.loop( d, most_items, 8 ); } );
             std::printf( "%s%6.2f", k == 1 && threads == 16 ? "  " : "", alone / took );
           }
         } );
@@ -417,8 +417,8 @@ namespace {
       return loop_data{ uint32( lengths[k] / turn_time + 0.5 ), ~0u, out, nullptr };
     };
     for( uint32 k = 0; k < 12; ++k ) {
-      loop_data   d    = data( k % 6 );
-      thr::worker none = { nullptr, 0, arena };
+      loop_data     d    = data( k % 6 );
+      trial::worker none = { nullptr, 0, arena };
       std::printf( "%s%7.0f", k == 6 ? "  " : "", 1e9 * median( 300, 50, 0, [&] {
                                                     do_items( &d, 0, 1, none );
                                                     MEMORY_BARRIER();

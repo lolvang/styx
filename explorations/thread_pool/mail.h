@@ -60,11 +60,11 @@ namespace mail {
   static_assert( sizeof( box ) == 64, "one trip" );
 
   struct pool_options {
-    uint32        threads = 0; // with the one that asks; 0: as many as the machine has
-    fp64          spin    = 5e-5;
-    thr::priority level   = thr::priority_normal;
-    uint32        apart   = 1;     // cache lines from one mailbox to the next
-    bool          chain   = false; // who is woken wakes two more, instead of the giver all
+    uint32          threads = 0; // with the one that asks; 0: as many as the machine has
+    fp64            spin    = 5e-5;
+    trial::priority level   = trial::priority_normal;
+    uint32          apart   = 1;     // cache lines from one mailbox to the next
+    bool            chain   = false; // who is woken wakes two more, instead of the giver all
   };
 
   struct pool {
@@ -105,7 +105,7 @@ namespace mail {
   inline void wake( pool &p, uint32 who ) {
     for( uint32 some = p.asleep.load( std::memory_order_seq_cst ) & who; some != 0;
          some &= some - 1 ) {
-      thr::wake_one( &box_of( p, styx::helpers::lowest_bit( some ) ).word );
+      trial::wake_one( &box_of( p, styx::helpers::lowest_bit( some ) ).word );
     }
   }
 
@@ -277,7 +277,7 @@ namespace mail {
             break;
           }
         } else {
-          thr::pause();
+          trial::pause();
           seen = b.word.load( std::memory_order_acquire );
         }
       }
@@ -311,13 +311,13 @@ namespace mail {
   }
 
   inline void work( pool *p, uint32 index ) {
-    thr::set_priority( p->options.level );
+    trial::set_priority( p->options.level );
     worker me = { p, index, 0, false, index };
     box   &b  = box_of( *p, index );
     for( ;; ) {
-      thr::spin_clock c;
-      bool            more = true;
-      uint32          seen = b.word.load( std::memory_order_acquire );
+      trial::spin_clock c;
+      bool              more = true;
+      uint32            seen = b.word.load( std::memory_order_acquire );
       while( more && !has_mail( seen ) ) {
         more = c.turn( p->options.spin ) || p->awake.load( std::memory_order_relaxed );
         seen = b.word.load( std::memory_order_acquire );
@@ -326,7 +326,7 @@ namespace mail {
         p->asleep.fetch_or( 1u << index, std::memory_order_seq_cst );
         seen = b.word.load( std::memory_order_seq_cst );
         if( !has_mail( seen ) && !p->awake.load( std::memory_order_seq_cst ) ) {
-          thr::sleep_on( b.word, seen );
+          trial::sleep_on( b.word, seen );
         }
         p->asleep.fetch_and( ~( 1u << index ), std::memory_order_seq_cst );
         seen = b.word.load( std::memory_order_acquire );

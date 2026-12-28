@@ -21,7 +21,7 @@ __declspec( dllimport ) void *__stdcall GetProcAddress( void *module, const char
 #include <unistd.h>
 #endif
 
-namespace thr {
+namespace trial {
   using namespace styx;
 
   enum priority : uint32 {
@@ -117,4 +117,4 @@ namespace thr {
       return spent < most;
     }
   };
-} // namespace thr
+} // namespace trial

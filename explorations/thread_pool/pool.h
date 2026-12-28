@@ -5,14 +5,15 @@
 //
 // Above: jobs, with types. A job is a function from an argument struct to a result:
 //
-//   cell_data load_cell( const load_args &a, thr::worker &me );
+//   cell_data load_cell( const load_args &a, trial::worker &me );
 //
-//   thr::job<cell_data> j = thr::start( me, load_cell, { "a.bin", 7 }, arena ); // doesn't block
-//   cell_data          &c = thr::wait( me, j );
+//   trial::job<cell_data> j = trial::start( me, load_cell, { "a.bin", 7 }, arena ); // doesn't
+//   block cell_data          &c = trial::wait( me, j );
 //
-//   thr::jobs<contact>  js = thr::start_all( me, find_contact, arguments, arena );
-//   col::slice<contact> cs = thr::wait( me, js );                       // in the arguments' order
-//   col::slice<contact> cs = thr::run_all( me, find_contact, arguments, arena ); // both at once
+//   trial::jobs<contact>  js = trial::start_all( me, find_contact, arguments, arena );
+//   col::slice<contact> cs = trial::wait( me, js );                       // in the arguments'
+//   order col::slice<contact> cs = trial::run_all( me, find_contact, arguments, arena ); // both at
+//   once
 //
 // `me` is the thread that asks: pool.outside for the one that made the pool, and what a job was
 // given for a job. Whoever waits takes pieces of what it waits for, and of nothing else, so it
@@ -33,7 +34,7 @@
 #pragma warning( disable : 4324 ) // padded for its alignment, as it should be
 #endif
 
-namespace thr {
+namespace trial {
   struct pool;
 
   // A thread, as the jobs it runs see it.
@@ -529,7 +530,7 @@ namespace thr {
     const call<void, A> c     = { fn, ahead, args.data, nullptr };
     run_pieces( me, call<void, A>::piece, c, count, grain_for( count, grain, me.of->threads ) );
   }
-} // namespace thr
+} // namespace trial
 
 #if defined( _MSC_VER ) && !defined( __clang__ )
 #pragma warning( pop )
