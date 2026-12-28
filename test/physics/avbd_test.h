@@ -992,6 +992,7 @@ namespace styx {
         world                      &w     = s.w;
         const col::slice<body_pair> pairs = find_pairs( w, 0.02, 0, s.scratch );
         find_contacts( w, pairs, s.o.contacts, 0, s.scratch );
+        help::list_touched( w, s.scratch ); // the still bodies too, as a step does
         const usize        count = w.contacts.count;
         mem::arena_ref     room  = s.scratch;
         avbd_options       o     = s.o.avbd;
@@ -1021,6 +1022,62 @@ namespace styx {
         CHECK( left > -1.1e-4 );
         CHECK( s.worst_joint() < 1.1e-4 );
       }
+    }
+
+    // A ball hung from a static, in the side of the top box of two stacks side by side: the boxes
+    // below stay up, and the top box doesn't end inside its neighbour.
+    TEST_CASE( "physics_avbd_hung_machine_in_a_stack" ) {
+      namespace help = physics::helpers;
+      avbd_scene s( 20 );
+      s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
+      const fp64 sunk = 0.02; // each box into the one below
+      for( uint32 i = 0; i < 8; ++i ) {
+        const vec3 at( 1.0 * ( i / 4 ), 0.5 + ( 1 - sunk ) * ( i % 4 ), 0 );
+        const fp64 wide = i > 3 && i < 7 ? 0.4 : 0.5; // only the top boxes touch
+        s.add( geo::make_box( at, quat::identity(), vec3( wide, 0.5, 0.5 ) ), 500 );
+      }
+      const fp64    top = 0.5 + 3 * ( 1 - sunk );
+      const body_id hook =
+        add_body( s.w, geo::make_sphere( vec3( -0.95, 6, 0 ), 0.1 ), 0, s.scratch );
+      const body_id ball =
+        add_body( s.w, geo::make_sphere( vec3( -0.95, top, 0 ), 0.5 ), 8000, s.scratch );
+      add_ball( s.w, hook, ball, vec3( -0.95, 6, 0 ) );
+      world                      &w     = s.w;
+      const col::slice<body_pair> pairs = find_pairs( w, 0.02, 0, s.scratch );
+      find_contacts( w, pairs, s.o.contacts, 0, s.scratch );
+      help::list_touched( w, s.scratch ); // the still bodies too, as a step does
+      const usize        count = w.contacts.count;
+      mem::arena_ref     room  = s.scratch;
+      avbd_options       o     = s.o.avbd;
+      help::moved_points points;
+      points.copies               = room.push_array<help::contact_points>( count );
+      points.copied               = room.push_array_zeroed<uint8>( count );
+      avbd_contact_memory *memory = room.push_array<avbd_contact_memory>( count );
+      std::memset( static_cast<void *>( memory ), 0, count * sizeof( avbd_contact_memory ) );
+      fp64 *depth = room.push_array<fp64>( count );
+      for( uint32 i = 0; i < count; ++i ) {
+        depth[i] =
+          help::depth_of( w.contacts.manifolds[i].points, w.contacts.keys[i].count, memory[i], 0 );
+      }
+      o.tuning.push_apart = 1;
+      vec3 from[9];
+      for( uint32 i = 1; i < 9; ++i ) {
+        from[i] = w.bodies[i].position;
+      }
+      help::push_overlaps_apart( w, points, depth, memory, o, s.dt, room );
+      for( uint32 i = 1; i < 9; ++i ) {
+        CHECK( w.bodies[i].position.y > from[i].y - 1e-9 );
+      }
+      fp64 left = 0;
+      for( uint32 i = 0; i < count; ++i ) {
+        const contact_key &c = w.contacts.keys[i];
+        for( uint32 k = 0; k < c.count && c.a < 9 && c.b < 9; ++k ) {
+          left = std::fmin( left, help::points_of( w.contacts, points, i )[k].distance );
+        }
+      }
+      CHECK( left > -1e-4 );
+      CHECK( w.bodies[4].position.x > 1e-3 ); // the ball did push it
+      CHECK( s.worst_joint() < 1e-3 );
     }
   } // namespace physics_test
 } // namespace styx

@@ -11,7 +11,12 @@
 // never pushes down on its support. Bodies at the same level, or in a group touching nothing
 // static, share the move by inverse mass. The contacts' points move with their bodies.
 //
-// Bodies on joints are left out of that, and pushed apart after it with their joints.
+// Bodies on joints are left out of that, and pushed apart after it with their joints. The loose
+// bodies that this moved are then gone over once more, so that they don't end inside others.
+//
+// A machine of joined bodies that hangs from a static one counts as lowest where it is, but gives
+// a level only to bodies that nothing else holds up. A wrecking ball in a wall would otherwise
+// make the bricks round it the lowest, and they would push the courses below them down.
 
 namespace styx {
   namespace physics {
@@ -60,6 +65,8 @@ namespace styx {
         return deepest;
       }
 
+      constexpr uint32 no_level = 0xffffffffu; // of a body that no static one is reached from
+
       // Sets the level of body i, and of all in its machine, and queues them; returns the new tail.
       inline uint32 reach(
         const joint_machines &machines, uint32 i, uint32 at, uint32 *level, uint32 *queue,
@@ -80,16 +87,108 @@ namespace styx {
 
       inline bool is_zero( const vec3 &v ) { return v.x == 0 && v.y == 0 && v.z == 0; }
 
+      // Sets the levels of the bodies that those in queue[head, tail) reach over the contacts;
+      // returns the new tail. A body that has a level keeps it, and nothing is reached through it.
+      inline uint32 spread_levels(
+        const joint_machines &machines, const algo::key_groups &by_body, const algo::edge *ends,
+        uint32 *level, uint32 *queue, uint32 head, uint32 tail
+      ) {
+        while( head < tail ) {
+          const uint32 i = queue[head++];
+          for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
+            const algo::edge e    = ends[by_body.index[k]];
+            const uint32     next = e.a == i ? e.b : e.a;
+            if( level[next] == no_level ) {
+              tail = reach( machines, next, level[i] + 1, level, queue, tail );
+            }
+          }
+        }
+        return tail;
+      }
+
+      // The loose bodies' contacts to push apart, and how far the bodies have moved.
+      struct loose_push {
+        const algo::edge *ends;   // per contact
+        const uint32     *order;  // the contacts from the ground up
+        const uint32     *level;  // per body
+        const uint8      *joined; // per body: left alone here
+        vec3             *moved;  // per body
+        vec3             *seen_a; // per contact: its bodies' moves that its points have followed
+        vec3             *seen_b;
+      };
+
+      // Pushes the loose bodies apart, adding to p.moved; every contact's points follow, but the
+      // bodies' own positions are the caller's to move. depth: each contact's before any move, or
+      // null when only the contacts of bodies that have moved are to be looked at.
+      inline void push_loose_apart(
+        const world &w, const moved_points &points, const loose_push &p, const fp64 *depth,
+        const avbd_contact_memory *memory, fp64 held, fp64 push_apart
+      ) {
+        const contact_set &cs = w.contacts;
+        for( uint32 q = 0; q < cs.count; ++q ) {
+          const uint32     i = p.order[q];
+          const algo::edge c = p.ends[i];
+          if( c.a == algo::no_group || p.joined[c.a] || p.joined[c.b] ) {
+            continue;
+          }
+          const bool stands = is_zero( p.moved[c.a] ) && is_zero( p.moved[c.b] );
+          if( stands && ( depth == nullptr || depth[i] >= 0 ) ) {
+            continue;
+          }
+          const vec3 &n = cs.manifolds[i].normal;
+          // bring the points up to the bodies' moves so far
+          move_points( cs, i, points, p.moved[c.a] - p.seen_a[i], p.moved[c.b] - p.seen_b[i] );
+          p.seen_a[i] = p.moved[c.a];
+          p.seen_b[i] = p.moved[c.b];
+          const fp64 deepest =
+            depth_of( points_of( cs, points, i ), cs.keys[i].count, memory[i], held );
+          const fp64 overlap = -deepest * push_apart;
+          if( overlap <= 0 ) {
+            continue;
+          }
+          const body &ba = w.bodies[c.a];
+          const body &bb = w.bodies[c.b];
+          // the shares of the overlap each moves: the upper body all of it, else by inverse mass
+          fp64 sa = 0, sb = 0;
+          if( ba.inverse_mass == 0 && bb.inverse_mass == 0 ) {
+            continue;
+          } else if( ba.inverse_mass == 0 || p.level[c.a] < p.level[c.b] ) {
+            sb = 1;
+          } else if( bb.inverse_mass == 0 || p.level[c.b] < p.level[c.a] ) {
+            sa = 1;
+          } else {
+            sa = ba.inverse_mass / ( ba.inverse_mass + bb.inverse_mass );
+            sb = 1 - sa;
+          }
+          const vec3 da = n * ( overlap * sa ), db = n * ( -overlap * sb );
+          p.moved[c.a] = p.moved[c.a] + da;
+          p.moved[c.b] = p.moved[c.b] + db;
+          move_points( cs, i, points, da, db );
+          p.seen_a[i] = p.moved[c.a];
+          p.seen_b[i] = p.moved[c.b];
+        }
+        // the points that have not followed their bodies all the way
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const algo::edge c = p.ends[i];
+          if( c.a == algo::no_group ) {
+            continue;
+          }
+          const vec3 da = p.moved[c.a] - p.seen_a[i], db = p.moved[c.b] - p.seen_b[i];
+          if( !is_zero( da ) || !is_zero( db ) ) {
+            move_points( cs, i, points, da, db );
+          }
+        }
+      }
+
       // Moves the bodies apart, and `points` with them. depth: each contact's as they are now
       // (depth_of), so that those with nothing to push, most of them, need not be read again.
       inline void push_overlaps_apart(
         world &w, const moved_points &points, const fp64 *depth, const avbd_contact_memory *memory,
         const avbd_options &o, fp64 h, mem::arena_ref scratch
       ) {
-        const contact_set &cs    = w.contacts;
-        const fp64         held  = held_overlap( o );
-        const usize        mark  = scratch.pos();
-        const uint32       never = 0xffffffffu;
+        const contact_set &cs   = w.contacts;
+        const fp64         held = held_overlap( o );
+        const usize        mark = scratch.pos();
         // the contacts at each body
         algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
@@ -114,14 +213,15 @@ namespace styx {
         if( some ) {
           machines = find_machines( w, by_body, scratch );
         }
-        // levels by breadth-first search from the statics over the contacts with points, a machine
-        // of joined bodies as one, and one that hangs from a static at the first level
+        // levels by breadth-first search over the contacts with points, a machine of joined bodies
+        // as one: from the statics, then on from the machines that hang from one, at level 1
         uint32 *level = scratch.push_array<uint32>( w.body_count );
         uint32 *queue = scratch.push_array<uint32>( w.body_count + 1 );
-        uint32  head = 0, tail = 0;
+        uint32 *hung  = scratch.push_array<uint32>( w.body_count + 1 );
+        uint32  tail = 0, hung_count = 0;
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32 i = w.active.slots[nth];
-          level[i]       = w.bodies[i].inverse_mass == 0 ? 0 : never;
+          level[i]       = w.bodies[i].inverse_mass == 0 ? 0 : no_level;
           if( level[i] == 0 ) {
             queue[tail++] = i;
           }
@@ -131,27 +231,23 @@ namespace styx {
           if( j.hertz > 0 || !holds_moving( w, j ) ) {
             continue;
           }
-          if( w.bodies[j.a].inverse_mass == 0 && level[j.b] == never ) {
-            tail = reach( machines, j.b, 1, level, queue, tail );
-          } else if( w.bodies[j.b].inverse_mass == 0 && level[j.a] == never ) {
-            tail = reach( machines, j.a, 1, level, queue, tail );
+          if( w.bodies[j.a].inverse_mass == 0 && level[j.b] == no_level ) {
+            hung_count = reach( machines, j.b, 1, level, hung, hung_count );
+          } else if( w.bodies[j.b].inverse_mass == 0 && level[j.a] == no_level ) {
+            hung_count = reach( machines, j.a, 1, level, hung, hung_count );
           }
         }
-        while( head < tail ) {
-          const uint32 i = queue[head++];
-          for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
-            const algo::edge e    = ends[by_body.index[k]];
-            const uint32     next = e.a == i ? e.b : e.a;
-            if( level[next] == never ) {
-              tail = reach( machines, next, level[i] + 1, level, queue, tail );
-            }
-          }
+        const uint32 grounded = spread_levels( machines, by_body, ends, level, queue, 0, tail );
+        tail                  = grounded;
+        for( uint32 i = 0; i < hung_count; ++i ) {
+          queue[tail++] = hung[i];
         }
+        spread_levels( machines, by_body, ends, level, queue, grounded, tail );
         // the contacts by their lower body's level, floating groups last
         uint32 most = 0;
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32 i = w.active.slots[nth];
-          if( level[i] != never && level[i] > most ) {
+          if( level[i] != no_level && level[i] > most ) {
             most = level[i];
           }
         }
@@ -159,7 +255,7 @@ namespace styx {
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_key &c  = cs.keys[i];
           const uint32       lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
-          bucket[i]             = lo == never ? most + 1 : lo;
+          bucket[i]             = lo == no_level ? most + 1 : lo;
         }
         const uint32 *order =
           algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
@@ -179,85 +275,38 @@ namespace styx {
         for( uint32 i = 0; i < cs.count; ++i ) {
           seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
         }
-        for( uint32 q = 0; q < cs.count; ++q ) {
-          const algo::edge c = ends[order[q]];
-          if( c.a == algo::no_group || joined[c.a] || joined[c.b] ) {
-            continue;
-          }
-          const bool stands = is_zero( moved[c.a] ) && is_zero( moved[c.b] );
-          if( stands && depth[order[q]] >= 0 ) {
-            continue;
-          }
-          const vec3 &n = cs.manifolds[order[q]].normal;
-          // bring the points up to the bodies' moves so far
-          move_points(
-            cs, order[q], points, moved[c.a] - seen_a[order[q]], moved[c.b] - seen_b[order[q]]
-          );
-          seen_a[order[q]]   = moved[c.a];
-          seen_b[order[q]]   = moved[c.b];
-          const fp64 deepest = depth_of(
-            points_of( cs, points, order[q] ), cs.keys[order[q]].count, memory[order[q]], held
-          );
-          const fp64 overlap = -deepest * o.tuning.push_apart;
-          if( overlap <= 0 ) {
-            continue;
-          }
-          const body &ba = w.bodies[c.a];
-          const body &bb = w.bodies[c.b];
-          // the shares of the overlap each moves: the upper body all of it, else by inverse mass
-          fp64 sa = 0, sb = 0;
-          if( ba.inverse_mass == 0 && bb.inverse_mass == 0 ) {
-            continue;
-          } else if( ba.inverse_mass == 0 || level[c.a] < level[c.b] ) {
-            sb = 1;
-          } else if( bb.inverse_mass == 0 || level[c.b] < level[c.a] ) {
-            sa = 1;
-          } else {
-            sa = ba.inverse_mass / ( ba.inverse_mass + bb.inverse_mass );
-            sb = 1 - sa;
-          }
-          const vec3 da = n * ( overlap * sa ), db = n * ( -overlap * sb );
-          moved[c.a] = moved[c.a] + da;
-          moved[c.b] = moved[c.b] + db;
-          move_points( cs, order[q], points, da, db );
-          seen_a[order[q]] = moved[c.a];
-          seen_b[order[q]] = moved[c.b];
-        }
-        // the moves, and every contact's points brought up to them
+        const loose_push loose{ ends, order, level, joined, moved, seen_a, seen_b };
+        push_loose_apart( w, points, loose, depth, memory, held, o.tuning.push_apart );
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32 i       = w.active.slots[nth];
           w.bodies[i].position = w.bodies[i].position + moved[i];
         }
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          const algo::edge c = ends[i];
-          if( c.a == algo::no_group ) {
-            continue;
-          }
-          const vec3 da = moved[c.a] - seen_a[i], db = moved[c.b] - seen_b[i];
-          if( !is_zero( da ) || !is_zero( db ) ) {
-            move_points( cs, i, points, da, db );
-          }
-        }
         if( some ) {
           push_joined_apart( w, points, joined, level, machines, o.tuning, scratch );
-          // a loose body that a joined one moved took its other contacts' points along
-          for( uint32 i = 0; i < cs.count; ++i ) {
-            const contact_key &c = cs.keys[i];
-            if( joined[c.a] || joined[c.b] ) {
-              continue;
+          // the loose bodies that the joined ones moved, now apart from their loose neighbours
+          vec3 *start = scratch.push_array<vec3>( w.body_count );
+          bool  any   = false;
+          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+            const uint32 i         = w.active.slots[nth];
+            const vec3   d         = w.bodies[i].position - from[i] - moved[i];
+            const bool   by_joined = !joined[i] && dot( d, d ) > 1e-24; // not only rounding
+            start[i] = moved[i] = by_joined ? d : vec3( 0, 0, 0 );
+            any                 = any || by_joined;
+          }
+          if( any ) {
+            // the points at joined bodies have followed already
+            for( uint32 i = 0; i < cs.count; ++i ) {
+              const algo::edge c        = ends[i];
+              const bool       followed = c.a != algo::no_group && ( joined[c.a] || joined[c.b] );
+              seen_a[i]                 = followed ? moved[c.a] : vec3( 0, 0, 0 );
+              seen_b[i]                 = followed ? moved[c.b] : vec3( 0, 0, 0 );
             }
-            const vec3 da = w.bodies[c.a].position - from[c.a] - moved[c.a];
-            const vec3 db = w.bodies[c.b].position - from[c.b] - moved[c.b];
-            if( dot( da, da ) + dot( db, db ) > 1e-24 ) {
-              move_points( cs, i, points, da, db );
-            }
+            push_loose_apart( w, points, loose, nullptr, memory, held, o.tuning.push_apart );
           }
           for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-            const uint32 i = w.active.slots[nth];
-            const vec3   d = w.bodies[i].position - from[i];
-            if( joined[i] || dot( d - moved[i], d - moved[i] ) > 1e-24 ) {
-              moved[i] = d;
-            }
+            const uint32 i       = w.active.slots[nth];
+            w.bodies[i].position = w.bodies[i].position + ( moved[i] - start[i] );
+            moved[i]             = w.bodies[i].position - from[i];
           }
         }
         // Gravity added speed over the distance moved: a body that fell d into another spent about
