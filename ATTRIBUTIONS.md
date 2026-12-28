@@ -150,6 +150,12 @@ Giving a chain back the energy a step loses is after Dimitar Dinev, Tiantian Liu
 
 Two more are options tried for comparison. The energy-momentum scheme is from J. C. Simo, N. Tarnow and K. K. Wong, 1992, [doi:10.1016/0045-7825(92)90115-Z](https://doi.org/10.1016/0045-7825%2892%2990115-Z), and O. Gonzalez, 1996, [doi:10.1007/BF02440162](https://doi.org/10.1007/BF02440162). SHAKE is from J.-P. Ryckaert, G. Ciccotti and H. J. C. Berendsen, 1977, [doi:10.1016/0021-9991(77)90098-5](https://doi.org/10.1016/0021-9991%2877%2990098-5).
 
+---
+
+### Thread pools
+
+The pool in `explorations/thread_pool/fork.h` keeps a job with the thread that made it until an idle thread asks, after [Lace](https://github.com/trolando/lace) (Tom van Dijk and others, Apache 2.0): Tom van Dijk and Jaco van de Pol, "Lace: Non-blocking Split Deque for Work-Stealing", Euro-Par 2014 workshops. No code was copied.
+
 ## Benchmarks
 
 The kernels in `benchmarks/chains` are textbook methods, written with styx's types. Its README describes each one.

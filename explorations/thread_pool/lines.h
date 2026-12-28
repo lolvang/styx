@@ -154,6 +154,89 @@ namespace lines {
       std::printf( "\n" );
     }
   }
+
+  // ---- One line per thread, or one for the two threads of a core ----
+
+  struct alignas( 64 ) core_line {
+    uint32              what[8];
+    std::atomic<uint32> turn;
+    std::atomic<uint32> done[2];
+  };
+  struct team {
+    core_line all[most_lines];
+    uint32    rounds;
+    bool      by_core;
+  };
+  inline void team_member( team *t, uint32 i ) { // threads 2k and 2k + 1 share a core
+    stay_on( i );
+    core_line           &l    = t->all[t->by_core ? i / 2 : i];
+    std::atomic<uint32> &done = l.done[t->by_core ? i % 2 : 0];
+    uint32               sum  = 0;
+    for( uint32 round = 1; round <= t->rounds; ++round ) {
+      while( l.turn.load( std::memory_order_acquire ) != round ) {
+        thr::pause();
+      }
+      for( uint32 w : l.what ) {
+        sum += w;
+      }
+      done.store( round + ( sum & 0 ), std::memory_order_release );
+    }
+  }
+  // ns to tell `threads` - 1 others something and hear from all.
+  inline fp64 time_team( bool by_core, uint32 threads, mem::arena_ref arena ) {
+    const usize mark = arena.pos();
+    team       *t    = new( arena.push_bytes( sizeof( team ), 64 ) ) team();
+    t->rounds        = 5 * 10000;
+    t->by_core       = by_core;
+    stay_on( 0 );
+    std::thread others[most_lines];
+    for( uint32 i = 1; i < threads; ++i ) {
+      others[i] = std::thread( team_member, t, i );
+    }
+    timer::Timer clock;
+    fp64         best  = 1e9;
+    uint32       round = 0;
+    const uint32 count = by_core ? ( threads + 1 ) / 2 : threads;
+    for( uint32 sample = 0; sample < 5; ++sample ) {
+      clock.tick();
+      for( uint32 k = 0; k < 10000; ++k ) {
+        ++round;
+        for( uint32 i = by_core ? 0 : 1; i < count; ++i ) {
+          for( uint32 &w : t->all[i].what ) {
+            w = round;
+          }
+          t->all[i].turn.store( round, std::memory_order_release );
+        }
+        for( uint32 i = 1; i < threads; ++i ) {
+          const std::atomic<uint32> &done = by_core ? t->all[i / 2].done[i % 2] : t->all[i].done[0];
+          while( done.load( std::memory_order_acquire ) != round ) {
+            thr::pause();
+          }
+        }
+      }
+      best = std::min( best, clock.tick() / 10000 );
+    }
+    for( uint32 i = 1; i < threads; ++i ) {
+      others[i].join();
+    }
+    stay_anywhere();
+    arena.pop( arena.pos() - mark );
+    return best * 1e9;
+  }
+  inline void measure_per_core( mem::arena_ref arena ) {
+    std::printf(
+      "\n0. Without a pool, each thread on its own CPU: there and back, ns (lower is "
+      "better)\n%-20s %8s %8s %8s\n",
+      "threads", "4", "8", "16"
+    );
+    for( bool by_core : { false, true } ) {
+      std::printf( "%-20s", by_core ? "a line per core" : "a line per thread" );
+      for( uint32 threads : { 4u, 8u, 16u } ) {
+        std::printf( " %8.0f", time_team( by_core, threads, arena ) );
+      }
+      std::printf( "\n" );
+    }
+  }
 } // namespace lines
 
 #if defined( _MSC_VER ) && !defined( __clang__ )

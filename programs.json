@@ -695,6 +695,11 @@
       "step": "thread-pool",
       "description": "A thread pool with typed jobs that are started and waited for: what an empty loop costs, how long a loop must be before threads help, one counter or a range per thread, contacts on 1 to 16 threads with the same bits, and a second pool in the background, in explorations/thread_pool",
       "source": "explorations/thread_pool/main.cpp"
+    },
+    {
+      "step": "thread-pools",
+      "description": "Three thread pools in the same scenarios: one line per thread and group, one mailbox per thread, and jobs that stay with their thread until somebody asks: empty, even and uneven loops, a single job, a tree of jobs, and threads that sleep or are kept awake, in explorations/thread_pool",
+      "source": "explorations/thread_pool/compare.cpp"
     }
   ]
 }

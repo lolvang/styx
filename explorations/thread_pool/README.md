@@ -7,6 +7,8 @@ loops of a physics step, and gives the same results on any number of threads.
 - `threads.h`: what it needs from Windows and Linux: sleeping until a value changes, and priority.
 - `lines.h`: what it takes to move cache lines between two cores, without a pool.
 - `main.cpp`: the checks, then the measurements.
+- `mail.h`, `fork.h`: two other ways to hand over work, see "Three pools compared".
+- `compare.cpp`: checks and measures all three in the same scenarios.
 
 ## The interface
 
@@ -48,6 +50,15 @@ long. That is also why a job can wait for jobs of its own without the pool runni
 
 **Several pools.** A pool has a number of threads, a time to keep looking for work before a thread
 sleeps, and a priority. Work of different kinds, such as a step and loading, gets a pool each.
+
+**Keeping awake.** Before a part of the program with many small jobs, wake the threads and keep them
+looking for work until it is over:
+
+```cpp
+thr::keep_awake( p, true );
+// many small jobs
+thr::keep_awake( p, false );
+```
 
 **Fetching ahead.** `start_all` and `run_all` can take a function that asks for the memory a job
 will read. The pool calls it for the job 4 places ahead of the one a thread is at:
@@ -91,6 +102,12 @@ data is at most 32 bytes, which the jobs fill with four pointers.
 ```sh
 python build.py explore thread-pool
 ```
+
+```sh
+python build.py explore thread-pools
+```
+
+The second one compares the three pools.
 
 It checks the pool first: random mixes of all calls above, jobs within jobs too, on 1 to 16 threads
 that sleep at once or spin, with every result compared and every job counted, and pools that end
@@ -265,8 +282,8 @@ states in a row it makes things worse.
 **Not for tiny jobs.** Asking costs more than it saves when the jobs don't depend on each other. The
 core overlaps such reads by itself, and bounds became up to twice as slow.
 
-**Threads must not sleep between a step's loops.** Waking 8 takes 10 us instead of 1. Looking for 50
-us before sleeping is as good as looking forever, as long as the loops come close together.
+**Threads must not sleep between a step's loops.** Waking 8 takes 10 us instead of 1. Even when the
+loops then come close together they can be slow for several ms, see "Keep awake" below.
 
 **Pieces shouldn't be tiny.** Below some 100 ns each, handing them out takes longer than the work.
 By default a group is cut into about 8 pieces per thread.
@@ -277,6 +294,144 @@ With small pieces that was 1.6 to 5 times slower, so it is gone.
 **Priority helps a little.** A pool that computes makes the step's loops some 20 % slower at normal
 priority, and 10 to 15 % when it has low priority or the step has high. The slowest loops are
 shorter too, but vary between runs. A pool that mostly waits for a disk wasn't measured.
+
+## Three pools compared
+
+What a survey of other pools suggested was built and measured (2026-12-28, same computer), as
+options of this pool or as pools of their own:
+
+- **today**: `pool.h`, as described above.
+- **mail**: each thread has one mailbox. The giver holds free threads and writes only to those, so a
+  single job goes to one thread. It is taken back if that thread hasn't begun when it is waited for.
+- **fork**: a job stays with the thread that made it, which runs it as a plain call unless an idle
+  thread has asked for work. Loops are cut in half in the same way.
+
+Random loops, single jobs and trees of jobs, on 1 to 16 threads that sleep, spin or are kept awake,
+show no faults with clang or MSVC. The thread sanitizer finds nothing in them, and does find a race
+planted in each of the two new pools.
+
+All tables are the means of two runs with clang. Except where they say otherwise, the threads are
+kept awake.
+
+---
+
+### Keep awake
+
+| alone, us | 8 threads: may sleep | kept awake | 16 threads: may sleep | kept awake |
+|---:|---:|---:|---:|---:|
+| 1 | 1.2 | 1.3 | 1.1 | 1.2 |
+| 2 | 1.7 | 2.0 | 1.7 | 2.0 |
+| 5 | 2.8 | 3.7 | 2.9 | 4.7 |
+| 20 | 4.5 | 6.4 | 4.3 | 11.3 |
+| 100 | 7.2 | 7.8 | 14.2 | 15.0 |
+
+Legend: today's pool, speedup = time on one thread without the pool / time with it, above 1 =
+faster. Even loops close after one another, with one piece per thread. "May sleep" is after 50 us
+without work; the threads had slept before the loops began.
+
+Few or none slept during the loops on the left. What seems to happen is that Windows puts two woken
+threads on the same CPU, where one waits until the other gives way, and its piece with it. In
+separate runs that lasted for up to 1,500 loops and sometimes all 3,000. With each thread tied to a
+CPU of its own it was over within 500 every time. Threads that stay awake are left where they are.
+
+| | asleep | kept awake | the call |
+|---|---:|---:|---:|
+| 8 threads | 10 | 0.3 | 10 |
+| 16 threads | 20 | 0.4 | 20 |
+
+Legend: us, lower is better: an empty loop after 200 us without any, and what `keep_awake` itself
+takes when all threads sleep. Turning it off costs nothing that shows.
+
+The caller's own work, computing or adding up 1 MB, was at most 2 % slower beside 15 threads that
+only look for work.
+
+---
+
+### Loops
+
+| | empty, us: 2 threads | 4 | 8 | 16 | 2 us alone: 8 | 16 | 20 us alone: 8 | 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| today | 0.09 | 0.19 | 0.23 | 0.32 | 2.0 | 2.0 | 6.4 | 11.3 |
+| today, lines 128 bytes apart | 0.09 | 0.18 | 0.23 | 0.33 | 2.0 | 1.9 | 6.5 | 11.3 |
+| mail | 0.10 | 0.15 | 0.24 | 0.38 | 2.1 | 1.8 | 6.4 | 10.7 |
+| fork | 0.00 | 0.03 | 0.07 | 0.20 | 0.8 | 0.7 | 4.4 | 5.4 |
+
+Legend: the first four columns are us per empty loop, lower is better. The last four are speedups of
+even loops, above 1 = faster. Today and mail cut the loop into one piece per thread. The fork pool's
+empty loops are fast because the caller mostly does them alone.
+
+| | 5 us alone: 8 threads | 16 | 20 us: 8 | 16 | 100 us: 8 | 16 |
+|---|---:|---:|---:|---:|---:|---:|
+| today, 1 piece per thread | 1.2 | 1.9 | 1.5 | 2.4 | 1.8 | 3.0 |
+| today, 4 pieces | 2.6 | 3.1 | 3.4 | 5.8 | 4.2 | 8.1 |
+| mail, 4 pieces | 2.6 | 2.9 | 3.4 | 5.9 | 4.2 | 8.1 |
+| fork | 1.8 | 1.8 | 2.7 | 3.4 | 4.9 | 4.9 |
+
+Legend: speedup of loops where the last tenth of the items takes ten times as long, above 1 =
+faster.
+
+---
+
+### A single job
+
+| each takes, ns | alone | 2 threads: today | mail | fork | 16 threads: today | mail | fork |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0 | 105 | 99 | 4 | 340 | 192 | 46 |
+| 50 | 66 | 164 | 136 | 111 | 366 | 197 | 195 |
+| 100 | 165 | 220 | 170 | 215 | 382 | 242 | 277 |
+| 200 | 365 | 292 | 269 | 334 | 469 | 359 | 413 |
+| 500 | 978 | 583 | 566 | 716 | 777 | 647 | 805 |
+| 1,000 | 2,000 | 1,100 | 1,058 | 1,421 | 1,280 | 1,151 | 1,584 |
+
+Legend: ns until both are done, when the caller hands over one job and does another as long itself;
+lower is better. "Alone" is the caller doing both, without a pool.
+
+---
+
+### Jobs that start jobs
+
+| | empty: 1 thread | 2 | 8 | 16 | 100 ns: 1 thread | 2 | 8 | 16 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| no pool | 2.6 | | | | 90 | | | |
+| today | 6.5 | 57 | 36 | 22 | 97 | 99 | 39 | 29 |
+| mail | 7.1 | 13 | 9.6 | 11 | 94 | 56 | 23 | 17 |
+| fork | 5.4 | 3.4 | 2.0 | 1.6 | 94 | 52 | 14 | 8.1 |
+
+Legend: ns per leaf in a tree with 4,096 leaves, where each split hands over one half as a job;
+lower is better. The leaves do nothing, or about 100 ns of work.
+
+---
+
+### What each idea gave
+
+| idea | result |
+|---|---|
+| lines 128 bytes apart | nothing |
+| no shared bell | nothing for loops |
+| a single job to one thread, which can be taken back | 0.11 to 0.17 us less on 16 threads |
+| a job that stays until somebody asks | trees of jobs 3.6 times as fast as today on 16 threads |
+| loops cut when somebody asks | 0.4 to 0.8 times as fast as today's, on most loops |
+| keep awake | up to 2.6 times as fast, and no waking inside the section |
+| each woken thread wakes two more | the caller is held for 3.3 us instead of 10 to 20 |
+| one line per core | without a pool: no faster on 16 threads, slower on 8 |
+
+**Today's way is the one to keep for loops.** Nothing beats it by more than the noise when the loop
+has any work in it.
+
+**Handing one job to one thread is worth taking over.** It then pays from about 100 ns with 2
+threads and 200 with 16, against about 150 and 300 today. Today `start` writes to all threads and
+wakes them all, for one job.
+
+**The fork pool is for work that divides itself**, as building a tree. For a job beside something
+long it is the worst: the job stays private until the caller forks or waits, so an idle thread that
+asks too late gets nothing.
+
+**Threads that wait shouldn't look too often.** In the fork pool each look disturbs the busy thread.
+Eight pauses between looks instead of one made a single job on 16 threads several times cheaper. In
+the other two pools it gave nothing clear.
+
+**Waking in a chain frees the caller, not the threads.** The caller does the empty pieces of those
+still asleep. How soon all 16 are awake wasn't measured.
 
 ## Not tried
 

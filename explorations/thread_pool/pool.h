@@ -92,6 +92,7 @@ namespace thr {
     fp64     spin        = 5e-5; // s that a thread without work keeps looking before it sleeps
     priority level       = priority_normal;
     bool     always_look = false; // see open_group; for the measurements
+    uint32   apart       = 1;     // cache lines from one thread's line to the next one's
     uint32   jobs_ahead  = 4;     // how far ahead to call a job's fetch function
   };
 
@@ -104,6 +105,7 @@ namespace thr {
     alignas( 64 ) std::atomic<uint32> sleepers;
     std::atomic<uint32> slots_used; // threads look at the slots below it
     std::atomic<bool>   ending;
+    std::atomic<bool>   awake;               // nobody falls asleep; see keep_awake
     alignas( 64 ) std::atomic<uint32> taken; // a bit for each slot in use; only starters look
 
     line      *lines; // for each slot one per thread
@@ -120,7 +122,7 @@ namespace thr {
   };
 
   inline line &line_of( pool &p, uint32 slot, uint32 thread ) {
-    return p.lines[slot * p.threads + thread];
+    return p.lines[( slot * p.threads + thread ) * p.options.apart];
   }
 
   // ---- Groups ----
@@ -324,13 +326,24 @@ namespace thr {
       spin_clock c;
       bool       more = true;
       while( more && p->bell.load( std::memory_order_relaxed ) == seen ) {
-        more = c.turn( p->options.spin );
+        more = c.turn( p->options.spin ) || p->awake.load( std::memory_order_relaxed );
       }
       if( !more ) {
         p->sleepers.fetch_add( 1, std::memory_order_seq_cst );
         sleep_on( p->bell, seen ); // not at all if a group came since
         p->sleepers.fetch_sub( 1, std::memory_order_seq_cst );
       }
+    }
+  }
+
+  // Wakes all threads and keeps them looking for work, for a part of the program with many small
+  // jobs, until it is called with false. Costs the caller the waking, and the processor all the
+  // pool's threads meanwhile.
+  inline void keep_awake( pool &p, bool on ) {
+    p.awake.store( on, std::memory_order_seq_cst );
+    if( on ) {
+      p.bell.fetch_add( 1, std::memory_order_seq_cst );
+      wake_all( &p.bell );
     }
   }
 
@@ -346,8 +359,8 @@ namespace thr {
   inline pool::pool( mem::arena_ref arena, const pool_options &o )
   : outside{ this, 0, arena }, options( o ),
     threads( o.threads != 0 ? o.threads : std::thread::hardware_concurrency() ), bell( 0 ),
-    sleepers( 0 ), slots_used( 0 ), ending( false ), taken( 0 ) {
-    lines   = lines_for<line>( usize( threads ) * slot_room, arena );
+    sleepers( 0 ), slots_used( 0 ), ending( false ), awake( false ), taken( 0 ) {
+    lines   = lines_for<line>( usize( threads ) * slot_room * o.apart, arena );
     beds    = lines_for<bed>( slot_room, arena );
     past    = lines_for<slot_past>( slot_room, arena );
     running = static_cast<std::thread *>(
