@@ -23,8 +23,31 @@ python build.py test physics
 ```
 
 This builds and runs `layers/<layer>.cpp` instead of the whole set: the same tests of that layer
-alone, which compile and run faster. The layers above a changed one use it too, so finish with all
-tests.
+alone, which compile and run faster. The layers above a changed one use it too, so finish with
+`test needed`.
+
+### Only what a change needs
+
+`test needed` finds out by itself which layers to test, and at which CPU levels, from what has
+changed since they last passed:
+
+```sh
+python build.py test needed
+```
+
+It preprocesses every layer's tests at every level and compares the text with the last passing
+run's. A change to AVX code shows only at the levels that include it. A change to common code shows
+at all of them alike, and then the highest level and scalar are run. Changed comments need no test.
+
+A layer that builds on a changed one is tested at one level, to see that the two still fit. Errors
+in the changed layer are for its own tests to find.
+
+Each compiler and kind of build (mode, options, CPU) has its own record of what passed, so the first
+run of each tests everything. A layer that fails is tested again next time. With `-Dlevel` it looks
+at that level only.
+
+Code that is the same text at every level can still go wrong at just one of them, by its rounding or
+its number of lanes. `test-all` is what finds that: run it now and then.
 
 ### CPU levels
 

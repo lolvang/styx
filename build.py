@@ -3,6 +3,7 @@
     python build.py -l                                   the steps
     python build.py test -Dlevel=v3
     python build.py test physics                         the tests of one layer (test/layers/)
+    python build.py test needed                          the layers and levels that a change needs
     python build.py test-all -Dcompiler=msvc             with MSVC instead of clang
     python build.py explore -l                           the explorations
     python build.py explore hull-lean small              hull-lean, run with the argument small
@@ -46,7 +47,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from tools import compilers, single_header
+from tools import compilers, needed, single_header
 from tools.compilers import ARM64_LEVELS, BUILD, LEVEL_CPU, LEVELS, ROOT, BuildError, Compiler, Settings, fail
 
 # The parsed options: -Dname values (str, or bool for bool options), plus "help", "list-steps"
@@ -109,6 +110,8 @@ def parse_args(argv: list[str]) -> tuple[list[str], Options]:
             fail(f"unrecognized argument: {a}")
         elif steps and steps[-1] in TEST_STEPS and a in test_layers():
             opts["layer"] = a
+        elif steps and steps[-1] == "test" and a == "needed":
+            opts["needed"] = True
         else:
             steps.append(a)
             if a in NAMED_STEPS:
@@ -487,7 +490,47 @@ class Build:
         self.tests("test", [("", self.level, self.cpu)], run=False)
 
     def test(self) -> None:
+        if self.opts.get("needed"):
+            self.test_needed()
+            return
         self.tests("test", [("", self.level, self.cpu)])
+
+    def test_needed(self) -> None:
+        """The layers whose code has changed since their tests last passed here, each at the levels
+        that show the change (tools/needed.py). With -Dlevel at that level only."""
+        layers = [l] if (l := self.text("layer")) else test_layers()
+        levels = [self.level] if self.text("level") else self.levels
+
+        # test-all's programs, but ASan's apart, so that the two can run side by side
+        folder = "test-all-asan" if self.opts.get("asan") else "test-all"
+
+        def program(layer: str, level: str) -> Program:
+            return self.test_program(folder, f"test-{layer}-{level}", level, self.cpu, f"test/layers/{layer}.cpp")
+
+        builds = {v: program(layers[0], v).objects[0].settings for v in levels}
+        kind = repr((self.text("target"), self.text("level"), sorted(builds.items())))
+        path = needed.record_file(self.compiler, kind)
+        passed = needed.load(path)
+        state = needed.State(self.compiler, layers, builds)
+        programs: dict[str, list[Program]] = {}
+        for layer in layers:
+            run, why = needed.needed(state, layer, passed.get(layer))
+            if run:
+                more = f" and {len(why) - 4} more" if len(why) > 4 else ""
+                print(f"needed: {layer} at {', '.join(run)} ({', '.join(why[:4])}{more})", flush=True)
+                programs[layer] = [program(layer, v) for v in run]
+        if not programs:
+            print("needed: nothing, no code has changed since the tests last passed", flush=True)
+            return
+        every = [p for ps in programs.values() for p in ps]
+        failed = [p.name for p in build_all(every)]
+        if self.run:
+            failed += run_at_once([p for p in every if p.name not in failed], self.pargs)
+            if not self.pargs:  # with arguments they may have run only some of the tests
+                passed |= {l: state.record(l) for l, ps in programs.items() if not {p.name for p in ps} & set(failed)}
+                needed.save(path, passed)
+        if failed:
+            fail(f"failed: {', '.join(failed)}")
 
     def test_all(self) -> None:
         self.tests("test-all", [(f"-{l}", l, self.cpu) for l in self.levels])

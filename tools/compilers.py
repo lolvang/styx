@@ -95,6 +95,11 @@ class Compiler:
     def compile(self, source: str, obj: Path, s: Settings) -> list[str]:
         raise NotImplementedError
 
+    def preprocess(self, source: str, s: Settings) -> list[str]:
+        """The compile's command, but to write the preprocessed source to stdout."""
+        command = self.compile(source, Path("unused"), s)
+        return [*command[:command.index("-c")], "-E", source]
+
     def link(self, objs: list[Path], exe: Path, s: Settings) -> list[str]:
         raise NotImplementedError
 
@@ -411,6 +416,10 @@ class Msvc(Compiler):
             flags = flags + [f"-favor:{s.favor}"]
         return [self.tools["cl"], *flags, *self.arch(s.cpu), *(f"-D{m}" for m in s.macros), *(f"-I{i}" for i in s.includes),
                 "/c", str(ROOT / source), f"-Fo:{obj}", "/sourceDependencies", f"{obj}.d.json"]
+
+    def preprocess(self, source: str, s: Settings) -> list[str]:
+        command = self.compile(source, Path("unused"), s)
+        return [*command[:command.index("/c")], "/E", str(ROOT / source)]
 
     def link(self, objs: list[Path], exe: Path, s: Settings) -> list[str]:
         more = [] if s.mode == "debug" else ["/LTCG", "-incremental:no"] if self.whole_program(s) else ["-incremental:no"]

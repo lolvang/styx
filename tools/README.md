@@ -114,6 +114,13 @@ The tests of one layer alone, while working in it (`test-all` takes the name too
 python build.py test physics
 ```
 
+Only the layers and CPU levels that the changes since its last passing run need
+([how it finds them](../test/README.md#only-what-a-change-needs)):
+
+```sh
+python build.py test needed
+```
+
 Release build of the tests at every CPU level this machine has:
 
 ```sh
@@ -195,7 +202,7 @@ on MSVC, so warnings fail them. With clang only `test-headers` does that, with `
 | Step | What it does | Builds |
 |---|---|---|
 | `install` | Build the test program without running it (default step) | `-Dlevel`, for the target CPU |
-| `test` | Build and run the Catch tests, or one layer's: test physics | `-Dlevel`, for the target CPU |
+| `test` | Build and run the Catch tests, or one layer's: test physics; test needed runs only the layers and levels that the changes since its last run need | `-Dlevel`, for the target CPU |
 | `test-all` | Build and run the tests, or one layer's, for every CPU level the target CPU has | every level the target CPU has, for the target CPU |
 | `test-min-cpu` | Build and run the tests, or one layer's, for every CPU level, each built for the oldest CPU it runs on | every level, each for its oldest CPU |
 | `test-headers` | Build and run `test/single_headers/`: each single header compiled alone and in mixes, each layer it holds used once, so a missing layer fails to compile; warnings are errors (clang's -Wall -Wextra, MSVC's -W4) | `-Dlevel` and scalar, and `styx.h` at every level, for the target CPU |

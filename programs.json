@@ -133,7 +133,7 @@
     {
       "step": "test",
       "group": "tests",
-      "description": "Build and run the Catch tests, or one layer's: test physics",
+      "description": "Build and run the Catch tests, or one layer's: test physics; test needed runs only the layers and levels that the changes since its last run need",
       "builds": "-Dlevel, for the target CPU"
     },
     {
