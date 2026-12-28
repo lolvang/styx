@@ -446,6 +446,9 @@ namespace styx {
       CHECK( a.committed() == 2 * k_page );
       CHECK( page_state( p + 2 * k_page - 1 ) == page::committed );
       CHECK( page_state( p + 2 * k_page ) == page::reserved );
+#if defined( STYX_MEM_ASAN ) // no poison left behind for whoever gets the address next
+      CHECK( __asan_region_is_poisoned( p + 2 * k_page, 18 * k_page ) == nullptr );
+#endif
 #if !defined( _WIN32 )
       CHECK( resident_pages( p + 2 * k_page, 18 * k_page ) == 0 );
 #endif

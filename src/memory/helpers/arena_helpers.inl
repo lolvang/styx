@@ -473,6 +473,8 @@ namespace styx {
         rewind_to( s, 0 );
         if( s.end > s.initial ) {
           const usize top = round_up( s.end, os::info().page_size );
+          // release() only unpoisons up to the new end; touching these pages faults by itself
+          unpoison( s.data + s.initial, s.end - s.initial );
           os::decommit( s.data + s.initial, top - s.initial );
           store_relaxed( s.end, s.initial );
         }
