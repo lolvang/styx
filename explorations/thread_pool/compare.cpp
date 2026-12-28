@@ -197,6 +197,69 @@ namespace {
     uint64 tree( const tree_args &a ) { return grow( a, p.outside ); }
   };
 
+  // src/threads, by what a program can call
+  struct library {
+    thr::pool      p;
+    uint32         pieces;
+    mem::arena_ref room;
+    bool           halves; // trees with both()
+
+    static thr::pool_options with( uint32 threads, fp64 spin ) {
+      thr::pool_options o;
+      o.threads = threads;
+      o.spin    = spin;
+      return o;
+    }
+    library( mem::arena_ref arena, uint32 threads, fp64 spin, uint32 way )
+    : p( arena, with( threads, spin ) ), pieces( way & 2 ? 4 : 1 ), room( arena ),
+      halves( ( way & 4 ) != 0 ) {}
+
+    void awake( bool on ) {
+      if( on != ( p.awake.load() != 0 ) ) {
+        thr::keep_awake( p, on );
+      }
+    }
+    uint32 sleeping() { return p.sleepers.load(); }
+    void   loop( const loop_data &d, uint32 count, uint32 least ) {
+      const uint32 grain = std::max( least, count / ( p.threads * pieces ) );
+      thr::run_pieces( p.outside, do_items<thr::worker>, d, count, grain );
+    }
+    static void item( const loop_data *const &d, thr::worker &me ) {
+      do_items( const_cast<loop_data *>( d ), 0, 1, me );
+    }
+    void pair( const loop_data &d ) {
+      const usize          mark = room.pos();
+      const thr::job<void> j    = thr::start( p.outside, item, &d, room );
+      do_items( const_cast<loop_data *>( &d ), 8, 9, p.outside );
+      thr::wait( p.outside, j );
+      room.pop( room.pos() - mark );
+    }
+    static uint64 grow( const tree_args &a, thr::worker &me ) {
+      if( a.depth == 0 ) {
+        return leaf( a );
+      }
+      const usize            mark = me.scratch.pos();
+      const thr::job<uint64> other =
+        thr::start( me, grow, { a.at * 2 + 1, a.depth - 1, a.turns }, me.scratch );
+      const tree_args mine = { a.at * 2, a.depth - 1, a.turns };
+      const uint64    sum  = grow( mine, me ) + thr::wait( me, other );
+      me.scratch.pop( me.scratch.pos() - mark );
+      return sum;
+    }
+    static uint64 split( const tree_args &a, thr::worker &me ) {
+      if( a.depth == 0 ) {
+        return leaf( a );
+      }
+      const thr::two<uint64> s = thr::both(
+        me, split, { a.at * 2, a.depth - 1, a.turns }, { a.at * 2 + 1, a.depth - 1, a.turns }
+      );
+      return s.a + s.b;
+    }
+    uint64 tree( const tree_args &a ) {
+      return halves ? split( a, p.outside ) : grow( a, p.outside );
+    }
+  };
+
   uint64 tree_alone( const tree_args &a ) {
     if( a.depth == 0 ) {
       return leaf( a );
@@ -280,8 +343,10 @@ namespace {
         count_faults<by_mail>( threads, 7, rounds, arena ),
         count_faults<by_fork>( threads, 0, rounds, arena ),
         count_faults<by_fork>( threads, 1, rounds, arena ),
+        count_faults<library>( threads, 0, rounds, arena ),
+        count_faults<library>( threads, 4, rounds, arena ),
       };
-      for( uint32 i = 0; i < 5; ++i ) {
+      for( uint32 i = 0; i < 7; ++i ) {
         if( f[i] != 0 ) {
           std::printf( "%u threads, pool %u: %u faults\n", threads, i, f[i] );
         }
@@ -295,7 +360,7 @@ namespace {
 
   struct way {
     const char *name;
-    uint32      kind; // 0 today, 1 mail, 2 fork
+    uint32      kind; // 0 today, 1 mail, 2 fork, 3 the library
     uint32      flags;
   };
 
@@ -308,6 +373,9 @@ namespace {
       f( p );
     } else if( w.kind == 1 ) {
       by_mail p( arena, threads, spin, w.flags );
+      f( p );
+    } else if( w.kind == 3 ) {
+      library p( arena, threads, spin, w.flags );
       f( p );
     } else {
       by_fork p( arena, threads, spin, w.flags );
@@ -345,6 +413,8 @@ namespace {
     { "mail, 4 pieces", 1, 2 },
     { "fork, on request", 2, 0 },
     { "fork, spread first", 2, 1 },
+    { "library", 3, 0 },
+    { "library, 4 pieces", 3, 2 },
   };
 
   void measure_empty( mem::arena_ref arena, uint64 *out ) {
@@ -456,9 +526,9 @@ namespace {
       "%-20s %7s %7s %7s %7s   %7s %7s %7s %7s\n", "threads", "1", "2", "8", "16", "1", "2", "8",
       "16"
     );
-    for( uint32 k = 0; k < 9; ++k ) {
+    for( uint32 k = 0; k < 12; ++k ) {
       const way none = { "plain recursion", 0, 0 };
-      const way w    = k == 0 ? none : ways[k - 1];
+      const way w    = k == 0 ? none : k == 11 ? way{ "library, both", 3, 4 } : ways[k - 1];
       if( k != 0 && ( ( w.flags & 2 ) != 0 || ( w.kind == 2 && w.flags != 0 ) ) ) {
         continue;
       }
@@ -497,7 +567,8 @@ namespace {
       "asleep", "awake", "the call", "asleep", "awake", "the call"
     );
     const loop_data d = { 0, ~0u, out, nullptr };
-    for( const way &w : { ways[0], ways[3], way{ "mail, chain", 1, 4 }, ways[6], ways[7] } ) {
+    for( const way &w :
+         { ways[0], ways[3], way{ "mail, chain", 1, 4 }, ways[6], ways[7], ways[8] } ) {
       std::printf( "%-20s", w.name );
       for( uint32 threads : { 8u, 16u } ) {
         with_pool( w, threads, 5e-5, arena, [&]( auto &p ) {
@@ -534,7 +605,7 @@ namespace {
     for( uint32 i = 0; i < numbers; ++i ) {
       v[i] = i;
     }
-    for( const way &w : { ways[0], ways[3], ways[6] } ) {
+    for( const way &w : { ways[0], ways[3], ways[6], ways[8] } ) {
       for( uint32 threads : { 8u, 16u } ) {
         with_pool( w, threads, 5e-5, arena, [&]( auto &p ) {
           for( bool on : { false, true } ) {
@@ -552,7 +623,8 @@ namespace {
               "%-10s %2u %-6s %10.1f %16.1f\n",
               w.kind == 0 ? "today" :
               w.kind == 1 ? "mail" :
-                            "fork",
+              w.kind == 2 ? "fork" :
+                            "library",
               threads, on ? "awake" : "asleep", one * 1e6, two * 1e6
             );
           }

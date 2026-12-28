@@ -95,6 +95,7 @@ namespace trial {
     bool     always_look = false; // see open_group; for the measurements
     uint32   apart       = 1;     // cache lines from one thread's line to the next one's
     uint32   jobs_ahead  = 4;     // how far ahead to call a job's fetch function
+    void ( *at_start )( uint32 index ) = nullptr; // each thread calls it first
   };
 
   struct pool {
@@ -302,6 +303,9 @@ namespace trial {
 
   inline void work( pool *p, uint32 index ) {
     set_priority( p->options.level );
+    if( p->options.at_start != nullptr ) {
+      p->options.at_start( index );
+    }
     worker me                   = { p, index, mem::arena_ref( p->scratches[index] ) };
     uint16 last_turn[slot_room] = {};
     for( ;; ) {

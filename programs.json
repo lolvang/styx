@@ -698,8 +698,13 @@
     },
     {
       "step": "thread-pools",
-      "description": "Three thread pools in the same scenarios: one line per thread and group, one mailbox per thread, and jobs that stay with their thread until somebody asks: empty, even and uneven loops, a single job, a tree of jobs, and threads that sleep or are kept awake, in explorations/thread_pool",
+      "description": "Three thread pools and the library's in the same scenarios: one line per thread and group, one mailbox per thread, jobs that stay with their thread until somebody asks, and src/threads: empty, even and uneven loops, a single job, a tree of jobs, and threads that sleep or are kept awake, in explorations/thread_pool",
       "source": "explorations/thread_pool/compare.cpp"
+    },
+    {
+      "step": "thread-calls",
+      "description": "Windows' own thread calls against C++'s: starting a thread, six ways to wake 1 to 15 that sleep, and telling Windows where to run them, in explorations/thread_pool; does nothing on other systems",
+      "source": "explorations/thread_pool/calls.cpp"
     }
   ]
 }

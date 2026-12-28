@@ -3,12 +3,16 @@
 How to hand out work to other threads so that it is pleasant to write, cheap enough for the short
 loops of a physics step, and gives the same results on any number of threads.
 
+The pool in the library, [src/threads](../../src/threads/README.md), is made from what this showed;
+see "The library's pool". Here everything is in namespace `trial`.
+
 - `pool.h`: the pool, and the jobs on top of it.
 - `threads.h`: what it needs from Windows and Linux: sleeping until a value changes, and priority.
 - `lines.h`: what it takes to move cache lines between two cores, without a pool.
 - `main.cpp`: the checks, then the measurements.
 - `mail.h`, `fork.h`: two other ways to hand over work, see "Three pools compared".
-- `compare.cpp`: checks and measures all three in the same scenarios.
+- `compare.cpp`: checks and measures all three and the library's in the same scenarios.
+- `calls.cpp`: Windows' own thread calls against C++'s.
 
 ## The interface
 
@@ -107,7 +111,7 @@ python build.py explore thread-pool
 python build.py explore thread-pools
 ```
 
-The second one compares the three pools.
+The second one compares the three pools and the library's. `thread-calls` measures the system calls.
 
 It checks the pool first: random mixes of all calls above, jobs within jobs too, on 1 to 16 threads
 that sleep at once or spin, with every result compared and every job counted, and pools that end
@@ -432,6 +436,77 @@ the other two pools it gave nothing clear.
 
 **Waking in a chain frees the caller, not the threads.** The caller does the empty pieces of those
 still asleep. How soon all 16 are awake wasn't measured.
+
+## Windows' own thread calls
+
+The pools here start their threads with `std::thread` and sleep with `WaitOnAddress`. Would other
+calls be faster?
+
+| 15 sleeping threads, woken by | the call | the first runs | all run |
+|---|---:|---:|---:|
+| `WaitOnAddress`, wake all | 18.4 | 18.5 | 22.0 |
+| `std::condition_variable` | 18.3 | 18.3 | 21.9 |
+| an address each, each wakes two more | 2.6 | 7.2 | 18.9 |
+| a semaphore | 7.7 | 10.3 | 12.1 |
+| a semaphore, the first wakes the rest | 1.5 | 11.7 | 15.7 |
+
+Legend: us from the start of the call until it returns, and until the threads run; medians, lower is
+better.
+
+**A semaphore is the best way to wake many**, as one call wakes them all. When the first thread
+wakes the rest, the caller goes on after 1.5 us.
+
+**Starting a thread takes 70 to 85 us with all three**: `std::thread`, `_beginthreadex` and
+`CreateThread`. The first two use the third.
+
+| 20 us loops after a sleep, 16 threads | alone | beside 4 busy threads |
+|---|---:|---:|
+| as they come | 1.6, 2.8 | 3.6, 5.4 |
+| each tied to a CPU | 2.4, 2.9 | 4.4, 22 |
+| a CPU set each | 1.9, 2.8 | 3.5, 14 |
+| an ideal processor each | 1.6, 2.5 | 3.7, 5.4 |
+| no power saving ("high QoS") | 1.6, 2.5 | 3.6, 5.7 |
+| high priority | 1.6, 2.7 | 3.6, 4.9 |
+
+Legend: us per loop in bursts of 200, the median and what the slowest tenth of the bursts exceeds;
+lower is better. Differences below about 0.5 are noise.
+
+**Don't tell Windows where threads should run.** The hints do nothing that shows. Tying threads to
+CPUs makes the slowest bursts 3 to 4 times slower as soon as something else runs.
+
+## The library's pool
+
+It takes loops from `pool.h`, single jobs from `mail.h`, work that splits itself from `fork.h`, and
+the semaphore. All of it runs on the same threads.
+
+Three things are new. A job that no thread is free for goes into the starting thread's own queue.
+Whoever waits helps with the jobs that the thread it waits for has started. And what never changes
+in the pool has a cache line apart from what does.
+
+| | `pool.h` | `mail.h` | `fork.h` | library |
+|---|---:|---:|---:|---:|
+| empty loop, us | 0.32 | 0.39 | 0.21 | 0.33 |
+| empty loop, all asleep, us | 20 | 20 | 22 | 2.0 |
+| one empty job, ns | 335 | 175 | 35 | 16 to 73 |
+| one job of 500 ns beside the caller's own, ns | 770 | 650 | 800 | 580 |
+| tree of empty jobs, ns per leaf | 21 | 11 | 1.4 | 3.7, `both` 1.8 |
+| tree of 100 ns jobs, ns per leaf | 29 | 18 | 8 | 10, `both` 8 |
+
+Legend: 16 threads that are kept awake, except in the second row; lower is better. Means of two runs
+with clang. In the fork pool's empty loop and the library's empty job, the caller mostly does the
+work itself before another thread gets to it.
+
+**One shared queue was a mistake.** With it a tree of 100 ns jobs took 75 ns per leaf on 16 threads,
+as all of them wrote to the same line.
+
+**One pool is enough.** On trees the fork pool was 2 to 4 times faster than the library's for tiny
+jobs, and 1.3 times for jobs of 1 us on 4 threads or more. The help of those who wait closed the
+second gap: 1 us jobs on 4 threads went from 313 to 256 ns per leaf. `both` closes the first from
+about 30 ns per leaf, except on 2 threads. It adds one more stack per thread rather than a pool, and
+loops cost the same as without it.
+
+**A pointer on the wrong line was the other mistake.** With the pool's pointers beside a counter
+that each loop changes, an empty loop took 0.50 us instead of 0.32.
 
 ## Not tried
 
