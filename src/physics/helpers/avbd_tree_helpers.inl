@@ -292,8 +292,8 @@ namespace styx {
 
       // The trees, by a breadth-first search over the joints.
       inline tree_set make_trees(
-        const world &w, const joint_rows &js, const uint8 *is_free, const algo::edge *pair_ends,
-        uint32 pair_count, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const joint_rows &js,
+        const uint8 *is_free, const algo::edge *pair_ends, uint32 pair_count, mem::arena_ref scratch
       ) {
         tree_set t;
         t.count         = 0;
@@ -305,15 +305,13 @@ namespace styx {
         t.pinned        = scratch.push_array<uint32>( w.body_count );
         uint8 *visited  = scratch.push_array_zeroed<uint8>( w.body_count );
         uint32 in_trees = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          t.tree[i]      = no_tree;
-          t.parent[i]    = no_body;
-          t.place[i]     = 0;
-          t.pinned[i]    = no_joint;
+        for( const uint32 i : touched ) {
+          t.tree[i]   = no_tree;
+          t.parent[i] = no_body;
+          t.place[i]  = 0;
+          t.pinned[i] = no_joint;
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 root = w.active.slots[nth];
+        for( const uint32 root : touched ) {
           if( visited[root] || js.by_body.first[root] == js.by_body.first[root + 1] ) {
             continue;
           }

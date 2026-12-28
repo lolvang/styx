@@ -78,8 +78,8 @@ namespace styx {
       };
 
       inline joint_groups group_joined(
-        const world &w, const algo::edge *pairs, uint32 pair_count, const joint_rows &js,
-        mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const algo::edge *pairs,
+        uint32 pair_count, const joint_rows &js, mem::arena_ref scratch
       ) {
         algo::disjoint_sets groups = algo::make_disjoint_sets( w.body_count, scratch );
         joint_groups        s;
@@ -87,11 +87,10 @@ namespace styx {
         s.energy     = scratch.push_array<fp64>( w.body_count );
         s.twist      = scratch.push_array<free_twist>( w.body_count );
         uint8 *keeps = scratch.push_array<uint8>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          const body  &b = w.bodies[i];
-          keeps[i]       = 1;
-          s.energy[i]    = 0;
+        for( const uint32 i : touched ) {
+          const body &b = w.bodies[i];
+          keeps[i]      = 1;
+          s.energy[i]   = 0;
           if( js.by_body.first[i] < js.by_body.first[i + 1] ) {
             const fp64 m = 1 / b.inverse_mass;
             s.energy[i]  = 0.5 * m * dot( b.velocity, b.velocity ) + turning_energy( b ) -
@@ -117,15 +116,13 @@ namespace styx {
         algo::flatten( groups );
         s.group = groups.root.data;
         // a group is free only if all its bodies are
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( !keeps[i] || js.by_body.first[i] == js.by_body.first[i + 1] ) {
             keeps[s.group[i]] = 0;
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          s.is_free[i]   = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
+        for( const uint32 i : touched ) {
+          s.is_free[i] = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
           if( s.is_free[i] ) {
             s.twist[i] = free_twist_of( w, js, i );
           }
@@ -151,26 +148,23 @@ namespace styx {
       // grow, and the steps change it too, a little and always more: the links of a swinging chain
       // went from 20 to 200 rad/s in a minute. Where it can't change it is set back to what it was.
       inline void give_energy_back(
-        world &w, fp64 share, const joint_groups &s, const uint8 *smooth, avbd_body_memory *memory,
-        mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, fp64 share, const joint_groups &s,
+        const uint8 *smooth, avbd_body_memory *memory, mem::arena_ref scratch
       ) {
         // per group: the energy to give back, and the kinetic energy now but for the free spin
         vec3 *spin    = scratch.push_array<vec3>( w.body_count ); // per body, the free part
         fp64 *lost    = scratch.push_array<fp64>( w.body_count );
         fp64 *kinetic = scratch.push_array<fp64>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           lost[i] = kinetic[i] = 0;
         }
         // every body of a group holds what the group is owed
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( s.group[i] == i && s.is_free[i] && smooth[i] ) {
             lost[i] = memory[i].owed;
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           body        &b = w.bodies[i];
           const uint32 g = s.group[i];
           if( !s.is_free[i] ) {
@@ -186,8 +180,7 @@ namespace styx {
           lost[g] += s.energy[i] - ( k - m * dot( w.gravity, b.position ) );
           kinetic[g] += k - turning_energy( b, spin[i] );
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           body        &b = w.bodies[i];
           const uint32 g = s.group[i];
           memory[i].owed = 0;

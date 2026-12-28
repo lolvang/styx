@@ -182,8 +182,8 @@ namespace styx {
       // a tree is hit a row of 192 bytes for each line of its joints and two for each point of its
       // contacts, 48 bytes per body and 32 per contact from scratch.
       inline const fp64 *take_impacts(
-        world &w, avbd_state &state, const joint_rows &js, const moved_points &points,
-        const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, avbd_state &state, const joint_rows &js,
+        const moved_points &points, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set  &cs    = w.contacts;
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
@@ -267,10 +267,9 @@ namespace styx {
         }
         vec3 *velocity = scratch.push_array<vec3>( w.body_count );
         vec3 *angular  = scratch.push_array<vec3>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          velocity[i]    = w.bodies[i].velocity;
-          angular[i]     = w.bodies[i].angular_velocity;
+        for( const uint32 i : touched ) {
+          velocity[i] = w.bodies[i].velocity;
+          angular[i]  = w.bodies[i].angular_velocity;
         }
         // back and forth, so that a push gets through a tree either way
         for( uint32 pass = 0; pass < t.impact_passes; ++pass ) {
@@ -278,10 +277,9 @@ namespace styx {
             solve_impact_row( w, rows, rows[pass % 2 == 0 ? i : count - 1 - i] );
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i  = w.active.slots[nth];
-          const vec3   dv = w.bodies[i].velocity - velocity[i];
-          const vec3   dw = w.bodies[i].angular_velocity - angular[i];
+        for( const uint32 i : touched ) {
+          const vec3 dv = w.bodies[i].velocity - velocity[i];
+          const vec3 dw = w.bodies[i].angular_velocity - angular[i];
           change_past( state.bodies[i], dv, dw, h );
         }
         fp64 *pushed = scratch.push_array_zeroed<fp64>( usize( cs.count ) * most );

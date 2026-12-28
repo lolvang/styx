@@ -280,7 +280,7 @@ whole steps are taken in between.
 | | AVBD | 647 | 415 | 373 | 277 | 221 |
 | storm, 10,001 bodies | contacts | 468 | 265 | 148 | 82 | 46 |
 | | soft step | 409 | 244 | 163 | 104 | 61 |
-| | AVBD | 168 | 112 | 93 | 69 | 53 |
+| | AVBD | 155 | 90 | 71 | 47 | 33 |
 
 Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 18
 runs, on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. The rest of the
@@ -297,10 +297,12 @@ contacts to share. A loop is shared from four threads' worth of 4 groups of cont
 4 joints or 64 bodies: sharing loops of only two made the solver take a quarter longer in the scene
 `dance`, with its 22 bodies.
 
-AVBD goes 4 times as fast in the heap and 3 times in the stacks and the storm. Its sweeps take only
-about 30 to 50 % of its time alone. The loops before and after them, over bodies, contacts and
-pairs, take as much, so sharing the sweeps by themselves would give at most twice the speed. Pushing
-overlaps apart, colouring and grouping are still done on one thread. A thread has at least one group
+AVBD goes 4 times as fast in the heap, 3 times in the stacks and 5 times in the storm. Its sweeps
+take only about 30 to 50 % of its time alone. The loops before and after them, over bodies, contacts
+and pairs, take as much, so sharing the sweeps by themselves would give at most twice the speed.
+Pushing overlaps apart, colouring and grouping are still done on one thread, but only for the bodies
+that touch something or have a joint. In the storm that is one in fourteen, and going over all of
+them instead made the solver take 1.4 times as long on 16 threads. A thread has at least one group
 of bodies, 8 pairs or 16 joints to update: with 4 joints the solver took a fifth longer in `dance`.
 
 In the stacks AVBD's threads also wait for memory. The bodies' rows are therefore built straight

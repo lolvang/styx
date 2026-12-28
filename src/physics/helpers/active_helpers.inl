@@ -83,6 +83,37 @@ namespace styx {
         sort_active( w, scratch );
       }
 
+      // The bodies on a contact, or on a joint with a body that moves, in rising order: most of a
+      // step has nothing to do with the others. After list_touched, which has them all among the
+      // active ones. 4 bytes for each active one from scratch.
+      inline col::slice<const uint32> touched_slots( const world &w, mem::arena_ref scratch ) {
+        uint32     *slots = scratch.push_array<uint32>( w.active.count + 1 );
+        const usize mark  = scratch.pos();
+        uint8      *on    = scratch.push_array_zeroed<uint8>( w.body_count );
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          on[w.contacts.keys[i].a] = on[w.contacts.keys[i].b] = 1;
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used && ( w.bodies[j.a].inverse_mass != 0 || w.bodies[j.b].inverse_mass != 0 ) ) {
+            on[j.a] = on[j.b] = 1;
+          }
+        }
+        // eight at a time, as most of them are clear in a world with few contacts
+        uint32 count = 0;
+        for( uint32 from = 0; from < w.body_count; from += 8 ) {
+          const uint32 end   = from + 8 < w.body_count ? from + 8 : w.body_count;
+          uint64       eight = 0;
+          std::memcpy( &eight, on + from, end - from );
+          for( uint32 i = from; i < end && eight != 0; ++i ) {
+            slots[count] = i;
+            count += on[i];
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return { slots, count };
+      }
+
       // How fast any of its points may move, m/s.
       inline fp64 speed_of( const body &b ) {
         return len( b.velocity ) + b.bound * len( b.angular_velocity );

@@ -567,6 +567,31 @@ namespace styx {
       CHECK( s.energy() == Approx( before ).epsilon( 0.02 ) );
     }
 
+    // The bodies that most of a step goes over: those on a contact or a joint, and no others.
+    TEST_CASE( "physics_avbd_touched_slots" ) {
+      namespace help = physics::helpers;
+      avbd_scene s( 40 );
+      s.add_ground();
+      for( uint32 i = 0; i < 20; ++i ) { // every third on the ground, the others in the air
+        const vec3 at( 3.0 * i - 30, i % 3 == 0 ? 0.49 : 50, 0 );
+        s.add( geo::make_box( at, quat::identity(), vec3( 0.5, 0.5, 0.5 ) ), 1000 );
+      }
+      s.add_chain( vec3( 0, 20, 0 ), 2 );
+      world &w = s.w;
+      find_contacts( w, find_pairs( w, 0.02, 0, s.scratch ), s.o.contacts, 0, s.scratch );
+      help::list_touched( w, s.scratch );
+      const col::slice<const uint32> touched = help::touched_slots( w, s.scratch );
+      usize                          at      = 0;
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const bool in_air = i >= 1 && i <= 20 && ( i - 1 ) % 3 != 0;
+        if( !in_air ) {
+          REQUIRE( at < touched.count );
+          CHECK( touched[at++] == i );
+        }
+      }
+      CHECK( at == touched.count );
+    }
+
     // A chain on the ground, its ends joined: trees that touch things, and loops.
     TEST_CASE( "physics_avbd_ring_rests" ) {
       for( uint32 hinges = 0; hinges < 2; ++hinges ) {
@@ -869,9 +894,10 @@ namespace styx {
         from.start                     = &start;
         from.contact                   = self;
         from.memory                    = s.state.contacts.items;
-        from.loads                     = help::add_loads( w, ends, by_body, nullptr, room );
-        from.spares                    = help::make_spares( room );
-        from.marks                     = room.push_array<uint8>( count + 1 );
+        from.loads =
+          help::add_loads( w, help::touched_slots( w, room ), ends, by_body, nullptr, room );
+        from.spares = help::make_spares( room );
+        from.marks  = room.push_array<uint8>( count + 1 );
         for( uint32 first = 0; first + F::width <= count; ++first ) {
           // the contacts from `first`, every other lane seen from B
           help::wide_pair<F>  p;
@@ -1030,7 +1056,9 @@ namespace styx {
         CHECK( deepest < -0.015 );
         o.tuning.push_apart   = 1;
         o.tuning.joint_passes = kind == 3 ? 200 : 2;
-        help::push_overlaps_apart( w, points, depth, memory, o, s.dt, room );
+        help::push_overlaps_apart(
+          w, help::touched_slots( w, room ), points, depth, memory, o, s.dt, room
+        );
         for( uint32 i = 0; i < count; ++i ) {
           const geometric::manifold_point *at = help::points_of( w.contacts, points, i );
           for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
@@ -1082,7 +1110,9 @@ namespace styx {
       for( uint32 i = 1; i < 9; ++i ) {
         from[i] = w.bodies[i].position;
       }
-      help::push_overlaps_apart( w, points, depth, memory, o, s.dt, room );
+      help::push_overlaps_apart(
+        w, help::touched_slots( w, room ), points, depth, memory, o, s.dt, room
+      );
       for( uint32 i = 1; i < 9; ++i ) {
         CHECK( w.bodies[i].position.y > from[i].y - 1e-9 );
       }

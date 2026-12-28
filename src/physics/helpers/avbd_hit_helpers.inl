@@ -152,18 +152,18 @@ namespace styx {
       // a world without joints. contact: per pair, the world's contact. Takes 1 byte per body, and
       // 2.2 KB per such contact, from scratch.
       inline void even_velocities(
-        world &w, const step_rows &s, const avbd_start &st, const moved_points &points,
-        const avbd_contact_memory *memory, const uint32 *contact, uint32 count,
-        const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
+        const moved_points &points, const avbd_contact_memory *memory, const uint32 *contact,
+        uint32 count, const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h,
+        mem::arena_ref scratch
       ) {
         const uint8 *uneven = mark_uneven( w, s, count, t, scratch );
         if( uneven == nullptr ) {
           return;
         }
         uint8 *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i      = w.active.slots[nth];
-          const bool   joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
+        for( const uint32 i : touched ) {
+          const bool joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
           if( uneven[i] && !joined ) {
             body &b            = w.bodies[i];
             b.velocity         = ( s.inertial[i] - st.position[i] ) / h;

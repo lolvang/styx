@@ -51477,6 +51477,37 @@ namespace styx {
         sort_active( w, scratch );
       }
 
+      // The bodies on a contact, or on a joint with a body that moves, in rising order: most of a
+      // step has nothing to do with the others. After list_touched, which has them all among the
+      // active ones. 4 bytes for each active one from scratch.
+      inline col::slice<const uint32> touched_slots( const world &w, mem::arena_ref scratch ) {
+        uint32     *slots = scratch.push_array<uint32>( w.active.count + 1 );
+        const usize mark  = scratch.pos();
+        uint8      *on    = scratch.push_array_zeroed<uint8>( w.body_count );
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          on[w.contacts.keys[i].a] = on[w.contacts.keys[i].b] = 1;
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used && ( w.bodies[j.a].inverse_mass != 0 || w.bodies[j.b].inverse_mass != 0 ) ) {
+            on[j.a] = on[j.b] = 1;
+          }
+        }
+        // eight at a time, as most of them are clear in a world with few contacts
+        uint32 count = 0;
+        for( uint32 from = 0; from < w.body_count; from += 8 ) {
+          const uint32 end   = from + 8 < w.body_count ? from + 8 : w.body_count;
+          uint64       eight = 0;
+          std::memcpy( &eight, on + from, end - from );
+          for( uint32 i = from; i < end && eight != 0; ++i ) {
+            slots[count] = i;
+            count += on[i];
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return { slots, count };
+      }
+
       // How fast any of its points may move, m/s.
       inline fp64 speed_of( const body &b ) {
         return len( b.velocity ) + b.bound * len( b.angular_velocity );
@@ -54469,8 +54500,8 @@ namespace styx {
 
       // The trees, by a breadth-first search over the joints.
       inline tree_set make_trees(
-        const world &w, const joint_rows &js, const uint8 *is_free, const algo::edge *pair_ends,
-        uint32 pair_count, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const joint_rows &js,
+        const uint8 *is_free, const algo::edge *pair_ends, uint32 pair_count, mem::arena_ref scratch
       ) {
         tree_set t;
         t.count         = 0;
@@ -54482,15 +54513,13 @@ namespace styx {
         t.pinned        = scratch.push_array<uint32>( w.body_count );
         uint8 *visited  = scratch.push_array_zeroed<uint8>( w.body_count );
         uint32 in_trees = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          t.tree[i]      = no_tree;
-          t.parent[i]    = no_body;
-          t.place[i]     = 0;
-          t.pinned[i]    = no_joint;
+        for( const uint32 i : touched ) {
+          t.tree[i]   = no_tree;
+          t.parent[i] = no_body;
+          t.place[i]  = 0;
+          t.pinned[i] = no_joint;
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 root = w.active.slots[nth];
+        for( const uint32 root : touched ) {
           if( visited[root] || js.by_body.first[root] == js.by_body.first[root + 1] ) {
             continue;
           }
@@ -54825,8 +54854,8 @@ namespace styx {
       };
 
       inline joint_groups group_joined(
-        const world &w, const algo::edge *pairs, uint32 pair_count, const joint_rows &js,
-        mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const algo::edge *pairs,
+        uint32 pair_count, const joint_rows &js, mem::arena_ref scratch
       ) {
         algo::disjoint_sets groups = algo::make_disjoint_sets( w.body_count, scratch );
         joint_groups        s;
@@ -54834,11 +54863,10 @@ namespace styx {
         s.energy     = scratch.push_array<fp64>( w.body_count );
         s.twist      = scratch.push_array<free_twist>( w.body_count );
         uint8 *keeps = scratch.push_array<uint8>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          const body  &b = w.bodies[i];
-          keeps[i]       = 1;
-          s.energy[i]    = 0;
+        for( const uint32 i : touched ) {
+          const body &b = w.bodies[i];
+          keeps[i]      = 1;
+          s.energy[i]   = 0;
           if( js.by_body.first[i] < js.by_body.first[i + 1] ) {
             const fp64 m = 1 / b.inverse_mass;
             s.energy[i]  = 0.5 * m * dot( b.velocity, b.velocity ) + turning_energy( b ) -
@@ -54864,15 +54892,13 @@ namespace styx {
         algo::flatten( groups );
         s.group = groups.root.data;
         // a group is free only if all its bodies are
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( !keeps[i] || js.by_body.first[i] == js.by_body.first[i + 1] ) {
             keeps[s.group[i]] = 0;
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          s.is_free[i]   = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
+        for( const uint32 i : touched ) {
+          s.is_free[i] = w.bodies[i].inverse_mass > 0 && keeps[s.group[i]] ? 1 : 0;
           if( s.is_free[i] ) {
             s.twist[i] = free_twist_of( w, js, i );
           }
@@ -54898,26 +54924,23 @@ namespace styx {
       // grow, and the steps change it too, a little and always more: the links of a swinging chain
       // went from 20 to 200 rad/s in a minute. Where it can't change it is set back to what it was.
       inline void give_energy_back(
-        world &w, fp64 share, const joint_groups &s, const uint8 *smooth, avbd_body_memory *memory,
-        mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, fp64 share, const joint_groups &s,
+        const uint8 *smooth, avbd_body_memory *memory, mem::arena_ref scratch
       ) {
         // per group: the energy to give back, and the kinetic energy now but for the free spin
         vec3 *spin    = scratch.push_array<vec3>( w.body_count ); // per body, the free part
         fp64 *lost    = scratch.push_array<fp64>( w.body_count );
         fp64 *kinetic = scratch.push_array<fp64>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           lost[i] = kinetic[i] = 0;
         }
         // every body of a group holds what the group is owed
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( s.group[i] == i && s.is_free[i] && smooth[i] ) {
             lost[i] = memory[i].owed;
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           body        &b = w.bodies[i];
           const uint32 g = s.group[i];
           if( !s.is_free[i] ) {
@@ -54933,8 +54956,7 @@ namespace styx {
           lost[g] += s.energy[i] - ( k - m * dot( w.gravity, b.position ) );
           kinetic[g] += k - turning_energy( b, spin[i] );
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           body        &b = w.bodies[i];
           const uint32 g = s.group[i];
           memory[i].owed = 0;
@@ -55106,18 +55128,18 @@ namespace styx {
       // a world without joints. contact: per pair, the world's contact. Takes 1 byte per body, and
       // 2.2 KB per such contact, from scratch.
       inline void even_velocities(
-        world &w, const step_rows &s, const avbd_start &st, const moved_points &points,
-        const avbd_contact_memory *memory, const uint32 *contact, uint32 count,
-        const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
+        const moved_points &points, const avbd_contact_memory *memory, const uint32 *contact,
+        uint32 count, const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h,
+        mem::arena_ref scratch
       ) {
         const uint8 *uneven = mark_uneven( w, s, count, t, scratch );
         if( uneven == nullptr ) {
           return;
         }
         uint8 *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i      = w.active.slots[nth];
-          const bool   joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
+        for( const uint32 i : touched ) {
+          const bool joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
           if( uneven[i] && !joined ) {
             body &b            = w.bodies[i];
             b.velocity         = ( s.inertial[i] - st.position[i] ) / h;
@@ -55188,13 +55210,14 @@ namespace styx {
 
       // Per body, whether its joint tree is one AVBD doesn't solve as free: it has a contact with
       // points, a limit, a spring or friction.
-      inline uint8 *held_trees( const world &w, mem::arena_ref scratch ) {
+      inline uint8 *held_trees(
+        const world &w, col::slice<const uint32> touched, mem::arena_ref scratch
+      ) {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          held[i]        = 0;
+        for( const uint32 i : touched ) {
+          held[i] = 0;
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
           if( cs.keys[i].count > 0 ) {
@@ -55214,15 +55237,13 @@ namespace styx {
           }
         }
         algo::flatten( trees );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( held[i] ) {
             held[trees.root[i]] = 1;
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          held[i]        = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
+        for( const uint32 i : touched ) {
+          held[i] = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
         }
         return held;
       }
@@ -55294,7 +55315,8 @@ namespace styx {
       // Finds them, with 24 bytes per body and 16 per joint from scratch. touching: the contacts at
       // each body.
       inline joint_machines find_machines(
-        const world &w, const algo::key_groups &touching, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const algo::key_groups &touching,
+        mem::arena_ref scratch
       ) {
         algo::edge *ends = scratch.push_array<algo::edge>( w.joint_count );
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -55311,16 +55333,14 @@ namespace styx {
         uint32 *place   = scratch.push_array<uint32>( w.body_count + 1 );
         uint32 *machine = scratch.push_array<uint32>( w.body_count + 1 );
         uint8  *seen    = scratch.push_array<uint8>( w.body_count + 1 );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          machine[i]     = no_machine;
-          seen[i]        = 0;
+        for( const uint32 i : touched ) {
+          machine[i] = no_machine;
+          seen[i]    = 0;
         }
         const uint32 *first = m.links.first.data, *link = m.links.index.data;
         m.count = 0;
         from[0] = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 t = w.active.slots[nth];
+        for( const uint32 t : touched ) {
           if( seen[t] || w.bodies[t].inverse_mass == 0 || first[t] == first[t + 1] ) {
             continue;
           }
@@ -55643,8 +55663,9 @@ namespace styx {
       // does it and a second finds nothing to do. In a contact the lower body (by level) stands
       // still, as in the loose bodies' pass; a loose body only moves, a jointed one turns too.
       inline void push_joined_apart(
-        world &w, const moved_points &points, const uint8 *joined, const uint32 *level,
-        const joint_machines &machines, const avbd_tuning &t, mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, const moved_points &points, const uint8 *joined,
+        const uint32 *level, const joint_machines &machines, const avbd_tuning &t,
+        mem::arena_ref scratch
       ) {
         const contact_set &cs = w.contacts;
         // the distance each point must reach
@@ -55662,7 +55683,7 @@ namespace styx {
           }
         }
         // the errors the joints keep: whole, or in the held trees what joint_closed leaves
-        const uint8 *held = held_trees( w, scratch );
+        const uint8 *held = held_trees( w, touched, scratch );
         vec3        *gap  = scratch.push_array<vec3>( w.joint_count + 1 );
         vec3        *skew = scratch.push_array<vec3>( w.joint_count + 1 );
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -55765,9 +55786,8 @@ namespace styx {
           if( contact_count + link_count + left_count == 0 ) {
             break;
           }
-          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-            const uint32 i = w.active.slots[nth];
-            worst[i]       = 0;
+          for( const uint32 i : touched ) {
+            worst[i] = 0;
           }
           for( uint32 at = 0; at < left_count; ++at ) {
             const uint32 one  = left[at];
@@ -56070,8 +56090,8 @@ namespace styx {
       // a tree is hit a row of 192 bytes for each line of its joints and two for each point of its
       // contacts, 48 bytes per body and 32 per contact from scratch.
       inline const fp64 *take_impacts(
-        world &w, avbd_state &state, const joint_rows &js, const moved_points &points,
-        const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, avbd_state &state, const joint_rows &js,
+        const moved_points &points, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set  &cs    = w.contacts;
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
@@ -56155,10 +56175,9 @@ namespace styx {
         }
         vec3 *velocity = scratch.push_array<vec3>( w.body_count );
         vec3 *angular  = scratch.push_array<vec3>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          velocity[i]    = w.bodies[i].velocity;
-          angular[i]     = w.bodies[i].angular_velocity;
+        for( const uint32 i : touched ) {
+          velocity[i] = w.bodies[i].velocity;
+          angular[i]  = w.bodies[i].angular_velocity;
         }
         // back and forth, so that a push gets through a tree either way
         for( uint32 pass = 0; pass < t.impact_passes; ++pass ) {
@@ -56166,10 +56185,9 @@ namespace styx {
             solve_impact_row( w, rows, rows[pass % 2 == 0 ? i : count - 1 - i] );
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i  = w.active.slots[nth];
-          const vec3   dv = w.bodies[i].velocity - velocity[i];
-          const vec3   dw = w.bodies[i].angular_velocity - angular[i];
+        for( const uint32 i : touched ) {
+          const vec3 dv = w.bodies[i].velocity - velocity[i];
+          const vec3 dw = w.bodies[i].angular_velocity - angular[i];
           change_past( state.bodies[i], dv, dw, h );
         }
         fp64 *pushed = scratch.push_array_zeroed<fp64>( usize( cs.count ) * most );
@@ -56286,14 +56304,13 @@ namespace styx {
         return m;
       }
 
-      // Remembers how a step of h seconds left the bodies, for the next one.
-      inline void leave_velocities( const world &w, avbd_state &s, fp64 h ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      // Remembers how a step left the active bodies from `from` up to `to`, for the next one.
+      inline void leave_velocities( const world &w, avbd_state &s, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i            = w.active.slots[nth];
           s.bodies[i].left_velocity = w.bodies[i].velocity;
           s.bodies[i].left_angular  = w.bodies[i].angular_velocity;
         }
-        s.step = h;
       }
 
       // Whether a joint gave nothing last step, as a new one.
@@ -56362,18 +56379,17 @@ namespace styx {
       // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
       // step left.
       //
-      // begin_carrying does the bodies and joints and makes room for the contacts, carry_contacts
-      // brings those from `from` up to `end`, and end_carrying takes them over.
+      // carry_bodies does the active bodies from `from` up to `to`, begin_carrying the joints and
+      // makes room for the contacts, carry_contacts brings those from `from` up to `end`, and
+      // end_carrying takes them over.
       struct carried_contacts {
         avbd_contact_set from, to;
         bool             knows; // the last search's contacts are in `from`
         uint32           count; // to bring; 0 where the same contacts are stepped again
       };
 
-      inline carried_contacts begin_carrying(
-        const world &w, avbd_state &s, const avbd_options &o, fp64 h
-      ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void carry_bodies( const world &w, avbd_state &s, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32      i = w.active.slots[nth];
           avbd_body_memory &m = s.bodies[i];
           const body       &b = w.bodies[i];
@@ -56388,6 +56404,11 @@ namespace styx {
           }
           m.search = w.searches;
         }
+      }
+
+      inline carried_contacts begin_carrying(
+        const world &w, avbd_state &s, const avbd_options &o, fp64 h
+      ) {
         carry_joints( w, s, o, h );
         carried_contacts c = { s.contacts, s.spare, s.search + 1 == w.searches, 0 };
         if( s.search == w.searches ) {
@@ -56618,9 +56639,10 @@ namespace styx {
 
       // Moves the bodies apart, and `points` with them. depth: each contact's as they are now
       // (depth_of), so that those with nothing to push, most of them, need not be read again.
+      // touched: touched_slots.
       inline void push_overlaps_apart(
-        world &w, const moved_points &points, const fp64 *depth, const avbd_contact_memory *memory,
-        const avbd_options &o, fp64 h, mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, const moved_points &points, const fp64 *depth,
+        const avbd_contact_memory *memory, const avbd_options &o, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set &cs   = w.contacts;
         const fp64         held = held_overlap( o );
@@ -56647,7 +56669,7 @@ namespace styx {
         }
         joint_machines machines{};
         if( some ) {
-          machines = find_machines( w, by_body, scratch );
+          machines = find_machines( w, touched, by_body, scratch );
         }
         // levels by breadth-first search over the contacts with points, a machine of joined bodies
         // as one: from the statics, then on from the machines that hang from one, at level 1
@@ -56655,9 +56677,8 @@ namespace styx {
         uint32 *queue = scratch.push_array<uint32>( w.body_count + 1 );
         uint32 *hung  = scratch.push_array<uint32>( w.body_count + 1 );
         uint32  tail = 0, hung_count = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          level[i]       = w.bodies[i].inverse_mass == 0 ? 0 : no_level;
+        for( const uint32 i : touched ) {
+          level[i] = w.bodies[i].inverse_mass == 0 ? 0 : no_level;
           if( level[i] == 0 ) {
             queue[tail++] = i;
           }
@@ -56681,8 +56702,7 @@ namespace styx {
         spread_levels( machines, by_body, ends, level, queue, grounded, tail );
         // the contacts by their lower body's level, floating groups last
         uint32 most = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( level[i] != no_level && level[i] > most ) {
             most = level[i];
           }
@@ -56696,36 +56716,34 @@ namespace styx {
         const uint32 *order =
           algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
         vec3 *from = some ? scratch.push_array<vec3>( w.body_count ) : nullptr;
-        for( uint32 nth = 0; nth < w.active.count && some; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          from[i]        = w.bodies[i].position;
+        for( const uint32 i : touched ) {
+          if( some ) {
+            from[i] = w.bodies[i].position;
+          }
         }
         // each body's move so far, applied to its later contacts' points as they are reached
         vec3 *moved  = scratch.push_array<vec3>( w.body_count );
         vec3 *seen_a = scratch.push_array<vec3>( cs.count + 1 );
         vec3 *seen_b = scratch.push_array<vec3>( cs.count + 1 );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          moved[i]       = vec3( 0, 0, 0 );
+        for( const uint32 i : touched ) {
+          moved[i] = vec3( 0, 0, 0 );
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
           seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
         }
         const loose_push loose{ ends, order, level, joined, moved, seen_a, seen_b };
         push_loose_apart( w, points, loose, depth, memory, held, o.tuning.push_apart );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i       = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           w.bodies[i].position = w.bodies[i].position + moved[i];
         }
         if( some ) {
-          push_joined_apart( w, points, joined, level, machines, o.tuning, scratch );
+          push_joined_apart( w, touched, points, joined, level, machines, o.tuning, scratch );
           // the loose bodies that the joined ones moved, now apart from their loose neighbours
           vec3 *start = scratch.push_array<vec3>( w.body_count );
           bool  any   = false;
-          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-            const uint32 i         = w.active.slots[nth];
-            const vec3   d         = w.bodies[i].position - from[i] - moved[i];
-            const bool   by_joined = !joined[i] && dot( d, d ) > 1e-24; // not only rounding
+          for( const uint32 i : touched ) {
+            const vec3 d         = w.bodies[i].position - from[i] - moved[i];
+            const bool by_joined = !joined[i] && dot( d, d ) > 1e-24; // not only rounding
             start[i] = moved[i] = by_joined ? d : vec3( 0, 0, 0 );
             any                 = any || by_joined;
           }
@@ -56739,18 +56757,16 @@ namespace styx {
             }
             push_loose_apart( w, points, loose, nullptr, memory, held, o.tuning.push_apart );
           }
-          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-            const uint32 i       = w.active.slots[nth];
+          for( const uint32 i : touched ) {
             w.bodies[i].position = w.bodies[i].position + ( moved[i] - start[i] );
             moved[i]             = w.bodies[i].position - from[i];
           }
         }
         // Gravity added speed over the distance moved: a body that fell d into another spent about
         // d / |v| inside it, at most a step, and gained g t, which a bounce would return as height.
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          body        &b = w.bodies[i];
-          const fp64   d = len( moved[i] );
+        for( const uint32 i : touched ) {
+          body      &b = w.bodies[i];
+          const fp64 d = len( moved[i] );
           if( d == 0 ) {
             continue;
           }
@@ -58236,11 +58252,12 @@ namespace styx {
 
       // Which bodies swing freely, which step by BDF2, and the trees.
       inline void begin_joints(
-        joint_step &j, const world &w, const avbd_state &state, const algo::edge *pair_ends,
-        uint32 pair_count, const avbd_options &o, mem::arena_ref scratch
+        joint_step &j, const world &w, col::slice<const uint32> touched, const avbd_state &state,
+        const algo::edge *pair_ends, uint32 pair_count, const avbd_options &o,
+        mem::arena_ref scratch
       ) {
         const joint_rows &js = j.rows;
-        j.groups             = group_joined( w, pair_ends, pair_count, js, scratch );
+        j.groups             = group_joined( w, touched, pair_ends, pair_count, js, scratch );
         const uint8 *is_free = j.groups.is_free;
         j.free_iterations    = o.free_iterations < o.iterations ? o.free_iterations : o.iterations;
         j.free_iterations    = j.free_iterations > 0 ? j.free_iterations : 1;
@@ -58260,12 +58277,11 @@ namespace styx {
             }
           }
         }
-        j.smooth = scratch.push_array<uint8>( w.body_count );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          j.smooth[i]    = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
+        j.smooth = scratch.push_array_zeroed<uint8>( w.body_count );
+        for( const uint32 i : touched ) {
+          j.smooth[i] = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
         }
-        j.trees = make_trees( w, js, is_free, pair_ends, pair_count, scratch );
+        j.trees = make_trees( w, touched, js, is_free, pair_ends, pair_count, scratch );
       }
 
       // Gives a velocity that the caller changed since the last step to the past that BDF2 goes on
@@ -58274,8 +58290,8 @@ namespace styx {
       //
       // Before overlaps are pushed apart: what that takes off a velocity is left to grow, as folded
       // hinge chains gain a little more energy without.
-      inline void bring_past( const world &w, avbd_state &state, fp64 h ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void bring_past( const world &w, avbd_state &state, fp64 h, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32      i = w.active.slots[nth];
           const body       &b = w.bodies[i];
           avbd_body_memory &m = state.bodies[i];
@@ -58320,20 +58336,18 @@ namespace styx {
       // add_loads finds what each body's is shared over, share_stiffness gives it to a pair's
       // record, which it marks, and set_joint_stiffnesses to the joints.
       inline body_loads add_loads(
-        const world &w, const algo::edge *ends, const algo::key_groups &by_pair,
-        const joint_step *joints, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const algo::edge *ends,
+        const algo::key_groups &by_pair, const joint_step *joints, mem::arena_ref scratch
       ) {
         fp64   *weights  = scratch.push_array<fp64>( w.body_count );
         uint32 *touching = scratch.push_array<uint32>( w.body_count );
         uint32 *seen     = scratch.push_array<uint32>( w.body_count ); // the last to count it
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          weights[i]     = 0;
-          touching[i]    = 0;
-          seen[i]        = no_body;
+        for( const uint32 i : touched ) {
+          weights[i]  = 0;
+          touching[i] = 0;
+          seen[i]     = no_body;
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( joints != nullptr ) {
             const algo::key_groups &by_joint = joints->rows.by_body;
             for( uint32 k = by_joint.first[i]; k < by_joint.first[i + 1]; ++k ) {
@@ -58395,15 +58409,14 @@ namespace styx {
       };
 
       inline body_colours colour_bodies(
-        const world &w, const algo::edge *ends, const algo::key_groups &by_pair,
-        const joint_rows *joints, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const algo::edge *ends,
+        const algo::key_groups &by_pair, const joint_rows *joints, mem::arena_ref scratch
       ) {
         body_colours out;
         out.colour = scratch.push_array<uint32>( w.body_count );
         out.count  = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          out.colour[i]  = last_colour + 1;
+        for( const uint32 i : touched ) {
+          out.colour[i] = last_colour + 1;
           if( w.bodies[i].inverse_mass == 0 ) {
             continue;
           }
@@ -58447,8 +58460,8 @@ namespace styx {
       // Per body, whether it can move and its group has a pair that hits; null when none does.
       // 1 byte per body from scratch.
       inline const uint8 *mark_hits(
-        const world &w, const algo::edge *ends, const uint8 *marks, uint32 count,
-        const uint32 *group, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const algo::edge *ends,
+        const uint8 *marks, uint32 count, const uint32 *group, mem::arena_ref scratch
       ) {
         uint8 *hit = scratch.push_array_zeroed<uint8>( w.body_count );
         bool   any = false;
@@ -58462,8 +58475,8 @@ namespace styx {
           return nullptr;
         }
         // a group is named by its first body, so its mark is read before it is a body's own
-        for( uint32 nth = w.active.count; nth-- > 0; ) {
-          const uint32 i = w.active.slots[nth];
+        for( usize nth = touched.count; nth-- > 0; ) {
+          const uint32 i = touched.data[nth];
           hit[i]         = w.bodies[i].inverse_mass > 0 ? hit[group[i]] : 0;
         }
         return hit;
@@ -58668,6 +58681,7 @@ namespace styx {
 
       // What the threads share. Each is a loop whose parts have nothing to do with each other.
       enum avbd_pass : uint8 {
+        do_past,       // bodies: what each remembers of the last step
         do_carry,      // contacts: what each remembers of the last step, and how deep it is
         do_inertia,    // bodies
         do_start,      // bodies: the poses they start from
@@ -58679,9 +58693,10 @@ namespace styx {
         do_dual,       // groups: their pairs' forces and stiffnesses
         do_dual_alone, // the pairs that a body outside the lanes reads
         do_dual_joints,
-        do_unpack,    // groups: the poses back, and what the world and the next step get
-        do_store,     // the records of pairs with no body in lanes: the same
-        do_velocities // bodies
+        do_unpack,     // groups: the poses back, and what the world and the next step get
+        do_store,      // the records of pairs with no body in lanes: the same
+        do_velocities, // bodies
+        do_leave       // bodies: what the next step starts from
       };
 
       // A step as its passes see it, filled in as it goes on.
@@ -58807,6 +58822,13 @@ namespace styx {
           } break;
           case do_inertia: {
             update_inertia( w, from, to );
+          } break;
+          case do_past: {
+            carry_bodies( w, *s.state, from, to );
+            bring_past( w, *s.state, s.h, from, to );
+          } break;
+          case do_leave: {
+            leave_velocities( w, *s.state, from, to );
           } break;
           case do_start: {
             for( uint32 nth = from; nth < to; ++nth ) {
@@ -58940,7 +58962,10 @@ namespace styx {
       // The iterations: each goes through the joint trees, then the other bodies colour by colour,
       // then updates the pairs and the joints. group names each body's group.
       template <class F>
-      inline void solve_bodies( avbd_work<F> &s, const uint32 *group, mem::arena_ref scratch ) {
+      inline void solve_bodies(
+        avbd_work<F> &s, col::slice<const uint32> touched, const uint32 *group,
+        mem::arena_ref scratch
+      ) {
         const world        &w       = *s.w;
         const avbd_options &o       = *s.o;
         const joint_step   *joints  = s.joints;
@@ -58948,9 +58973,8 @@ namespace styx {
         uint8              *done    = scratch.push_array<uint8>( w.body_count );
         std::atomic<uint8> *stirred = scratch.push_array<std::atomic<uint8>>( w.body_count );
         constexpr std::memory_order relaxed = std::memory_order_relaxed;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          done[i]        = 1;
+        for( const uint32 i : touched ) {
+          done[i] = 1;
           stirred[i].store( 0, relaxed );
         }
         for( uint32 q = 0; q < s.solved_count; ++q ) {
@@ -59024,11 +59048,12 @@ namespace styx {
         const contact_set &cs   = w.contacts;
         list_touched( w, scratch );
         avbd_work<F> s;
-        s.w                            = &w;
-        s.state                        = &state;
-        s.o                            = &o;
-        s.threads                      = threads;
-        s.h                            = h;
+        s.w       = &w;
+        s.state   = &state;
+        s.o       = &o;
+        s.threads = threads;
+        s.h       = h;
+        each_body( s, do_past );
         const carried_contacts carried = begin_carrying( w, state, o, h );
         s.carried                      = &carried;
         moved_points points;
@@ -59038,19 +59063,21 @@ namespace styx {
         s.depth         = scratch.push_array<fp64>( cs.count );
         run_pass( s, do_carry, 0, cs.count, least_contacts );
         end_carrying( w, state, carried );
-        bring_past( w, state, h );
         if( !any_moves( w ) ) {
-          leave_velocities( w, state, h );
+          leave_velocities( w, state, 0, w.active.count );
+          state.step = h;
           scratch.pop( scratch.pos() - mark );
           return;
         }
-        push_overlaps_apart( w, points, s.depth, state.contacts.items, o, h, scratch );
+        const col::slice<const uint32> touched = touched_slots( w, scratch );
+        push_overlaps_apart( w, touched, points, s.depth, state.contacts.items, o, h, scratch );
         each_body( s, do_inertia );
         joint_step with_joints;
         with_joints.rows = take_joints( w, state, o, scratch );
         s.hits           = nullptr;
         if( with_joints.rows.count > 0 ) {
-          s.hits = take_impacts( w, state, with_joints.rows, points, o.tuning, h, scratch );
+          s.hits =
+            take_impacts( w, touched, state, with_joints.rows, points, o.tuning, h, scratch );
         }
         s.start.position = scratch.push_array<vec3>( w.body_count );
         s.start.rotation = scratch.push_array<quat>( w.body_count );
@@ -59078,7 +59105,7 @@ namespace styx {
         s.joints                       = joints;
         s.rounds                       = tree_rounds{ nullptr, nullptr, 0 };
         if( joints != nullptr ) {
-          begin_joints( *joints, w, state, ends, s.pair_count, o, scratch );
+          begin_joints( *joints, w, touched, state, ends, s.pair_count, o, scratch );
           s.rounds = find_tree_rounds( joints->trees, ends, by_pair, scratch );
         }
         s.source.w           = &w;
@@ -59088,7 +59115,7 @@ namespace styx {
         s.source.contact     = contact;
         s.source.memory      = state.contacts.items;
         s.source.first_joint = joints != nullptr ? joints->rows.by_body.first.data : nullptr;
-        s.source.loads       = add_loads( w, ends, by_pair, joints, scratch );
+        s.source.loads       = add_loads( w, touched, ends, by_pair, joints, scratch );
         s.source.spares      = make_spares( scratch );
         s.source.marks       = scratch.push_array<uint8>( s.pair_count );
         if( joints != nullptr ) {
@@ -59096,8 +59123,9 @@ namespace styx {
         }
         // The order: bodies on a static one last, as the ground should have the last word, then by
         // colour, then by index. Those in joint trees are left out, and those nothing holds.
-        const body_colours colours =
-          colour_bodies( w, ends, by_pair, joints != nullptr ? &joints->rows : nullptr, scratch );
+        const body_colours colours = colour_bodies(
+          w, touched, ends, by_pair, joints != nullptr ? &joints->rows : nullptr, scratch
+        );
         uint8 *on_static = scratch.push_array_zeroed<uint8>( w.body_count );
         uint8 *is_held   = scratch.push_array_zeroed<uint8>( w.body_count );
         for( uint32 i = 0; i < s.pair_count + with_joints.rows.count; ++i ) {
@@ -59107,12 +59135,12 @@ namespace styx {
           on_static[e.b] |= w.bodies[e.a].inverse_mass == 0 ? 1 : 0;
         }
         uint32 *key       = scratch.push_array<uint32>( w.body_count );
-        uint32 *place_key = scratch.push_array<uint32>( w.active.count );
-        uint32 *solved    = scratch.push_array<uint32>( w.active.count );
+        uint32 *place_key = scratch.push_array<uint32>( touched.count );
+        uint32 *solved    = scratch.push_array<uint32>( touched.count );
         s.solved          = solved;
         s.solved_count    = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i     = w.active.slots[nth];
+        for( uint32 nth = 0; nth < touched.count; ++nth ) {
+          const uint32 i     = touched.data[nth];
           const bool   moves = is_held[i] && w.bodies[i].inverse_mass > 0;
           const bool   swept = moves && ( joints == nullptr || joints->trees.tree[i] == no_tree );
           if( moves ) {
@@ -59122,10 +59150,10 @@ namespace styx {
           place_key[nth] = key[i];
         }
         const algo::key_groups order =
-          algo::group_by_key( { place_key, w.active.count }, 2 * colours.count, scratch );
+          algo::group_by_key( { place_key, touched.count }, 2 * colours.count, scratch );
         uint32 *swept_slots = scratch.push_array<uint32>( order.index.count );
         for( uint32 q = 0; q < order.index.count; ++q ) {
-          swept_slots[q] = w.active.slots[order.index[q]];
+          swept_slots[q] = touched.data[order.index[q]];
         }
         step_rows &rows     = s.rows;
         rows.ends           = ends;
@@ -59166,20 +59194,20 @@ namespace styx {
         each_record( s, do_rows );
         each_body( s, do_guess );
         each_group( s, do_fill );
-        rows.hit = mark_hits( w, ends, s.source.marks, s.pair_count, group, scratch );
+        rows.hit = mark_hits( w, touched, ends, s.source.marks, s.pair_count, group, scratch );
         rows.forces =
           rows.hit != nullptr ? scratch.push_array_zeroed<pair_force>( s.pair_count ) : nullptr;
-        solve_bodies( s, group, scratch );
+        solve_bodies( s, touched, group, scratch );
         each_body( s, do_velocities );
         if( rows.hit != nullptr && o.tuning.uneven_passes > 0 ) {
           even_velocities(
-            w, rows, s.start, points, state.contacts.items, contact, s.pair_count,
+            w, touched, rows, s.start, points, state.contacts.items, contact, s.pair_count,
             joints != nullptr ? &joints->rows.by_body : nullptr, o.tuning, h, scratch
           );
         }
         if( joints != nullptr ) {
           give_energy_back(
-            w, o.tuning.energy_back, joints->groups, joints->smooth, state.bodies, scratch
+            w, touched, o.tuning.energy_back, joints->groups, joints->smooth, state.bodies, scratch
           );
         }
         bounce_points( w, state, s.source, s.pair_count, scratch );
@@ -59187,7 +59215,8 @@ namespace styx {
           avbd_joint &j = with_joints.rows.items[i];
           store_joint( w, j, s.start, state.joints[j.index], h );
         }
-        leave_velocities( w, state, h );
+        each_body( s, do_leave );
+        state.step = h;
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers

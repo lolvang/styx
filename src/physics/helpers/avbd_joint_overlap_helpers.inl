@@ -32,13 +32,14 @@ namespace styx {
 
       // Per body, whether its joint tree is one AVBD doesn't solve as free: it has a contact with
       // points, a limit, a spring or friction.
-      inline uint8 *held_trees( const world &w, mem::arena_ref scratch ) {
+      inline uint8 *held_trees(
+        const world &w, col::slice<const uint32> touched, mem::arena_ref scratch
+      ) {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
         algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          held[i]        = 0;
+        for( const uint32 i : touched ) {
+          held[i] = 0;
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
           if( cs.keys[i].count > 0 ) {
@@ -58,15 +59,13 @@ namespace styx {
           }
         }
         algo::flatten( trees );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
+        for( const uint32 i : touched ) {
           if( held[i] ) {
             held[trees.root[i]] = 1;
           }
         }
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          held[i]        = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
+        for( const uint32 i : touched ) {
+          held[i] = w.bodies[i].inverse_mass > 0 && held[trees.root[i]] ? 1 : 0;
         }
         return held;
       }
@@ -138,7 +137,8 @@ namespace styx {
       // Finds them, with 24 bytes per body and 16 per joint from scratch. touching: the contacts at
       // each body.
       inline joint_machines find_machines(
-        const world &w, const algo::key_groups &touching, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const algo::key_groups &touching,
+        mem::arena_ref scratch
       ) {
         algo::edge *ends = scratch.push_array<algo::edge>( w.joint_count );
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -155,16 +155,14 @@ namespace styx {
         uint32 *place   = scratch.push_array<uint32>( w.body_count + 1 );
         uint32 *machine = scratch.push_array<uint32>( w.body_count + 1 );
         uint8  *seen    = scratch.push_array<uint8>( w.body_count + 1 );
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 i = w.active.slots[nth];
-          machine[i]     = no_machine;
-          seen[i]        = 0;
+        for( const uint32 i : touched ) {
+          machine[i] = no_machine;
+          seen[i]    = 0;
         }
         const uint32 *first = m.links.first.data, *link = m.links.index.data;
         m.count = 0;
         from[0] = 0;
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-          const uint32 t = w.active.slots[nth];
+        for( const uint32 t : touched ) {
           if( seen[t] || w.bodies[t].inverse_mass == 0 || first[t] == first[t + 1] ) {
             continue;
           }
@@ -487,8 +485,9 @@ namespace styx {
       // does it and a second finds nothing to do. In a contact the lower body (by level) stands
       // still, as in the loose bodies' pass; a loose body only moves, a jointed one turns too.
       inline void push_joined_apart(
-        world &w, const moved_points &points, const uint8 *joined, const uint32 *level,
-        const joint_machines &machines, const avbd_tuning &t, mem::arena_ref scratch
+        world &w, col::slice<const uint32> touched, const moved_points &points, const uint8 *joined,
+        const uint32 *level, const joint_machines &machines, const avbd_tuning &t,
+        mem::arena_ref scratch
       ) {
         const contact_set &cs = w.contacts;
         // the distance each point must reach
@@ -506,7 +505,7 @@ namespace styx {
           }
         }
         // the errors the joints keep: whole, or in the held trees what joint_closed leaves
-        const uint8 *held = held_trees( w, scratch );
+        const uint8 *held = held_trees( w, touched, scratch );
         vec3        *gap  = scratch.push_array<vec3>( w.joint_count + 1 );
         vec3        *skew = scratch.push_array<vec3>( w.joint_count + 1 );
         for( uint32 i = 0; i < w.joint_count; ++i ) {
@@ -609,9 +608,8 @@ namespace styx {
           if( contact_count + link_count + left_count == 0 ) {
             break;
           }
-          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-            const uint32 i = w.active.slots[nth];
-            worst[i]       = 0;
+          for( const uint32 i : touched ) {
+            worst[i] = 0;
           }
           for( uint32 at = 0; at < left_count; ++at ) {
             const uint32 one  = left[at];

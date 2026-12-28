@@ -203,8 +203,9 @@ chain are solved one by one, and those of many short ones side by side.
 AVBD shares its bodies in the same way, a colour being bodies that don't touch. Bodies that joints
 hold together are solved as one, so a thread takes a whole chain or ragdoll, and one large machine
 gains nothing. Some of what comes before and after the solving is still done on one thread, such as
-pushing overlaps apart and choosing the colours. AVBD therefore gains less than the soft step in
-large worlds, and more in small ones, where it calls the threads together less often.
+pushing overlaps apart and choosing the colours, though only for the bodies that touch something or
+have a joint. AVBD therefore gains less than the soft step in large worlds, and more in small ones,
+where it calls the threads together less often.
 
 **The world moves the same to the bit**, with a pool or without, and with any number of threads. The
 one condition is that your own thread has the usual floating-point settings, as the pool's threads
@@ -229,9 +230,9 @@ have. If you have turned on flushing of tiny numbers to zero, results may differ
 | | whole step, AVBD | 9.0 | 6.1 | 5.4 | 4.1 | 3.4 |
 | 10,000 in a storm | contacts | 4.7 | 2.6 | 1.5 | 0.82 | 0.46 |
 | | soft step | 4.1 | 2.4 | 1.6 | 1.0 | 0.61 |
-| | AVBD | 1.7 | 1.1 | 0.93 | 0.69 | 0.53 |
+| | AVBD | 1.5 | 0.90 | 0.71 | 0.47 | 0.33 |
 | | whole step, soft step | 10.5 | 6.8 | 4.9 | 3.6 | 2.8 |
-| | whole step, AVBD | 8.1 | 5.6 | 4.2 | 3.3 | 2.7 |
+| | whole step, AVBD | 8.0 | 5.3 | 4.0 | 3.1 | 2.6 |
 
 Legend: ms per step, lower is better, with the threads kept awake; clang, v4, on
 one half of a Ryzen 9 9950X3D (8 cores with 16 threads). What the whole step has besides the two

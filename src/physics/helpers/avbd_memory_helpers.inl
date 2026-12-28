@@ -105,14 +105,13 @@ namespace styx {
         return m;
       }
 
-      // Remembers how a step of h seconds left the bodies, for the next one.
-      inline void leave_velocities( const world &w, avbd_state &s, fp64 h ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      // Remembers how a step left the active bodies from `from` up to `to`, for the next one.
+      inline void leave_velocities( const world &w, avbd_state &s, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32 i            = w.active.slots[nth];
           s.bodies[i].left_velocity = w.bodies[i].velocity;
           s.bodies[i].left_angular  = w.bodies[i].angular_velocity;
         }
-        s.step = h;
       }
 
       // Whether a joint gave nothing last step, as a new one.
@@ -181,18 +180,17 @@ namespace styx {
       // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
       // step left.
       //
-      // begin_carrying does the bodies and joints and makes room for the contacts, carry_contacts
-      // brings those from `from` up to `end`, and end_carrying takes them over.
+      // carry_bodies does the active bodies from `from` up to `to`, begin_carrying the joints and
+      // makes room for the contacts, carry_contacts brings those from `from` up to `end`, and
+      // end_carrying takes them over.
       struct carried_contacts {
         avbd_contact_set from, to;
         bool             knows; // the last search's contacts are in `from`
         uint32           count; // to bring; 0 where the same contacts are stepped again
       };
 
-      inline carried_contacts begin_carrying(
-        const world &w, avbd_state &s, const avbd_options &o, fp64 h
-      ) {
-        for( uint32 nth = 0; nth < w.active.count; ++nth ) {
+      inline void carry_bodies( const world &w, avbd_state &s, uint32 from, uint32 to ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
           const uint32      i = w.active.slots[nth];
           avbd_body_memory &m = s.bodies[i];
           const body       &b = w.bodies[i];
@@ -207,6 +205,11 @@ namespace styx {
           }
           m.search = w.searches;
         }
+      }
+
+      inline carried_contacts begin_carrying(
+        const world &w, avbd_state &s, const avbd_options &o, fp64 h
+      ) {
         carry_joints( w, s, o, h );
         carried_contacts c = { s.contacts, s.spare, s.search + 1 == w.searches, 0 };
         if( s.search == w.searches ) {
