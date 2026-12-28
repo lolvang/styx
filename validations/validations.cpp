@@ -20,6 +20,7 @@
 #include "./physics/seams_validation.h"
 #include "./physics/turns_validation.h"
 #include "./physics/worlds_validation.h"
+#include "./threads/pool_validation.h"
 #include "./vecmath/vecmath_validation.h"
 
 #include <cstring>
@@ -73,6 +74,10 @@ namespace {
     { "physics-wall", "physics", "the momentum of a wall that a ball hits, at four places" },
     { "physics-turns", "physics",
       "a pyramid, a stack and a chain for a minute, the solver changing every second" },
+    { "threads-pool", "threads",
+      "the thread pool under random work, 2,000 rounds on 1 thread up to more than there are "
+      "CPUs" },
+    { "threads-asleep", "threads", "a million jobs to a thread that is about to fall asleep" },
     { "vecmath-mat", "vecmath", "mat2, mat3 and their float twins on 20,000 inputs" },
     { "vecmath-vec", "vecmath", "the vectors and quaternions on 20,000 inputs" },
   };

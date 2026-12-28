@@ -31,6 +31,7 @@ int main() {
 | `styx_os.h` | the clock, memory pages, threads and a semaphore | types, os |
 | `styx_memory.h` | the arenas, copy, equal, compare | types, base, os, memory |
 | `styx_collections.h` | slices, arrays, the hash maps, text | types, base, os, memory, collections |
+| `styx_threads.h` | the thread pool and typed jobs | types, base, os, memory, collections, threads |
 | `styx_util.h` | random numbers, the timer, CPU detection | types, os, util |
 | `styx_vecmath.h` | vectors, quaternions, matrices, trigonometry | types, base, vecmath |
 | `styx_batch.h` | the SIMD scans over arrays | types, base, vecmath, batch |

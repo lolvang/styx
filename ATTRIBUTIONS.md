@@ -154,7 +154,7 @@ Two more are options tried for comparison. The energy-momentum scheme is from J.
 
 ### Thread pools
 
-The pool in `explorations/thread_pool/fork.h` keeps a job with the thread that made it until an idle thread asks, after [Lace](https://github.com/trolando/lace) (Tom van Dijk and others, Apache 2.0): Tom van Dijk and Jaco van de Pol, "Lace: Non-blocking Split Deque for Work-Stealing", Euro-Par 2014 workshops. No code was copied.
+`both()` in `src/threads` and the pool in `explorations/thread_pool/fork.h` keep a job with the thread that made it until an idle thread asks, after [Lace](https://github.com/trolando/lace) (Tom van Dijk and others, Apache 2.0): Tom van Dijk and Jaco van de Pol, "Lace: Non-blocking Split Deque for Work-Stealing", Euro-Par 2014 workshops. No code was copied.
 
 ## Benchmarks
 

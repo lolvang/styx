@@ -18,6 +18,8 @@
 
 #include "collections/collections.h"
 
+#include "threads/threads.h"
+
 #include "algo/algo.h"
 
 #include "geometric/geometric.h"

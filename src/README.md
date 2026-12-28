@@ -11,6 +11,7 @@ table and has a folder here, except `base`, whose few files live in `helpers/`, 
 | [os](os/README.md) | memory pages, the clock and threads | types |
 | [memory](memory/README.md) | arenas, copy, equal and compare | types, base, os |
 | [collections](collections/README.md) | views, arrays, hash maps, text | types, base, memory |
+| [threads](threads/README.md) | a thread pool and typed jobs | types, base, os, memory, collections |
 | [util](util/README.md) | random numbers, timer, swap, CPU features | types, os |
 | [vecmath](vecmath/README.md) | vectors, quaternions, matrices, trigonometry | types, base |
 | [batch](batch/README.md) | SIMD scans over arrays | base, vecmath |

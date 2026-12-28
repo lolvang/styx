@@ -15,8 +15,8 @@ All commands are run from the repository root. Build and run all tests:
 python build.py test
 ```
 
-One layer alone, while working in it. The layers are `os`, `memory`, `collections`, `util`,
-`vecmath`, `batch`, `algo`, `geometric` and `physics`:
+One layer alone, while working in it. The layers are `os`, `memory`, `collections`,
+`threads`, `util`, `vecmath`, `batch`, `algo`, `geometric` and `physics`:
 
 ```sh
 python build.py test physics
@@ -148,7 +148,7 @@ A group name (`hull`, `collision`, `shape`, `memory`, `physics`, `vecmath`) or `
 | `math_test.h`, `trig_test.h` | math and trigonometry tests (part of the vecmath layer) |
 | `random_test.h`, `utils_test.h` | random number and utility tests (part of the util layer) |
 | `layers/` | per layer a header with its tests, and a program of those alone |
-| `os/`, `memory/`, `collections/` | those layers' tests and helpers |
+| `os/`, `memory/`, `collections/`, `threads/` | those layers' tests and helpers |
 | `vecmath/`, `batch/`, `algo/` | those layers' tests |
 | `geometric/`, `physics/` | those layers' tests |
 | `single_headers/` | one program per single header and a few mixes (`test-headers`) |

@@ -379,11 +379,11 @@ every run, which takes about 50 ms, and so does `tools/linux/linux.py` before it
 container. The script needs only Python's standard
 library.
 
-It writes each layer of styx (types, base, os, memory, collections, util, vecmath, batch, algo,
-geometric, physics) as a chunk inside its own `#ifndef STYX_LAYER_<NAME>` guard, with each file's
-quoted includes inlined where they stand, and refuses an include it can't place: a file of a layer
-the including one doesn't build on, or a second include of a file outside the `#if` it was first
-inlined in, which would get nothing.
+It writes each layer of styx (types, base, os, memory, collections, threads, util, vecmath, batch,
+algo, geometric, physics) as a chunk inside its own `#ifndef STYX_LAYER_<NAME>` guard, with each
+file's quoted includes inlined where they stand, and refuses an include it can't place: a file of a
+layer the including one doesn't build on, or a second include of a file outside the `#if` it was
+first inlined in, which would get nothing.
 
 `-Dsingle-header=false` (either tool) skips it. By hand, `tools/single_header.py` writes them
 with the LF line endings the repo keeps, and `--check` tells whether they are up to date:

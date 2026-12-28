@@ -6,6 +6,7 @@
 #include "./layers/os.h"
 #include "./layers/memory.h"
 #include "./layers/collections.h"
+#include "./layers/threads.h"
 #include "./layers/util.h"
 #include "./layers/vecmath.h"
 #include "./layers/batch.h"

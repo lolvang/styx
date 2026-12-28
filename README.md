@@ -11,6 +11,7 @@ joints at the top, and under it everything that world is built from, each usable
   for each level of CPU, next to plain code.
 - **Memory and collections:** arenas, regions that can be dumped and restored, and arrays, rings,
   hash maps and text that live in arenas.
+- **Threads:** a pool for short loops and for typed jobs that are waited for like promises.
 - **Below and beside them:** SIMD scans over arrays, sorting and grouping, random numbers, a timer.
 
 Physics and geometry compute in double precision; hulls can be stored in float to save memory.
@@ -75,6 +76,7 @@ stand here from the top down: each builds only on parts below it.
 | [algo](src/algo/README.md) | `styx::algo` | algorithms on indices, keys and graphs: sorts, grouping by key, disjoint sets |
 | [batch](src/batch/README.md) | `styx::batch` | one operation over many points by SIMD, such as the furthest from a plane |
 | [vecmath](src/vecmath/README.md) | `styx` | vectors, quaternions, matrices and trigonometry; the CPU levels and the speed options |
+| [threads](src/threads/README.md) | `styx::thr` | a thread pool: loops in pieces, and typed jobs to start and wait for |
 | [util](src/util/README.md) | several | random numbers, a timer, the CPU's features |
 | [collections](src/collections/README.md) | `styx::col` | slices, arrays, rings, a heap, hash maps and text on arenas |
 | [memory](src/memory/README.md) | `styx::mem` | arenas, regions and their dumps, copying and comparing bytes |
