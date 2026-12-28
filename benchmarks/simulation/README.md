@@ -73,6 +73,8 @@ locals it is 0.33.
 | `physics-pit` | as above | ns per moving body and step | 216 boxes, balls and hulls dropped into a pit |
 | `physics-chain` | as above | ns per moving body and step | 10 chains of 20 capsules swinging, without contacts |
 | `physics-mixed` | as above | ns per moving body and step | 384 bodies of every kind, in piles, chains, on hinges and springs and alone |
+| `physics-worlds` | stacks, asleep, flying; 1,000, 10,000 and 100,000 bodies, up to 10,000 also all with all | ns per body and step | the search for pairs, `find_pairs` and `update_boxes`, as a world grows |
+| `physics-storm` | 100 replaced, pairs, contacts, solver | ns per body and step | 8,000 fast bodies in a whirl over a town of 2,000 static boxes, 100 of them replaced each step |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -184,41 +186,80 @@ String finds: a hit compared the key with a call to `memcmp`, which cost both co
 
 Finds by integer id were already level with the std maps on a hit in cache; misses and the rows that wait on memory favour the col map, since its probe reads one 8-byte slot where std follows a list of nodes. Building is 2-7 times faster than std on both compilers (the least for 65,536 names, the most for 4,096 entities): the map grows into its arena with no allocation per entry.
 
-## Results: physics (2026-12-25, Ryzen 9 9950X3D, 3 runs)
+## Results: physics (2026-12-28, Ryzen 9 9950X3D, 3 runs)
 
-One world stepped at 60 Hz with the default options, on one thread, with nothing asleep. The soft step takes 22
-substeps, AVBD up to 6 iterations. The builds are clang's, for each level's oldest CPU.
+One world stepped at 60 Hz with the default options, on one thread, with nothing asleep. The soft
+step takes 22 substeps, AVBD up to 6 iterations. The builds are clang's, for each level's oldest
+CPU.
 
 | scene | part | scalar | v1 | v3 | v4 | v4, 8 lanes |
 |---|---|---:|---:|---:|---:|---:|
-| pyramid, 210 boxes | pairs | 122 | 75 | 58 | 56 | - |
-| pyramid | contacts, soft step | 421 | 491 | 363 | 355 | - |
-| pyramid | contacts, AVBD | 542 | 599 | 469 | 462 | - |
-| pyramid | soft step | 2622 | 2901 | 1884 | 1819 | 1334 |
-| pyramid | AVBD | 1857 | 2451 | 1453 | 1345 | 1230 |
-| pit, 216 bodies | pairs | 198 | 155 | 110 | 106 | - |
-| pit | contacts, soft step | 1109 | 1149 | 942 | 907 | - |
-| pit | contacts, AVBD | 1146 | 1193 | 992 | 970 | - |
-| pit | soft step | 1481 | 1598 | 999 | 965 | 765 |
-| pit | AVBD | 1165 | 1442 | 892 | 808 | 804 |
-| 10 chains of 20 | pairs | 71 | 45 | 30 | 30 | - |
-| 10 chains of 20 | soft step | 1653 | 1804 | 1504 | 1502 | 1503 |
-| 10 chains of 20 | AVBD | 669 | 647 | 609 | 569 | 564 |
-| mixed, 384 bodies | pairs | 206 | 134 | 93 | 90 | - |
-| mixed | contacts, soft step | 365 | 383 | 308 | 298 | - |
-| mixed | contacts, AVBD | 385 | 403 | 325 | 320 | - |
-| mixed | soft step | 1458 | 1606 | 1102 | 1078 | 890 |
-| mixed | AVBD | 1029 | 1193 | 838 | 787 | 739 |
+| pyramid, 210 boxes | pairs | 78 | 55 | 41 | 38 | - |
+| pyramid | contacts, soft step | 485 | 560 | 391 | 401 | - |
+| pyramid | contacts, AVBD | 630 | 706 | 519 | 538 | - |
+| pyramid | soft step | 3240 | 3129 | 1968 | 1899 | 1541 |
+| pyramid | AVBD | 2013 | 2667 | 1519 | 1531 | 1363 |
+| pit, 216 bodies | pairs | 206 | 156 | 108 | 104 | - |
+| pit | contacts, soft step | 1130 | 1242 | 950 | 920 | - |
+| pit | contacts, AVBD | 1285 | 1436 | 1146 | 1093 | - |
+| pit | soft step | 1701 | 1605 | 1022 | 987 | 772 |
+| pit | AVBD | 1561 | 2170 | 1202 | 1068 | 1239 |
+| 10 chains of 20 | pairs | 128 | 91 | 79 | 75 | - |
+| 10 chains of 20 | soft step | 1870 | 1966 | 1716 | 1671 | 1678 |
+| 10 chains of 20 | AVBD | 743 | 807 | 601 | 621 | 591 |
+| mixed, 384 bodies | pairs | 108 | 81 | 61 | 62 | - |
+| mixed | contacts, soft step | 438 | 453 | 362 | 361 | - |
+| mixed | contacts, AVBD | 499 | 489 | 408 | 423 | - |
+| mixed | soft step | 1843 | 1716 | 1221 | 1186 | 990 |
+| mixed | AVBD | 1330 | 1440 | 1010 | 1059 | 982 |
 
-Legend: ns per moving body and step, lower is better. The solvers' rows are the solver alone; a step is the
-pairs, the contacts and the solver together. The scalar column is built for v3's oldest CPU. That CPU has FMA,
-which v1's doesn't, so v1 can be the slower of the two; against scalar code for its own CPU v1 is faster in
-every row here. -: the lanes change only the solver.
+Legend: ns per moving body and step, lower is better. The solvers' rows are the solver alone; a step
+is the pairs, the contacts and the solver together. The scalar column is built for v3's oldest CPU.
+That CPU has FMA, which v1's doesn't, so v1 can be the slower of the two. -: the lanes change only
+the solver.
 
-At v4 a step of the mixed world takes 0.49 ms with the soft step in 8 lanes and 0.44 ms with AVBD, the pairs
-and the contacts included. Eight lanes gain most where many contacts can be solved together: 27 % in the
-pyramid for the soft step, 9 % for AVBD, and nothing for the chains, which have no contacts. The time
-for the pairs per body grows with the number of bodies, since every body is compared with every other.
+At v4 a step of the mixed world takes 0.54 ms with the soft step in 8 lanes and 0.57 ms with AVBD,
+the pairs and the contacts included. Eight lanes gain most where many contacts can be solved
+together: 19 % in the pyramid for the soft step and 11 % for AVBD, and nothing for the chains, which
+have no contacts. AVBD in the pit is slower with 8. Bodies hit each other there in most steps, and
+AVBD takes a step with hits in three times as many passes.
 
-MSVC's solvers take 1.06 to 1.21 times as long as clang's with the soft step, and 1.18 to 1.35 times with
-AVBD (v4, 4 lanes).
+MSVC's solvers take 1.09 to 1.23 times as long as clang's with the soft step, and 1.15 to 1.34 times
+with AVBD (v4, 4 lanes).
+
+### Many bodies
+
+| world | scalar | v1 | v3 | v4 | v4, MSVC |
+|---|---:|---:|---:|---:|---:|
+| stacks, 1,000 bodies | 54 | 54 | 32 | 27 | 35 |
+| stacks, 1,000 bodies, all with all | 407 | 320 | 174 | 166 | 176 |
+| stacks, 10,000 bodies | 58 | 60 | 33 | 32 | 39 |
+| stacks, 10,000 bodies, all with all | 3648 | 2302 | 1407 | 1442 | 1245 |
+| stacks, 100,000 bodies | 71 | 83 | 53 | 51 | 55 |
+| asleep, 1,000 bodies | 0.05 | 0.05 | 0.05 | 0.05 | 0.04 |
+| asleep, 1,000 bodies, all with all | 370 | 227 | 151 | 138 | 117 |
+| asleep, 10,000 bodies | 1.5 | 1.3 | 1.3 | 1.3 | 1.2 |
+| asleep, 10,000 bodies, all with all | 3505 | 2345 | 1318 | 1343 | 1159 |
+| asleep, 100,000 bodies | 7.6 | 6.5 | 6.4 | 6.5 | 6.2 |
+| flying, 1,000 bodies | 119 | 86 | 64 | 76 | 67 |
+| flying, 1,000 bodies, all with all | 379 | 254 | 140 | 143 | 114 |
+| flying, 10,000 bodies | 130 | 98 | 72 | 73 | 77 |
+| flying, 10,000 bodies, all with all | 3490 | 2309 | 1314 | 1428 | 1129 |
+| flying, 100,000 bodies | 143 | 128 | 86 | 90 | 89 |
+| storm: 100 replaced | 26 | 25 | 24 | 23 | 20 |
+| storm: pairs | 240 | 208 | 175 | 187 | 178 |
+| storm: contacts | 672 | 633 | 572 | 560 | 645 |
+| storm: solver, 4 lanes | 558 | 567 | 423 | 425 | 469 |
+
+Legend: ns per body and step, static bodies too, lower is better; times the bodies it is the time
+per step, so 100,000 in stacks take 5.1 ms at v4. The columns are as above, and the last is MSVC's.
+All with all is a world without a broad phase, which compares every body with every other. The
+storm's solver is the soft step in 4 lanes.
+
+With a broad phase the time per body hardly grows from 1,000 to 10,000 bodies. At 100,000 the bodies
+no longer fit in the cache. Without one it grows with the number of bodies: at 1,000 it takes twice
+as long for flying bodies and six times for stacks, at 10,000 about 20 and 45 times. Each of those
+rows is checked to have found as many pairs as the one with a broad phase.
+
+`physics-worlds` takes about 10 s a run in each of the step's ten programs, most of it untimed:
+whole steps are taken in between.

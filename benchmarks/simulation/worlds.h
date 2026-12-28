@@ -27,10 +27,11 @@ struct PhysicsWorld {
 
   PhysicsWorld(
     uint32 bodies, uint32 joints, mem::arena_ref memory, mem::arena_ref temporary,
-    mem::arena_ref contacts_a, mem::arena_ref contacts_b, mem::arena_ref resting
+    mem::arena_ref contacts_a, mem::arena_ref contacts_b, mem::arena_ref resting,
+    const physics::broad_phase_options &broad = physics::broad_phase_options()
   )
   : arena( memory ), scratch( temporary ),
-    w( physics::make_world( bodies, joints, memory, contacts_a, contacts_b, resting ) ),
+    w( physics::make_world( bodies, joints, memory, contacts_a, contacts_b, resting, broad ) ),
     rng( 12345 ) {}
 
   physics::body_id add( const geometric::shape &s, fp64 density = 1000 ) {

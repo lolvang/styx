@@ -393,13 +393,15 @@ That takes less memory, and is as fast up to a couple of hundred bodies:
 
 | bodies | at rest, with | without | flying at 2 m/s, with | without |
 |---:|---:|---:|---:|---:|
-| 1,000 | 0.03 | 0.18 | 0.06 | 0.16 |
-| 10,000 | 0.25 | 14 | 0.6 | 14 |
-| 100,000 | 3.6 | 1,400 | 12 | - |
+| 1,000 | 0.03 | 0.17 | 0.08 | 0.14 |
+| 10,000 | 0.32 | 14 | 0.73 | 14 |
+| 100,000 | 5.1 | - | 9.0 | - |
 
 Milliseconds per step for all of `find_pairs` and `update_boxes`, lower is better, on one thread of
 an AMD Ryzen 9 9950X3D at v4 with clang. At rest: stacks of 4 boxes on ground in pieces, awake.
-Asleep they take nothing that shows. Flying: every body moves, none touch for long.
+Asleep, 100,000 take 0.7 ms. Flying: every body moves, none touch for long. -: not measured. The
+figures are from [`physics-worlds`](../../benchmarks/simulation/README.md#many-bodies), one of the
+simulations that `build.py simulate` runs.
 
 The options also say how much larger the boxes are, and in how many steps a tree is rebuilt once its
 boxes have grown too large or many bodies came one by one.
