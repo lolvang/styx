@@ -306,6 +306,7 @@ on MSVC, so warnings fail them. With clang only `test-headers` does that, with `
 | `streaming` | Piles that sleep taken out of the world and put back without their contacts, then woken, hit or undermined, and bodies put back at full speed, with both solvers, in `explorations/streaming` | the target CPU |
 | `swaps` | What it costs to take a part of a sleeping world out of memory and put another in: by hand, by the grid round a moving focus with 3 x 3 to 17 x 17 cells, and moving the origin, in `explorations/swaps` | the target CPU |
 | `max-tree` | Finding every value of at least x: a tree of largest values in one array, 8 or 16 to a node, against a plain sweep and blocks of 64: filling, searching and changing a few of 1,000 to 1,000,000 floats, in `explorations/max_tree` | v4, v3, v1, scalar, each for its oldest CPU |
+| `thread-pool` | A thread pool with typed jobs that are started and waited for: what an empty loop costs, how long a loop must be before threads help, one counter or a range per thread, contacts on 1 to 16 threads with the same bits, and a second pool in the background, in `explorations/thread_pool` | the target CPU |
 <!-- /build:steps -->
 
 The tests, their layers and the validations are described in [test/README.md](../test/README.md)

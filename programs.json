@@ -690,6 +690,11 @@
       "source": "explorations/max_tree/main.cpp",
       "levels": ["v4", "v3", "v1", "scalar"],
       "cpu": "oldest"
+    },
+    {
+      "step": "thread-pool",
+      "description": "A thread pool with typed jobs that are started and waited for: what an empty loop costs, how long a loop must be before threads help, one counter or a range per thread, contacts on 1 to 16 threads with the same bits, and a second pool in the background, in explorations/thread_pool",
+      "source": "explorations/thread_pool/main.cpp"
     }
   ]
 }
