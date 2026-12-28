@@ -58,7 +58,7 @@ static step_times timed_step(
   physics::drop_covered_contacts( s.w, o.seams, s.scratch );
   t.ms[part_islands] = clock.tick();
   if( o.solver == physics::solver_avbd ) {
-    physics::avbd_step( s.w, state, dt, o.avbd, s.scratch );
+    physics::avbd_step( s.w, state, dt, o.avbd, s.scratch, s.threads );
   } else {
     physics::soft_step( s.w, dt, o.soft, s.scratch, s.threads );
   }

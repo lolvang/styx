@@ -21,7 +21,7 @@ namespace styx {
             if( state == nullptr ) {
               mem::helpers::fail( "styx: physics::step: solver_avbd needs an avbd_state" );
             }
-            avbd_step( w, *state, dt, o.avbd, scratch );
+            avbd_step( w, *state, dt, o.avbd, scratch, threads );
           } break;
         }
       }

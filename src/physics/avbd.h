@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../threads/pool.h"
 #include "world.h"
 
 #if defined( _MSC_VER )
@@ -202,8 +203,13 @@ namespace styx {
     // make loops take more: 1 KB per link in a ring, and up to the square of the bodies held
     // together where many touch, 288 bytes for every two. In a step where a joined body is hit, 1.5
     // KB more per joint and per contact of joined bodies. It is given back.
+    //
+    // With `threads`, the calling thread's worker in a pool, the pool's threads share the work: the
+    // bodies one colour at a time, a colour being bodies that don't touch, and most loops before
+    // and after. The result is the same to the bit, with any number of threads.
     void avbd_step(
-      world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch
+      world &w, avbd_state &state, fp64 dt, const avbd_options &o, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
     );
   } // namespace physics
 } // namespace styx

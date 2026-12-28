@@ -47,10 +47,24 @@ namespace styx {
         }
       }
 
-      // Moves the bodies apart, and `points` with them.
+      // How deep a contact's points are, beyond what holds its load: 0 or below.
+      inline fp64 depth_of(
+        const contact_points &at, uint32 count, const avbd_contact_memory &memory, fp64 held
+      ) {
+        fp64 deepest = 0;
+        for( uint32 k = 0; k < count; ++k ) {
+          deepest = std::fmin( deepest, at.p[k].distance + load_overlap( memory.point[k], held ) );
+        }
+        return deepest;
+      }
+
+      inline bool is_zero( const vec3 &v ) { return v.x == 0 && v.y == 0 && v.z == 0; }
+
+      // Moves the bodies apart, and `points` with them. depth: each contact's as they are now
+      // (depth_of), so that those with nothing to push, most of them, need not be read again.
       inline void push_overlaps_apart(
-        world &w, contact_points *points, const avbd_contact_memory *memory, const avbd_options &o,
-        fp64 h, mem::arena_ref scratch
+        world &w, contact_points *points, const fp64 *depth, const avbd_contact_memory *memory,
+        const avbd_options &o, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set &cs    = w.contacts;
         const fp64         held  = held_overlap( o );
@@ -131,11 +145,15 @@ namespace styx {
           seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
         }
         for( uint32 q = 0; q < cs.count; ++q ) {
-          const contact_key &c = cs.keys[order[q]];
-          const vec3        &n = cs.manifolds[order[q]].normal;
-          if( c.count == 0 || joined[c.a] || joined[c.b] ) {
+          const algo::edge c = ends[order[q]];
+          if( c.a == algo::no_group || joined[c.a] || joined[c.b] ) {
             continue;
           }
+          const bool stands = is_zero( moved[c.a] ) && is_zero( moved[c.b] );
+          if( stands && depth[order[q]] >= 0 ) {
+            continue;
+          }
+          const vec3 &n = cs.manifolds[order[q]].normal;
           // bring the points up to the bodies' moves so far
           move_points(
             cs, order[q], points[order[q]], moved[c.a] - seen_a[order[q]],
@@ -143,13 +161,8 @@ namespace styx {
           );
           seen_a[order[q]] = moved[c.a];
           seen_b[order[q]] = moved[c.b];
-          fp64 deepest     = 0;
-          for( uint32 k = 0; k < c.count; ++k ) {
-            deepest = std::fmin(
-              deepest,
-              points[order[q]].p[k].distance + load_overlap( memory[order[q]].point[k], held )
-            );
-          }
+          const fp64 deepest =
+            depth_of( points[order[q]], cs.keys[order[q]].count, memory[order[q]], held );
           const fp64 overlap = -deepest * o.tuning.push_apart;
           if( overlap <= 0 ) {
             continue;
@@ -181,8 +194,14 @@ namespace styx {
           w.bodies[i].position = w.bodies[i].position + moved[i];
         }
         for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_key &c = cs.keys[i];
-          move_points( cs, i, points[i], moved[c.a] - seen_a[i], moved[c.b] - seen_b[i] );
+          const algo::edge c = ends[i];
+          if( c.a == algo::no_group ) {
+            continue;
+          }
+          const vec3 da = moved[c.a] - seen_a[i], db = moved[c.b] - seen_b[i];
+          if( !is_zero( da ) || !is_zero( db ) ) {
+            move_points( cs, i, points[i], da, db );
+          }
         }
         if( some ) {
           push_joined_apart( w, points, joined, level, o.tuning, scratch );

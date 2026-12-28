@@ -108,8 +108,9 @@ namespace styx {
       }
     }
 
-    // Enough in the soft step's every pass for more than one thread: two layers of crates that
-    // touch, some hard to roll, under chains that fall on them, and doors on one frame.
+    // Enough in either solver's every pass for more than one thread: two layers of crates that
+    // touch, some hard to roll, under chains that fall on them, two and two that touch, and doors
+    // on one frame.
     inline void add_shared_scene( avbd_scene &s ) {
       const uint32 frame = s.w.body_count;
       s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
@@ -119,7 +120,8 @@ namespace styx {
         b.rolling    = i % 7 == 0 ? 0.5 : 0;
       }
       for( uint32 i = 0; i < 12; ++i ) {
-        s.add_chain( vec3( -0.5, 2.3 + 0.1 * ( i % 3 ), 0.75 * i ), 5, i % 2 == 0 );
+        const vec3 from( -0.5, 2.3 + 0.1 * ( i / 2 % 3 ), 1.5 * ( i / 2 ) + 0.19 * ( i % 2 ) );
+        s.add_chain( from, 5, i % 2 == 0 );
         const vec3 post( i - 6.0, 1, -4 );
         s.add( geo::make_box( post, quat::identity(), vec3( 0.4, 0.8, 0.05 ) ), 500 )
           .angular_velocity = vec3( 0, i * 0.3, 0 );
@@ -130,30 +132,38 @@ namespace styx {
       }
     }
 
-    TEST_CASE( "physics_threads_soft_step" ) {
+    // Steps after which that scene isn't the same with 4 threads as with none, and one more if it
+    // has too few contacts for every pass to be shared.
+    inline uint32 differs_when_shared( solver_kind solver, uint32 lanes, uint32 steps ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
       thr::pool_options  how;
       how.threads = 4;
-      thr::pool pool( memory, how );
+      thr::pool  pool( memory, how );
+      avbd_scene alone( 320 ), shared( 320 );
+      for( avbd_scene *s : { &alone, &shared } ) {
+        add_shared_scene( *s );
+        s->o.solver     = solver;
+        s->o.soft.lanes = s->o.avbd.lanes = lanes;
+      }
+      uint32 different = 0;
+      for( uint32 i = 0; i < steps; ++i ) {
+        step( alone.w, &alone.state, alone.dt, alone.o, alone.scratch );
+        step( shared.w, &shared.state, shared.dt, shared.o, shared.scratch, &pool.outside );
+        bool same_step = differences( alone.w, shared.w ) == 0;
+        for( uint32 k = 0; k < alone.w.joint_count; ++k ) {
+          const joint_impulse &a = alone.w.joints[k].impulse, &b = shared.w.joints[k].impulse;
+          same_step = same_step && same( a.force, b.force ) && a.align[0] == b.align[0];
+        }
+        different += same_step ? 0 : 1;
+      }
+      return different + ( alone.w.contacts.count > 400 ? 0 : 1 );
+    }
+
+    TEST_CASE( "physics_threads_solvers" ) {
       for( uint32 lanes : { 4, 8 } ) {
-        avbd_scene alone( 320 ), shared( 320 );
-        for( avbd_scene *s : { &alone, &shared } ) {
-          add_shared_scene( *s );
-          s->o.solver     = solver_soft;
-          s->o.soft.lanes = lanes;
-        }
-        uint32 different = 0;
-        for( uint32 i = 0; i < 40; ++i ) {
-          step( alone.w, nullptr, alone.dt, alone.o, alone.scratch );
-          step( shared.w, nullptr, shared.dt, shared.o, shared.scratch, &pool.outside );
-          different += differences( alone.w, shared.w ) != 0 ? 1 : 0;
-          for( uint32 k = 0; k < alone.w.joint_count; ++k ) {
-            const joint_impulse &a = alone.w.joints[k].impulse, &b = shared.w.joints[k].impulse;
-            different += !same( a.force, b.force ) || a.align[0] != b.align[0] ? 1 : 0;
-          }
-        }
-        CHECK( different == 0 );
-        CHECK( alone.w.contacts.count > 400 );
+        CAPTURE( lanes );
+        CHECK( differs_when_shared( solver_soft, lanes, 40 ) == 0 );
+        CHECK( differs_when_shared( solver_avbd, lanes, 40 ) == 0 );
       }
     }
 

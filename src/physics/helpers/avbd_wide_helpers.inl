@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstring>
 
 #include "../../algo/algo.h"
@@ -67,12 +68,23 @@ namespace styx {
         quatx<F>      predicted, started; // rotations: predicted, and at the step's start
         quatx<F>      rotation;
         vec3x<F>      moved, turned;
+        vec3          nowhere[2]; // where the empty lanes put their moves
       };
 
       // The bodies of one colour that are swept together: the groups, then the others in order.
       struct wide_run {
         uint32 group, group_end;
         uint32 single, single_end;
+      };
+
+      struct wide_rank;
+      struct wide_spares;
+
+      // What a group is filled from: its bodies, and the room for its pairs and their points.
+      struct wide_plan {
+        const wide_rank *ranks;
+        uint32           bodies, count; // count: the most pairs of a body
+        usize            pair, push;    // the first of its own in wide_sweep
       };
 
       // The bodies of one step, cut into groups and singles.
@@ -83,6 +95,10 @@ namespace styx {
         uint8        *in_lanes; // per body
         wide_body<F> *groups;
         uint32        group_count;
+        wide_plan    *plans; // per group
+        wide_pair<F> *pairs;
+        wide_push<F> *pushes;
+        wide_spares  *spares;
       };
 
       // What a sweep reads and marks for stopping early.
@@ -92,8 +108,18 @@ namespace styx {
         const uint32 *group;
         const uint8  *is_free; // the bodies that go by free_at, null without joints
         const uint8  *done;
-        uint8        *stirred;
+
+        std::atomic<uint8> *stirred; // per body, a mark for the group it names
       };
+
+      // Marks body i's group as one that still moves. Several threads may do so at once. Only the
+      // first writes, as each write takes the cache line from the others.
+      inline void stir( const wide_stop &stop, uint32 i ) {
+        std::atomic<uint8> &mark = stop.stirred[stop.group[i]];
+        if( mark.load( std::memory_order_relaxed ) == 0 ) {
+          mark.store( 1, std::memory_order_relaxed );
+        }
+      }
 
       // ---- The stiffnesses ----
 
@@ -475,7 +501,7 @@ namespace styx {
       // One Newton step for each body of the groups from `from` to `to`.
       template <class F>
       inline void sweep_groups(
-        wide_sweep<F> &s, uint32 from, uint32 to, const step_rows &rows, const wide_stop &stop
+        const wide_sweep<F> &s, uint32 from, uint32 to, const step_rows &rows, const wide_stop &stop
       ) {
         for( uint32 g = from; g < to; ++g ) {
           wide_body<F> &b      = s.groups[g];
@@ -504,7 +530,7 @@ namespace styx {
           const uint32 still = stop.enabled ? bits_of( above( F( stop.at ), reach ) ) : ~0u;
           for( uint32 i = 0; i < F::width; ++i ) {
             if( ( active >> i & 1 ) != 0 && ( still >> i & 1 ) == 0 ) {
-              stop.stirred[stop.group[b.index[i]]] = 1;
+              stir( stop, b.index[i] );
             }
           }
           uint32 noted = 0;
@@ -541,9 +567,12 @@ namespace styx {
       }
 
       // update_contact for every pair of every group with a body that isn't done.
-      template <class F> inline void update_groups( wide_sweep<F> &s, const uint8 *done ) {
+      template <class F>
+      inline void update_groups(
+        const wide_sweep<F> &s, uint32 from, uint32 to, const uint8 *done
+      ) {
         const F zero( 0.0 ), reach( rolling_reach );
-        for( uint32 g = 0; g < s.group_count; ++g ) {
+        for( uint32 g = from; g < to; ++g ) {
           wide_body<F> &b      = s.groups[g];
           const uint32  active = active_of( b, done );
           if( active == 0 ) {
@@ -641,20 +670,22 @@ namespace styx {
         uint32 key( const wide_rank &r ) const { return r.key; }
       };
 
-      // What a group's empty lanes read, a pair that does nothing among it, and where they write.
+      // What a group's empty lanes read, a pair that does nothing among it.
       struct wide_spares {
         avbd_contact contact;
-        vec3         none, written[2];
+        vec3         none;
         quat         level;
         mat3         unit;
       };
 
       template <class F>
       inline void fill_group(
-        wide_body<F> &g, const wide_rank *ranks, uint32 count, const world &w, const avbd_start &st,
-        const step_rows &s, const uint8 *in_lanes, const avbd_tuning &t, wide_spares &spares,
-        mem::arena_ref scratch
+        wide_body<F> &g, const wide_plan &plan, wide_pair<F> *pairs, wide_push<F> *pushes,
+        const world &w, const avbd_start &st, const step_rows &s, const uint8 *in_lanes,
+        const avbd_tuning &t, const wide_spares &spares
       ) {
+        const wide_rank    *ranks   = plan.ranks;
+        const uint32        count   = plan.bodies;
         const avbd_contact &nothing = spares.contact;
         const vec3         &none    = spares.none;
         alignas( 64 ) vec3  target[F::width];
@@ -662,15 +693,16 @@ namespace styx {
         const quat         *q[3][F::width];
         const vec3         *rows[3][F::width];
         const F             weight( s.weight );
-        g.count = 0;
+        g.count = plan.count;
+        g.pairs = pairs;
         g.used  = ( 1u << count ) - 1;
         for( uint32 i = 0; i < F::width; ++i ) {
           const bool   some = i < count;
           const uint32 at   = some ? ranks[i].body : 0;
           const mat3  &m    = some ? s.inertia[at] : spares.unit;
           g.index[i]        = at;
-          g.moved_at[i]     = some ? &st.moved[at] : &spares.written[0];
-          g.turned_at[i]    = some ? &st.turned[at] : &spares.written[1];
+          g.moved_at[i]     = some ? &st.moved[at] : &g.nowhere[0];
+          g.turned_at[i]    = some ? &st.turned[at] : &g.nowhere[1];
           target[i]         = some ? s.inertial[at] - st.position[at] : none;
           v[0][i]           = &target[i];
           v[1][i]           = some ? &st.moved[at] : &none;
@@ -683,10 +715,6 @@ namespace styx {
           }
           set_lane( g.mass, i, some ? s.weight / w.bodies[at].inverse_mass : 1 );
           set_lane( g.bound, i, some ? w.bodies[at].bound : 0 );
-          if( some ) {
-            const uint32 pairs = s.first_pair[at + 1] - s.first_pair[at];
-            g.count            = pairs > g.count ? pairs : g.count;
-          }
         }
         const vec3x<F> x = take_vec3<F>( rows[0] ) * weight, y = take_vec3<F>( rows[1] ) * weight;
         const vec3x<F> z = take_vec3<F>( rows[2] ) * weight;
@@ -697,7 +725,6 @@ namespace styx {
         g.predicted      = take_quat<F>( q[0] );
         g.started        = take_quat<F>( q[1] );
         g.rotation       = take_quat<F>( q[2] );
-        g.pairs          = scratch.push_array<wide_pair<F>>( g.count );
         for( uint32 n = 0; n < g.count; ++n ) {
           wide_pair<F>       &p = g.pairs[n];
           const avbd_contact *c[F::width];
@@ -762,7 +789,8 @@ namespace styx {
             p.roll[k]        = take_line<F>( l[3 + k], is_b, slid, slid );
           }
           p.twist = take_line<F>( l[2], is_b, slid, slid );
-          p.push  = scratch.push_array<wide_push<F>>( p.count );
+          p.push  = pushes;
+          pushes += p.count;
           for( uint32 k = 0; k < p.count; ++k ) {
             wide_push<F> &to = p.push[k];
             for( uint32 i = 0; i < F::width; ++i ) {
@@ -806,8 +834,10 @@ namespace styx {
       // The bodies' poses and the pairs' multipliers, stiffnesses and bounds back, after the last
       // sweep.
       template <class F>
-      inline void store_groups( const wide_sweep<F> &s, world &w, const avbd_start &st ) {
-        for( uint32 g = 0; g < s.group_count; ++g ) {
+      inline void store_groups(
+        const wide_sweep<F> &s, uint32 from_group, uint32 to_group, world &w, const avbd_start &st
+      ) {
+        for( uint32 g = from_group; g < to_group; ++g ) {
           const wide_body<F> &b = s.groups[g];
           for( uint32 i = 0; i < F::width; ++i ) {
             if( ( b.used >> i & 1 ) != 0 ) {
@@ -852,15 +882,63 @@ namespace styx {
         }
       }
 
+      // Makes room for the groups' pairs and their points, each group's own, so that threads can
+      // fill them on their own. points: per pair, how many it has.
+      template <class F>
+      inline void plan_groups(
+        wide_sweep<F> &sweep, const step_rows &s, const uint8 *points, mem::arena_ref scratch
+      ) {
+        usize pairs = 0, pushes = 0;
+        for( uint32 g = 0; g < sweep.group_count; ++g ) {
+          wide_plan &p = sweep.plans[g];
+          p.count      = 0;
+          p.pair       = pairs;
+          p.push       = pushes;
+          for( uint32 i = 0; i < p.bodies; ++i ) {
+            const uint32 at    = p.ranks[i].body;
+            const uint32 count = s.first_pair[at + 1] - s.first_pair[at];
+            p.count            = count > p.count ? count : p.count;
+          }
+          for( uint32 n = 0; n < p.count; ++n ) {
+            uint32 most = 0;
+            for( uint32 i = 0; i < p.bodies; ++i ) {
+              const uint32 at = s.first_pair[p.ranks[i].body] + n;
+              if( at < s.first_pair[p.ranks[i].body + 1] ) {
+                const uint32 count = points[s.pair_index[at]];
+                most               = count > most ? count : most;
+              }
+            }
+            pushes += most;
+          }
+          pairs += p.count;
+        }
+        sweep.pairs  = scratch.push_array<wide_pair<F>>( pairs );
+        sweep.pushes = scratch.push_array<wide_push<F>>( pushes );
+      }
+
+      template <class F>
+      inline void fill_groups(
+        const wide_sweep<F> &sweep, uint32 from, uint32 to, const world &w, const avbd_start &st,
+        const step_rows &s, const avbd_tuning &t
+      ) {
+        for( uint32 g = from; g < to; ++g ) {
+          const wide_plan &p = sweep.plans[g];
+          fill_group(
+            sweep.groups[g], p, sweep.pairs + p.pair, sweep.pushes + p.push, w, st, s,
+            sweep.in_lanes, t, *sweep.spares
+          );
+        }
+      }
+
       // Splits the swept bodies, `order` sorted by `key` (on_static, then the colour), into groups
       // and singles, run by run of one key. A body goes in lanes when its colour is its own: the
       // last one is shared by all that found none free. Bodies on joints go one at a time;
-      // first_joint, null without joints, is where each one's begin in a list.
+      // first_joint, null without joints, is where each one's begin in a list. fill_groups does the
+      // rest. points: per pair, how many it has.
       template <class F>
       inline wide_sweep<F> make_wide_sweep(
-        const world &w, const avbd_start &st, const step_rows &s, col::slice<const uint32> order,
-        const uint32 *key, const uint32 *colour, const uint32 *first_joint, const avbd_tuning &t,
-        mem::arena_ref scratch
+        const world &w, const step_rows &s, const uint8 *points, col::slice<const uint32> order,
+        const uint32 *key, const uint32 *colour, const uint32 *first_joint, mem::arena_ref scratch
       ) {
         const uint32  count = uint32( order.count );
         wide_sweep<F> out;
@@ -896,21 +974,21 @@ namespace styx {
           run.group_end = out.group_count;
         }
         from[out.run_count] = ranked;
-        wide_spares *spares = scratch.push_array<wide_spares>( 1 );
-        std::memset( static_cast<void *>( spares ), 0, sizeof( wide_spares ) );
-        spares->level = quat::identity();
-        spares->unit  = mat3( 1.0 );
-        out.groups    = scratch.push_array<wide_body<F>>( out.group_count );
+        out.spares          = scratch.push_array<wide_spares>( 1 );
+        std::memset( static_cast<void *>( out.spares ), 0, sizeof( wide_spares ) );
+        out.spares->level = quat::identity();
+        out.spares->unit  = mat3( 1.0 );
+        out.groups        = scratch.push_array<wide_body<F>>( out.group_count );
+        out.plans         = scratch.push_array<wide_plan>( out.group_count );
         for( uint32 r = 0; r < out.run_count; ++r ) {
           for( uint32 g = out.runs[r].group; g < out.runs[r].group_end; ++g ) {
-            const uint32 at   = from[r] + ( g - out.runs[r].group ) * F::width;
-            const uint32 left = from[r + 1] - at;
-            fill_group(
-              out.groups[g], ranks + at, left < F::width ? left : F::width, w, st, s, out.in_lanes,
-              t, *spares, scratch
-            );
+            const uint32 at     = from[r] + ( g - out.runs[r].group ) * F::width;
+            const uint32 left   = from[r + 1] - at;
+            out.plans[g].ranks  = ranks + at;
+            out.plans[g].bodies = left < F::width ? left : F::width;
           }
         }
+        plan_groups( out, s, points, scratch );
         return out;
       }
     } // namespace helpers

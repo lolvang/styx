@@ -75,7 +75,7 @@ locals it is 0.33.
 | `physics-mixed` | as above | ns per moving body and step | 384 bodies of every kind, in piles, chains, on hinges and springs and alone |
 | `physics-worlds` | stacks, asleep, flying; 1,000, 10,000 and 100,000 bodies, up to 10,000 also all with all | ns per body and step | the search for pairs, `find_pairs` and `update_boxes`, as a world grows |
 | `physics-storm` | 100 replaced, pairs, contacts, solver | ns per body and step | 8,000 fast bodies in a whirl over a town of 2,000 static boxes, 100 of them replaced each step |
-| `physics-threads` | mixed, heap, stacks, storm: rest of the step, contacts and solver each without a pool and on 2 to 16 threads | ns per body and step | whole steps with the soft step, the search for contacts and the solver shared by the threads of a pool |
+| `physics-threads` | mixed, heap, stacks, storm: rest of the step, contacts and each solver without a pool and on 2 to 16 threads | ns per body and step | whole steps with either solver, the search for contacts and the solver shared by the threads of a pool |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -269,32 +269,44 @@ whole steps are taken in between.
 
 | world | part | alone | 2 threads | 4 | 8 | 16 |
 |---|---|---:|---:|---:|---:|---:|
-| mixed, 384 bodies | contacts | 377 | 229 | 136 | 106 | 94 |
-| | solver | 1113 | 903 | 791 | 863 | 878 |
-| heap, 3,005 bodies | contacts | 1451 | 789 | 468 | 251 | 150 |
-| | solver | 1144 | 742 | 534 | 346 | 241 |
-| stacks, 10,000 bodies | contacts | 206 | 129 | 102 | 82 | 69 |
-| | solver | 885 | 454 | 308 | 222 | 127 |
-| storm, 10,001 bodies | contacts | 463 | 231 | 120 | 75 | 45 |
-| | solver | 409 | 225 | 119 | 103 | 60 |
+| mixed, 384 bodies | contacts | 391 | 260 | 173 | 110 | 93 |
+| | soft step | 1132 | 1015 | 966 | 894 | 905 |
+| | AVBD | 917 | 920 | 732 | 642 | 602 |
+| heap, 3,005 bodies | contacts | 1500 | 895 | 520 | 282 | 151 |
+| | soft step | 1205 | 846 | 598 | 354 | 250 |
+| | AVBD | 1787 | 1524 | 983 | 694 | 476 |
+| stacks, 10,000 bodies | contacts | 203 | 146 | 117 | 91 | 73 |
+| | soft step | 919 | 605 | 419 | 229 | 129 |
+| | AVBD | 994 | 820 | 580 | 434 | 329 |
+| storm, 10,001 bodies | contacts | 468 | 265 | 148 | 82 | 46 |
+| | soft step | 409 | 244 | 163 | 104 | 61 |
+| | AVBD | 192 | 128 | 94 | 78 | 63 |
 
-Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 10
+Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 18
 runs, on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. The rest of the
-step uses no threads: 78 in mixed, 207 in the heap, 54 in the stacks and 176 in the storm.
+step uses no threads: 70 in mixed, 210 in the heap, 46 in the stacks and 176 in the storm.
 
 The search goes about 10 times as fast on 16 threads in the heap and the storm. Stacks gain 3 times:
 a contact is quick to compute there and is 2,160 bytes, so the threads wait for memory. Smaller or
 larger rounds, and copying only the points a contact has, didn't change that by more than the noise,
 or cost elsewhere.
 
-The solver, which is the soft step, goes 7 times as fast in the stacks and the storm, and 5 times in
-the heap, whose contacts need 11 colours, the last ones with few contacts each. In mixed most colours
-are too few contacts to share. A loop is shared from four threads' worth of 4 groups of contacts,
+The soft step goes 7 times as fast in the stacks and the storm, and 5 times in the heap, whose
+contacts need 11 colours, the last ones with few contacts each. In mixed most colours are too few
+contacts to share. A loop is shared from four threads' worth of 4 groups of contacts,
 4 joints or 64 bodies: sharing loops of only two made the solver take a quarter longer in the scene
 `dance`, with its 22 bodies.
 
-A run varies by 5 % and more from one time to the next, the stacks the most: compare two programs by
-turns, with one of them in twice, to see how much is noise.
+AVBD goes 4 times as fast in the heap and 3 times in the stacks and the storm. Its sweeps take only
+22 to 48 % of its time alone. The loops before and after them, over bodies, contacts and pairs, take
+as much, so sharing the sweeps by themselves would give at most twice the speed. Pushing overlaps
+apart, colouring and grouping are still done on one thread, and in the stacks the threads also wait
+for memory. A thread has at least one group of bodies, 8 pairs or 16 joints to
+update: with 4 joints the solver took a fifth longer in `dance`.
+
+A run varies by 5 % and more from one time to the next, the stacks the most, and 2 threads more
+than that, as they may get one core or two: compare two programs by turns, with one of them in
+twice, to see how much is noise.
 
 Each part of a contact lies in an array of its own, so that a pass reads only what it needs. While
 a contact was one struct of 2,432 bytes, the search took 1.2 to 1.3 times as long in the stacks,

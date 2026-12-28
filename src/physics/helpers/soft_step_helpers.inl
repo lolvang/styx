@@ -734,35 +734,8 @@ namespace styx {
         }
       }
 
-      template <class F> struct soft_part {
-        const soft_work<F> *work;
-        uint32              first;
-        soft_pass           pass;
-      };
-
-      template <class F> inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
-        const soft_part<F> &p = *static_cast<const soft_part<F> *>( data );
-        do_pass( *p.work, p.pass, p.first + from, p.first + to );
-      }
-
       // What a thread should have at least: some tenths of a microsecond of work.
-      constexpr uint32 least_bodies = 64, least_joints = 4, least_groups = 4;
-
-      // A pass whose parts have nothing to do with each other, shared by the threads.
-      template <class F>
-      inline void run_pass(
-        const soft_work<F> &s, soft_pass pass, uint32 from, uint32 to, uint32 least
-      ) {
-        const uint32 threads = threads_for( s.threads, to - from, least );
-        if( threads < 2 ) {
-          do_pass( s, pass, from, to );
-          return;
-        }
-        const soft_part<F> part = { &s, from, pass };
-        thr::run_pieces(
-          *s.threads, do_part<F>, part, to - from, piece_for( to - from, threads ), threads
-        );
-      }
+      constexpr uint32 least_joints = 4, least_groups = 4;
 
       template <class F> inline void each_body( const soft_work<F> &s, soft_pass pass ) {
         run_pass( s, pass, 0, s.w->active.count, least_bodies );

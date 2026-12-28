@@ -48,16 +48,17 @@ namespace styx {
     }
 
     inline void avbd_step(
-      world &w, avbd_state &state, fp64 dt, const avbd_options &given, mem::arena_ref scratch
+      world &w, avbd_state &state, fp64 dt, const avbd_options &given, mem::arena_ref scratch,
+      thr::worker *threads
     ) {
       const avbd_options o = helpers::options_for( given, dt );
 #if defined( VECMATH_HAS_AVX512 )
       if( o.lanes >= 8 ) {
-        helpers::avbd_step_in_lanes<helpers::f64x8>( w, state, dt, o, scratch );
+        helpers::avbd_step_in_lanes<helpers::f64x8>( w, state, dt, o, scratch, threads );
         return;
       }
 #endif
-      helpers::avbd_step_in_lanes<helpers::f64x4>( w, state, dt, o, scratch );
+      helpers::avbd_step_in_lanes<helpers::f64x4>( w, state, dt, o, scratch, threads );
     }
   } // namespace physics
 } // namespace styx

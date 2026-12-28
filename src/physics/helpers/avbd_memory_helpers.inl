@@ -180,7 +180,18 @@ namespace styx {
       // taking what it continues had. What this solver didn't step last time remembers another
       // motion: a body then starts afresh, and a contact or a joint from the impulses that the last
       // step left.
-      inline void carry_memory( const world &w, avbd_state &s, const avbd_options &o, fp64 h ) {
+      //
+      // begin_carrying does the bodies and joints and makes room for the contacts, carry_contacts
+      // brings those from `from` up to `end`, and end_carrying takes them over.
+      struct carried_contacts {
+        avbd_contact_set from, to;
+        bool             knows; // the last search's contacts are in `from`
+        uint32           count; // to bring; 0 where the same contacts are stepped again
+      };
+
+      inline carried_contacts begin_carrying(
+        const world &w, avbd_state &s, const avbd_options &o, fp64 h
+      ) {
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32      i = w.active.slots[nth];
           avbd_body_memory &m = s.bodies[i];
@@ -197,25 +208,31 @@ namespace styx {
           m.search = w.searches;
         }
         carry_joints( w, s, o, h );
+        carried_contacts c = { s.contacts, s.spare, s.search + 1 == w.searches, 0 };
         if( s.search == w.searches ) {
-          return; // the same contacts, stepped again
+          return c;
         }
-        const bool             knows = s.search + 1 == w.searches;
-        const avbd_contact_set old   = s.contacts;
-        avbd_contact_set       to    = s.spare;
-        if( knows ) {
-          set_memory_aside( w, s, old );
+        if( c.knows ) {
+          set_memory_aside( w, s, c.from );
         }
-        to.arena.pop( usize( to.count ) * sizeof( avbd_contact_memory ) );
-        to.count = w.contacts.count;
-        to.items = to.arena.push_array<avbd_contact_memory>( to.count );
-        for( uint32 i = 0; i < to.count; ++i ) {
+        c.to.arena.pop( usize( c.to.count ) * sizeof( avbd_contact_memory ) );
+        c.count = c.to.count = w.contacts.count;
+        c.to.items           = c.to.arena.push_array<avbd_contact_memory>( c.count );
+        return c;
+      }
+
+      inline void carry_contacts(
+        const world &w, const avbd_state &s, const carried_contacts &all, const avbd_options &o,
+        fp64 h, uint32 from, uint32 end
+      ) {
+        const avbd_contact_set &to = all.to;
+        for( uint32 i = from; i < end; ++i ) {
           const contact_key &c = w.contacts.keys[i];
           if( c.from == no_contact ) {
             to.items[i] = fresh_contact( w.searches );
             continue;
           }
-          const avbd_contact_memory *before = memory_before( w, s, old, knows, c );
+          const avbd_contact_memory *before = memory_before( w, s, all.from, all.knows, c );
           if( before == nullptr ) {
             to.items[i] = contact_from( w, i, h, o );
             continue;
@@ -229,9 +246,14 @@ namespace styx {
           to.items[i].friction = last.friction;
           to.items[i].search   = w.searches;
         }
-        s.spare    = old;
-        s.contacts = to;
-        s.search   = w.searches;
+      }
+
+      inline void end_carrying( const world &w, avbd_state &s, const carried_contacts &all ) {
+        if( s.search != w.searches ) {
+          s.spare    = all.from;
+          s.contacts = all.to;
+          s.search   = w.searches;
+        }
       }
     } // namespace helpers
   } // namespace physics

@@ -183,22 +183,28 @@ walls stop a body as they should.
 ## Several threads
 
 Everything runs on the thread that calls it, unless you give `step` a thread of a
-[pool](../threads/README.md). The pool's threads then share the search for contacts, and the soft
-step's solver:
+[pool](../threads/README.md). The pool's threads then share the search for contacts, and the
+solver:
 
 ```cpp
 thr::pool p( arena ); // once, a thread per CPU
 physics::step( w, nullptr, 1.0 / 60, o, scratch, &p.outside );
 ```
 
-From a job in the pool, pass the worker that the job was given. `find_contacts` and `soft_step` take
-one in the same way. AVBD and the rest of the step still run on one thread.
+From a job in the pool, pass the worker that the job was given. `find_contacts`, `soft_step` and
+`avbd_step` take one in the same way. The rest of the step still runs on one thread.
 
-No more threads take part than the work is worth. The solver goes through the contacts one colour at
-a time, a colour being contacts that share no moving body, and each colour is shared on its own. So
-a small world gains little: most of its colours are too few contacts for a second thread. Joints go
-in rounds in the same way, where those of one round share no moving body. Joints in one long chain
-are solved one by one, and those of many short ones side by side.
+No more threads take part than the work is worth. The soft step goes through the contacts one colour
+at a time, a colour being contacts that share no moving body, and each colour is shared on its own.
+So a small world gains little: most of its colours are too few contacts for a second thread. Joints
+go in rounds in the same way, where those of one round share no moving body. Joints in one long
+chain are solved one by one, and those of many short ones side by side.
+
+AVBD shares its bodies in the same way, a colour being bodies that don't touch. Bodies that joints
+hold together are solved as one, so a thread takes a whole chain or ragdoll, and one large machine
+gains nothing. Some of what comes before and after the solving is still done on one thread, such as
+pushing overlaps apart and choosing the colours. AVBD therefore gains less than the soft step in
+large worlds, and more in small ones, where it calls the threads together less often.
 
 **The world moves the same to the bit**, with a pool or without, and with any number of threads. The
 one condition is that your own thread has the usual floating-point settings, as the pool's threads
@@ -206,20 +212,28 @@ have. If you have turned on flushing of tiny numbers to zero, results may differ
 
 | world | part | alone | 2 threads | 4 | 8 | 16 |
 |---|---|---:|---:|---:|---:|---:|
-| 384 bodies of every kind | contacts | 0.14 | 0.09 | 0.05 | 0.04 | 0.04 |
-| | solver | 0.43 | 0.35 | 0.30 | 0.33 | 0.34 |
-| | whole step | 0.60 | 0.46 | 0.39 | 0.40 | 0.40 |
-| 3,000 in a heap | contacts | 4.4 | 2.4 | 1.4 | 0.75 | 0.45 |
-| | solver | 3.4 | 2.2 | 1.6 | 1.0 | 0.73 |
-| | whole step | 8.4 | 5.2 | 3.6 | 2.4 | 1.8 |
-| stacks, 10,000 | contacts | 2.1 | 1.3 | 1.0 | 0.82 | 0.69 |
-| | solver | 8.9 | 4.5 | 3.1 | 2.2 | 1.3 |
-| | whole step | 11.5 | 6.4 | 4.7 | 3.6 | 2.5 |
-| 10,000 in a storm | contacts | 4.6 | 2.3 | 1.2 | 0.75 | 0.45 |
-| | solver | 4.1 | 2.3 | 1.2 | 1.0 | 0.60 |
-| | whole step | 10.5 | 6.3 | 4.2 | 3.6 | 2.8 |
+| 384 bodies of every kind | contacts | 0.15 | 0.10 | 0.07 | 0.04 | 0.04 |
+| | soft step | 0.43 | 0.39 | 0.37 | 0.34 | 0.35 |
+| | AVBD | 0.35 | 0.35 | 0.28 | 0.25 | 0.23 |
+| | whole step, soft step | 0.61 | 0.52 | 0.46 | 0.41 | 0.41 |
+| | whole step, AVBD | 0.53 | 0.48 | 0.37 | 0.32 | 0.29 |
+| 3,000 in a heap | contacts | 4.5 | 2.7 | 1.6 | 0.85 | 0.45 |
+| | soft step | 3.6 | 2.5 | 1.8 | 1.1 | 0.75 |
+| | AVBD | 5.4 | 4.6 | 3.0 | 2.1 | 1.4 |
+| | whole step, soft step | 8.8 | 5.9 | 4.0 | 2.5 | 1.8 |
+| | whole step, AVBD | 10.5 | 7.9 | 5.1 | 3.6 | 2.5 |
+| stacks, 10,000 | contacts | 2.0 | 1.5 | 1.2 | 0.91 | 0.73 |
+| | soft step | 9.2 | 6.0 | 4.2 | 2.3 | 1.3 |
+| | AVBD | 9.9 | 8.2 | 5.8 | 4.3 | 3.3 |
+| | whole step, soft step | 11.7 | 8.0 | 5.8 | 3.7 | 2.5 |
+| | whole step, AVBD | 12.4 | 10.1 | 7.4 | 5.7 | 4.5 |
+| 10,000 in a storm | contacts | 4.7 | 2.6 | 1.5 | 0.82 | 0.46 |
+| | soft step | 4.1 | 2.4 | 1.6 | 1.0 | 0.61 |
+| | AVBD | 1.9 | 1.3 | 0.94 | 0.78 | 0.63 |
+| | whole step, soft step | 10.5 | 6.8 | 4.9 | 3.6 | 2.8 |
+| | whole step, AVBD | 8.4 | 5.7 | 4.2 | 3.4 | 2.9 |
 
-Legend: ms per step, lower is better, with the soft step and the threads kept awake; clang, v4, on
+Legend: ms per step, lower is better, with the threads kept awake; clang, v4, on
 one half of a Ryzen 9 9950X3D (8 cores with 16 threads). What the whole step has besides the two
 parts runs on one thread. From
 [`physics-threads`](../../benchmarks/simulation/README.md#several-threads).
