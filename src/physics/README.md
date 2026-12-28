@@ -229,9 +229,9 @@ have. If you have turned on flushing of tiny numbers to zero, results may differ
 | | whole step, AVBD | 9.0 | 6.1 | 5.4 | 4.1 | 3.4 |
 | 10,000 in a storm | contacts | 4.7 | 2.6 | 1.5 | 0.82 | 0.46 |
 | | soft step | 4.1 | 2.4 | 1.6 | 1.0 | 0.61 |
-| | AVBD | 1.8 | 1.1 | 1.0 | 0.77 | 0.62 |
+| | AVBD | 1.7 | 1.1 | 0.93 | 0.69 | 0.53 |
 | | whole step, soft step | 10.5 | 6.8 | 4.9 | 3.6 | 2.8 |
-| | whole step, AVBD | 8.2 | 5.5 | 4.2 | 3.3 | 2.8 |
+| | whole step, AVBD | 8.1 | 5.6 | 4.2 | 3.3 | 2.7 |
 
 Legend: ms per step, lower is better, with the threads kept awake; clang, v4, on
 one half of a Ryzen 9 9950X3D (8 cores with 16 threads). What the whole step has besides the two

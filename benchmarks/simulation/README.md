@@ -280,7 +280,7 @@ whole steps are taken in between.
 | | AVBD | 647 | 415 | 373 | 277 | 221 |
 | storm, 10,001 bodies | contacts | 468 | 265 | 148 | 82 | 46 |
 | | soft step | 409 | 244 | 163 | 104 | 61 |
-| | AVBD | 177 | 110 | 100 | 77 | 62 |
+| | AVBD | 168 | 112 | 93 | 69 | 53 |
 
 Legend: ns per body and step, static bodies too, lower is better; v4, clang, the fastest of 18
 runs, on 8 cores with 16 threads that are kept awake. "Alone" is without a pool. The rest of the

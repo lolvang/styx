@@ -58294,6 +58294,8 @@ namespace styx {
         uint32                  pair_count;
         const joint_step       *joints; // null in a world without any
         const uint8            *held;   // the bodies that something touches or joins
+        const uint32           *solved; // those of them that move: all that the sweeps go over
+        uint32                  solved_count;
         step_rows               rows;
         avbd_start              start;
         wide_sweep<F>           wide;
@@ -58543,8 +58545,11 @@ namespace styx {
         constexpr std::memory_order relaxed = std::memory_order_relaxed;
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32 i = w.active.slots[nth];
-          done[i]        = w.bodies[i].inverse_mass == 0 ? 1 : 0;
+          done[i]        = 1;
           stirred[i].store( 0, relaxed );
+        }
+        for( uint32 q = 0; q < s.solved_count; ++q ) {
+          done[s.solved[q]] = 0;
         }
         const uint8    *is_free = joints != nullptr ? joints->groups.is_free : nullptr;
         const bool      stops   = o.stop_at > 0 || ( joints != nullptr && o.free_stop_at > 0 );
@@ -58562,8 +58567,8 @@ namespace styx {
           sweep_bodies( s );
           if( passes_on ) {
             bool left = false;
-            for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-              const uint32 i    = w.active.slots[nth];
+            for( uint32 q = 0; q < s.solved_count; ++q ) {
+              const uint32 i    = s.solved[q];
               const bool   calm = stops && s.iteration > 0 && !stirred[group[i]].load( relaxed );
               resting[i]        = done[i] || !hit[i] || calm ? 1 : 0;
               left              = left || !resting[i];
@@ -58585,8 +58590,8 @@ namespace styx {
           }
           // never after the first iteration, which starts from a guess
           bool any = s.iteration == 0;
-          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-            const uint32 i = w.active.slots[nth];
+          for( uint32 q = 0; q < s.solved_count; ++q ) {
+            const uint32 i = s.solved[q];
             const bool   over =
               is_free != nullptr && is_free[i] && s.iteration + 1 >= joints->free_iterations;
             if( s.iteration > 0 && ( over || !stirred[group[i]].load( relaxed ) ) ) {
@@ -58597,8 +58602,8 @@ namespace styx {
           if( !any ) {
             break;
           }
-          for( uint32 nth = 0; nth < w.active.count; ++nth ) {
-            stirred[w.active.slots[nth]].store( 0, relaxed );
+          for( uint32 q = 0; q < s.solved_count; ++q ) {
+            stirred[s.solved[q]].store( 0, relaxed );
           }
         }
         each_group( s, do_unpack );
@@ -58698,10 +58703,16 @@ namespace styx {
         }
         uint32 *key       = scratch.push_array<uint32>( w.body_count );
         uint32 *place_key = scratch.push_array<uint32>( w.active.count );
+        uint32 *solved    = scratch.push_array<uint32>( w.active.count );
+        s.solved          = solved;
+        s.solved_count    = 0;
         for( uint32 nth = 0; nth < w.active.count; ++nth ) {
           const uint32 i     = w.active.slots[nth];
-          const bool   swept = is_held[i] && w.bodies[i].inverse_mass > 0 &&
-                               ( joints == nullptr || joints->trees.tree[i] == no_tree );
+          const bool   moves = is_held[i] && w.bodies[i].inverse_mass > 0;
+          const bool   swept = moves && ( joints == nullptr || joints->trees.tree[i] == no_tree );
+          if( moves ) {
+            solved[s.solved_count++] = i;
+          }
           key[i] = swept ? on_static[i] * colours.count + colours.colour[i] : algo::no_group;
           place_key[nth] = key[i];
         }
