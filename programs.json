@@ -698,6 +698,13 @@
       "cpu": "oldest"
     },
     {
+      "step": "max-tree-extend",
+      "description": "Two additions to col::scan_array: the smallest key of each block beside the largest, for finding a range of keys, and more levels of largest keys above the blocks, up to 16,000,000 entries, in explorations/max_tree",
+      "source": "explorations/max_tree/extend.cpp",
+      "levels": ["v4", "v3", "v1", "scalar"],
+      "cpu": "oldest"
+    },
+    {
       "step": "thread-pool",
       "description": "A thread pool with typed jobs that are started and waited for: what an empty loop costs, how long a loop must be before threads help, one counter or a range per thread, contacts on 1 to 16 threads with the same bits, and a second pool in the background, in explorations/thread_pool",
       "source": "explorations/thread_pool/main.cpp"
