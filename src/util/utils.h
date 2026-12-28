@@ -5,7 +5,7 @@
 
 #include "timer.h"
 
-#include "cpuinfo..h"
+#include "cpuinfo.h"
 
 namespace styx {
   namespace util {

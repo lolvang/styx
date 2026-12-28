@@ -143,4 +143,4 @@ cpu.print_support();
 | `utils.h` | includes the three below, and `util::swap` |
 | `random.h`, `.inl` | the random number generators |
 | `timer.h`, `.inl` | `timer::Timer` |
-| `cpuinfo..h` | the `cpuinfo` struct (the file name has two dots) |
+| `cpuinfo.h` | the `cpuinfo` struct |
