@@ -305,6 +305,7 @@ on MSVC, so warnings fail them. With clang only `test-headers` does that, with `
 | `scenes` | Larger scenes on the physics layer, a house under a wrecking ball, trucks, a bridge, a landslide and more, with both solvers and a fine run: what each step takes, and a recording to watch on a page, in `explorations/scenes` | the target CPU |
 | `streaming` | Piles that sleep taken out of the world and put back without their contacts, then woken, hit or undermined, and bodies put back at full speed, with both solvers, in `explorations/streaming` | the target CPU |
 | `swaps` | What it costs to take a part of a sleeping world out of memory and put another in: by hand, by the grid round a moving focus with 3 x 3 to 17 x 17 cells, and moving the origin, in `explorations/swaps` | the target CPU |
+| `max-tree` | Finding every value of at least x: a tree of largest values in one array, 8 or 16 to a node, against a plain sweep and blocks of 64: filling, searching and changing a few of 1,000 to 1,000,000 floats, in `explorations/max_tree` | v4, v3, v1, scalar, each for its oldest CPU |
 <!-- /build:steps -->
 
 The tests, their layers and the validations are described in [test/README.md](../test/README.md)

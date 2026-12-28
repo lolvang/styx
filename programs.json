@@ -683,6 +683,13 @@
       "step": "swaps",
       "description": "What it costs to take a part of a sleeping world out of memory and put another in: by hand, by the grid round a moving focus with 3 x 3 to 17 x 17 cells, and moving the origin, in explorations/swaps",
       "source": "explorations/swaps/main.cpp"
+    },
+    {
+      "step": "max-tree",
+      "description": "Finding every value of at least x: a tree of largest values in one array, 8 or 16 to a node, against a plain sweep and blocks of 64: filling, searching and changing a few of 1,000 to 1,000,000 floats, in explorations/max_tree",
+      "source": "explorations/max_tree/main.cpp",
+      "levels": ["v4", "v3", "v1", "scalar"],
+      "cpu": "oldest"
     }
   ]
 }
