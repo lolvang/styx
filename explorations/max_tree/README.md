@@ -82,14 +82,24 @@ two bodies. The entries found are copied out.
 | 49,984 | together, blocks | 0.59 | 0.080 | 3.1 |
 | 49,984 | speeds apart | 0.76 | 1.2 | 1.3 |
 | 49,984 | speeds apart, blocks | 0.69 | 0.046 | 0.95 |
+| 49,984 | scan_array, push | 1.66 | 0.14 | 4.1 |
+| 49,984 | scan_array, push_all | 0.21 | 0.15 | 4.6 |
+| 49,984 | scan_array, in blocks | 0.25 | 0.14 | 4.5 |
 | 999,936 | together | 0.70 | 174 | 211 |
 | 999,936 | together, blocks | 0.67 | 0.56 | 209 |
 | 999,936 | speeds apart | 0.87 | 31 | 57 |
 | 999,936 | speeds apart, blocks | 0.83 | 0.53 | 50 |
+| 999,936 | scan_array, push | 1.72 | 0.61 | 138 |
+| 999,936 | scan_array, push_all | 0.31 | 0.51 | 172 |
+| 999,936 | scan_array, in blocks | 0.45 | 0.51 | 142 |
 
 Legend: writing in ns per entry, a search in microseconds; lower is better. "Together" is one array
 of whole entries. "Apart" has the speeds in an array of their own as well. "Blocks" has the largest
 speed of each 64, written with four as above, and reads a block as soon as it is found.
+
+"scan_array" is `styx::col::scan_array`, which came out of this. It is "together, blocks" with the
+blocks behind pointers, so that it can grow. It was measured in a later run, and is filled one by
+one, all at once, or straight into its blocks.
 
 ---
 
@@ -150,6 +160,10 @@ At v3, v1 and scalar the sweep takes 1.1, 2.0 and 4.4 us instead of 0.8 at 50,00
 MSVC's figures agree but for one thing: it writes whole entries faster, in 0.27 ns, and those with
 blocks in 0.42. That is 7 us more for 50,000, where a search saves 4, so there the blocks pay from
 the second search.
+
+**Growing costs little.** `scan_array` finds 10 of 50,000 in 0.14 us against 0.08 with the entries
+in one piece. Pushing one by one takes 1 ns more each, as every push reads the block's largest
+that the last one wrote; filling whole blocks avoids that, and is faster than the loops above.
 
 For the contacts of a step this means one array of whole entries, and one with the largest speed of
 each 64. A step with that many contacts takes some 150 ms, so what counts most is that the entries

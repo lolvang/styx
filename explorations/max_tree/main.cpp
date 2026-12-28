@@ -753,6 +753,85 @@ namespace {
     memory.pop( memory.pos() - mark );
     return r;
   }
+
+  // ---- styx::col::scan_array, with the same entries ---------------------------------------------
+
+  enum fill_way : uint32 {
+    fill_push,     // one at a time
+    fill_push_all, // copied from the source at once
+    fill_blocks,   // written straight into the blocks, with update_block() after each
+  };
+
+  NOINL void fill_scan_array(
+    fill_way how, col::scan_array<entry> &a, const entry *source, usize n
+  ) {
+    a.clear();
+    if( how == fill_push ) {
+      NO_VECTORIZE
+      for( usize i = 0; i < n; ++i ) {
+        a.push( source[i] );
+      }
+    } else if( how == fill_push_all ) {
+      a.push_all( source, n );
+    } else {
+      a.resize( n );
+      for( usize k = 0; k < a.blocks; ++k ) {
+        const col::slice<entry> to = a.block( k );
+        NO_VECTORIZE
+        for( usize i = 0; i < to.count; ++i ) {
+          to.data[i] = source[k * 64 + i];
+        }
+        a.update_block( k );
+      }
+    }
+  }
+  NOINL usize find_in_scan_array( const col::scan_array<entry> &a, fp32 x, entry *out ) {
+    entry                  *to = out;
+    col::scan_search<entry> s  = a.search( x );
+    while( const entry *e = s.next() ) {
+      *to++ = *e;
+    }
+    return usize( to - out );
+  }
+
+  entry_times time_scan_array( fill_way how, const buffers &b, usize n, mem::arena_ref memory ) {
+    const usize            mark     = memory.pos();
+    entry                 *source   = memory.push_array<entry>( n );
+    entry                 *out      = memory.push_array<entry>( n );
+    entry                 *expected = memory.push_array<entry>( n );
+    col::scan_array<entry> a( memory );
+    entry_times            r{ 0, 0, 0 };
+    for( usize i = 0; i < n; i += 64 ) { // one block at a time, as pushes take them
+      a.reserve( i + 64 );
+    }
+    for( uint32 many = 0; many < 2; ++many ) {
+      set_values( b.source, n, many == 0 ? 10 : n / 100, 1 );
+      usize count = 0;
+      for( usize i = 0; i < n; ++i ) {
+        source[i] = entry{ b.source[i], uniform(), uint32( i ), uint32( random_below( n ) ) };
+        if( source[i].speed >= 2 ) {
+          expected[count++] = source[i];
+        }
+      }
+      r.write                        = fastest( [&]( usize times ) {
+        for( usize k = 0; k < times; ++k ) {
+          fill_scan_array( how, a, source, n );
+          MEMORY_BARRIER();
+        }
+      } );
+      const fp64 s                   = fastest( [&]( usize times ) {
+        for( usize k = 0; k < times; ++k ) {
+          found_in_all += find_in_scan_array( a, 2, out );
+          MEMORY_BARRIER();
+        }
+      } );
+      const bool right               = find_in_scan_array( a, 2, out ) == count &&
+                                       std::memcmp( out, expected, count * sizeof( entry ) ) == 0;
+      ( many == 0 ? r.few : r.many ) = right ? s : -1;
+    }
+    memory.pop( memory.pos() - mark );
+    return r;
+  }
 } // namespace
 
 int main() {
@@ -865,9 +944,11 @@ int main() {
   );
   for( usize n : { usize( 9984 ), usize( 49984 ), usize( 999936 ) } ) {
     const char *names[] =
-      { "together", "together, blocks", "speeds apart", "speeds apart, blocks" };
-    for( uint32 i = 0; i < 4; ++i ) {
-      const entry_times t = time_entries( layout( i / 2 ), i % 2 != 0, b, n, scratch );
+      { "together",         "together, blocks",     "speeds apart",         "speeds apart, blocks",
+        "scan_array, push", "scan_array, push_all", "scan_array, in blocks" };
+    for( uint32 i = 0; i < 7; ++i ) {
+      const entry_times t = i < 4 ? time_entries( layout( i / 2 ), i % 2 != 0, b, n, scratch ) :
+                                    time_scan_array( fill_way( i - 4 ), b, n, scratch );
       if( t.few < 0 || t.many < 0 ) {
         std::printf( "wrong entries\n" );
         return 1;

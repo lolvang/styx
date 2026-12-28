@@ -2,9 +2,9 @@
 
 `styx::col` holds collections that take their memory from an [arena](../memory/README.md) the
 caller owns and never free it; what they leave behind stays until the arena's reset. There are
-slices, three kinds of growing or fixed arrays, rings, a heap, two hash maps, text and a string
-builder. Their operations on text are free functions, found by argument-dependent lookup, like
-`dot( a, b )`.
+slices, three kinds of growing or fixed arrays, an array to search by key, rings, a heap, two hash
+maps, text and a string builder. Their operations on text are free functions, found by
+argument-dependent lookup, like `dot( a, b )`.
 
 Include `src/collections/collections.h`, or the single header
 `single_headers/styx_collections.h`. It builds on the [memory](../memory/README.md) layer and the
@@ -12,7 +12,7 @@ number types.
 
 - [Example](#example)
 - [The types](#the-types)
-- [Arrays](#arrays), [rings](#rings), [text](#text)
+- [Arrays](#arrays), [scan array](#scan-array), [rings](#rings), [text](#text)
 - [Hash map](#hash-map), [fixed unstable map](#fixed-unstable-map), [heap](#heap)
 - [Moving and checks](#moving-and-checks)
 - [Layout fingerprint](#layout-fingerprint)
@@ -54,6 +54,7 @@ int main() {
 template <class T> struct slice { T *data; usize count; };   // a view of elements
 template <class T> struct fixed_array;                              // capacity fixed when made
 template <class T, usize BlockBytes = 4096> struct block_array; // grows in blocks
+template <class T> struct scan_array;                               // finds keys of at least x
 struct str_slice { const char *data; usize size; };          // a view of text
 struct str : str_slice {};                                          // finished text, zero after
 class string_builder;                                               // appends into an arena
@@ -103,6 +104,44 @@ for( usize k = 0; k < particles.blocks; ++k ) {
   }
 }
 ```
+
+## Scan array
+
+A `scan_array<T>` is for finding the few entries with a key of at least some x among many, without
+reading them all: the contacts that hit hard, the timers that are due. The key is the `fp32` that
+an entry starts with.
+
+```cpp
+struct hit {
+  fp32   speed; // the key
+  uint32 a, b;
+};
+col::scan_array<hit> hits( arena );
+hits.push( hit{ 3, a, b } );
+
+col::scan_search<hit> s = hits.search( 2 ); // every hit of at least 2, in the array's order
+while( const hit *h = s.next() ) {
+  ...
+}
+```
+
+It is two arrays: the entries in blocks of 64, and the largest key of each block. A search sweeps
+the short one and reads only the blocks that hold something. Finding 10 of 50,000 entries takes
+0.14 us, where reading them all takes 4 to 5. When most blocks hold something it is no faster than
+a plain array.
+
+`push_all( values, n )` adds many at once, and is some 5 to 8 times faster than `push` for each.
+`set( i, value )` changes an entry. `resize( n )` makes room for entries that are then written
+straight into the blocks, each finished with `update_block( k )`; several threads can each fill
+their own blocks that way. It grows as a block array does, so entries never move, and it too keeps
+its blocks when emptied.
+
+For the smallest keys, store them with the sign changed. A key that comes from an `fp64` must be
+rounded up, and the limit down, or one right at the limit can be missed. A key that is NaN is
+never found.
+
+The figures are from [explorations/max_tree](../../explorations/max_tree/README.md), which also
+tries a tree of largest keys. That is faster only among far more entries.
 
 ## Rings
 
@@ -294,6 +333,7 @@ const styx::mem::region_layout layout = { styx::col::layout_fingerprint(), my_ve
 | `slice.h` | `slice<T>`, a view of elements |
 | `array.h` | `fixed_array`, `block_array`, `view` |
 | `heap.h` | `heap<T, Order>` |
+| `scan_array.h` | `scan_array<T>`, `scan_search<T>` |
 | `ring.h` | `ring_buffer`, `fifo_queue`, `block_ring` |
 | `map.h`, `map.inl` | `hash_map`, `key_hash`, `copy_live` |
 | `unstable_map.h`, `unstable_map.inl` | `fixed_unstable_map` |

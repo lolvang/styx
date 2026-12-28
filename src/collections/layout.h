@@ -6,6 +6,7 @@
 #include "array.h"
 #include "map.h"
 #include "ring.h"
+#include "scan_array.h"
 #include "slice.h"
 #include "str.h"
 #include "string_builder.h"
@@ -15,8 +16,9 @@ namespace styx {
   namespace col {
     // The layout fingerprint of the collections layer (region.h, "Layout fingerprints"): the
     // memory layer's and the collections' own. A collection's layout doesn't depend on its
-    // element type, so one instance stands for each. hash_map, block_array and string_builder
-    // have private members or a base with members, so only their size and alignment count.
+    // element type, so one instance stands for each. hash_map, block_array, scan_array and
+    // string_builder have private members or a base with members, so only their size and alignment
+    // count.
     constexpr uint64 layout_fingerprint() {
       typedef fixed_array<uint64> array_t;
       typedef ring_buffer<uint64> ring_t;
@@ -66,8 +68,10 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, unstable_t, resets );
       typedef hash_map<uint64, uint64> map_t;
       typedef block_array<uint64>      block_array_t;
+      typedef scan_array<uint64>       scan_array_t;
       STYX_LAYOUT_TYPE( h, map_t );
       STYX_LAYOUT_TYPE( h, block_array_t );
+      STYX_LAYOUT_TYPE( h, scan_array_t );
       STYX_LAYOUT_TYPE( h, string_builder );
       return h;
     }
