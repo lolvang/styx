@@ -13,7 +13,8 @@ What this can't see: code whose text is the same at every level but that goes wr
 rounding or its number of lanes. The highest level and scalar are the two ends of that, and test-all
 runs the rest.
 
-The record is per compiler and kind of build (mode, options, CPU), in build/<compiler>/needed/.
+The record is per compiler and kind of build (mode, options, CPU), in build/<compiler>/needed/. It
+holds no paths of this folder, so a copy of it is good in another checkout.
 """
 
 from __future__ import annotations
@@ -116,7 +117,7 @@ class State:
                 if chunk not in chunks:
                     chunks[chunk] = lines_of(chunk)
                 files.setdefault(name, []).extend(chunks[chunk])
-            return layer, level, short(repr(identity + command)), files
+            return layer, level, short(repr(identity + [c.replace(str(ROOT), "") for c in command])), files
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 4) // 2)) as pool:
             for job in [pool.submit(read, l, v) for l in layers for v in builds]:

@@ -64,6 +64,8 @@ OPTION_COMPILERS: dict[str, list[str]] = {}
 NAMED_STEPS: tuple[str, ...] = ("explore", "validate", "simulate")
 # After one of these a layer's name means that layer's tests alone.
 TEST_STEPS: tuple[str, ...] = ("test", "test-all", "test-min-cpu")
+# How many tests a process runs, when a program's tests are run side by side.
+TESTS_AT_ONCE = 4
 
 
 # --- command line -------------------------------------------------------------------------------
@@ -383,6 +385,77 @@ def run_at_once(programs: list[Program], args: list[str]) -> list[str]:
     return failed
 
 
+def test_groups(names: list[str]) -> list[list[str]]:
+    """The tests that go in a process together, as Catch takes their names. It splits at a comma even
+    between quotes, unless it is escaped, and understands that only in the first name of a list."""
+    escaped = [re.sub(r'([\\,"])', r"\\\1", n) for n in names]
+    first = [e for e, n in zip(escaped, names) if e != n]
+    plain = [e for e, n in zip(escaped, names) if e == n]
+    groups = [[e] for e in first]
+    for g in groups:
+        while plain and len(g) < TESTS_AT_ONCE:
+            g.append(plain.pop())
+    return groups + [plain[i:i + TESTS_AT_ONCE] for i in range(0, len(plain), TESTS_AT_ONCE)]
+
+
+def run_tests(programs: list[Program]) -> list[str]:
+    """Runs every test of the test programs, TESTS_AT_ONCE of a program's in a process of their own
+    and many processes at a time, and prints one summary per program; the names of those that failed.
+    Fails a program that didn't run exactly the tests it lists."""
+
+    def call(p: Program, args: list[str]) -> tuple[int, str]:
+        r = subprocess.run([str(p.exe), *args], cwd=ROOT, env=p.compiler.program_env,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return r.returncode, r.stdout.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+    def list_tests(p: Program) -> tuple[str, list[str]]:
+        text = call(p, ["--list-test-names-only"])[1]
+        lines = [l for l in text.splitlines() if l.strip()]
+        if len(lines) < 3 or not lines[0].startswith("CPU level:") or not lines[-1].startswith("Completed in"):
+            return text, []
+        return lines[0], lines[1:-1]
+
+    failed: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 4) // 2)) as pool:
+        parts: dict[concurrent.futures.Future[tuple[int, str]], Program] = {}
+        left: dict[str, int] = {}
+        heads: dict[str, str] = {}
+        count: dict[str, int] = {}
+        done: dict[str, list[int]] = {p.name: [0, 0] for p in programs}  # assertions, test cases
+        bad: dict[str, list[str]] = {p.name: [] for p in programs}
+        for p, (head, names) in zip(programs, pool.map(list_tests, programs)):
+            heads[p.name], count[p.name] = head, len(names)
+            groups = test_groups(names)
+            left[p.name] = len(groups)
+            if not groups:
+                print(f"{head}\nerror: {p.name} lists no tests", file=sys.stderr, flush=True)
+                failed.append(p.name)
+            for g in groups:
+                parts[pool.submit(call, p, [",".join(f'"{n}"' for n in g)])] = p
+        for f in concurrent.futures.as_completed(parts):
+            name, (code, text) = parts[f].name, f.result()
+            passed = re.search(r"^All tests passed \((\d+) assertions? in (\d+) test cases?\)", text, re.MULTILINE)
+            if code == 0 and passed:
+                done[name][0] += int(passed[1])
+                done[name][1] += int(passed[2])
+            else:
+                bad[name].append(f"{text}\n(exit {code})")
+            left[name] -= 1
+            if left[name] > 0:
+                continue
+            print(f"{name}: ran\n{heads[name]}", flush=True)
+            if not bad[name] and done[name][1] == count[name]:
+                print(f"All tests passed ({done[name][0]} assertions in {done[name][1]} test cases)", flush=True)
+                continue
+            sys.stdout.buffer.write("\n".join(bad[name]).encode() + b"\n")
+            sys.stdout.flush()
+            if not bad[name]:
+                print(f"error: {name} ran {done[name][1]} of its {count[name]} tests", file=sys.stderr, flush=True)
+            print(f"error: {name} failed", file=sys.stderr, flush=True)
+            failed.append(name)
+    return failed
+
+
 # --- steps --------------------------------------------------------------------------------------
 
 class Build:
@@ -452,7 +525,10 @@ class Build:
     # --- tests ---
 
     def test_program(self, step: str, name: str, level: str, cpu: str, source: str = "", default_mode: str = "debug") -> Program:
-        """A test program for the level: every test, or one source's."""
+        """A test program for the level: every test, or one source's. ASan's go in a folder apart, so
+        that they can be built and run beside the others."""
+        if self.opts.get("asan"):
+            step += "-asan"
         c, mode = self.compiler, self.mode(default_mode)
         headers = source.startswith("test/single_headers/")
         plain = Settings(cpu=cpu, mode=mode, tests=True, strict=headers, asan=self.opts.get("asan") is True)
@@ -477,12 +553,14 @@ class Build:
         layer = self.text("layer")
         name = f"test-{layer}" if layer else "test"
         source = f"test/layers/{layer}.cpp" if layer else ""
-        self.finish_tests([self.test_program(step, name + ending, level, cpu, source) for ending, level, cpu in builds], run)
+        self.finish_tests([self.test_program(step, name + ending, level, cpu, source) for ending, level, cpu in builds], run, True)
 
-    def finish_tests(self, programs: list[Program], run: bool = True) -> None:
+    def finish_tests(self, programs: list[Program], run: bool = True, catch: bool = False) -> None:
+        """catch: they are Catch programs, whose tests can run side by side (not with arguments)."""
         failed = [p.name for p in build_all(programs)]
         if run and self.run:
-            failed += run_at_once([p for p in programs if p.name not in failed], self.pargs)
+            built = [p for p in programs if p.name not in failed]
+            failed += run_tests(built) if catch and not self.pargs else run_at_once(built, self.pargs)
         if failed:
             fail(f"failed: {', '.join(failed)}")
 
@@ -497,18 +575,19 @@ class Build:
 
     def test_needed(self) -> None:
         """The layers whose code has changed since their tests last passed here, each at the levels
-        that show the change (tools/needed.py). With -Dlevel at that level only."""
+        that show the change (tools/needed.py). With -Dlevel or -Dlevels at those only."""
         layers = [l] if (l := self.text("layer")) else test_layers()
         levels = [self.level] if self.text("level") else self.levels
-
-        # test-all's programs, but ASan's apart, so that the two can run side by side
-        folder = "test-all-asan" if self.opts.get("asan") else "test-all"
+        if picked := self.text("levels"):
+            levels = [l for l in self.levels if l in picked.split(",")]
+            if len(levels) != len(picked.split(",")):
+                fail(f"-Dlevels={picked}: the target CPU has {', '.join(self.levels)}")
 
         def program(layer: str, level: str) -> Program:
-            return self.test_program(folder, f"test-{layer}-{level}", level, self.cpu, f"test/layers/{layer}.cpp")
+            return self.test_program("test-all", f"test-{layer}-{level}", level, self.cpu, f"test/layers/{layer}.cpp")
 
         builds = {v: program(layers[0], v).objects[0].settings for v in levels}
-        kind = repr((self.text("target"), self.text("level"), sorted(builds.items())))
+        kind = repr((self.text("target"), self.text("level"), self.text("levels"), sorted(builds.items())))
         path = needed.record_file(self.compiler, kind)
         passed = needed.load(path)
         state = needed.State(self.compiler, layers, builds)
@@ -525,7 +604,8 @@ class Build:
         every = [p for ps in programs.values() for p in ps]
         failed = [p.name for p in build_all(every)]
         if self.run:
-            failed += run_at_once([p for p in every if p.name not in failed], self.pargs)
+            built = [p for p in every if p.name not in failed]
+            failed += run_at_once(built, self.pargs) if self.pargs else run_tests(built)
             if not self.pargs:  # with arguments they may have run only some of the tests
                 passed |= {l: state.record(l) for l, ps in programs.items() if not {p.name for p in ps} & set(failed)}
                 needed.save(path, passed)

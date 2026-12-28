@@ -43,8 +43,8 @@ A layer that builds on a changed one is tested at one level, to see that the two
 in the changed layer are for its own tests to find.
 
 Each compiler and kind of build (mode, options, CPU) has its own record of what passed, so the first
-run of each tests everything. A layer that fails is tested again next time. With `-Dlevel` it looks
-at that level only.
+run of each tests everything. A layer that fails is tested again next time. `-Dlevels=scalar,v4`
+makes it choose from those levels only.
 
 Code that is the same text at every level can still go wrong at just one of them, by its rounding or
 its number of lanes. `test-all` is what finds that: run it now and then.
@@ -94,6 +94,10 @@ python build.py test-headers
 The program prints which CPU level, trig, norm and SIMD modes it was built with, checks that the
 CPU has those instructions, then runs every test. It takes Catch's arguments, which `-Dpargs`
 passes on.
+
+`build.py` runs a few tests per process and many processes at a time, so a test must not count on
+another having run before it, or on being the only one to use a file. With `-Dpargs` each program
+runs once, as if started by hand.
 
 Two slower trig accuracy sweeps (10× the angles of the quick ones) are hidden. Run them by their
 tag:

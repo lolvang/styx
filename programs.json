@@ -15,6 +15,12 @@
       "help": "CPU level the tests build styx for (VECMATH_<LEVEL>); a level the target CPU lacks is an error"
     },
     {
+      "name": "levels",
+      "type": "string",
+      "default": "every level the target CPU has",
+      "help": "The CPU levels test needed chooses from, separated by commas: -Dlevels=scalar,v4"
+    },
+    {
       "name": "fast-trig",
       "type": "bool",
       "default": "on with -Dfast-simd, else off",

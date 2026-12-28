@@ -172,6 +172,7 @@ python build.py test -Drun=false -Dcompiler=msvc
 |---|---|---|---|
 | `-Dcompiler=<compiler>` | `clang`, `msvc`, `gcc` | clang | The compiler: clang as zig ships it, MSVC (Windows) or gcc (Linux); programs go to `build/<compiler>/` |
 | `-Dlevel=<level>` | `scalar`, `v1`, `v2`, `avx`, `v3`, `v4`, `neon` | the target CPU's highest | CPU level the tests build styx for (`VECMATH_<LEVEL>`); a level the target CPU lacks is an error |
+| `-Dlevels=<levels>` |  | every level the target CPU has | The CPU levels test needed chooses from, separated by commas: `-Dlevels=scalar,v4` |
 | `-Dfast-trig`, `-Dfast-trig=false` | `true`, `false` | on with `-Dfast-simd`, else off | Fast trigonometry (`VECMATH_FAST_TRIG`) instead of quality; false defines it as 0, which keeps quality trigonometry with `-Dfast-simd` |
 | `-Dfast-simd`, `-Dfast-simd=false` | `true`, `false` | false | Fastest SIMD algorithm per operation, not bit-identical between levels (`VECMATH_FAST_SIMD`) |
 | `-Dmem-poison`, `-Dmem-poison=false` | `true`, `false` | false | Build the tests with `STYX_MEM_POISON`: the arenas poison (under ASan) or fill with 0xDD the memory at and above their position |
