@@ -1,6 +1,6 @@
 # Scenes
 
-Ten larger scenes on the physics layer, each run by the soft step and by AVBD, and by both again
+Eleven larger scenes on the physics layer, each run by the soft step and by AVBD, and by both again
 with fine steps of 1/960 s to compare with. They are there to look at: a page plays the runs side by
 side.
 
@@ -52,6 +52,7 @@ costs something else, so then only times will do.
 | `dance` | 37 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
 | `mixer` | 242 | a column of blocks and rocks falls on a cross that spins above an open floor |
 | `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
+| `pyramid` | 1,015 | a pyramid of boxes settles and falls asleep, and is then blown up from inside |
 | `journey` | 489 | a ball rolls round a loop wider than what is in memory, through walls and heaps |
 
 The trucks' wheels and the mixer's cross are driven by motors on their hinges. The library has no
@@ -87,6 +88,10 @@ spin is left after a landing. As the feet leave the floor it also sets the level
 that will take the dancer to where the script lands, and stops any tumbling. None of this lifts
 them, and in the air nothing acts on them but gravity and the partner's hands.
 
+In `pyramid` the boxes start with 2 cm between the rows and some more to the sides, so they have to
+come to rest before they can sleep. The blast is the scene's own: it wakes every box and gives it a
+speed away from a point low inside, less the further off it is.
+
 In `journey` only a part of the world is in memory: 5 x 5 cells of 6 m round the ball, of a world 72
 m across (`grid.h`). What the ball leaves behind is stored as bytes and removed, and comes back when
 the ball does. On its second lap it meets what it knocked over on the first.
@@ -100,10 +105,10 @@ has the store, and shows what a caller of the grid has to do.
 
 Each scene has a count that says how far it has got, to compare the runs by: bricks moved by more
 than 0.5 m, dominoes and pins fallen, how far the trucks have driven, rocks and figures at the
-bottom, how far the blocks lie from the cross, how far the dancers are from their moves, clumps of
-five rocks or more, and things moved by more than 0.5 m, in memory or not. The clumps first grow in
-number and then fall, as they swallow each other. The dancers' count rises in the jumps, where they
-only aim for the script's points.
+bottom, how far the blocks lie from the cross and the boxes from the blast, how far the dancers are
+from their moves, clumps of five rocks or more, and things moved by more than 0.5 m, in memory or
+not. The clumps first grow in number and then fall, as they swallow each other. The dancers' count
+rises in the jumps, where they only aim for the script's points.
 
 The page draws the count over the graph of times, with the same solver's fine run dashed beside it.
 Where the two part, the steps are too long. Under a fine run the dashed line is the other solver's.

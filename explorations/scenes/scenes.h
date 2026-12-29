@@ -49,6 +49,8 @@ namespace scenes {
     camera                      view;
     uint32                      gate; // a static body's slot, removed at gate_time; or no_body
     fp64                        gate_time;
+    vec3                        blast; // where a charge goes off at blast_time, s, or 0 for none
+    fp64                        blast_time;
     fp64                        attraction; // above 0, m^3/(kg s^2): every body pulls every other
     physics::joint_id           strings[2 * dance_points]; // the springs that pull the dancers
     uint32                      string_count;
@@ -75,8 +77,8 @@ namespace scenes {
     : arena( memory ), scratch( temporary ), grid_memory( cells ), swapped( swaps ),
       w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b, resting ) ), rng( 12345 ),
       seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, gate( physics::no_body ), gate_time( 0 ),
-      attraction( 0 ), string_count( 0 ), holds{}, jumpers{}, jumping( false ), clock( 0 ),
-      sleep( true ), done{ nullptr, nullptr }, trip( nullptr ),
+      blast( 0, 0, 0 ), blast_time( 0 ), attraction( 0 ), string_count( 0 ), holds{}, jumpers{},
+      jumping( false ), clock( 0 ), sleep( true ), done{ nullptr, nullptr }, trip( nullptr ),
       start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
       colour( memory.push_array_zeroed<uint8>( 2000 ) ), threads( nullptr ) {
       for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
@@ -684,7 +686,24 @@ namespace scenes {
   }
 
   // Returns true when it removed the gate.
+  // Throws every body away from the blast, the closest at up to 40 m/s. A caller's own push has to
+  // wake what it pushes.
+  inline void blow_up( stage &s ) {
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      if( !is_loose( s, i ) ) {
+        continue;
+      }
+      const vec3 d = s.w.bodies[i].position - s.blast;
+      physics::wake( s.w, physics::id_of_body( s.w, i ) );
+      s.w.bodies[i].velocity += d * ( 40 / ( len( d ) * ( 1 + dot( d, d ) / 9 ) ) );
+    }
+  }
+
   inline bool act( stage &s, fp64 time, fp64 dt ) {
+    if( s.blast_time > 0 && time >= s.blast_time ) {
+      blow_up( s );
+      s.blast_time = 0;
+    }
     if( s.trip != nullptr ) {
       roll( s, time, dt );
     }
@@ -1182,6 +1201,28 @@ namespace scenes {
     s.seconds = 30;
   }
 
+  // A square pyramid of 1015 boxes, put down with gaps between them. It settles and falls asleep,
+  // and then a charge inside it goes off.
+  inline void pyramid( stage &s ) {
+    s.ground();
+    const uint32 rows = 14;
+    for( uint32 row = 0; row < rows; ++row ) {
+      const uint32 wide = rows - row;
+      const fp64   half = ( wide - 1 ) * 0.5;
+      for( uint32 i = 0; i < wide * wide; ++i ) {
+        const vec3 p( 1.1 * ( i % wide - half ), 0.51 + 1.02 * row, 1.1 * ( i / wide - half ) );
+        const vec3 off( s.rng.drand( -0.02, 0.02 ), 0, s.rng.drand( -0.02, 0.02 ) );
+        const quat turn = quat::rotation_y( s.rng.drand( -0.03, 0.03 ) );
+        s.box( p + off, turn, vec3( 0.5 ), 1000, row % 3 );
+      }
+    }
+    s.blast      = vec3( 0.3, 1.5, 0.2 );
+    s.blast_time = 8;
+    s.done       = progress{ "mean metres from the middle", metres_out };
+    s.view       = camera{ vec3( 0, 5, 0 ), 46, 0.6, 0.3 };
+    s.seconds    = 18;
+  }
+
   // Crates in a heap that gets narrower upwards, `wide` in the lowest row and two deep.
   inline void crates( stage &s, const vec3 &at, const quat &q, uint32 wide, uint32 paint ) {
     const fp64 h = 0.4;
@@ -1286,6 +1327,7 @@ namespace scenes {
     { "dance", "Two figures dance a waltz", dance },
     { "mixer", "Spinning cross under a falling column", mixer },
     { "rubble", "A disc of rocks under its own gravity", rubble },
+    { "pyramid", "A pyramid settles, sleeps and is blown up", pyramid },
     { "journey", "A world loaded round a rolling ball", journey },
   };
 } // namespace scenes

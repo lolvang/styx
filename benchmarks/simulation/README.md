@@ -76,6 +76,7 @@ locals it is 0.33.
 | `physics-worlds` | stacks, asleep, flying; 1,000, 10,000 and 100,000 bodies, up to 10,000 also all with all | ns per body and step | the search for pairs, `find_pairs` and `update_boxes`, as a world grows |
 | `physics-storm` | 100 replaced, pairs, contacts, solver | ns per body and step | 8,000 fast bodies in a whirl over a town of 2,000 static boxes, 100 of them replaced each step |
 | `physics-threads` | mixed, heap, stacks, storm: pairs and boxes, contacts and each solver without a pool and on 2 to 16 threads | ns per body and step | whole steps with either solver, the search for pairs and contacts and the solver shared by the threads of a pool |
+| `physics-scenes` | houses, dominoes, hills, landslide, stairs, mixers, rubble, pyramid: pairs and boxes, their longest step, contacts, sleep and seams, the soft step, without a pool and on 12 threads | ns per body and step | whole steps of scenes like the demos in `explorations/scenes`, with 2,200 to 9,300 bodies |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -264,6 +265,39 @@ rows is checked to have found as many pairs as the one with a broad phase.
 
 `physics-worlds` takes about 10 s a run in each of the step's ten programs, most of it untimed:
 whole steps are taken in between.
+
+### Scenes
+
+| scene | bodies | pairs and boxes | pairs, longest step | contacts | sleep and seams | soft step |
+|---|---:|---:|---:|---:|---:|---:|
+| houses | 5,473 | 81 -> 30 | 260 -> 69 | 1347 -> 311 | 35 -> 39 | 1711 -> 398 |
+| dominoes | 4,801 | 9.3 -> 4.8 | 114 -> 47 | 171 -> 30 | 3.6 -> 4.1 | 207 -> 55 |
+| hills | 9,321 | 8.4 -> 3.3 | 40 -> 21 | 144 -> 18 | 8.5 -> 9.1 | 108 -> 51 |
+| landslide | 4,462 | 212 -> 63 | 310 -> 93 | 3227 -> 481 | 34 -> 39 | 1258 -> 301 |
+| stairs | 2,217 | 97 -> 29 | 281 -> 109 | 109 -> 20 | 14 -> 15 | 2545 -> 434 |
+| mixers | 3,889 | 132 -> 42 | 376 -> 173 | 1504 -> 219 | 20 -> 23 | 915 -> 227 |
+| rubble | 4,000 | 145 -> 35 | 228 -> 61 | 233 -> 31 | 1.0 -> 1.4 | 220 -> 48 |
+| pyramid settling | 4,901 | 58 -> 19 | 359 -> 85 | 855 -> 594 | 47 -> 57 | 2152 -> 464 |
+| pyramid asleep | 4,901 | 0.01 -> 0.01 | 0.04 -> 0.06 | 0.00 -> 0.01 | 0.01 -> 0.01 | 0.14 -> 0.20 |
+| pyramid blown up | 4,901 | 217 -> 77 | 653 -> 314 | 2403 -> 601 | 22 -> 24 | 873 -> 197 |
+
+Legend: ns per body and step, static bodies too, without a pool -> on 12 threads, lower is better;
+2026-12-29, v4, clang, each step the fastest of 3 runs, on 8 cores with 16 threads that are kept
+awake. The steps are taken with sleep, but in the rubble, and with seams.
+
+The storm was made to try the search for pairs hard. These are closer to what a game has, and
+there the search is only 2 to 5 % of a step on one thread, 6 % after the blast, and a quarter in the
+rubble, where little touches. Contacts and the solver take the rest: contacts where rocks and
+bricks lie in heaps, the solver in the stairs, with their 2,000 joints, and in the pyramid.
+
+The search varies by up to 8 % between two runs of the same program. So a change to the trees that
+gains a few percent doesn't show here in time. Count the nodes that the searches visit instead,
+which has no noise.
+
+A pyramid put down with gaps is a hard case for falling asleep: parts of it do and are woken again,
+until all of it sleeps after about 8 s. Asleep it costs next to nothing.
+
+One run of all scenes takes about a minute, without a pool and with one.
 
 ### Several threads
 

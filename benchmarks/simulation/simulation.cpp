@@ -340,6 +340,8 @@ template <class T> static void local_to_world( BenchBlock &block, Runner &r ) {
 
 #include "threaded.h"
 
+#include "scenes.h"
+
 // ---- the simulations --------------------------------------------------------------------------
 
 struct Simulation {
@@ -373,6 +375,8 @@ static const Simulation SIMULATIONS[] = {
   { "physics-threads",
     "steps of 384 to 10,000 bodies, contacts found on 1 to 16 threads (double only)", no_float,
     physics_threads },
+  { "physics-scenes", "scenes like the demos, with 2,200 to 9,400 bodies (double only)", no_float,
+    physics_scenes },
 };
 static const int NSIM = int( sizeof( SIMULATIONS ) / sizeof( SIMULATIONS[0] ) );
 
