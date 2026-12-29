@@ -59,6 +59,10 @@ The trucks' wheels and the mixer's cross are driven by motors on their hinges. T
 gravity between bodies, so in `rubble` the scene does that between the steps, by changing
 velocities: every body pulls every other, summed directly.
 
+In `wrecking` the ball hits once. As it first swings back, the hook that it hangs from is drawn away
+from the house at about the same pace. Otherwise it would swing into the rubble every six seconds and
+wake it, and the time a run takes would say more about that than about the solver.
+
 In `dance` only seven points of each figure are scripted (`dance.h`): the ends of the hips, the head,
 the hands and the feet. A spring pulls each of them after its point, and the joints find where the
 elbows, knees, chest and shoulders go, within the limits of a body. So the joints do the work of

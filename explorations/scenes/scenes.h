@@ -49,6 +49,8 @@ namespace scenes {
     camera                      view;
     uint32                      gate; // a static body's slot, removed at gate_time; or no_body
     fp64                        gate_time;
+    uint32                      hook; // a static body's slot, drawn away from hook_time; or no_body
+    fp64                        hook_time;
     vec3                        blast; // where a charge goes off at blast_time, s, or 0 for none
     fp64                        blast_time;
     fp64                        attraction; // above 0, m^3/(kg s^2): every body pulls every other
@@ -77,10 +79,10 @@ namespace scenes {
     : arena( memory ), scratch( temporary ), grid_memory( cells ), swapped( swaps ),
       w( physics::make_world( 2000, 1000, memory, contacts_a, contacts_b, resting ) ), rng( 12345 ),
       seconds( 15 ), view{ vec3( 0, 0, 0 ), 20, 0, 0 }, gate( physics::no_body ), gate_time( 0 ),
-      blast( 0, 0, 0 ), blast_time( 0 ), attraction( 0 ), string_count( 0 ), holds{}, jumpers{},
-      jumping( false ), clock( 0 ), sleep( true ), done{ nullptr, nullptr }, trip( nullptr ),
-      start( memory.push_array_zeroed<vec3>( 2000 ) ), tracked_count( 0 ),
-      colour( memory.push_array_zeroed<uint8>( 2000 ) ), threads( nullptr ) {
+      hook( physics::no_body ), hook_time( 0 ), blast( 0, 0, 0 ), blast_time( 0 ), attraction( 0 ),
+      string_count( 0 ), holds{}, jumpers{}, jumping( false ), clock( 0 ), sleep( true ),
+      done{ nullptr, nullptr }, trip( nullptr ), start( memory.push_array_zeroed<vec3>( 2000 ) ),
+      tracked_count( 0 ), colour( memory.push_array_zeroed<uint8>( 2000 ) ), threads( nullptr ) {
       for( const geometric::hull_data *&r : rock ) { // 14 points about 0.5 m from the middle
         vec3 points[14];
         for( vec3 &p : points ) {
@@ -685,7 +687,6 @@ namespace scenes {
     b.angular_velocity += asked > most ? change * ( most / asked ) : change;
   }
 
-  // Returns true when it removed the gate.
   // Throws every body away from the blast, the closest at up to 40 m/s. A caller's own push has to
   // wake what it pushes.
   inline void blow_up( stage &s ) {
@@ -699,7 +700,15 @@ namespace scenes {
     }
   }
 
+  // How the wrecking ball's hook is drawn away from the house, m/s and s: about as fast as the ball
+  // swings back from its first hit, so that it goes along and hardly swings after.
+  constexpr fp64 hook_speed = 2.5, hook_seconds = 4;
+
+  // Returns true when it removed the gate.
   inline bool act( stage &s, fp64 time, fp64 dt ) {
+    if( s.hook != physics::no_body && time >= s.hook_time && time < s.hook_time + hook_seconds ) {
+      s.w.bodies[s.hook].position.x -= hook_speed * dt;
+    }
     if( s.blast_time > 0 && time >= s.blast_time ) {
       blow_up( s );
       s.blast_time = 0;
@@ -770,6 +779,8 @@ namespace scenes {
     const quat       turn = quat::rotation_z( std::atan2( -down.x, down.y ) );
     physics::body_id last = s.add( geometric::make_sphere( hook, 0.15 ), 0 );
     s.at( last ).group    = 1;
+    s.hook                = last.slot;
+    s.hook_time           = 3.5;
     for( uint32 i = 0; i < 8; ++i ) {
       const physics::body_id link =
         s.add( geometric::make_segment( hook + down * ( i + 0.5 ), turn, 0.4, 0.1 ), 7800, 3 );
