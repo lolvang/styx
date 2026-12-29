@@ -108,7 +108,8 @@ namespace styx {
       ) {
         geometric::axis_box r = needed;
         if( tree == 1 ) {
-          r = grown( p.exact[slot], p.reach / 2 + p.options.margin );
+          const fp64 turned = travel_of( b, p.options.turning ).turned;
+          r                 = grown( p.exact[slot], p.reach / 2 + p.options.margin + turned );
           // a number of the slot and the update that looks random, below 1
           const uint32 mixed = ( slot * 2654435761u ^ p.updates * 2246822519u ) * 2246822519u;
           const fp64   time  = p.options.ahead * ( 0.5 + ( mixed >> 16 ) / 65536.0 );

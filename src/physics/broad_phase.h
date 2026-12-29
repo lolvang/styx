@@ -32,9 +32,12 @@ namespace styx {
       bool enabled = true;
       // The room that a moving body's box has to each side, m, and how far ahead along its velocity
       // it reaches, s. The latter varies between half and one and a half times this, or bodies that
-      // started together would all leave their boxes in the same step.
-      fp64 margin = 0.05;
-      fp64 ahead  = 4.0 / 60;
+      // started together would all leave their boxes in the same step. Beside that it has room for
+      // as far as its surface turns in the time `turning`, s. More room makes a box last longer,
+      // but it then meets more others.
+      fp64 margin  = 0.03;
+      fp64 ahead   = 4.0 / 60;
+      fp64 turning = 1.0 / 60;
       // Room for the pairs that are kept, per body that the world has room for. While there are
       // more, every body is searched for in every step.
       uint32 pairs_per_body = 16;
