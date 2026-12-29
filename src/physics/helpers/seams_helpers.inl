@@ -30,10 +30,11 @@ namespace styx {
         return s.keys[i].a == m ? p.point_b : p.point_a;
       }
 
-      // Which points of body m's contact i, with P, are covered by Q, which m touches in contact
-      // j, as bits.
+      // Which of the points `open` of body m's contact i, with P, are covered by Q, which m touches
+      // in contact j, as bits.
       inline uint32 covered_points(
-        const world &w, uint32 m, uint32 i, uint32 j, search_boxes &boxes, const seam_options &o
+        const world &w, uint32 m, uint32 i, uint32 j, uint32 open, search_boxes &boxes,
+        const seam_options &o
       ) {
         const contact_side p = side_of( w.contacts, i, m ), q = side_of( w.contacts, j, m );
         const fp64         along  = dot( p.normal, q.normal );
@@ -52,6 +53,9 @@ namespace styx {
         const geometric::shape     sq    = shape_of( w.bodies[q.other] );
         uint32                     covered = 0;
         for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
+          if( ( open >> k & 1u ) == 0 ) {
+            continue;
+          }
           // On Q's surface, taken as the plane where m touches it, or close to it?
           const vec3 at     = point_on_other( w.contacts, i, m, k );
           const fp64 height = dot( at - touch, q.normal );
@@ -119,7 +123,7 @@ namespace styx {
             if( j == i ) {
               continue;
             }
-            done |= covered_points( w, m, own[i], own[j], boxes, o );
+            done |= covered_points( w, m, own[i], own[j], all & ~done, boxes, o );
             if( done == all ) {
               cover[own[i]] = own[j];
             }

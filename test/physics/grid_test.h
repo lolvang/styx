@@ -407,6 +407,16 @@ namespace styx {
       CHECK( u.last.full );
       CHECK( !u.last.settled );
       CHECK( u.bodies_in() <= 30 );
+      // the place that waits comes once those that took the room are gone
+      for( uint32 i = 0; i < u.w.body_count; ++i ) {
+        if( u.w.bodies[i].used ) {
+          remove_body( u.w, id_of_body( u.w, i ) );
+        }
+      }
+      CHECK( u.bodies_in() == 0 );
+      u.move( vec3( 0, 1, -16 ) );
+      CHECK( u.bodies_in() > 0 );
+      CHECK( u.bodies_in() <= 30 );
       for( uint32 i = 0; i < 60; ++i ) {
         u.move( vec3( 500, 1, 0 ) );
       }

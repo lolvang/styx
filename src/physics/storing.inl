@@ -40,11 +40,11 @@ namespace styx {
           p.contacts,
           { from_here.cell[0], from_here.cell[1], from_here.cell[2] }
         };
-        for( uint32 pass = 0; pass < 2; ++pass ) { // the sum is of the others
-          mem::byte_stream s = mem::write_stream( data, helpers::header_size );
-          helpers::pass_header( s, h );
-          h.sum = helpers::sum_of_stored( data, size );
-        }
+        mem::byte_stream s = mem::write_stream( data, helpers::header_size );
+        helpers::pass_header( s, h );
+        h.sum = helpers::sum_of_stored( data, size ); // of all but itself, which is last
+        s.at -= sizeof( h.sum );
+        mem::pass( s, h.sum );
         r.bytes = col::slice<const uint8>{ data, size };
       } else {
         memory.pop( size );

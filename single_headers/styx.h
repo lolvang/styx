@@ -63700,11 +63700,11 @@ namespace styx {
           p.contacts,
           { from_here.cell[0], from_here.cell[1], from_here.cell[2] }
         };
-        for( uint32 pass = 0; pass < 2; ++pass ) { // the sum is of the others
-          mem::byte_stream s = mem::write_stream( data, helpers::header_size );
-          helpers::pass_header( s, h );
-          h.sum = helpers::sum_of_stored( data, size );
-        }
+        mem::byte_stream s = mem::write_stream( data, helpers::header_size );
+        helpers::pass_header( s, h );
+        h.sum = helpers::sum_of_stored( data, size ); // of all but itself, which is last
+        s.at -= sizeof( h.sum );
+        mem::pass( s, h.sum );
         r.bytes = col::slice<const uint8>{ data, size };
       } else {
         memory.pop( size );
@@ -63890,6 +63890,11 @@ namespace styx {
       uint32   *leaving_group = nullptr; // where each one's joined bodies begin in the list
       place_id *leaving_place = nullptr;
       uint32    leaving_count = 0, saved = 0, removed = 0;
+
+      // The next place to load, when the world had no room for it, and what it holds, so that it
+      // isn't looked through at every call while it waits. No bodies: none waits
+      place_id waiting        = {};
+      uint64   waiting_bodies = 0, waiting_joints = 0;
 
       bool       loading    = false;
       grid_place now        = {}; // being loaded
@@ -64274,6 +64279,11 @@ namespace styx {
         place_at( g, place ).state     = place_loaded;
       }
 
+      inline bool has_room( const world &w, uint64 bodies, uint64 joints ) {
+        return bodies <= w.body_capacity - w.body_count + w.free_body_count &&
+               joints <= w.joint_capacity - w.joint_count + w.free_joint_count;
+      }
+
       // Loads what was given. True when the world is too full for the next place.
       inline bool go_on_loading(
         world &w, cell_grid &g, uint32 left, col::slice<const geometric::named_hull> hulls,
@@ -64290,15 +64300,22 @@ namespace styx {
             if( p == nullptr ) {
               return false;
             }
+            if(
+              g.waiting_bodies > 0 && g.waiting == p->id &&
+              !has_room( w, g.waiting_bodies, g.waiting_joints )
+            ) {
+              return true;
+            }
+            g.waiting_bodies       = 0;
             const blocks_seen seen = check_blocks( p->bytes, hulls, scratch );
             if( seen.status != storing_ok ) {
               finish_place( g, p->id, seen.status, lists );
               continue;
             }
-            if(
-              seen.bodies > w.body_capacity - w.body_count + w.free_body_count ||
-              seen.joints > w.joint_capacity - w.joint_count + w.free_joint_count
-            ) {
+            if( !has_room( w, seen.bodies, seen.joints ) ) {
+              g.waiting        = p->id;
+              g.waiting_bodies = seen.bodies;
+              g.waiting_joints = seen.joints;
               return true;
             }
             g.loading    = true;
@@ -64363,9 +64380,10 @@ namespace styx {
         const world &w, cell_grid &g, const grid_cell &middle, bool open, work_lists &lists,
         mem::arena_ref scratch
       ) {
-        g.middle  = middle;
-        g.open    = open;
-        g.emptied = !open;
+        g.middle         = middle;
+        g.waiting_bodies = 0; // it may be dropped here, and come back with other bytes
+        g.open           = open;
+        g.emptied        = !open;
         for( uint32 i = 0; i < g.place_count; ++i ) {
           grid_place &p = g.places[i];
           if( p.state != place_absent && !is_round( g, p.id ) ) {
@@ -64762,10 +64780,11 @@ namespace styx {
         return s.keys[i].a == m ? p.point_b : p.point_a;
       }
 
-      // Which points of body m's contact i, with P, are covered by Q, which m touches in contact
-      // j, as bits.
+      // Which of the points `open` of body m's contact i, with P, are covered by Q, which m touches
+      // in contact j, as bits.
       inline uint32 covered_points(
-        const world &w, uint32 m, uint32 i, uint32 j, search_boxes &boxes, const seam_options &o
+        const world &w, uint32 m, uint32 i, uint32 j, uint32 open, search_boxes &boxes,
+        const seam_options &o
       ) {
         const contact_side p = side_of( w.contacts, i, m ), q = side_of( w.contacts, j, m );
         const fp64         along  = dot( p.normal, q.normal );
@@ -64784,6 +64803,9 @@ namespace styx {
         const geometric::shape     sq    = shape_of( w.bodies[q.other] );
         uint32                     covered = 0;
         for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
+          if( ( open >> k & 1u ) == 0 ) {
+            continue;
+          }
           // On Q's surface, taken as the plane where m touches it, or close to it?
           const vec3 at     = point_on_other( w.contacts, i, m, k );
           const fp64 height = dot( at - touch, q.normal );
@@ -64851,7 +64873,7 @@ namespace styx {
             if( j == i ) {
               continue;
             }
-            done |= covered_points( w, m, own[i], own[j], boxes, o );
+            done |= covered_points( w, m, own[i], own[j], all & ~done, boxes, o );
             if( done == all ) {
               cover[own[i]] = own[j];
             }

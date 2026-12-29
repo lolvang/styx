@@ -100,6 +100,11 @@ namespace styx {
       place_id *leaving_place = nullptr;
       uint32    leaving_count = 0, saved = 0, removed = 0;
 
+      // The next place to load, when the world had no room for it, and what it holds, so that it
+      // isn't looked through at every call while it waits. No bodies: none waits
+      place_id waiting        = {};
+      uint64   waiting_bodies = 0, waiting_joints = 0;
+
       bool       loading    = false;
       grid_place now        = {}; // being loaded
       usize      next_block = 0;

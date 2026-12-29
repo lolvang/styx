@@ -306,6 +306,11 @@ namespace styx {
         place_at( g, place ).state     = place_loaded;
       }
 
+      inline bool has_room( const world &w, uint64 bodies, uint64 joints ) {
+        return bodies <= w.body_capacity - w.body_count + w.free_body_count &&
+               joints <= w.joint_capacity - w.joint_count + w.free_joint_count;
+      }
+
       // Loads what was given. True when the world is too full for the next place.
       inline bool go_on_loading(
         world &w, cell_grid &g, uint32 left, col::slice<const geometric::named_hull> hulls,
@@ -322,15 +327,22 @@ namespace styx {
             if( p == nullptr ) {
               return false;
             }
+            if(
+              g.waiting_bodies > 0 && g.waiting == p->id &&
+              !has_room( w, g.waiting_bodies, g.waiting_joints )
+            ) {
+              return true;
+            }
+            g.waiting_bodies       = 0;
             const blocks_seen seen = check_blocks( p->bytes, hulls, scratch );
             if( seen.status != storing_ok ) {
               finish_place( g, p->id, seen.status, lists );
               continue;
             }
-            if(
-              seen.bodies > w.body_capacity - w.body_count + w.free_body_count ||
-              seen.joints > w.joint_capacity - w.joint_count + w.free_joint_count
-            ) {
+            if( !has_room( w, seen.bodies, seen.joints ) ) {
+              g.waiting        = p->id;
+              g.waiting_bodies = seen.bodies;
+              g.waiting_joints = seen.joints;
               return true;
             }
             g.loading    = true;
@@ -395,9 +407,10 @@ namespace styx {
         const world &w, cell_grid &g, const grid_cell &middle, bool open, work_lists &lists,
         mem::arena_ref scratch
       ) {
-        g.middle  = middle;
-        g.open    = open;
-        g.emptied = !open;
+        g.middle         = middle;
+        g.waiting_bodies = 0; // it may be dropped here, and come back with other bytes
+        g.open           = open;
+        g.emptied        = !open;
         for( uint32 i = 0; i < g.place_count; ++i ) {
           grid_place &p = g.places[i];
           if( p.state != place_absent && !is_round( g, p.id ) ) {
