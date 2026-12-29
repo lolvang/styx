@@ -52457,6 +52457,12 @@ namespace styx {
         return up;
       }
 
+      // Whether neither body moves yet, and one of them only because it sleeps. Those that were
+      // raised count as moving from when their pairs are searched.
+      inline bool rests_yet( const world &w, const uint8 *up, uint32 a, uint32 b ) {
+        return up[a] != 1 && up[b] != 1 && ( w.bodies[a].asleep || w.bodies[b].asleep );
+      }
+
       // Whether neither body moves, and one of them only because it sleeps.
       inline bool rests( const world &w, const uint8 *up, uint32 a, uint32 b ) {
         return !up[a] && !up[b] && ( w.bodies[a].asleep || w.bodies[b].asleep );
@@ -52552,50 +52558,59 @@ namespace styx {
         uint8  *up; // moving_bodies
         uint32 *slots;
         uint32  count, done;
+        // Per slot, whether its island was raised, and with which time, or raised_by_hit.
+        uint8 *raised;
+        fp64  *with;
       };
+
+      constexpr fp64 raised_by_hit = -1; // below any time
+
+      // Whether raising the slot's island again would change nothing.
+      inline bool is_raised( const raised_bodies &r, uint32 slot, fp64 with ) {
+        return r.raised[slot] && r.with[slot] <= with;
+      }
 
       // Raises a body that sleeps and all that it fell asleep with. With `hit` also what those have
       // contacts set aside with (raise_neighbours), as the blow goes on to them.
+      //
+      // An island is touched in many places at once, so what it was raised with is kept: walking
+      // round all of it for each of them would take the square of its size.
       inline void raise_island( world &w, raised_bodies &r, uint32 slot, bool hit ) {
-        if( w.bodies[slot].frozen ) {
+        const fp64 time = hit ? 0 : w.bodies[slot].sleep_time, with = hit ? raised_by_hit : time;
+        if( w.bodies[slot].frozen || is_raised( r, slot, with ) ) {
           return;
         }
-        const fp64 time = hit ? 0 : w.bodies[slot].sleep_time;
-        uint32     at   = slot;
+        uint32 at = slot;
         do {
           body &b = w.bodies[at];
           if( b.asleep ) { // how long it counts as slow once awake: no longer than what woke it
             b.sleep_time = r.up[at] == 0 ? time : std::fmin( b.sleep_time, time );
+            if( r.up[at] == 0 ) {
+              r.slots[r.count++] = at;
+            }
+            if( r.up[at] != 1 ) {
+              r.up[at] = hit ? 3 : r.up[at] == 0 ? 2 : r.up[at];
+            }
           }
-          if( w.bodies[at].asleep && r.up[at] == 0 ) {
-            r.slots[r.count++] = at;
-          }
-          if( w.bodies[at].asleep && r.up[at] != 1 ) {
-            r.up[at] = hit ? 3 : r.up[at] == 0 ? 2 : r.up[at];
-          }
-          at = w.bodies[at].next_asleep;
+          r.raised[at] = 1;
+          r.with[at]   = with;
+          at           = b.next_asleep;
         } while( at != slot && at != no_island );
       }
 
-      // The islands of which a body was woken since the last search.
+      // The islands of which a body was woken since the last search. What is awake and in none has
+      // nothing to raise, and is marked so.
       inline void raise_woken( world &w, raised_bodies &r ) {
         for( uint32 k = 0; k < w.active.count; ++k ) {
           const uint32 i = w.active.slots[k];
-          if( !w.bodies[i].asleep ) {
+          if( w.bodies[i].asleep ) {
+            continue;
+          }
+          if( w.bodies[i].next_asleep == no_island ) {
+            r.raised[i] = 1;
+            r.with[i]   = raised_by_hit;
+          } else {
             raise_island( w, r, i, false );
-          }
-        }
-      }
-
-      // Those that a contact found from `from` on wakes.
-      inline void raise_touched( world &w, raised_bodies &r, uint32 from ) {
-        for( uint32 i = from; i < w.contacts.count; ++i ) {
-          const contact_key &c = w.contacts.keys[i];
-          if( disturbs( w, c.b ) ) {
-            raise_island( w, r, c.a, true );
-          }
-          if( disturbs( w, c.a ) ) {
-            raise_island( w, r, c.b, true );
           }
         }
       }
@@ -60165,8 +60180,8 @@ namespace styx {
     // Takes sizeof( contact_pair ) per pair from the world's contact arenas, which it uses by
     // turns, a quarter more when it needs more than before, and sizeof( resting_contact ) per
     // contact set aside from the third. Scratch is given back: 60 KB for one pair's manifold at a
-    // time, or 90 KB with hulls of 128 vertices, 5 bytes per body, and when an island wakes its
-    // contacts once more and its pairs, 8 bytes each.
+    // time, or 90 KB with hulls of 128 vertices, 14 bytes per body, and when an island wakes its
+    // pairs and all others once more, 8 bytes each.
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.
@@ -60976,25 +60991,86 @@ namespace styx {
         }
       }
 
-      // Brings the contacts from `first` on, sorted like those before them, into their order.
-      // Scratch holds them meanwhile.
-      inline void merge_contacts( contact_set &s, uint32 first, mem::arena_ref scratch ) {
-        const usize   mark = scratch.pos();
-        uint32        b = s.count - first, a = first, to = s.count;
-        contact_pair *later = scratch.push_array<contact_pair>( b );
-        for( uint32 i = 0; i < b; ++i ) {
-          later[i] = contact_at( s, first + i );
+      // Whether a touch by `by` would wake the body in the slot, or those that it slept with.
+      inline bool would_raise( const world &w, const raised_bodies &r, uint32 slot, uint32 by ) {
+        if( is_raised( r, slot, raised_by_hit ) ) {
+          return false;
         }
-        while( b > 0 ) {
-          const contact_pair &last = later[b - 1];
-          if( a > 0 && !comes_before( s.keys[a - 1], body_pair{ last.key.a, last.key.b } ) ) {
-            move_contact( s, --to, --a );
-          } else {
-            put_contact( s, --to, last );
-            --b;
+        const body &b = w.bodies[slot];
+        return ( b.asleep || b.next_asleep != no_island ) && !b.frozen && disturbs( w, by );
+      }
+
+      // Raises the islands that something fast touches in one of the pairs. The contacts are not
+      // kept, as the search afterwards has all pairs, those of what is raised too. They are only
+      // computed until an island is raised, so there are few.
+      inline void raise_touched(
+        world &w, raised_bodies &r, const pair_search &s, col::slice<body_pair> pairs,
+        mem::arena_ref scratch
+      ) {
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const body_pair p = pairs.data[i];
+          const bool      a = would_raise( w, r, p.a, p.b ), b = would_raise( w, r, p.b, p.a );
+          if( !( a || b ) || rests_yet( w, r.up, p.a, p.b ) ) {
+            continue;
+          }
+          const uint32 next = first_not_before( w.last_contacts, 0, p );
+          if( search_pair( s, p, next, scratch ).key.count == 0 ) {
+            continue;
+          }
+          if( a ) {
+            raise_island( w, r, p.a, true );
+          }
+          if( b ) {
+            raise_island( w, r, p.b, true );
           }
         }
-        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Two sorted lists of pairs in one, without those of the first that rest yet. Scratch's last
+      // block.
+      inline col::slice<body_pair> merge_pairs(
+        const world &w, const uint8 *up, col::slice<body_pair> pairs, col::slice<body_pair> more,
+        mem::arena_ref scratch
+      ) {
+        const by_slots by;
+        body_pair     *all = scratch.push_array<body_pair>( pairs.count + more.count );
+        usize          n = 0, j = 0;
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const body_pair p = pairs.data[i];
+          while( j < more.count && by.key( more.data[j] ) < by.key( p ) ) {
+            all[n++] = more.data[j++];
+          }
+          all[n] = p;
+          n += rests_yet( w, up, p.a, p.b ) ? 0 : 1;
+        }
+        while( j < more.count ) {
+          all[n++] = more.data[j++];
+        }
+        return col::slice<body_pair>{ all, n };
+      }
+
+      // Raises what wakes in this search, and returns all pairs that it then has: those given,
+      // and those of what is raised.
+      inline col::slice<body_pair> raise_all(
+        world &w, raised_bodies &r, col::slice<body_pair> pairs, const contact_options &o,
+        fp64 ahead, mem::arena_ref scratch
+      ) {
+        const pair_search s = { &w, pairs.data, r.up, &o, ahead };
+        raise_woken( w, r );
+        raise_touched( w, r, s, pairs, scratch );
+        // what wakes touches others, which may wake more
+        while( r.done < r.count ) {
+          raise_neighbours( w, r );
+          const col::slice<const uint32> fresh{ r.slots + r.done, r.count - r.done };
+          const col::slice<body_pair> theirs = pairs_of_raised( w, r.up, fresh, o.reach, scratch );
+          pairs                              = merge_pairs( w, r.up, pairs, theirs, scratch );
+          for( usize i = 0; i < fresh.count; ++i ) {
+            r.up[fresh.data[i]] = 1;
+          }
+          r.done += uint32( fresh.count );
+          raise_touched( w, r, s, theirs, scratch );
+        }
+        return pairs;
       }
     } // namespace helpers
 
@@ -61011,32 +61087,14 @@ namespace styx {
       ++w.searches;
       const usize            mark = scratch.pos();
       helpers::raised_bodies raised;
-      raised.up    = helpers::moving_bodies( w, scratch );
-      raised.slots = scratch.push_array<uint32>( w.body_count );
+      raised.up     = helpers::moving_bodies( w, scratch );
+      raised.slots  = scratch.push_array<uint32>( w.body_count );
+      raised.raised = scratch.push_array_zeroed<uint8>( w.body_count );
+      raised.with   = scratch.push_array<fp64>( w.body_count );
       raised.count = raised.done = 0;
       helpers::set_resting_aside( w, raised.up );
-      helpers::raise_woken( w, raised );
+      pairs = helpers::raise_all( w, raised, pairs, o, ahead, scratch );
       helpers::search_pairs( w, pairs, raised.up, o, ahead, scratch, me );
-      helpers::raise_touched( w, raised, 0 );
-      // what wakes has contacts of its own, which may wake more
-      while( raised.done < raised.count ) {
-        helpers::raise_neighbours( w, raised );
-        const usize                    before = scratch.pos();
-        const col::slice<const uint32> fresh{
-          raised.slots + raised.done, raised.count - raised.done
-        };
-        const uint32                found = w.contacts.count;
-        const col::slice<body_pair> theirs =
-          helpers::pairs_of_raised( w, raised.up, fresh, o.reach, scratch );
-        helpers::search_pairs( w, theirs, raised.up, o, ahead, scratch, me );
-        for( usize i = 0; i < fresh.count; ++i ) {
-          raised.up[fresh.data[i]] = 1;
-        }
-        raised.done += uint32( fresh.count );
-        helpers::raise_touched( w, raised, found );
-        helpers::merge_contacts( w.contacts, found, scratch );
-        scratch.pop( scratch.pos() - before );
-      }
       helpers::release_resting( w, raised, scratch );
       for( uint32 i = 0; i < raised.count; ++i ) {
         const fp64 time = w.bodies[raised.slots[i]].sleep_time;

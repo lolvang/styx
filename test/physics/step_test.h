@@ -731,7 +731,7 @@ namespace styx {
       s.o.sleep.time        = 0.1;
       s.o.sleep.gentle_wait = 0; // many fall asleep on their own
       s.add_ground();
-      uint32 missing = 0, split = 0, faults = 0, rested = 0, woken = 0;
+      uint32 missing = 0, split = 0, faults = 0, rested = 0, woken = 0, unsorted = 0;
       for( uint32 k = 0; k < steps; ++k ) {
         if( k < 40 || k % 8 == 0 ) {
           const uint32 slot = uint32( rng.next() % s.w.body_count );
@@ -763,6 +763,10 @@ namespace styx {
         const uint32 *island = wake_islands( s.w, s.scratch );
         faults += faults_of_resting( s.w );
         rested += s.w.resting.held;
+        for( uint32 j = 1; j < s.w.contacts.count; ++j ) { // by a, then b, and none twice
+          const contact_key &c = s.w.contacts.keys[j];
+          unsorted += ph::comes_before( s.w.contacts.keys[j - 1], body_pair{ c.a, c.b } ) ? 0 : 1;
+        }
         for( uint32 i = 0; i < s.w.body_count; ++i ) {
           const body &b = s.w.bodies[i];
           slept -= b.asleep ? 1 : 0;
@@ -790,11 +794,41 @@ namespace styx {
       CHECK( missing == 0 );
       CHECK( split == 0 );
       CHECK( faults == 0 );
+      CHECK( unsorted == 0 );
       CHECK( woken > steps / 20 );
       CHECK( rested > steps * 5 / 2 );
       CHECK( s.w.resting.count < 400 ); // the places are used again
     }
     TEST_CASE( "physics_step_resting_contacts" ) { resting_contacts_hold( 200 ); }
+
+    // An island that is touched in many places is walked round once: again only for a hit, after it
+    // was woken, or with a shorter time. Else a large one would take the square of its size.
+    TEST_CASE( "physics_step_island_raised_once" ) {
+      step_scene s( 8 );
+      s.add_ground();
+      for( uint32 i = 0; i < 6; ++i ) {
+        s.add_cube( vec3( i, 0.5, 0 ) );
+      }
+      s.run( 120 );
+      uint8             up[8] = {}, raised[8] = {};
+      uint32            slots[8];
+      fp64              with[8];
+      ph::raised_bodies r = { up, slots, 0, 0, raised, with };
+      REQUIRE( ( s.w.bodies[1].asleep && s.w.bodies[1].next_asleep != no_island ) );
+      ph::raise_island( s.w, r, 1, false );
+      const uint32 count = r.count;
+      CHECK( count > 1 );
+      const uint32 last = slots[count - 1];
+      CHECK( up[last] == 2 );
+      ph::raise_island( s.w, r, last, true );
+      CHECK( r.count == count );
+      CHECK( up[1] == 3 );
+      up[1] = 2; // a third walk would set it again
+      ph::raise_island( s.w, r, last, true );
+      ph::raise_island( s.w, r, last, false );
+      CHECK( up[1] == 2 );
+      CHECK( r.count == count );
+    }
 
     // How many bodies differ in anything that a step reads.
     inline uint32 bodies_apart( const world &a, const world &b ) {

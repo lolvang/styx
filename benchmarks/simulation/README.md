@@ -270,16 +270,16 @@ whole steps are taken in between.
 
 | scene | bodies | pairs and boxes | pairs, longest step | contacts | sleep and seams | soft step |
 |---|---:|---:|---:|---:|---:|---:|
-| houses | 5,473 | 81 -> 30 | 260 -> 69 | 1347 -> 311 | 35 -> 39 | 1711 -> 398 |
-| dominoes | 4,801 | 9.3 -> 4.8 | 114 -> 47 | 171 -> 30 | 3.6 -> 4.1 | 207 -> 55 |
-| hills | 9,321 | 8.4 -> 3.3 | 40 -> 21 | 144 -> 18 | 8.5 -> 9.1 | 108 -> 51 |
-| landslide | 4,462 | 212 -> 63 | 310 -> 93 | 3227 -> 481 | 34 -> 39 | 1258 -> 301 |
-| stairs | 2,217 | 97 -> 29 | 281 -> 109 | 109 -> 20 | 14 -> 15 | 2545 -> 434 |
-| mixers | 3,889 | 132 -> 42 | 376 -> 173 | 1504 -> 219 | 20 -> 23 | 915 -> 227 |
-| rubble | 4,000 | 145 -> 35 | 228 -> 61 | 233 -> 31 | 1.0 -> 1.4 | 220 -> 48 |
-| pyramid settling | 4,901 | 58 -> 19 | 359 -> 85 | 855 -> 594 | 47 -> 57 | 2152 -> 464 |
-| pyramid asleep | 4,901 | 0.01 -> 0.01 | 0.04 -> 0.06 | 0.00 -> 0.01 | 0.01 -> 0.01 | 0.14 -> 0.20 |
-| pyramid blown up | 4,901 | 217 -> 77 | 653 -> 314 | 2403 -> 601 | 22 -> 24 | 873 -> 197 |
+| houses | 5,473 | 79 -> 28 | 228 -> 68 | 1255 -> 235 | 33 -> 38 | 1665 -> 392 |
+| dominoes | 4,801 | 9.1 -> 4.8 | 111 -> 45 | 168 -> 29 | 3.6 -> 4.2 | 205 -> 56 |
+| hills | 9,321 | 8.2 -> 3.3 | 39 -> 24 | 142 -> 18 | 8.5 -> 9.5 | 107 -> 52 |
+| landslide | 4,462 | 206 -> 63 | 301 -> 94 | 3088 -> 442 | 33 -> 40 | 1259 -> 299 |
+| stairs | 2,217 | 93 -> 28 | 268 -> 105 | 103 -> 19 | 14 -> 14 | 2476 -> 430 |
+| mixers | 3,889 | 128 -> 40 | 406 -> 169 | 1458 -> 185 | 20 -> 22 | 931 -> 219 |
+| rubble | 4,000 | 143 -> 34 | 231 -> 62 | 229 -> 31 | 1.0 -> 1.4 | 232 -> 48 |
+| pyramid settling | 4,901 | 57 -> 18 | 348 -> 76 | 535 -> 242 | 44 -> 55 | 2152 -> 461 |
+| pyramid asleep | 4,901 | 0.00 -> 0.00 | 0.04 -> 0.04 | 0.01 -> 0.02 | 0.01 -> 0.01 | 0.14 -> 0.20 |
+| pyramid blown up | 4,901 | 212 -> 76 | 611 -> 306 | 2032 -> 249 | 22 -> 24 | 869 -> 193 |
 
 Legend: ns per body and step, static bodies too, without a pool -> on 12 threads, lower is better;
 2026-12-29, v4, clang, each step the fastest of 3 runs, on 8 cores with 16 threads that are kept
@@ -296,6 +296,10 @@ which has no noise.
 
 A pyramid put down with gaps is a hard case for falling asleep: parts of it do and are woken again,
 until all of it sleeps after about 8 s. Asleep it costs next to nothing.
+
+The longest step for the contacts in the pyramid takes 5 ms on 12 threads, when all of it wakes, and
+18 to 20 ms on one, just after the blast. While it settles, the contacts gain less from threads than
+elsewhere, as reading and writing them takes most of the time.
 
 One run of all scenes takes about a minute, without a pool and with one.
 

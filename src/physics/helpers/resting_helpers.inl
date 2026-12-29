@@ -22,6 +22,12 @@ namespace styx {
         return up;
       }
 
+      // Whether neither body moves yet, and one of them only because it sleeps. Those that were
+      // raised count as moving from when their pairs are searched.
+      inline bool rests_yet( const world &w, const uint8 *up, uint32 a, uint32 b ) {
+        return up[a] != 1 && up[b] != 1 && ( w.bodies[a].asleep || w.bodies[b].asleep );
+      }
+
       // Whether neither body moves, and one of them only because it sleeps.
       inline bool rests( const world &w, const uint8 *up, uint32 a, uint32 b ) {
         return !up[a] && !up[b] && ( w.bodies[a].asleep || w.bodies[b].asleep );
@@ -117,50 +123,59 @@ namespace styx {
         uint8  *up; // moving_bodies
         uint32 *slots;
         uint32  count, done;
+        // Per slot, whether its island was raised, and with which time, or raised_by_hit.
+        uint8 *raised;
+        fp64  *with;
       };
+
+      constexpr fp64 raised_by_hit = -1; // below any time
+
+      // Whether raising the slot's island again would change nothing.
+      inline bool is_raised( const raised_bodies &r, uint32 slot, fp64 with ) {
+        return r.raised[slot] && r.with[slot] <= with;
+      }
 
       // Raises a body that sleeps and all that it fell asleep with. With `hit` also what those have
       // contacts set aside with (raise_neighbours), as the blow goes on to them.
+      //
+      // An island is touched in many places at once, so what it was raised with is kept: walking
+      // round all of it for each of them would take the square of its size.
       inline void raise_island( world &w, raised_bodies &r, uint32 slot, bool hit ) {
-        if( w.bodies[slot].frozen ) {
+        const fp64 time = hit ? 0 : w.bodies[slot].sleep_time, with = hit ? raised_by_hit : time;
+        if( w.bodies[slot].frozen || is_raised( r, slot, with ) ) {
           return;
         }
-        const fp64 time = hit ? 0 : w.bodies[slot].sleep_time;
-        uint32     at   = slot;
+        uint32 at = slot;
         do {
           body &b = w.bodies[at];
           if( b.asleep ) { // how long it counts as slow once awake: no longer than what woke it
             b.sleep_time = r.up[at] == 0 ? time : std::fmin( b.sleep_time, time );
+            if( r.up[at] == 0 ) {
+              r.slots[r.count++] = at;
+            }
+            if( r.up[at] != 1 ) {
+              r.up[at] = hit ? 3 : r.up[at] == 0 ? 2 : r.up[at];
+            }
           }
-          if( w.bodies[at].asleep && r.up[at] == 0 ) {
-            r.slots[r.count++] = at;
-          }
-          if( w.bodies[at].asleep && r.up[at] != 1 ) {
-            r.up[at] = hit ? 3 : r.up[at] == 0 ? 2 : r.up[at];
-          }
-          at = w.bodies[at].next_asleep;
+          r.raised[at] = 1;
+          r.with[at]   = with;
+          at           = b.next_asleep;
         } while( at != slot && at != no_island );
       }
 
-      // The islands of which a body was woken since the last search.
+      // The islands of which a body was woken since the last search. What is awake and in none has
+      // nothing to raise, and is marked so.
       inline void raise_woken( world &w, raised_bodies &r ) {
         for( uint32 k = 0; k < w.active.count; ++k ) {
           const uint32 i = w.active.slots[k];
-          if( !w.bodies[i].asleep ) {
+          if( w.bodies[i].asleep ) {
+            continue;
+          }
+          if( w.bodies[i].next_asleep == no_island ) {
+            r.raised[i] = 1;
+            r.with[i]   = raised_by_hit;
+          } else {
             raise_island( w, r, i, false );
-          }
-        }
-      }
-
-      // Those that a contact found from `from` on wakes.
-      inline void raise_touched( world &w, raised_bodies &r, uint32 from ) {
-        for( uint32 i = from; i < w.contacts.count; ++i ) {
-          const contact_key &c = w.contacts.keys[i];
-          if( disturbs( w, c.b ) ) {
-            raise_island( w, r, c.a, true );
-          }
-          if( disturbs( w, c.a ) ) {
-            raise_island( w, r, c.b, true );
           }
         }
       }
