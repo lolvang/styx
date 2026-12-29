@@ -250,12 +250,36 @@ namespace styx {
         return r;
       }
 
+      // The values along d of points already loaded.
+      template <class L>
+      STYX_FORCE_INLINE typename L::reg sum_along(
+        const typename L::reg &x, const typename L::reg &y, const typename L::reg &z,
+        const along_dir<L> &d
+      ) {
+        return L::add( L::add( L::mul( x, d.dx ), L::mul( y, d.dy ) ), L::mul( z, d.dz ) );
+      }
+
       // furthest_along's two layouts: the values along d of A::lanes_t::width points, at( i, e, d )
-      // repeating point i past e, full( i, d ) with them all there (no clamps).
+      // repeating point i past e, full( i, d ) with them all there (no clamps). load and load_full
+      // only load them, for several directions.
       struct along_soa {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp64              *x, *y, *z;
+        STYX_FORCE_INLINE void   load(
+          usize i, usize e, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::load( x, i, e );
+          py = lanes::load( y, i, e );
+          pz = lanes::load( z, i, e );
+        }
+        STYX_FORCE_INLINE void load_full(
+          usize i, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::loadu( x + i );
+          py = lanes::loadu( y + i );
+          pz = lanes::loadu( z + i );
+        }
         STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
@@ -281,6 +305,20 @@ namespace styx {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp32              *x, *y, *z;
+        STYX_FORCE_INLINE void   load(
+          usize i, usize e, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::load( x, i, e );
+          py = lanes::load( y, i, e );
+          pz = lanes::load( z, i, e );
+        }
+        STYX_FORCE_INLINE void load_full(
+          usize i, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::loadu( x + i );
+          py = lanes::loadu( y + i );
+          pz = lanes::loadu( z + i );
+        }
         STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
@@ -301,28 +339,35 @@ namespace styx {
 
       // vec3 points transposed into x, y and z by L's load_aos: the level's lanes, or at AVX-512
       // wide_lanes, 8 points a register.
-      template <class L> struct along_aos_in {
+      // Point is vec3, or vec3f, whose values are widened to fp64 as they load.
+      template <class L, class Point = vec3> struct along_aos_in {
         using lanes_t = L;
-        typedef typename L::reg      reg;
-        typedef along_dir<L>         dir;
-        const vec3                  *p;
-        static STYX_FORCE_INLINE reg of( const reg &x, const reg &y, const reg &z, const dir &d ) {
-          return L::add( L::add( L::mul( x, d.dx ), L::mul( y, d.dy ) ), L::mul( z, d.dz ) );
+        typedef typename L::reg reg;
+        typedef along_dir<L>    dir;
+        const Point            *p;
+        STYX_FORCE_INLINE void  load( usize i, usize e, reg &x, reg &y, reg &z ) const {
+          L::load_aos( p, i, e, x, y, z );
+        }
+        STYX_FORCE_INLINE void load_full( usize i, reg &x, reg &y, reg &z ) const {
+          L::load_aos_full( p, i, x, y, z );
         }
         STYX_FORCE_INLINE reg at( usize i, usize e, const dir &d ) const {
           reg x, y, z;
           L::load_aos( p, i, e, x, y, z );
-          return of( x, y, z, d );
+          return sum_along<L>( x, y, z, d );
         }
         STYX_FORCE_INLINE reg full( usize i, const dir &d ) const {
           reg x, y, z;
           L::load_aos_full( p, i, x, y, z );
-          return of( x, y, z, d );
+          return sum_along<L>( x, y, z, d );
         }
       };
       typedef along_aos_in<lanes> along_aos;
 #if defined( VECMATH_HAS_AVX512 )
-      typedef along_aos_in<wide_lanes> along_aos_wide;
+      typedef along_aos_in<wide_lanes>        along_aos_wide;
+      typedef along_aos_in<wide_lanes, vec3f> along_aos_f; // the widest, for either
+#else
+      typedef along_aos_in<lanes, vec3f> along_aos_f;
 #endif
 
       // width points at a time, each lane keeping its largest dot product with d and the index of
@@ -438,6 +483,54 @@ namespace styx {
           }
         }
         return 0; // only with NaN in d or the points
+      }
+
+      // The least and the most along three directions, a register of points at a time, loaded once
+      // for all three. Six comparisons for each keep the CPU as busy as their chains let it, so one
+      // chain is enough.
+      template <class A>
+      STYX_FORCE_INLINE extents_res extents_along( const A &a, usize n, const mat3 &m ) {
+        typedef typename A::lanes_t L;
+        typedef typename L::reg     reg;
+        const typename A::dir       d[3] =
+          { along_dir_of<L>( m( 0 ) ), along_dir_of<L>( m( 1 ) ), along_dir_of<L>( m( 2 ) ) };
+        constexpr usize W = L::width;
+        reg             x, y, z, least[3], most[3];
+        if( n >= W ) {
+          a.load_full( 0, x, y, z );
+        } else {
+          a.load( 0, n, x, y, z );
+        }
+        for( uint32 k = 0; k < 3; ++k ) {
+          least[k] = most[k] = sum_along<L>( x, y, z, d[k] );
+        }
+        usize i = W;
+        for( ; i + W <= n; i += W ) {
+          a.load_full( i, x, y, z );
+          for( uint32 k = 0; k < 3; ++k ) {
+            const reg v = sum_along<L>( x, y, z, d[k] );
+            least[k]    = L::emin( least[k], v );
+            most[k]     = L::emax( most[k], v );
+          }
+        }
+        if( i < n && n >= W ) { // the last W points, some of them again
+          a.load_full( n - W, x, y, z );
+          for( uint32 k = 0; k < 3; ++k ) {
+            const reg v = sum_along<L>( x, y, z, d[k] );
+            least[k]    = L::emin( least[k], v );
+            most[k]     = L::emax( most[k], v );
+          }
+        }
+        return extents_res{
+          vec3(
+            L::first( L::hmin( least[0] ) ), L::first( L::hmin( least[1] ) ),
+            L::first( L::hmin( least[2] ) )
+          ),
+          vec3(
+            L::first( L::hmax( most[0] ) ), L::first( L::hmax( most[1] ) ),
+            L::first( L::hmax( most[2] ) )
+          )
+        };
       }
 
       // The search for few points, the chains from extremes_level::chains_from on.

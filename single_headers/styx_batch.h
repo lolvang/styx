@@ -19368,6 +19368,32 @@ namespace styx {
           z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
         }
 
+        // The same of vec3f, transposed as floats and then widened.
+        static STYX_FORCE_INLINE void widen_aos(
+          const vec3f &p0, const vec3f &p1, const vec3f &p2, const vec3f &p3, reg &x, reg &y, reg &z
+        ) {
+          const __m128 t0 = _mm_unpacklo_ps( p0.s, p1.s ); // [ x0 x1 y0 y1 ]
+          const __m128 t1 = _mm_unpackhi_ps( p0.s, p1.s ); // [ z0 z1 . . ]
+          const __m128 t2 = _mm_unpacklo_ps( p2.s, p3.s );
+          const __m128 t3 = _mm_unpackhi_ps( p2.s, p3.s );
+          x               = _mm256_cvtps_pd( _mm_movelh_ps( t0, t2 ) );
+          y               = _mm256_cvtps_pd( _mm_movehl_ps( t2, t0 ) );
+          z               = _mm256_cvtps_pd( _mm_movelh_ps( t1, t3 ) );
+        }
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          widen_aos(
+            p[i], p[i + 1 < e ? i + 1 : i], p[i + 2 < e ? i + 2 : i], p[i + 3 < e ? i + 3 : i], x,
+            y, z
+          );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1], p[i + 2], p[i + 3], x, y, z );
+        }
+
         // Points p[idx[0]], p[idx[s]], p[idx[2 s]], p[idx[3 s]] (s = stride), all four, transposed:
         // for padded arrays, no clamps.
         static STYX_FORCE_INLINE void gather_aos_full(
@@ -19668,6 +19694,26 @@ namespace styx {
           z              = _mm_unpacklo_pd( p0.h[1], p1.h[1] );
         }
 
+        // The same of vec3f, transposed as floats and then widened.
+        static STYX_FORCE_INLINE void widen_aos(
+          const vec3f &p0, const vec3f &p1, reg &x, reg &y, reg &z
+        ) {
+          const __m128 t = _mm_unpacklo_ps( p0.s, p1.s ); // [ x0 x1 y0 y1 ]
+          x              = _mm_cvtps_pd( t );
+          y              = _mm_cvtps_pd( _mm_movehl_ps( t, t ) );
+          z              = _mm_cvtps_pd( _mm_unpackhi_ps( p0.s, p1.s ) );
+        }
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1 < e ? i + 1 : i], x, y, z );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1], x, y, z );
+        }
+
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {
@@ -19900,6 +19946,26 @@ namespace styx {
           z              = vzip1q_f64( p0.h[1], p1.h[1] );
         }
 
+        // The same of vec3f, transposed as floats and then widened.
+        static STYX_FORCE_INLINE void widen_aos(
+          const vec3f &p0, const vec3f &p1, reg &x, reg &y, reg &z
+        ) {
+          const float32x4_t t = vzip1q_f32( p0.s, p1.s ); // [ x0 x1 y0 y1 ]
+          x                   = vcvt_f64_f32( vget_low_f32( t ) );
+          y                   = vcvt_f64_f32( vget_high_f32( t ) );
+          z                   = vcvt_f64_f32( vget_low_f32( vzip2q_f32( p0.s, p1.s ) ) );
+        }
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1 < e ? i + 1 : i], x, y, z );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1], x, y, z );
+        }
+
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {
@@ -20102,6 +20168,20 @@ namespace styx {
           z = p[i].z;
         }
 
+        // The same of vec3f, widened.
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize, reg &x, reg &y, reg &z
+        ) {
+          load_aos_full( p, i, x, y, z );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          x = fp64( p[i].x );
+          y = fp64( p[i].y );
+          z = fp64( p[i].z );
+        }
+
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, usize, reg &x, reg &y, reg &z
         ) {
@@ -20266,6 +20346,33 @@ namespace styx {
           transpose(
             _mm512_loadu_pd( f ), _mm512_loadu_pd( f + 8 ), _mm512_loadu_pd( f + 16 ),
             _mm512_loadu_pd( f + 24 ), x, y, z
+          );
+        }
+
+        // The same of vec3f, widened two points a register and then transposed.
+        static STYX_FORCE_INLINE reg two( const vec3f &a, const vec3f &b ) {
+          return _mm512_cvtps_pd( _mm256_insertf128_ps( _mm256_castps128_ps256( a.s ), b.s, 1 ) );
+        }
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          usize k[8];
+          for( usize j = 0; j < 8; ++j ) {
+            k[j] = i + j < e ? i + j : i;
+          }
+          transpose(
+            two( p[k[0]], p[k[1]] ), two( p[k[2]], p[k[3]] ), two( p[k[4]], p[k[5]] ),
+            two( p[k[6]], p[k[7]] ), x, y, z
+          );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          const fp32 *f = &p[i].x;
+          transpose(
+            _mm512_cvtps_pd( _mm256_loadu_ps( f ) ), _mm512_cvtps_pd( _mm256_loadu_ps( f + 8 ) ),
+            _mm512_cvtps_pd( _mm256_loadu_ps( f + 16 ) ),
+            _mm512_cvtps_pd( _mm256_loadu_ps( f + 24 ) ), x, y, z
           );
         }
       };
@@ -20813,6 +20920,23 @@ namespace styx {
     // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
     // vec3s it saves building them; at AVX-512 it takes 8 points a register.
     uint32 furthest_along( const vec3 *points, usize n, const vec3 &d );
+
+    // How far points reach along three directions and against them: the least and the most of
+    // ( x[i] d.x + y[i] d.y ) + z[i] d.z over the points, with d the rows of m in turn. So the
+    // points turned by m lie in the box from least to most. One pass for all six, computed as
+    // furthest_along does; n > 0. The fp32 arrays are widened as they load.
+    struct extents_res {
+      vec3 least, most;
+    };
+    extents_res extents_along(
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, const mat3 &m
+    );
+    extents_res extents_along(
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const mat3 &m
+    );
+    // The same over points[0] to points[n - 1], with the same result; vec3f is widened too.
+    extents_res extents_along( const vec3 *points, usize n, const mat3 &m );
+    extents_res extents_along( const vec3f *points, usize n, const mat3 &m );
   } // namespace batch
 } // namespace styx
 
@@ -21202,12 +21326,36 @@ namespace styx {
         return r;
       }
 
+      // The values along d of points already loaded.
+      template <class L>
+      STYX_FORCE_INLINE typename L::reg sum_along(
+        const typename L::reg &x, const typename L::reg &y, const typename L::reg &z,
+        const along_dir<L> &d
+      ) {
+        return L::add( L::add( L::mul( x, d.dx ), L::mul( y, d.dy ) ), L::mul( z, d.dz ) );
+      }
+
       // furthest_along's two layouts: the values along d of A::lanes_t::width points, at( i, e, d )
-      // repeating point i past e, full( i, d ) with them all there (no clamps).
+      // repeating point i past e, full( i, d ) with them all there (no clamps). load and load_full
+      // only load them, for several directions.
       struct along_soa {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp64              *x, *y, *z;
+        STYX_FORCE_INLINE void   load(
+          usize i, usize e, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::load( x, i, e );
+          py = lanes::load( y, i, e );
+          pz = lanes::load( z, i, e );
+        }
+        STYX_FORCE_INLINE void load_full(
+          usize i, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::loadu( x + i );
+          py = lanes::loadu( y + i );
+          pz = lanes::loadu( z + i );
+        }
         STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
@@ -21233,6 +21381,20 @@ namespace styx {
         using lanes_t = lanes;
         typedef along_dir<lanes> dir;
         const fp32              *x, *y, *z;
+        STYX_FORCE_INLINE void   load(
+          usize i, usize e, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::load( x, i, e );
+          py = lanes::load( y, i, e );
+          pz = lanes::load( z, i, e );
+        }
+        STYX_FORCE_INLINE void load_full(
+          usize i, lanes::reg &px, lanes::reg &py, lanes::reg &pz
+        ) const {
+          px = lanes::loadu( x + i );
+          py = lanes::loadu( y + i );
+          pz = lanes::loadu( z + i );
+        }
         STYX_FORCE_INLINE lanes::reg at( usize i, usize e, const dir &d ) const {
           return lanes::add(
             lanes::add(
@@ -21253,28 +21415,35 @@ namespace styx {
 
       // vec3 points transposed into x, y and z by L's load_aos: the level's lanes, or at AVX-512
       // wide_lanes, 8 points a register.
-      template <class L> struct along_aos_in {
+      // Point is vec3, or vec3f, whose values are widened to fp64 as they load.
+      template <class L, class Point = vec3> struct along_aos_in {
         using lanes_t = L;
-        typedef typename L::reg      reg;
-        typedef along_dir<L>         dir;
-        const vec3                  *p;
-        static STYX_FORCE_INLINE reg of( const reg &x, const reg &y, const reg &z, const dir &d ) {
-          return L::add( L::add( L::mul( x, d.dx ), L::mul( y, d.dy ) ), L::mul( z, d.dz ) );
+        typedef typename L::reg reg;
+        typedef along_dir<L>    dir;
+        const Point            *p;
+        STYX_FORCE_INLINE void  load( usize i, usize e, reg &x, reg &y, reg &z ) const {
+          L::load_aos( p, i, e, x, y, z );
+        }
+        STYX_FORCE_INLINE void load_full( usize i, reg &x, reg &y, reg &z ) const {
+          L::load_aos_full( p, i, x, y, z );
         }
         STYX_FORCE_INLINE reg at( usize i, usize e, const dir &d ) const {
           reg x, y, z;
           L::load_aos( p, i, e, x, y, z );
-          return of( x, y, z, d );
+          return sum_along<L>( x, y, z, d );
         }
         STYX_FORCE_INLINE reg full( usize i, const dir &d ) const {
           reg x, y, z;
           L::load_aos_full( p, i, x, y, z );
-          return of( x, y, z, d );
+          return sum_along<L>( x, y, z, d );
         }
       };
       typedef along_aos_in<lanes> along_aos;
 #if defined( VECMATH_HAS_AVX512 )
-      typedef along_aos_in<wide_lanes> along_aos_wide;
+      typedef along_aos_in<wide_lanes>        along_aos_wide;
+      typedef along_aos_in<wide_lanes, vec3f> along_aos_f; // the widest, for either
+#else
+      typedef along_aos_in<lanes, vec3f> along_aos_f;
 #endif
 
       // width points at a time, each lane keeping its largest dot product with d and the index of
@@ -21390,6 +21559,54 @@ namespace styx {
           }
         }
         return 0; // only with NaN in d or the points
+      }
+
+      // The least and the most along three directions, a register of points at a time, loaded once
+      // for all three. Six comparisons for each keep the CPU as busy as their chains let it, so one
+      // chain is enough.
+      template <class A>
+      STYX_FORCE_INLINE extents_res extents_along( const A &a, usize n, const mat3 &m ) {
+        typedef typename A::lanes_t L;
+        typedef typename L::reg     reg;
+        const typename A::dir       d[3] =
+          { along_dir_of<L>( m( 0 ) ), along_dir_of<L>( m( 1 ) ), along_dir_of<L>( m( 2 ) ) };
+        constexpr usize W = L::width;
+        reg             x, y, z, least[3], most[3];
+        if( n >= W ) {
+          a.load_full( 0, x, y, z );
+        } else {
+          a.load( 0, n, x, y, z );
+        }
+        for( uint32 k = 0; k < 3; ++k ) {
+          least[k] = most[k] = sum_along<L>( x, y, z, d[k] );
+        }
+        usize i = W;
+        for( ; i + W <= n; i += W ) {
+          a.load_full( i, x, y, z );
+          for( uint32 k = 0; k < 3; ++k ) {
+            const reg v = sum_along<L>( x, y, z, d[k] );
+            least[k]    = L::emin( least[k], v );
+            most[k]     = L::emax( most[k], v );
+          }
+        }
+        if( i < n && n >= W ) { // the last W points, some of them again
+          a.load_full( n - W, x, y, z );
+          for( uint32 k = 0; k < 3; ++k ) {
+            const reg v = sum_along<L>( x, y, z, d[k] );
+            least[k]    = L::emin( least[k], v );
+            most[k]     = L::emax( most[k], v );
+          }
+        }
+        return extents_res{
+          vec3(
+            L::first( L::hmin( least[0] ) ), L::first( L::hmin( least[1] ) ),
+            L::first( L::hmin( least[2] ) )
+          ),
+          vec3(
+            L::first( L::hmax( most[0] ) ), L::first( L::hmax( most[1] ) ),
+            L::first( L::hmax( most[2] ) )
+          )
+        };
       }
 
       // The search for few points, the chains from extremes_level::chains_from on.
@@ -21691,6 +21908,34 @@ namespace styx {
 
     STYX_FORCE_INLINE uint32 furthest_along( const vec3 *points, usize n, const vec3 &d ) {
       return helpers::furthest_along( points, n, d );
+    }
+
+    inline extents_res extents_along(
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, const mat3 &m
+    ) {
+      const helpers::along_soa a = { x, y, z };
+      return helpers::extents_along( a, n, m );
+    }
+
+    inline extents_res extents_along(
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const mat3 &m
+    ) {
+      const helpers::along_soa_f a = { x, y, z };
+      return helpers::extents_along( a, n, m );
+    }
+
+    inline extents_res extents_along( const vec3 *points, usize n, const mat3 &m ) {
+#if defined( VECMATH_HAS_AVX512 )
+      const helpers::along_aos_wide a = { points };
+#else
+      const helpers::along_aos a = { points };
+#endif
+      return helpers::extents_along( a, n, m );
+    }
+
+    inline extents_res extents_along( const vec3f *points, usize n, const mat3 &m ) {
+      const helpers::along_aos_f a = { points };
+      return helpers::extents_along( a, n, m );
     }
   } // namespace batch
 } // namespace styx

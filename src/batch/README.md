@@ -70,7 +70,7 @@ whether the formula fuses a multiply and an add (FMA, which rounds once instead 
 
 | Function | Same bits |
 |---|---|
-| `furthest_along`, `direction_extremes`, `furthest_planes` | at every level |
+| `furthest_along`, `extents_along`, `direction_extremes`, `furthest_planes` | at every level |
 | `furthest_from_...`, `largest_triangle`, `furthest_at_sides`, `fan_planes` | among the levels with FMA, and among those without |
 
 [Speed or exact results](../vecmath/README.md#speed-or-exact-results) says which levels have FMA.
@@ -127,6 +127,20 @@ const fp32   z[4] = { 0, 0, 0, 0 };
 const uint32 a = batch::furthest_along( x, y, z, 4, vec3( 1, 0.5, 0 ) );       // 1
 const uint32 b = batch::furthest_along( x, y, z, 4, vec3( -1, 0, 0 ), 1.0f ); // 3, bound 1
 ```
+
+When you want how far the points reach and not which one does, along three directions and against
+them, `extents_along` finds all six in one pass:
+
+```cpp
+extents_res extents_along( const fp64 *x, const fp64 *y, const fp64 *z, usize n, const mat3 &m );
+extents_res extents_along( const fp32 *x, const fp32 *y, const fp32 *z, usize n, const mat3 &m );
+extents_res extents_along( const vec3 *points, usize n, const mat3 &m );
+extents_res extents_along( const vec3f *points, usize n, const mat3 &m );
+```
+
+The directions are the rows of `m`, so with a rotation the points, turned by it, lie in the box from
+`least` to `most`. The values are those of `furthest_along`'s formula, and `n` must be above 0.
+`fp32` and `vec3f` points are widened to `fp64` as they load.
 
 ---
 
@@ -333,7 +347,7 @@ those levels and the others. The number of lanes doesn't change what each lane g
 | File or folder | What it holds |
 |---|---|
 | `batch.h` | includes the five below |
-| `extremes.h`, `.inl` | `furthest_along`, `direction_extremes` |
+| `extremes.h`, `.inl` | `furthest_along`, `extents_along`, `direction_extremes` |
 | `distances.h`, `.inl` | furthest from a line, plane or point, the largest triangle, the box sides |
 | `planes.h`, `.inl` | `furthest_planes` |
 | `triangles.h`, `.inl` | `fan_planes` |

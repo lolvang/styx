@@ -56,6 +56,20 @@ namespace styx {
           z = p[i].z;
         }
 
+        // The same of vec3f, widened.
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize, reg &x, reg &y, reg &z
+        ) {
+          load_aos_full( p, i, x, y, z );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          x = fp64( p[i].x );
+          y = fp64( p[i].y );
+          z = fp64( p[i].z );
+        }
+
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, usize, reg &x, reg &y, reg &z
         ) {

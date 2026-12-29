@@ -40,6 +40,58 @@ namespace styx {
       CHECK( loose == 0 );
     }
 
+    // Hulls of every storage. Climbing, which the box uses for the largest, gives the same to the
+    // bit as one pass over all corners.
+    TEST_CASE( "axis_box_of_hulls" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena scratch( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 92 );
+      uint32             outside = 0, loose = 0, differ = 0, climbed = 0;
+      const uint32       sizes[] = { 4, 5, 7, 12, 90, 300, 1700 };
+      for( const uint32 n : sizes ) {
+        vec3  *points = arena.push_array<vec3>( n );
+        vec3f *floats = arena.push_array<vec3f>( n );
+        for( uint32 i = 0; i < n; ++i ) {
+          points[i] = norm( gjk_test::random_point( rng, 1 ) );
+          floats[i] = vec3f( points[i] );
+        }
+        const hull_data     *h = make_hull_data( points, n, arena, scratch ).hull;
+        const polygon_hull  *p = make_polygon_hull( points, n, arena, scratch ).hull;
+        const hull_dataf    *f = make_hull_dataf( floats, n, arena, scratch ).hull;
+        const polygon_hullf *g = make_polygon_hullf( floats, n, arena, scratch ).hull;
+        climbed += geometric::helpers::hull_climbs( *h ) ? 1 : 0;
+        for( uint32 i = 0; i < 40; ++i ) {
+          const vec3  at     = gjk_test::random_point( rng, 5 );
+          const quat  q      = gjk_test::random_rotation( rng );
+          const fp64  radius = i % 2 == 0 ? 0 : 0.1;
+          const shape s[4] =
+            { make_hull( at, q, h, radius ), make_hull( at, q, p, radius ),
+              make_hull( at, q, f, radius ), make_hull( at, q, g, radius ) };
+          for( const shape &k : s ) {
+            const axis_box b = box_of( k );
+            for( uint32 a = 0; a < 3; ++a ) {
+              vec3 d( 0, 0, 0 );
+              d.a[a]            = 1;
+              const vec3 top    = support( k, d );
+              const vec3 bottom = support( k, -d );
+              outside += in_box( top, b, 1e-12 ) && in_box( bottom, b, 1e-12 ) ? 0 : 1;
+              loose += std::fabs( top.a[a] - b.upper.a[a] ) > 1e-12 ? 1 : 0;
+              loose += std::fabs( bottom.a[a] - b.lower.a[a] ) > 1e-12 ? 1 : 0;
+            }
+          }
+          const mat3               m( q );
+          const batch::extents_res one =
+            batch::extents_along( h->x, h->y, h->z, h->padded_count, m );
+          const batch::extents_res six = geometric::helpers::climbed_extents( *h, m );
+          differ += one.least == six.least && one.most == six.most ? 0 : 1;
+        }
+      }
+      CHECK( outside == 0 );
+      CHECK( loose == 0 );
+      CHECK( differ == 0 );
+      CHECK( climbed > 0 );
+    }
+
     TEST_CASE( "axis_box_operations" ) {
       const axis_box a = { { 0, 0, 0 }, { 1, 2, 3 } };
       const axis_box b = { { 1, -1, 2 }, { 4, 1, 2.5 } };

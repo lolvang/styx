@@ -97,6 +97,33 @@ namespace styx {
             _mm512_loadu_pd( f + 24 ), x, y, z
           );
         }
+
+        // The same of vec3f, widened two points a register and then transposed.
+        static STYX_FORCE_INLINE reg two( const vec3f &a, const vec3f &b ) {
+          return _mm512_cvtps_pd( _mm256_insertf128_ps( _mm256_castps128_ps256( a.s ), b.s, 1 ) );
+        }
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          usize k[8];
+          for( usize j = 0; j < 8; ++j ) {
+            k[j] = i + j < e ? i + j : i;
+          }
+          transpose(
+            two( p[k[0]], p[k[1]] ), two( p[k[2]], p[k[3]] ), two( p[k[4]], p[k[5]] ),
+            two( p[k[6]], p[k[7]] ), x, y, z
+          );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          const fp32 *f = &p[i].x;
+          transpose(
+            _mm512_cvtps_pd( _mm256_loadu_ps( f ) ), _mm512_cvtps_pd( _mm256_loadu_ps( f + 8 ) ),
+            _mm512_cvtps_pd( _mm256_loadu_ps( f + 16 ) ),
+            _mm512_cvtps_pd( _mm256_loadu_ps( f + 24 ) ), x, y, z
+          );
+        }
       };
     } // namespace avx512
 

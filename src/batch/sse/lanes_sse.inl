@@ -94,6 +94,26 @@ namespace styx {
           z              = _mm_unpacklo_pd( p0.h[1], p1.h[1] );
         }
 
+        // The same of vec3f, transposed as floats and then widened.
+        static STYX_FORCE_INLINE void widen_aos(
+          const vec3f &p0, const vec3f &p1, reg &x, reg &y, reg &z
+        ) {
+          const __m128 t = _mm_unpacklo_ps( p0.s, p1.s ); // [ x0 x1 y0 y1 ]
+          x              = _mm_cvtps_pd( t );
+          y              = _mm_cvtps_pd( _mm_movehl_ps( t, t ) );
+          z              = _mm_cvtps_pd( _mm_unpackhi_ps( p0.s, p1.s ) );
+        }
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1 < e ? i + 1 : i], x, y, z );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1], x, y, z );
+        }
+
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {

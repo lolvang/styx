@@ -127,6 +127,32 @@ namespace styx {
           z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
         }
 
+        // The same of vec3f, transposed as floats and then widened.
+        static STYX_FORCE_INLINE void widen_aos(
+          const vec3f &p0, const vec3f &p1, const vec3f &p2, const vec3f &p3, reg &x, reg &y, reg &z
+        ) {
+          const __m128 t0 = _mm_unpacklo_ps( p0.s, p1.s ); // [ x0 x1 y0 y1 ]
+          const __m128 t1 = _mm_unpackhi_ps( p0.s, p1.s ); // [ z0 z1 . . ]
+          const __m128 t2 = _mm_unpacklo_ps( p2.s, p3.s );
+          const __m128 t3 = _mm_unpackhi_ps( p2.s, p3.s );
+          x               = _mm256_cvtps_pd( _mm_movelh_ps( t0, t2 ) );
+          y               = _mm256_cvtps_pd( _mm_movehl_ps( t2, t0 ) );
+          z               = _mm256_cvtps_pd( _mm_movelh_ps( t1, t3 ) );
+        }
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3f *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          widen_aos(
+            p[i], p[i + 1 < e ? i + 1 : i], p[i + 2 < e ? i + 2 : i], p[i + 3 < e ? i + 3 : i], x,
+            y, z
+          );
+        }
+        static STYX_FORCE_INLINE void load_aos_full(
+          const vec3f *p, usize i, reg &x, reg &y, reg &z
+        ) {
+          widen_aos( p[i], p[i + 1], p[i + 2], p[i + 3], x, y, z );
+        }
+
         // Points p[idx[0]], p[idx[s]], p[idx[2 s]], p[idx[3 s]] (s = stride), all four, transposed:
         // for padded arrays, no clamps.
         static STYX_FORCE_INLINE void gather_aos_full(

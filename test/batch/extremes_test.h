@@ -208,5 +208,56 @@ namespace styx {
         }
       }
     }
+
+    TEST_CASE( "batch: extents_along finds the least and the most along three directions" ) {
+      xor_shift::Rng32 rng( 77 );
+      fp64             x[67], y[67], z[67], xw[67], yw[67], zw[67];
+      fp32             xf[67], yf[67], zf[67];
+      vec3             points[67];
+      vec3f            floats[67];
+      uint32           wrong = 0;
+      for( usize n = 1; n <= 67; ++n ) {
+        for( usize i = 0; i < 67; ++i ) { // those past n are further out than all others
+          const fp64 most = i < n ? 1 : 100;
+          x[i]            = rng.drand( -most, most );
+          y[i]            = rng.drand( -most, most );
+          z[i]            = rng.drand( -most, most );
+          xw[i] = xf[i] = fp32( x[i] );
+          yw[i] = yf[i] = fp32( y[i] );
+          zw[i] = zf[i] = fp32( z[i] );
+          points[i]     = vec3( x[i], y[i], z[i] );
+          floats[i]     = vec3f( xf[i], yf[i], zf[i] );
+        }
+        vec3 row[3];
+        for( vec3 &r : row ) {
+          r = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        }
+        const mat3               m( row[0], row[1], row[2] );
+        const batch::extents_res a = batch::extents_along( x, y, z, n, m );
+        const batch::extents_res f = batch::extents_along( xf, yf, zf, n, m );
+        const batch::extents_res p = batch::extents_along( points, n, m );
+        const batch::extents_res q = batch::extents_along( floats, n, m );
+        wrong += p.least == a.least && p.most == a.most ? 0 : 1;
+        wrong += q.least == f.least && q.most == f.most ? 0 : 1;
+        for( uint32 k = 0; k < 3; ++k ) {
+          const vec3 &d     = row[k];
+          fp64        least = 1e300, most = -1e300, least_f = 1e300, most_f = -1e300;
+          for( usize i = 0; i < n; ++i ) {
+            // separate statements: no fusion
+            const fp64 xd = x[i] * d.x, yd = y[i] * d.y, zd = z[i] * d.z;
+            const fp64 xe = xw[i] * d.x, ye = yw[i] * d.y, ze = zw[i] * d.z;
+            const fp64 sd = xd + yd, se = xe + ye;
+            const fp64 v = sd + zd, w = se + ze;
+            least   = v < least ? v : least;
+            most    = v > most ? v : most;
+            least_f = w < least_f ? w : least_f;
+            most_f  = w > most_f ? w : most_f;
+          }
+          wrong += a.least.a[k] != least || a.most.a[k] != most ? 1 : 0;
+          wrong += f.least.a[k] != least_f || f.most.a[k] != most_f ? 1 : 0;
+        }
+      }
+      CHECK( wrong == 0 );
+    }
   } // namespace batch_extremes_test
 } // namespace styx

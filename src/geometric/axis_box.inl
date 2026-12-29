@@ -6,17 +6,9 @@
 namespace styx {
   namespace geometric {
     inline axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core ) {
-      const quat back      = conj( rotation );
-      const vec3 axis[3]   = { vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) };
-      const bool symmetric = helpers::is_symmetric( core.type );
-      fp64       up[3], down[3];
-      for( uint32 k = 0; k < 3; ++k ) {
-        const vec3 u = rotate( axis[k], back ); // the world's axis in the body's frame
-        up[k]        = dot( support( core, u ), u );
-        down[k]      = symmetric ? up[k] : -dot( support( core, -u ), u );
-      }
+      const batch::extents_res e = helpers::extents_of( rotation, core );
       return axis_box{
-        position - vec3( down[0], down[1], down[2] ), position + vec3( up[0], up[1], up[2] )
+        position + e.least - vec3( core.radius ), position + e.most + vec3( core.radius )
       };
     }
 

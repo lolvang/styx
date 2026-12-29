@@ -72,6 +72,23 @@ namespace styx {
     // arrays above (about 1.75 times at avx, the transpose's shuffles), but for data that comes as
     // vec3s it saves building them; at AVX-512 it takes 8 points a register.
     uint32 furthest_along( const vec3 *points, usize n, const vec3 &d );
+
+    // How far points reach along three directions and against them: the least and the most of
+    // ( x[i] d.x + y[i] d.y ) + z[i] d.z over the points, with d the rows of m in turn. So the
+    // points turned by m lie in the box from least to most. One pass for all six, computed as
+    // furthest_along does; n > 0. The fp32 arrays are widened as they load.
+    struct extents_res {
+      vec3 least, most;
+    };
+    extents_res extents_along(
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, const mat3 &m
+    );
+    extents_res extents_along(
+      const fp32 *x, const fp32 *y, const fp32 *z, usize n, const mat3 &m
+    );
+    // The same over points[0] to points[n - 1], with the same result; vec3f is widened too.
+    extents_res extents_along( const vec3 *points, usize n, const mat3 &m );
+    extents_res extents_along( const vec3f *points, usize n, const mat3 &m );
   } // namespace batch
 } // namespace styx
 
