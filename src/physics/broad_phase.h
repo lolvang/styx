@@ -42,7 +42,8 @@ namespace styx {
       // more, every body is searched for in every step.
       uint32 pairs_per_body = 16;
       // As bodies move, the boxes in a tree grow and searches get slower. Once they have grown this
-      // many times in all, the tree is rebuilt, a part in each of so many steps; 1 for all at once.
+      // many times in all, or the bodies have left their boxes many times, the tree is rebuilt, a
+      // part in each of so many steps; 1 for all at once.
       fp64   rebuild_grown = 1.5;
       uint32 rebuild_steps = 16;
     };

@@ -34286,6 +34286,7 @@ namespace styx {
       uint32 root;  // no_box when empty
       uint32 count; // items
       uint32 added; // of them, since the whole tree was made
+      uint32 moves; // new boxes for items in it, since then
       // the area of all nodes' boxes now, about what a search costs, and after the last rebuild
       fp64 area, made_area;
     };
@@ -34310,8 +34311,9 @@ namespace styx {
       fp32     *made_area; // per node: when it was made
       uint32    node_count;
       uint32    spare_node; // the first, or no_box; the next is in above
-      // once a tree's boxes have grown this many times in all it is rebuilt, a part in each of so
-      // many calls of tend_trees; 1 for all at once
+      // once a tree's boxes have grown this many times in all, or its items have moved many times
+      // (helpers::most_moves), it is rebuilt, a part in each of so many calls of tend_trees; 1 for
+      // all at once
       fp64   rebuild_grown;
       uint32 rebuild_steps;
       // the tree that is being rebuilt, or no_tree, and the nodes left to do
@@ -34347,8 +34349,8 @@ namespace styx {
     // Moves the boxes in the first `count` slots, which hold all that is in the trees.
     void shift_trees( box_trees &s, uint32 count, const vec3 &by );
 
-    // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call. Call it
-    // now and then, such as once a step.
+    // Rebuilds the trees whose boxes have grown too much or whose items have moved many times, one
+    // at a time, a part per call. Call it now and then, such as once a step.
     void tend_trees( box_trees &s, mem::arena_ref scratch, thr::worker *threads = nullptr );
 
     // Slots found, the arena's last block, with room to grow.
@@ -35064,6 +35066,7 @@ namespace styx {
         }
         remake( s, t, t.root, more, more_count, scratch, threads );
         t.added     = 0;
+        t.moves     = 0;
         t.made_area = t.area;
       }
 
@@ -35115,6 +35118,15 @@ namespace styx {
 
       // Whether half of the tree came one by one, which leaves it worse than one made at once.
       inline bool is_patched( const box_tree &t ) { return t.added > t.count / 2 + 32; }
+
+      // So many new boxes for each item on average, and the tree is made anew.
+      constexpr uint32 most_moves = 8;
+
+      // Whether the items have moved so much that where they lie in the tree says little of where
+      // they are. The boxes needn't have grown: where all items draw together they shrink, but not
+      // as much as those of a new tree. Making it costs little beside the searches after so many
+      // moves, and items that lie still never cause it.
+      inline bool is_worn( const box_tree &t ) { return t.moves / most_moves > t.count; }
 
       // Whether the tree is made anew over several steps, so that none of them takes long.
       inline bool in_parts( const box_trees &s, const box_tree &t ) {
@@ -35266,6 +35278,7 @@ namespace styx {
         if( s.next_part == s.part_count ) {
           s.rebuilding = no_tree;
           t.added      = 0;
+          t.moves      = 0;
           t.made_area  = t.area;
         }
       }
@@ -35378,6 +35391,7 @@ namespace styx {
       box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
     ) {
       box_tree &t = s.tree[tree];
+      t.moves += count;
       for( uint32 i = 0; i < count; ++i ) {
         const tree_item &k = s.items[slots[i]];
         helpers::set_box( s, k.place, k.box );
@@ -35414,7 +35428,7 @@ namespace styx {
       for( uint32 tree = 0; tree < 2 && s.rebuilding == no_tree; ++tree ) {
         const box_tree &t     = s.tree[tree];
         const bool      grown = t.area > s.rebuild_grown * t.made_area;
-        if( t.count <= 8 || !( grown || helpers::is_patched( t ) ) ) {
+        if( t.count <= 8 || !( grown || helpers::is_worn( t ) || helpers::is_patched( t ) ) ) {
           continue;
         }
         if( helpers::in_parts( s, t ) ) {
@@ -45727,6 +45741,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, box_tree, root );
       STYX_LAYOUT_FIELD( h, box_tree, count );
       STYX_LAYOUT_FIELD( h, box_tree, added );
+      STYX_LAYOUT_FIELD( h, box_tree, moves );
       STYX_LAYOUT_FIELD( h, box_tree, area );
       STYX_LAYOUT_FIELD( h, box_tree, made_area );
       STYX_LAYOUT_TYPE( h, tree_item );
@@ -51087,7 +51102,8 @@ namespace styx {
       // more, every body is searched for in every step.
       uint32 pairs_per_body = 16;
       // As bodies move, the boxes in a tree grow and searches get slower. Once they have grown this
-      // many times in all, the tree is rebuilt, a part in each of so many steps; 1 for all at once.
+      // many times in all, or the bodies have left their boxes many times, the tree is rebuilt, a
+      // part in each of so many steps; 1 for all at once.
       fp64   rebuild_grown = 1.5;
       uint32 rebuild_steps = 16;
     };

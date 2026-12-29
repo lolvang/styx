@@ -603,6 +603,7 @@ namespace styx {
         }
         remake( s, t, t.root, more, more_count, scratch, threads );
         t.added     = 0;
+        t.moves     = 0;
         t.made_area = t.area;
       }
 
@@ -654,6 +655,15 @@ namespace styx {
 
       // Whether half of the tree came one by one, which leaves it worse than one made at once.
       inline bool is_patched( const box_tree &t ) { return t.added > t.count / 2 + 32; }
+
+      // So many new boxes for each item on average, and the tree is made anew.
+      constexpr uint32 most_moves = 8;
+
+      // Whether the items have moved so much that where they lie in the tree says little of where
+      // they are. The boxes needn't have grown: where all items draw together they shrink, but not
+      // as much as those of a new tree. Making it costs little beside the searches after so many
+      // moves, and items that lie still never cause it.
+      inline bool is_worn( const box_tree &t ) { return t.moves / most_moves > t.count; }
 
       // Whether the tree is made anew over several steps, so that none of them takes long.
       inline bool in_parts( const box_trees &s, const box_tree &t ) {
@@ -805,6 +815,7 @@ namespace styx {
         if( s.next_part == s.part_count ) {
           s.rebuilding = no_tree;
           t.added      = 0;
+          t.moves      = 0;
           t.made_area  = t.area;
         }
       }

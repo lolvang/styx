@@ -25,6 +25,7 @@ namespace styx {
       uint32 root;  // no_box when empty
       uint32 count; // items
       uint32 added; // of them, since the whole tree was made
+      uint32 moves; // new boxes for items in it, since then
       // the area of all nodes' boxes now, about what a search costs, and after the last rebuild
       fp64 area, made_area;
     };
@@ -49,8 +50,9 @@ namespace styx {
       fp32     *made_area; // per node: when it was made
       uint32    node_count;
       uint32    spare_node; // the first, or no_box; the next is in above
-      // once a tree's boxes have grown this many times in all it is rebuilt, a part in each of so
-      // many calls of tend_trees; 1 for all at once
+      // once a tree's boxes have grown this many times in all, or its items have moved many times
+      // (helpers::most_moves), it is rebuilt, a part in each of so many calls of tend_trees; 1 for
+      // all at once
       fp64   rebuild_grown;
       uint32 rebuild_steps;
       // the tree that is being rebuilt, or no_tree, and the nodes left to do
@@ -86,8 +88,8 @@ namespace styx {
     // Moves the boxes in the first `count` slots, which hold all that is in the trees.
     void shift_trees( box_trees &s, uint32 count, const vec3 &by );
 
-    // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call. Call it
-    // now and then, such as once a step.
+    // Rebuilds the trees whose boxes have grown too much or whose items have moved many times, one
+    // at a time, a part per call. Call it now and then, such as once a step.
     void tend_trees( box_trees &s, mem::arena_ref scratch, thr::worker *threads = nullptr );
 
     // Slots found, the arena's last block, with room to grow.

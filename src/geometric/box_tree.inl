@@ -63,6 +63,7 @@ namespace styx {
       box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
     ) {
       box_tree &t = s.tree[tree];
+      t.moves += count;
       for( uint32 i = 0; i < count; ++i ) {
         const tree_item &k = s.items[slots[i]];
         helpers::set_box( s, k.place, k.box );
@@ -99,7 +100,7 @@ namespace styx {
       for( uint32 tree = 0; tree < 2 && s.rebuilding == no_tree; ++tree ) {
         const box_tree &t     = s.tree[tree];
         const bool      grown = t.area > s.rebuild_grown * t.made_area;
-        if( t.count <= 8 || !( grown || helpers::is_patched( t ) ) ) {
+        if( t.count <= 8 || !( grown || helpers::is_worn( t ) || helpers::is_patched( t ) ) ) {
           continue;
         }
         if( helpers::in_parts( s, t ) ) {

@@ -218,9 +218,11 @@ comparing it, so give items that move a box with some room to spare, and move it
 has left it.
 
 As items move the boxes in a tree grow, and searches get slower. `tend_trees`, called once a step
-or so, makes a tree anew when its boxes have grown too much. For a large tree it does so a part at
-a time, so that no call takes long. The two numbers given to `make_box_trees` are how much is too
-much, here 1.5 times, and over how many calls the work is spread, here 16.
+or so, makes a tree anew when its boxes have grown too much, or when its items have moved many
+times: where all draw together the boxes shrink, but the tree gets worse all the same. For a large
+tree it does so a part at a time, so that no call takes long. The two numbers given to
+`make_box_trees` are how much is too much, here 1.5 times, and over how many calls the work is
+spread, here 16.
 
 A few large items among many small ones don't slow the searches for the small ones down much: when a
 tree is made, an item that is large next to the rest of a node's gets a place of its own there.

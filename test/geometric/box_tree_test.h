@@ -230,5 +230,45 @@ namespace styx {
       CHECK( faults_of( s, count ) == 0 );
       CHECK( wrong_searches( s, count, rng, 12, scratch ) == 0 );
     }
+
+    // Items that draw together and mix make the boxes smaller, so these never tell that the tree
+    // has become bad: it is made anew because the items have moved many times. Without that it ends
+    // 14 times as large as a new one.
+    TEST_CASE( "box_tree_items_draw_together" ) {
+      for( uint32 steps = 1; steps <= 8; steps += 7 ) {
+        mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
+        mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 26 );
+        const uint32       count = 1500;
+        xor_shift::Rng32   rng( 5 );
+        box_trees          s     = make_box_trees( count, 1.5, steps, memory );
+        box_trees          fresh = make_box_trees( count, 1.5, 1, memory );
+        uint32            *list  = memory.push_array<uint32>( count );
+        vec3      *from = memory.push_array<vec3>( count ), *to = memory.push_array<vec3>( count );
+        const vec3 half( 0.3 );
+        for( uint32 i = 0; i < count; ++i ) {
+          list[i]        = i;
+          from[i]        = gjk_test::random_point( rng, 40 );
+          to[i]          = gjk_test::random_point( rng, 8 );
+          s.items[i].box = rounded_out( axis_box{ from[i] - half, from[i] + half } );
+        }
+        add_boxes( s, 1, list, count, scratch );
+        uint32 wrong = 0;
+        for( uint32 step = 1; step <= 300; ++step ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            const vec3 at  = from[i] + ( to[i] - from[i] ) * ( step / 300.0 );
+            s.items[i].box = rounded_out( axis_box{ at - half, at + half } );
+          }
+          move_boxes( s, 1, list, count, scratch );
+          tend_trees( s, scratch );
+          wrong += step % 10 == 0 ? faults_of( s, count ) : 0;
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          fresh.items[i].box = s.items[i].box;
+        }
+        add_boxes( fresh, 1, list, count, scratch );
+        CHECK( wrong == 0 );
+        CHECK( s.tree[1].area < 2 * fresh.tree[1].area );
+      }
+    }
   } // namespace box_tree_test
 } // namespace styx

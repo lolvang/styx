@@ -149,6 +149,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, box_tree, root );
       STYX_LAYOUT_FIELD( h, box_tree, count );
       STYX_LAYOUT_FIELD( h, box_tree, added );
+      STYX_LAYOUT_FIELD( h, box_tree, moves );
       STYX_LAYOUT_FIELD( h, box_tree, area );
       STYX_LAYOUT_FIELD( h, box_tree, made_area );
       STYX_LAYOUT_TYPE( h, tree_item );
