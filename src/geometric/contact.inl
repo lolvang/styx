@@ -53,7 +53,8 @@ namespace styx {
     }
 
     inline contact_res contact(
-      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction
+      const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
+      const contact_motion *motion
     ) {
       const shape              ma = helpers::contact_shape( a, margin );
       const shape              mb = helpers::contact_shape( b, margin );
@@ -73,7 +74,7 @@ namespace styx {
       res.point_b        = vec3( 0, 0, 0 );
       res.normal         = vec3( 0, 0, 0 );
 
-      const helpers::mpr_core_run m = helpers::mpr_core( sa, sb, ra + rb );
+      const helpers::mpr_core_run m = helpers::mpr_core( sa, sb, ra + rb, motion );
       res.mpr_iterations            = m.iterations;
       if( m.end == helpers::mpr_core_far ) {
         return res;
@@ -83,6 +84,7 @@ namespace styx {
         // MPR's tetrahedron holds the origin: all EPA needs to start.
         run.deep       = true;
         run.intersect  = true;
+        run.apart      = false;
         run.converged  = true;
         run.iterations = 0;
         run.v          = vec3( 0, 0, 0 );
@@ -95,25 +97,29 @@ namespace styx {
       } else {
         // Near: GJK's intersect mode first, which stops as soon as the shapes are known apart;
         // only when they intersect does it go on to the cores' distance, from that run's simplex.
-        const helpers::gjk_run first = helpers::gjk_seeded( sa, sb, m.seed, m.seeds, ra + rb, 0 );
-        res.gjk_iterations           = first.iterations;
-        res.converged                = first.converged;
-        if( !first.intersect ) {
+        const helpers::gjk_run first =
+          helpers::gjk_seeded( sa, sb, m.seed, m.seeds, ra + rb, 0, motion );
+        res.gjk_iterations = first.iterations;
+        res.converged      = first.converged;
+        if( first.apart || ( !first.intersect && motion == nullptr ) ) {
           return res;
         }
-        run = first.deep ?
+        // Not known apart nor within the radii: with a motion it ran on to the distance.
+        run = first.deep || !first.intersect ?
                 first :
                 helpers::gjk_seeded( sa, sb, first.simplex, first.count, -1.0, first.iterations );
         res.gjk_iterations = run.iterations;
         res.converged      = run.converged;
       }
 
-      fp64 core = 0; // the cores' distance, minus their depth when they overlap
-      vec3 pa   = run.point_a;
-      vec3 pb   = run.point_b;
+      fp64 core  = 0; // the cores' distance, minus their depth when they overlap
+      vec3 pa    = run.point_a;
+      vec3 pb    = run.point_b;
+      bool apart = false;
       if( !run.deep ) {
-        core = len( run.v );
-        if( core > ra + rb + helpers::touch_slack( sa.position, sb.position ) ) {
+        core  = len( run.v );
+        apart = core > ra + rb + helpers::touch_slack( sa.position, sb.position );
+        if( apart && motion == nullptr ) {
           return res; // apart after all
         }
         res.normal = run.v / core;
@@ -134,7 +140,7 @@ namespace styx {
       res.point_a  = pa - res.normal * ra;
       res.point_b  = pb + res.normal * rb;
       res.distance = core - ( ra + rb );
-      res.status   = run.deep ? contact_deep : contact_shallow;
+      res.status   = run.deep ? contact_deep : ( apart ? contact_separated : contact_shallow );
       return res;
     }
 

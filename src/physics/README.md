@@ -470,8 +470,18 @@ with that one's impulses.
 Both look ahead by the time they are given, which `step` makes the step's own length. A fast body
 that would only touch another during the step gets its contact now, as the two will meet, so the
 solver stops it at the surface. Otherwise it is found when it is already inside the other, or not at
-all where it goes through a thin wall in one step. With 0, or `look_ahead` in the contact options
-off, only bodies that are within reach of each other now get contacts.
+all where it goes through a thin wall in one step.
+
+Two moving bodies less than 5 cm apart also get a contact if they would touch in case one of them
+was stopped. The rows of a pile that falls don't close on each other, so none of them would meet as
+they move now. But when the lowest lands, the next falls on into it, and the one after that, and the
+solver then throws the top of the pile out again. The contact does nothing while neither is stopped.
+
+Both take one query: `find_contacts` tells `contact()` how the two bodies move, and gets back how
+far apart they are, unless they are too far apart to meet either way.
+
+With 0, or `look_ahead` in the contact options off, only bodies that are within reach of each other
+now get contacts.
 
 `drop_covered_contacts` looks at all contacts of one body together, and takes out those with an edge
 in the ground that another piece covers. That costs next to nothing on ground without seams. With

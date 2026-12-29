@@ -57,9 +57,22 @@ namespace styx {
             resting = true;
           }
         }
-        contact_pair c = contact_of( w, p, old.history, *s.o, scratch );
-        if( c.key.count == 0 && s.ahead > 0 ) {
-          c = coming_contact( w, p, old.history, *s.o, s.ahead, scratch );
+        const contact_options    &o = *s.o;
+        const body               &a = w.bodies[p.a], &b = w.bodies[p.b];
+        const grown_pair          g = grown_to( a, b, o.reach );
+        geometric::contact_motion motion;
+        if( s.ahead > 0 ) {
+          motion = motion_of( a, b, g, s.ahead );
+        }
+        const geometric::manifold_res m =
+          manifold_of( g, old.history, o, s.ahead > 0 ? &motion : nullptr, scratch );
+        contact_pair c      = contact_from( m, g, a, b, p, o.reach );
+        const vec3   normal = m.contact.normal; // 0 when they are too far apart to meet
+        if( c.key.count == 0 && s.ahead > 0 && dot( normal, normal ) > 0 ) {
+          c = coming_contact( w, p, old.history, o, s.ahead, normal, scratch );
+          if( c.key.count == 0 ) {
+            c = stopping_contact( a, b, p, g, m.contact, o, s.ahead, scratch );
+          }
         }
         if( c.key.count != 0 && old.key != nullptr ) {
           c.key.from         = at;

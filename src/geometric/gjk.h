@@ -46,6 +46,20 @@ namespace styx {
       const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 )
     );
 
+    // How two shapes will move, for a contact query to say more about shapes that are apart: not
+    // only that they are, but how far, when that matters to how they move. They come together
+    // along a direction by what the two moves close along it, plus `room`. With a stop_reach above
+    // 0 they may also be stopped, one at a time, while the other moves on: then they come together
+    // by what one of them closes, plus `stop_room`, and that counts up to stop_reach apart. The
+    // rooms are for what else brings them together, such as turning; below 0 they leave out shapes
+    // that barely meet.
+    struct contact_motion {
+      vec3 move_a, move_b;
+      fp64 room;
+      fp64 stop_room;
+      fp64 stop_reach;
+    };
+
     // How far apart two shapes are along a direction of length 1, from B towards A, radii included;
     // below 0 where they overlap along it. The shapes are at least this far apart, and overlap
     // no deeper than minus this, whatever the direction, so it rules pairs out without GJK,

@@ -249,7 +249,7 @@ static bool mpr_core_intersect( const shape &a, const shape &b ) {
   const gh::gjk_shape sa = gh::gjk_prepare( a );
   const gh::gjk_shape sb = gh::gjk_prepare( b );
   const fp64          r  = a.core.radius + b.core.radius;
-  const mpr_out       m  = mpr_core( sa, sb, r, 0 );
+  const mpr_out       m  = ::mpr_core( sa, sb, r, 0 );
   if( m.end != end_near ) {
     return m.end == end_inside;
   }
@@ -435,7 +435,7 @@ static depth_res hybrid(
   } else if( on == on_split ) {
     inner = ( ra > margin ? ra - margin : 0 ) + ( rb > margin ? rb - margin : 0 );
   }
-  mpr_out m = mpr_core( sa, sb, ra + rb, inner );
+  mpr_out m = ::mpr_core( sa, sb, ra + rb, inner );
   r.end     = m.end;
   if( m.end == end_far ) {
     return r;

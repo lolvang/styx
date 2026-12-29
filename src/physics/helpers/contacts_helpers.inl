@@ -110,17 +110,31 @@ namespace styx {
         return !( dot( d, d ) > most * most ); // as within_reach: true for bodies at infinity
       }
 
-      // Whether two bodies, with their boxes, may come within the reach in the time `ahead`: each
-      // way of finding pairs asks this last, so that they give the same ones.
+      // Whether two bodies, with their boxes, may come within the reach in the time `ahead`, as
+      // they move or if one of them is stopped at once: each way of finding pairs asks this last,
+      // so that they give the same ones.
       inline bool may_meet(
         const body &a, const geometric::axis_box &box_a, const body &b,
         const geometric::axis_box &box_b, fp64 reach, fp64 ahead
       ) {
-        const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
-        const vec3   closing = ta.along - tb.along;
-        const fp64   room    = reach + ta.turned + tb.turned;
-        return boxes_meet( swept( grown( box_a, room / 2 ), closing ), grown( box_b, room / 2 ) ) &&
-               spheres_meet( a.position - b.position, a.bound, b.bound, room + len( closing ) );
+        const travel              ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        const vec3                closing = ta.along - tb.along;
+        const fp64                room    = reach + ta.turned + tb.turned;
+        const geometric::axis_box ga = grown( box_a, room / 2 ), gb = grown( box_b, room / 2 );
+        const vec3                between = a.position - b.position;
+        if(
+          boxes_meet( swept( ga, closing ), gb ) &&
+          spheres_meet( between, a.bound, b.bound, room + len( closing ) )
+        ) {
+          return true;
+        }
+        const fp64 la = dot( ta.along, ta.along ), lb = dot( tb.along, tb.along );
+        if( la == 0 || lb == 0 ) {
+          return false; // one is as good as stopped already
+        }
+        return ( boxes_meet( swept( ga, ta.along ), gb ) ||
+                 boxes_meet( ga, swept( gb, tb.along ) ) ) &&
+               spheres_meet( between, a.bound, b.bound, room + std::sqrt( std::fmax( la, lb ) ) );
       }
 
       // Whether two bodies whose bounding spheres meet may collide at all.
@@ -534,11 +548,55 @@ namespace styx {
         }
       }
 
-      // The two bodies' contact, with its history from `old` when that isn't null; without points
-      // when they are further apart than the reach. Impulses and matches are left empty.
-      inline contact_pair contact_between(
-        const body &ba, const body &bb, body_pair p, const geometric::manifold_history *old,
-        const contact_options &o, mem::arena_ref scratch
+      // The manifolds hold overlapping shapes only, and points up to their margin apart. So both
+      // shapes grow by half of what the reach is above that margin; the points are moved back to
+      // the true surfaces after, and those further apart than the reach dropped.
+      struct grown_pair {
+        geometric::shape a, b;
+        fp64             by; // both together
+      };
+
+      inline grown_pair grown_to( const body &a, const body &b, fp64 reach ) {
+        grown_pair g;
+        g.by = std::fmax( reach - contact_margin, 0.0 );
+        g.a  = shape_of( a );
+        g.b  = shape_of( b );
+        g.a.core.radius += g.by / 2;
+        g.b.core.radius += g.by / 2;
+        return g;
+      }
+
+      // The manifold of two grown shapes. With a motion, the contact in it also tells how far apart
+      // they are when they have no points but could come together.
+      inline geometric::manifold_res manifold_of(
+        const grown_pair &g, const geometric::manifold_history *old, const contact_options &o,
+        const geometric::contact_motion *motion, mem::arena_ref scratch
+      ) {
+        geometric::manifold_history h;
+        if( old != nullptr ) {
+          copy_history( h, *old );
+        }
+        const vec3              no_direction( 0, 0, 0 );
+        geometric::manifold_res m;
+        switch( o.kind ) {
+          case manifold_kind_face: {
+            m = geometric::manifold(
+              g.a, g.b, scratch, contact_margin, no_direction, h, o.face, motion
+            );
+          } break;
+          case manifold_kind_cap: {
+            m = geometric::cap_manifold(
+              g.a, g.b, scratch, contact_margin, no_direction, h, o.cap, motion
+            );
+          } break;
+        }
+        return m;
+      }
+
+      // The contact of two bodies from the manifold of their grown shapes.
+      inline contact_pair contact_from(
+        const geometric::manifold_res &m, const grown_pair &g, const body &ba, const body &bb,
+        body_pair p, fp64 reach
       ) {
         contact_pair c;
         c.key.a            = p.a;
@@ -556,38 +614,17 @@ namespace styx {
           c.blow.given[k]     = 0;
           c.blow.closing[k]   = 0;
         }
-        // The manifolds hold overlapping shapes only, and points up to their margin apart. So both
-        // shapes grow by half of what the reach is above that margin; the points are moved
-        // back to the true surfaces after, and those further apart than the reach dropped.
-        const fp64       grow = std::fmax( o.reach - contact_margin, 0.0 );
-        geometric::shape sa = shape_of( ba ), sb = shape_of( bb );
-        sa.core.radius += grow / 2;
-        sb.core.radius += grow / 2;
-        geometric::manifold_history h;
-        if( old != nullptr ) {
-          copy_history( h, *old );
-        }
-        const vec3              no_direction( 0, 0, 0 );
-        geometric::manifold_res m;
-        switch( o.kind ) {
-          case manifold_kind_face: {
-            m = geometric::manifold( sa, sb, scratch, contact_margin, no_direction, h, o.face );
-          } break;
-          case manifold_kind_cap: {
-            m = geometric::cap_manifold( sa, sb, scratch, contact_margin, no_direction, h, o.cap );
-          } break;
-        }
         if( m.count == 0 ) {
           return c;
         }
-        c.h         = geometric::manifold_history_of( m, sa, sb );
+        c.h         = geometric::manifold_history_of( m, g.a, g.b );
         uint32 kept = 0;
         for( uint32 k = 0; k < m.count; ++k ) {
           geometric::manifold_point q = m.points[k];
-          q.point_a                   = q.point_a + m.normal * ( grow / 2 );
-          q.point_b                   = q.point_b - m.normal * ( grow / 2 );
-          q.distance += grow;
-          if( q.distance <= o.reach ) {
+          q.point_a                   = q.point_a + m.normal * ( g.by / 2 );
+          q.point_b                   = q.point_b - m.normal * ( g.by / 2 );
+          q.distance += g.by;
+          if( q.distance <= reach ) {
             c.m.points[kept++] = q;
           }
         }
@@ -601,6 +638,16 @@ namespace styx {
         }
         set_closing( c.blow, c.m, kept, ba, bb );
         return c;
+      }
+
+      // The two bodies' contact, with its history from `old` when that isn't null; without points
+      // when they are further apart than the reach. Impulses and matches are left empty.
+      inline contact_pair contact_between(
+        const body &ba, const body &bb, body_pair p, const geometric::manifold_history *old,
+        const contact_options &o, mem::arena_ref scratch
+      ) {
+        const grown_pair g = grown_to( ba, bb, o.reach );
+        return contact_from( manifold_of( g, old, o, nullptr, scratch ), g, ba, bb, p, o.reach );
       }
 
       inline contact_pair contact_of(
@@ -665,10 +712,11 @@ namespace styx {
       //
       // The time is found by conservative advancement: the two go on for as long as they can't
       // have met, by the distance between them and the most they close it with, until they nearly
-      // touch. A normal found where they start instead would hold back bodies that pass by.
+      // touch. A normal found where they start instead would hold back bodies that pass by. The
+      // first distance is what they are apart along `normal`, their contact's where they start.
       inline contact_pair coming_contact(
         const world &w, body_pair p, const geometric::manifold_history *old,
-        const contact_options &o, fp64 ahead, mem::arena_ref scratch
+        const contact_options &o, fp64 ahead, vec3 normal, mem::arena_ref scratch
       ) {
         const body &ba = w.bodies[p.a], &bb = w.bodies[p.b];
         const fp64  turned  = travel_of( ba, 1 ).turned + travel_of( bb, 1 ).turned;
@@ -682,11 +730,15 @@ namespace styx {
         }
         fp64 t = 0;
         body a = ba, b = bb;
-        vec3 normal( 0, 0, 0 );
         // 3 or 4 rounds are usual, more for a body that turns fast close by
         for( uint32 round = 0; round < 20 && room > 0; ++round ) {
-          const geometric::distance_res d =
-            geometric::distance( shape_of( a ), shape_of( b ), normal );
+          geometric::distance_res d;
+          if( round == 0 ) {
+            d.normal   = normal;
+            d.distance = geometric::distance_along( shape_of( a ), shape_of( b ), normal );
+          } else {
+            d = geometric::distance( shape_of( a ), shape_of( b ), normal );
+          }
           // the most they close in a second, and whether that takes them into each other in time
           const fp64 rate = turned - dot( closing, d.normal );
           if( !( d.distance - rate * ( ahead - t ) < -contact_margin ) ) {
@@ -712,6 +764,85 @@ namespace styx {
           b = body_after( bb, t );
         }
         return none;
+      }
+
+      // How far apart two moving bodies may be and still get a contact in case one of them is
+      // stopped, m. Fast ones that are further apart than this seldom need it, and are many.
+      constexpr fp64 stopping_reach = 0.05;
+
+      // How two bodies come together in the time `ahead`, for the query on their grown shapes: as
+      // coming_contact and stopping_contact ask, so that a pair whose shapes the query shows to be
+      // too far apart has neither.
+      inline geometric::contact_motion motion_of(
+        const body &a, const body &b, const grown_pair &g, fp64 ahead
+      ) {
+        const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        const fp64   turned = ta.turned + tb.turned;
+        const bool   both   = dot( ta.along, ta.along ) > 0 && dot( tb.along, tb.along ) > 0;
+        geometric::contact_motion m;
+        m.move_a     = ta.along;
+        m.move_b     = tb.along;
+        m.room       = turned - contact_margin - g.by; // coming contacts overlap by the margin
+        m.stop_room  = turned + contact_margin - g.by;
+        m.stop_reach = both ? stopping_reach - g.by : 0;
+        return m;
+      }
+
+      // The contact of two moving bodies further apart than the reach that would touch in the time
+      // `ahead` if one of them were stopped at once; without points when they wouldn't, or are
+      // further apart than stopping_reach. `found` is the contact of their grown shapes.
+      //
+      // Two rows of a pile that fall together don't close on each other. But when the lower one
+      // lands, the upper one falls on, and without a contact by then it ends inside the other.
+      // While neither is stopped, the contact holds nothing back: a pair whose motion as it is
+      // would press on it gets none, as that is for coming_contact to judge.
+      inline contact_pair stopping_contact(
+        const body &ba, const body &bb, body_pair p, const grown_pair &g,
+        const geometric::contact_res &found, const contact_options &o, fp64 ahead,
+        mem::arena_ref scratch
+      ) {
+        const travel ta = travel_of( ba, ahead ), tb = travel_of( bb, ahead );
+        contact_pair none;
+        none.key.count = 0;
+        if( dot( ta.along, ta.along ) == 0 || dot( tb.along, tb.along ) == 0 ) {
+          return none; // one lies still, so coming_contact has seen all there is
+        }
+        const vec3 n        = found.normal;
+        const fp64 distance = geometric::distance_along( shape_of( ba ), shape_of( bb ), n );
+        const fp64 by_a = -dot( ta.along, n ), by_b = dot( tb.along, n );
+        if(
+          distance > stopping_reach ||
+          std::fmax( by_a, by_b ) + ta.turned + tb.turned + contact_margin <= distance ||
+          by_a + by_b >= distance + contact_margin
+        ) {
+          return none;
+        }
+        // The same contact, of shapes grown until they overlap by the margin. The query rounds
+        // edges, so what it found may be a little further apart than the shapes are.
+        const fp64       apart = std::fmax( distance, found.distance + g.by );
+        const fp64       reach = apart + 2 * contact_margin;
+        const grown_pair more  = grown_to( ba, bb, reach );
+        const fp64       by    = more.by - g.by;
+
+        geometric::contact_res touching = found;
+        touching.status                 = geometric::contact_shallow;
+        touching.distance -= by;
+        touching.point_a = touching.point_a - n * ( by / 2 );
+        touching.point_b = touching.point_b + n * ( by / 2 );
+        geometric::manifold_res m;
+        switch( o.kind ) {
+          case manifold_kind_face: {
+            m = geometric::manifold_at( more.a, more.b, scratch, touching, contact_margin, o.face );
+          } break;
+          case manifold_kind_cap: {
+            m = geometric::cap_manifold_at(
+              more.a, more.b, scratch, touching, contact_margin, o.cap
+            );
+          } break;
+        }
+        contact_pair c = contact_from( m, more, ba, bb, p, reach );
+        c.h.count      = 0; // it holds points of shapes grown by more than the next search's
+        return c;
       }
     } // namespace helpers
   } // namespace physics

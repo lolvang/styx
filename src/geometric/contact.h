@@ -29,7 +29,7 @@ namespace styx {
 
     // point_a - point_b == normal * distance, up to rounding, when the shapes overlap, and from
     // gjk_epa_contact() also when they are apart; contact() gives no distance for separated
-    // shapes, and then distance, points and normal are 0.
+    // shapes, and then distance, points and normal are 0, unless it was given a motion.
     struct contact_res {
       contact_status status;
       bool           converged;     // false: GJK or EPA stopped before its tolerance
@@ -68,9 +68,14 @@ namespace styx {
     // decides, and gives the shallow depth. As measured on the thesis's shapes: about 50 against
     // 900 ns for pairs that are apart, 25% faster for resting shallow contacts, within 2% of
     // gjk_epa_contact() for deep ones. Memory and accuracy as gjk_epa_contact().
+    //
+    // With a motion, shapes that are apart but could come together by it also get their distance,
+    // points and normal, still with status separated; the normal stays 0 for those that are too
+    // far apart. It is the same one run: MPR and GJK judge each direction they try by how far the
+    // shapes come together along it, and go on from what they have for the distance.
     contact_res contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
-      const vec3 &direction = vec3( 0, 0, 0 )
+      const vec3 &direction = vec3( 0, 0, 0 ), const contact_motion *motion = nullptr
     );
   } // namespace geometric
 } // namespace styx

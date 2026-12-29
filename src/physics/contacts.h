@@ -25,8 +25,9 @@ namespace styx {
       // contact_margin, and then has points up to this far apart.
       fp64 reach = 4 * linear_slop;
       // Whether a step also finds the pairs that would first touch during it, which are further
-      // apart than the reach at its start. Without, a fast body is only found once it is inside
-      // another, or is through it.
+      // apart than the reach at its start, and those of two moving bodies that would if one of them
+      // were stopped. Without, a fast body is only found once it is inside another, or is through
+      // it.
       bool                            look_ahead = true;
       geometric::manifold_options     face; // for manifold_kind_face
       geometric::cap_manifold_options cap;  // for manifold_kind_cap
@@ -38,7 +39,7 @@ namespace styx {
     // And pairs of which neither body moves, as both sleep or one is static.
     //
     // With `ahead` above 0, s, also those that may come within the reach in that time, if they go
-    // on as they move now. A step looks as far ahead as it is long.
+    // on as they move now or if one of them is stopped. A step looks as far ahead as it is long.
     //
     // The broad phase, which this brings up to date, looks at the bodies that move and those that
     // wake was called for, and searches only for those that have moved some way since they were
@@ -70,6 +71,11 @@ namespace styx {
     // on both bodies where they are now. So the two of a point needn't lie across from each other,
     // and `distance` is how far apart they are along the normal. One that would overlap by no more
     // than contact_margin after that time is left for the next step to find.
+    //
+    // So does a pair of moving bodies less than 5 cm apart that would touch within that time if one
+    // of them was stopped, such as two rows of a pile that fall together. Its normal and points are
+    // from where the bodies are now, and it does nothing unless one is stopped. Without it the
+    // upper would fall into the lower when that lands.
     //
     // A point continues the old one whose places on both bodies are within a linear_slop of its
     // own, or else one body's (a point that slides). A lone point always continues a lone one (a

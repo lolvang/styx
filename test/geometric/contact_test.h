@@ -452,6 +452,73 @@ namespace styx {
 
     TEST_CASE( "contact: every pair of kinds against gjk_epa_contact" ) { contact_every_pair( 4 ); }
 
+    // contact() with a motion: overlapping shapes get what they get without one. Those apart get
+    // gjk_epa_contact()'s distance, or no normal, and then they stay apart when both move, and
+    // when either moves alone.
+    TEST_CASE( "contact: with a motion, apart shapes give their distance or don't meet" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 43 );
+      uint32             same = 0, given = 0, left = 0, wrong = 0;
+      fp64               worst = 0;
+      for( uint32 ka = 0; ka <= shape_polygon_hull; ++ka ) {
+        for( uint32 kb = 0; kb <= shape_polygon_hull; ++kb ) {
+          rng.reseed( pair_seed( 43, ka, kb ) );
+          for( uint32 i = 0; i < 12; ++i ) {
+            const usize    mark   = arena.pos();
+            const fp64     margin = i % 2 == 0 ? 0.0 : 0.05;
+            const shape    x      = random_shape( rng, ka, i % 4 == 1, 2.5, arena );
+            const shape    y      = random_shape( rng, kb, i % 4 == 3, 2.5, arena );
+            contact_motion m;
+            m.move_a     = random_point( rng, 1.5 );
+            m.move_b     = random_point( rng, 1.5 );
+            m.room       = 0.02;
+            m.stop_room  = 0.05;
+            m.stop_reach = i % 3 == 0 ? 0 : 0.8;
+
+            const vec3        none( 0, 0, 0 );
+            const contact_res c = contact( x, y, scratch, margin, none, &m );
+            const contact_res g = gjk_epa_contact( x, y, scratch, margin );
+            if( g.status != contact_separated ) {
+              const contact_res p = contact( x, y, scratch, margin );
+              ++same;
+              wrong += c.status != p.status || c.distance != p.distance || c.normal != p.normal;
+            } else if( c.normal != none ) {
+              ++given;
+              wrong += c.status != contact_separated;
+              worst = std::fmax( worst, std::fabs( c.distance - g.distance ) );
+              worst = std::fmax( worst, len( c.point_a - c.point_b - c.normal * c.distance ) );
+            } else {
+              ++left;
+              for( uint32 way = 0; way < 3; ++way ) { // both move, A alone, B alone
+                if( way > 0 && g.distance > m.stop_reach ) {
+                  continue;
+                }
+                for( uint32 k = 1; k <= 4; ++k ) {
+                  shape xm = x, ym = y;
+                  if( way != 2 ) {
+                    xm.position += m.move_a * ( k / 4.0 );
+                  }
+                  if( way != 1 ) {
+                    ym.position += m.move_b * ( k / 4.0 );
+                  }
+                  const contact_res then = gjk_epa_contact( xm, ym, scratch, margin );
+                  wrong += !( then.distance > ( way == 0 ? m.room : m.stop_room ) - 1e-7 );
+                }
+              }
+            }
+            arena.pop( arena.pos() - mark );
+          }
+        }
+      }
+      CHECK( wrong == 0 );
+      CHECK( worst < 1e-6 );
+      CHECK( same > 100 );
+      CHECK( given > 100 );
+      CHECK( left > 100 );
+      CHECK( scratch.pos() == 0 );
+    }
+
     // Resting pairs: placed along a random direction so that gjk_epa_contact() without margin
     // gives the distance, then queried with the default margin, where most go to GJK.
     inline void resting_pairs( int poses ) {

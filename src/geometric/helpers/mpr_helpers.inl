@@ -386,21 +386,32 @@ namespace styx {
       }
 
       // Ends a core run at support point v in direction n, which shows the origin outside the
-      // cores: far if it proves the shapes apart, else near.
+      // cores: far if it proves the shapes apart, and too far for the motion when there is one;
+      // else near.
       inline const mpr_core_run &mpr_core_outside(
-        mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius
+        mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius,
+        const contact_motion *motion
       ) {
         // within rounding of touching is never far (touch_slack, at the same scale as eps)
-        const mpr_core_end end =
-          mpr_far( dot( v.w, n ), n, radius + r.s.eps ) ? mpr_core_far : mpr_core_near;
+        const fp64 h     = dot( v.w, n );
+        const fp64 touch = radius + r.s.eps;
+        bool       apart = mpr_far( h, n, touch );
+        if( apart && motion != nullptr ) {
+          const fp64 l = len( n );
+          apart        = -h > touch * l + motion_reach( *motion, -n, l );
+        }
+        const mpr_core_end end = apart ? mpr_core_far : mpr_core_near;
         return mpr_core_finish( r, end, last, &v );
       }
 
       // MPR's portal discovery and refinement on the cores a and b (prepared with radius 0),
       // where every time the origin turns out to lie outside the cores, the support point that
       // shows it is tested against the radii: far when it proves the shapes apart, near when it
-      // doesn't. radius is the sum of the shapes' radii.
-      inline mpr_core_run mpr_core( const gjk_shape &a, const gjk_shape &b, fp64 radius ) {
+      // doesn't. radius is the sum of the shapes' radii. With a motion, shapes that are apart but
+      // not too far for it count as near too.
+      inline mpr_core_run mpr_core(
+        const gjk_shape &a, const gjk_shape &b, fp64 radius, const contact_motion *motion = nullptr
+      ) {
         mpr_core_run r;
         r.seeds            = 0;
         mpr_state &s       = r.s;
@@ -422,7 +433,7 @@ namespace styx {
           if( centred ) {
             return mpr_core_finish( r, mpr_core_near, 1, nullptr ); // no extent towards it: flat
           }
-          return mpr_core_outside( r, s.v[1], n, 0, radius );
+          return mpr_core_outside( r, s.v[1], n, 0, radius, motion );
         }
         n = cross( s.v[0].w, s.v[1].w );
         if( len( n ) <= s.eps * len( s.v[1].w - s.v[0].w ) ) {
@@ -439,7 +450,7 @@ namespace styx {
           if( dot( o.w, -n ) <= s.eps * len( n ) && dot( s.v[2].w, n ) >= -s.eps * len( n ) ) {
             return mpr_core_finish( r, mpr_core_near, 2, nullptr ); // flat in that plane
           }
-          return mpr_core_outside( r, s.v[2], n, 1, radius );
+          return mpr_core_outside( r, s.v[2], n, 1, radius, motion );
         }
         n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
         if( dot( n, s.v[0].w ) > 0 ) {
@@ -455,7 +466,7 @@ namespace styx {
           ++s.iterations;
           s.v[3] = mpr_support( a, b, n );
           if( dot( s.v[3].w, n ) <= s.eps * len( n ) ) {
-            return mpr_core_outside( r, s.v[3], n, 2, radius );
+            return mpr_core_outside( r, s.v[3], n, 2, radius, motion );
           }
           if( dot( cross( s.v[1].w, s.v[3].w ), s.v[0].w ) < 0 ) {
             s.v[2] = s.v[3];
@@ -486,8 +497,8 @@ namespace styx {
           const gjk_vertex v4 = mpr_support( a, b, n );
           const fp64       l  = len( n );
           if( dot( v4.w, n ) < 0 || l == 0 || mpr_reached( s, v4, n / l ) ) {
-            return mpr_core_outside( r, v4, n, 3, radius ); // the support plane, or the boundary,
-                                                            // leaves it out
+            return mpr_core_outside( r, v4, n, 3, radius, motion ); // the support plane, or the
+                                                                    // boundary, leaves it out
           }
           mpr_expand( s, v4 );
         }

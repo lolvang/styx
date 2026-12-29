@@ -280,11 +280,22 @@ namespace styx {
         return gjk_tetrahedron( s );
       }
 
+      // How far apart along n (from B towards A, of length l) two shapes may be and still come
+      // together by the motion, times l. At least 0.
+      inline fp64 motion_reach( const contact_motion &m, const vec3 &n, fp64 l ) {
+        const fp64 by_a = -dot( m.move_a, n ), by_b = dot( m.move_b, n );
+        const fp64 both = by_a + by_b + m.room * l;
+        const fp64 one  = std::fmin( std::fmax( by_a, by_b ) + m.stop_room * l, m.stop_reach * l );
+        return std::fmax( std::fmax( both, one ), 0.0 );
+      }
+
       // What a GJK run found. v is the point of A - B closest to the origin (A's core point
       // minus B's), point_a and point_b the cores' closest points.
       struct gjk_run {
-        bool       deep;      // the cores touch or overlap
-        bool       intersect; // intersect mode: the shapes, radii included, touch or overlap
+        bool deep;      // the cores touch or overlap
+        bool intersect; // intersect mode: the shapes, radii included, touch or overlap
+        bool apart;     // intersect mode: v shows them to be apart, too far for the motion
+                        // when there is one; false when it ran on to the distance
         bool       converged;
         uint32     iterations;
         vec3       v;
@@ -298,14 +309,17 @@ namespace styx {
       // (each with the points of A and B it came from), such as the points another algorithm
       // found on the way. radius < 0 runs to convergence for the distance; radius >= 0 (the sum
       // of the shapes' radii) answers only whether the shapes intersect and stops as soon as
-      // that is known. iterations is the count to start from (gjk() counts its first support).
+      // that is known, or, with a motion, that they are too far apart for it; between the two it
+      // runs to the distance. iterations is the count to start from (gjk() counts its first
+      // support).
       inline gjk_run gjk_seeded(
         const gjk_shape &a, const gjk_shape &b, const gjk_vertex *seed, uint32 seeds, fp64 radius,
-        uint32 iterations
+        uint32 iterations, const contact_motion *motion = nullptr
       ) {
         gjk_run run;
         run.deep       = false;
         run.intersect  = false;
+        run.apart      = false;
         run.converged  = true;
         run.iterations = iterations;
 
@@ -376,7 +390,12 @@ namespace styx {
           ++run.iterations;
           const fp64 vw = dot( v, n.w );
           if( radius >= 0 && vw > 0 && vw * vw > rr * vv ) {
-            break; // v separates the cores by more than the radii
+            // v separates the cores by more than the radii
+            const fp64 l = motion == nullptr ? 0 : std::sqrt( vv );
+            if( motion == nullptr || vw > reach * l + motion_reach( *motion, v, l ) ) {
+              run.apart = true;
+              break;
+            }
           }
           if( vv - vw <= gjk_relative_tolerance * vv ) {
             run.intersect = vv <= rr;

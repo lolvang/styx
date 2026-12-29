@@ -62,6 +62,38 @@ namespace styx {
       }
     }
 
+    // Boxes that fall as a column, with gaps between them, land on each other in a few steps. None
+    // may get deep into another, which would press the column together and throw its top up.
+    TEST_CASE( "physics_step_column_lands" ) {
+      for( uint32 i = 0; i < 6; ++i ) {
+        const fp64 gap = 0.01 + 0.01 * ( i / 2 );
+        CAPTURE( i );
+        step_scene     s( 13 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i % 2 == 0 ? solver_soft : solver_avbd;
+        s.add_ground();
+        body_id boxes[12];
+        for( uint32 k = 0; k < 12; ++k ) {
+          const vec3 at( 0, 0.5 + gap + ( 1 + gap ) * k, 0 );
+          boxes[k] = s.add( geo::make_box( at, quat::identity(), vec3( 0.5 ) ), 1000 );
+        }
+        fp64 deepest = 0, fastest = 0;
+        for( uint32 n = 0; n < 60; ++n ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          for( uint32 k = 0; k < 12; ++k ) {
+            const fp64 under = k == 0 ? -0.5 : s.at( boxes[k - 1] ).position.y;
+            deepest          = std::fmax( deepest, under + 1 - s.at( boxes[k] ).position.y );
+            fastest          = std::fmax( fastest, s.at( boxes[k] ).velocity.y );
+          }
+        }
+        CAPTURE( deepest );
+        CAPTURE( fastest );
+        CHECK( deepest < contact_margin );
+        CHECK( fastest < 0.5 );
+      }
+    }
+
     // A pendulum swings with the period its mass and inertia give, and stays at its anchor.
     TEST_CASE( "physics_step_pendulum" ) {
       step_scene    s( 2 );

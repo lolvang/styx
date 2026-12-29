@@ -263,6 +263,48 @@ namespace styx {
       CHECK( std::fabs( p.point_a.y - 0.5 / 3 ) < 0.004 );
     }
 
+    // Two bodies that move together get a contact when one would run into the other if that was
+    // stopped, with the distance they have and nothing left for the next search to reuse.
+    TEST_CASE( "physics_contacts_of_what_may_stop" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      contact_arenas     contacts;
+      const fp64         ahead = 1.0 / 60;
+      const contact_options o;
+      world       w   = make_world( 2, 0, memory, contacts.a, contacts.b, contacts.resting );
+      const shape box = geo::make_box( vec3( 0 ), quat::identity(), vec3( 0.5 ) );
+      body       &a   = *find_body( w, add_body( w, box, 1, scratch ) );
+      body       &b   = *find_body( w, add_body( w, box, 1, scratch ) );
+      struct flight {
+        vec3 from, a, b; // where b is from a, and how far each goes in the time looked ahead
+        bool meets;
+      };
+      const vec3   down( 0, -0.04, 0 ), none( 0, 0, 0 );
+      const flight flights[7] = {
+        { vec3( 0, 1.03, 0 ), down, down, true },               // b lands on a
+        { vec3( 0, -1.03, 0 ), down, down, true },              // and the other way round
+        { vec3( 0, 1.06, 0 ), down, down, false },              // too far above
+        { vec3( 1.03, 0, 0 ), down, down, false },              // side by side
+        { vec3( 0, 1.03, 0 ), down, none, false },              // a falls away
+        { vec3( 0, 1.03, 0 ), none, none, false },              // both still
+        { vec3( 0, 1.03, 0 ), vec3( 0.04, 0, 0 ), down, true }, // meets as it moves
+      };
+      for( uint32 i = 0; i < 7; ++i ) {
+        CAPTURE( i );
+        b.position       = a.position + flights[i].from;
+        a.velocity       = flights[i].a / ahead;
+        b.velocity       = flights[i].b / ahead;
+        const usize mark = scratch.pos();
+        find_contacts( w, find_pairs( w, o.reach, ahead, scratch ), o, ahead, scratch );
+        CHECK( ( w.contacts.count == 1 ) == flights[i].meets );
+        for( uint32 k = 0; i < 2 && w.contacts.count == 1 && k < 4; ++k ) {
+          REQUIRE( w.contacts.keys[0].count == 4 );
+          CHECK( std::fabs( w.contacts.manifolds[0].points[k].distance - 0.03 ) < 1e-9 );
+          CHECK( w.contacts.histories[0].count == 0 );
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+    }
+
     // A contact takes over the impulses of the one before it, point by point, while its points
     // stay, slide or roll; not from a body that is gone, whose slot another one took.
     TEST_CASE( "physics_contacts_continue" ) {

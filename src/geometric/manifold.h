@@ -135,14 +135,22 @@ namespace styx {
       uint32 refine_corners_most = 32;
     };
 
-    // margin and direction as contact(); history from last frame, or none, for the pose
-    // shortcut. Points that are more than the margin apart are dropped. Memory: scratch as
-    // contact(), plus a few hundred bytes for the features (a hull's face 4 bytes per hull vertex
-    // more), all given back before returning.
+    // margin, direction and motion as contact(), so the contact in the result tells how far apart
+    // shapes without points are; history from last frame, or none, for the pose shortcut. Points
+    // that are more than the margin apart are dropped. Memory: scratch as contact(), plus a few
+    // hundred bytes for the features (a hull's face 4 bytes per hull vertex more), all given back
+    // before returning.
     manifold_res manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
-      const manifold_options &options = manifold_options()
+      const manifold_options &options = manifold_options(), const contact_motion *motion = nullptr
+    );
+
+    // The manifold of a contact that a query has found, without another query. The status has to
+    // be other than separated.
+    manifold_res manifold_at(
+      const shape &a, const shape &b, mem::arena_ref scratch, const contact_res &found,
+      fp64 margin = 0.01, const manifold_options &options = manifold_options()
     );
 
     // ---- The cap manifold ----
@@ -241,12 +249,19 @@ namespace styx {
       cap_manifold_counts *counts = nullptr;
     };
 
-    // margin and direction as contact(); history from last frame, or none. Memory: scratch as
-    // contact(), plus the caps: 1 to 3 KB per hull vertex, all given back before returning.
+    // margin, direction and motion as contact(); history from last frame, or none. Memory: scratch
+    // as contact(), plus the caps: 1 to 3 KB per hull vertex, all given back before returning.
     manifold_res cap_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
-      const cap_manifold_options &options = cap_manifold_options()
+      const cap_manifold_options &options = cap_manifold_options(),
+      const contact_motion       *motion  = nullptr
+    );
+
+    // As manifold_at().
+    manifold_res cap_manifold_at(
+      const shape &a, const shape &b, mem::arena_ref scratch, const contact_res &found,
+      fp64 margin = 0.01, const cap_manifold_options &options = cap_manifold_options()
     );
   } // namespace geometric
 } // namespace styx
