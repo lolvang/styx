@@ -76,7 +76,7 @@ locals it is 0.33.
 | `physics-worlds` | stacks, asleep, flying; 1,000, 10,000 and 100,000 bodies, up to 10,000 also all with all | ns per body and step | the search for pairs, `find_pairs` and `update_boxes`, as a world grows |
 | `physics-storm` | 100 replaced, pairs, contacts, solver | ns per body and step | 8,000 fast bodies in a whirl over a town of 2,000 static boxes, 100 of them replaced each step |
 | `physics-threads` | mixed, heap, stacks, storm: pairs and boxes, contacts and each solver without a pool and on 2 to 16 threads | ns per body and step | whole steps with either solver, the search for pairs and contacts and the solver shared by the threads of a pool |
-| `physics-scenes` | houses, dominoes, hills, landslide, stairs, mixers, rubble, pyramid: pairs and boxes, their longest step, contacts, sleep and seams, the soft step, without a pool and on 12 threads | ns per body and step | whole steps of scenes like the demos in `explorations/scenes`, with 2,200 to 9,300 bodies |
+| `physics-scenes` | houses, dominoes, hills, landslide, stairs, mixers, rubble, pyramid: pairs and boxes, their longest step, contacts, sleep and seams, the soft step, without a pool and on 8 threads | ns per body and step | whole steps of scenes like the demos in `explorations/scenes`, with 2,200 to 9,300 bodies |
 
 local-to-world is instancing: one mesh of N points in local space (N = 1, 8, 64), drawn as
 2048 / N objects, each placed by a unit quaternion q and a translation t. Each frame moves all
@@ -270,20 +270,25 @@ whole steps are taken in between.
 
 | scene | bodies | pairs and boxes | pairs, longest step | contacts | sleep and seams | soft step |
 |---|---:|---:|---:|---:|---:|---:|
-| houses | 5,473 | 79 -> 28 | 228 -> 68 | 1255 -> 235 | 33 -> 38 | 1665 -> 392 |
-| dominoes | 4,801 | 9.1 -> 4.8 | 111 -> 45 | 168 -> 29 | 3.6 -> 4.2 | 205 -> 56 |
-| hills | 9,321 | 8.2 -> 3.3 | 39 -> 24 | 142 -> 18 | 8.5 -> 9.5 | 107 -> 52 |
-| landslide | 4,462 | 206 -> 63 | 301 -> 94 | 3088 -> 442 | 33 -> 40 | 1259 -> 299 |
-| stairs | 2,217 | 93 -> 28 | 268 -> 105 | 103 -> 19 | 14 -> 14 | 2476 -> 430 |
-| mixers | 3,889 | 128 -> 40 | 406 -> 169 | 1458 -> 185 | 20 -> 22 | 931 -> 219 |
-| rubble | 4,000 | 143 -> 34 | 231 -> 62 | 229 -> 31 | 1.0 -> 1.4 | 232 -> 48 |
-| pyramid settling | 4,901 | 57 -> 18 | 348 -> 76 | 535 -> 242 | 44 -> 55 | 2152 -> 461 |
-| pyramid asleep | 4,901 | 0.00 -> 0.00 | 0.04 -> 0.04 | 0.01 -> 0.02 | 0.01 -> 0.01 | 0.14 -> 0.20 |
-| pyramid blown up | 4,901 | 212 -> 76 | 611 -> 306 | 2032 -> 249 | 22 -> 24 | 869 -> 193 |
+| houses | 5,473 | 79 -> 25 | 226 -> 66 | 1224 -> 244 | 33 -> 31 | 1653 -> 356 |
+| dominoes | 4,801 | 8.8 -> 3.9 | 113 -> 41 | 164 -> 28 | 3.4 -> 3.4 | 204 -> 49 |
+| hills | 9,321 | 8.1 -> 2.9 | 41 -> 19 | 140 -> 20 | 8.3 -> 8.3 | 106 -> 45 |
+| landslide | 4,462 | 205 -> 57 | 303 -> 85 | 3025 -> 470 | 33 -> 32 | 1239 -> 268 |
+| stairs | 2,217 | 91 -> 25 | 258 -> 98 | 101 -> 19 | 12 -> 12 | 2388 -> 400 |
+| mixers | 3,889 | 127 -> 37 | 358 -> 158 | 1414 -> 209 | 19 -> 18 | 895 -> 199 |
+| rubble | 4,000 | 141 -> 31 | 207 -> 55 | 224 -> 33 | 0.92 -> 0.93 | 225 -> 40 |
+| pyramid settling | 4,901 | 56 -> 16 | 345 -> 81 | 518 -> 230 | 45 -> 44 | 2061 -> 429 |
+| pyramid asleep | 4,901 | 0.00 -> 0.01 | 0.04 -> 0.04 | 0.01 -> 0.01 | 0.01 -> 0.00 | 0.14 -> 0.15 |
+| pyramid blown up | 4,901 | 210 -> 74 | 590 -> 291 | 1952 -> 286 | 21 -> 20 | 824 -> 176 |
 
-Legend: ns per body and step, static bodies too, without a pool -> on 12 threads, lower is better;
-2026-12-29, v4, clang, each step the fastest of 3 runs, on 8 cores with 16 threads that are kept
+Legend: ns per body and step, static bodies too, without a pool -> on 8 threads, lower is better;
+2026-12-29, v4, clang, each step the fastest of 3 runs, on 8 cores, a thread on each, that are kept
 awake. The steps are taken with sleep, but in the rubble, and with seams.
+
+There are as many threads as cores, so the numbers show how well the work is shared. More threads
+than that share cores, which `physics-threads` shows with 16 on the same 8. Let the program use one
+CPU per core only. If it may use both, two threads can end up on one core, and the solver took 23 to
+35 % longer in the pyramid.
 
 The storm was made to try the search for pairs hard. These are closer to what a game has, and
 there the search is only 2 to 5 % of a step on one thread, 6 % after the blast, and a quarter in the
@@ -297,8 +302,8 @@ which has no noise.
 A pyramid put down with gaps is a hard case for falling asleep: parts of it do and are woken again,
 until all of it sleeps after about 8 s. Asleep it costs next to nothing.
 
-The longest step for the contacts in the pyramid takes 5 ms on 12 threads, when all of it wakes, and
-18 to 20 ms on one, just after the blast. While it settles, the contacts gain less from threads than
+The longest step for the contacts in the pyramid takes 4 ms on 8 threads, when all of it wakes, and
+16 to 20 ms on one, just after the blast. While it settles, the contacts gain less from threads than
 elsewhere, as reading and writing them takes most of the time.
 
 One run of all scenes takes about a minute, without a pool and with one.

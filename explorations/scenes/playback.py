@@ -3,7 +3,7 @@
     python explorations/scenes/playback.py                   record every scene, write the page
     python explorations/scenes/playback.py --only hills,...  record some of them, keep the rest
     python explorations/scenes/playback.py --clock           take the times again, write the page
-    python explorations/scenes/playback.py --threads 12      with a pool of so many threads for the steps
+    python explorations/scenes/playback.py --threads 8       with a pool of so many threads for the steps
     python explorations/scenes/playback.py --page            write the page again from the last recording
 
 The motion is recorded several scenes at a time; the times come from a second pass, one scene after

@@ -412,7 +412,7 @@ static SceneEnd time_scene(
 }
 
 static void physics_scenes( BenchBlock &, Runner &r ) {
-  const uint32       on[] = { 0, 12 }; // threads
+  const uint32       on[] = { 0, 8 }; // threads
   CrowdArenas        arenas;
   mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 24 );
   for( const BenchScene &scene : BENCH_SCENES ) {
