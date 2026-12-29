@@ -46066,7 +46066,7 @@ namespace styx {
     // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
     // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
     // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
-    // measured: about 22 KB at least (its lists grow in 4 KB blocks), then up to about 165
+    // measured: about 25 KB at least (its lists grow in 4 KB blocks), then up to about 300
     // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
@@ -46111,41 +46111,20 @@ namespace styx {
       }
 
       // The sphere mesh being refined: its vertices' directions (length 1) and the shape's
-      // support points for them, and each split edge's midpoint vertex.
+      // support points for them.
       struct dm_sphere {
-        const shape_core             *core;
-        col::block_array<vec3>        dirs;
-        col::block_array<vec3>        pts;
-        col::hash_map<uint64, uint32> mids;
+        const shape_core      *core;
+        col::block_array<vec3> dirs;
+        col::block_array<vec3> pts;
 
-        dm_sphere( const shape_core &c, mem::arena_ref a )
-        : core( &c ), dirs( a ), pts( a ), mids( a ) {}
+        dm_sphere( const shape_core &c, mem::arena_ref a ) : core( &c ), dirs( a ), pts( a ) {}
 
-        uint32 add( const vec3 &d ) {
+        uint32 put( const vec3 &d, const vec3 &p ) {
           dirs.push( d );
-          pts.push( support( *core, d ) );
+          pts.push( p );
           return uint32( dirs.count - 1 );
         }
-
-        // How far the shape's point at the edge's middle direction lies from the triangle of
-        // the edge and its third corner c. The edge is as good as the better of its two
-        // triangles: on the diagonal of a flat strip (a capsule's tube) the point lands on the
-        // other triangle.
-        fp64 edge_error( uint32 a, uint32 b, uint32 c ) const {
-          vec3 p = support( *core, norm( dirs[a] + dirs[b] ) );
-          return dm_triangle_distance( p, pts[a], pts[b], pts[c] );
-        }
-
-        // The edge's midpoint vertex, made the first time it is asked for.
-        uint32 split( uint32 a, uint32 b ) {
-          uint64 key = styx::helpers::pair_key( a, b );
-          if( uint32 *m = mids.find( key ) ) {
-            return *m;
-          }
-          uint32 m = add( norm( dirs[a] + dirs[b] ) );
-          mids.insert( key, m );
-          return m;
-        }
+        uint32 add( const vec3 &d ) { return put( d, support( *core, d ) ); }
       };
 
       // The 8 triangles of an octahedron: its vertices are the six axis directions, so every
@@ -46175,55 +46154,95 @@ namespace styx {
         }
       }
 
-      // Whether some edge of the mesh is further than max_error from the shape.
-      inline bool dm_too_coarse_in(
-        const dm_sphere &s, const col::block_array<dm_tri> &tris, fp64 max_error,
-        mem::arena_ref scratch
+      // The mesh's edges, in the order its triangles meet them, each with its middle direction and
+      // the shape's point there: what tells how good the edge is, and the next level's vertex.
+      struct dm_edges {
+        uint32 *of; // three per triangle: corner to next corner
+        vec3   *dir, *pt;
+        usize   count;
+      };
+
+      inline dm_edges dm_edges_of(
+        const dm_sphere &s, const col::block_array<dm_tri> &tris, mem::arena_ref scratch
       ) {
-        col::hash_map<uint64, fp64> best( scratch, 2 * tris.count );
-        for( usize i = 0; i < tris.count; ++i ) {
-          const dm_tri &t = tris[i];
-          for( int e = 0; e < 3; ++e ) {
-            uint32 a = t.v[e], b = t.v[( e + 1 ) % 3], c = t.v[( e + 2 ) % 3];
-            fp64   x = s.edge_error( a, b, c );
-            uint64 k = styx::helpers::pair_key( a, b );
-            if( fp64 *old = best.find( k ) ) {
-              *old = x < *old ? x : *old;
-            } else {
-              best.insert( k, x );
-            }
-          }
+        const usize most = 3 * tris.count / 2; // the mesh is closed
+        dm_edges    e;
+        e.of    = scratch.push_array<uint32>( 3 * tris.count );
+        e.dir   = scratch.push_array<vec3>( most );
+        e.pt    = scratch.push_array<vec3>( most );
+        e.count = 0;
+        // each vertex's edges to later ones, as lists
+        uint32 *first = scratch.push_array<uint32>( s.dirs.count );
+        uint32 *next  = scratch.push_array<uint32>( most );
+        uint32 *to    = scratch.push_array<uint32>( most );
+        for( usize v = 0; v < s.dirs.count; ++v ) {
+          first[v] = dm_none;
         }
         for( usize i = 0; i < tris.count; ++i ) {
           const dm_tri &t = tris[i];
-          for( int e = 0; e < 3; ++e ) {
-            if( *best.find( styx::helpers::pair_key( t.v[e], t.v[( e + 1 ) % 3] ) ) > max_error ) {
-              return true;
+          for( uint32 k = 0; k < 3; ++k ) {
+            const uint32 a = t.v[k], b = t.v[( k + 1 ) % 3];
+            const uint32 low = a < b ? a : b, high = a < b ? b : a;
+            uint32       at = first[low];
+            while( at != dm_none && to[at] != high ) {
+              at = next[at];
             }
+            if( at == dm_none ) {
+              at         = uint32( e.count++ );
+              to[at]     = high;
+              next[at]   = first[low];
+              first[low] = at;
+              e.dir[at]  = norm( s.dirs[a] + s.dirs[b] );
+              e.pt[at]   = support( *s.core, e.dir[at] );
+            }
+            e.of[3 * i + k] = at;
           }
         }
-        return false;
+        return e;
       }
 
-      // dm_too_coarse_in, its edge map given back afterwards (the map is gone by then).
+      // Whether the shape's point at some edge's middle direction lies further than max_error from
+      // the mesh. An edge is as good as the better of its two triangles: on the diagonal of a flat
+      // strip (a capsule's tube) the point lands on the other triangle.
       inline bool dm_too_coarse(
-        const dm_sphere &s, const col::block_array<dm_tri> &tris, fp64 max_error,
+        const dm_sphere &s, const col::block_array<dm_tri> &tris, const dm_edges &e, fp64 max_error,
         mem::arena_ref scratch
       ) {
-        const usize mark   = scratch.pos();
-        const bool  coarse = dm_too_coarse_in( s, tris, max_error, scratch );
+        const usize mark = scratch.pos();
+        uint8      *good = scratch.push_array_zeroed<uint8>( e.count );
+        for( usize i = 0; i < tris.count; ++i ) {
+          const dm_tri &t = tris[i];
+          for( uint32 k = 0; k < 3; ++k ) {
+            const uint32 at = e.of[3 * i + k];
+            if( !good[at] ) {
+              const vec3 &a = s.pts[t.v[k]], &b = s.pts[t.v[( k + 1 ) % 3]];
+              good[at] =
+                dm_triangle_distance( e.pt[at], a, b, s.pts[t.v[( k + 2 ) % 3]] ) > max_error ? 0 :
+                                                                                                1;
+            }
+          }
+        }
+        bool coarse = false;
+        for( usize at = 0; at < e.count; ++at ) {
+          coarse = coarse || !good[at];
+        }
         scratch.pop( scratch.pos() - mark );
         return coarse;
       }
 
       // Splits every triangle of `in` into 4 in `out`, at its edges' midpoints.
       inline void dm_split_all(
-        dm_sphere &s, const col::block_array<dm_tri> &in, col::block_array<dm_tri> &out
+        dm_sphere &s, const col::block_array<dm_tri> &in, const dm_edges &e,
+        col::block_array<dm_tri> &out
       ) {
+        const uint32 from = uint32( s.dirs.count );
+        for( usize at = 0; at < e.count; ++at ) {
+          s.put( e.dir[at], e.pt[at] );
+        }
         for( usize i = 0; i < in.count; ++i ) {
           const dm_tri &t  = in[i];
           uint32        v0 = t.v[0], v1 = t.v[1], v2 = t.v[2];
-          uint32        m0 = s.split( v0, v1 ), m1 = s.split( v1, v2 ), m2 = s.split( v2, v0 );
+          uint32 m0 = from + e.of[3 * i], m1 = from + e.of[3 * i + 1], m2 = from + e.of[3 * i + 2];
           out.push( dm_tri{ { v0, m0, m2 } } );
           out.push( dm_tri{ { m0, v1, m1 } } );
           out.push( dm_tri{ { m2, m1, v2 } } );
@@ -46316,30 +46335,46 @@ namespace styx {
         fp64 up;     // the worst edge between rings
       };
 
+      // The shape's points in the grid's directions, ring by ring from the south pole's.
+      inline vec3 *dm_grid_points(
+        const shape_core &core, int ka, int ke, mem::arena_ref scratch
+      ) {
+        const usize na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
+        vec3       *p    = scratch.push_array<vec3>( na * ne );
+        const usize mark = scratch.pos();
+        const vec3 *az   = dm_azimuths( ka, scratch );
+        const vec3 *el   = dm_elevations( ke, scratch );
+        for( usize j = 0; j < ne; ++j ) {
+          for( usize i = 0; i < na; ++i ) {
+            p[j * na + i] = support( core, dm_grid_dir( az[i], el[j] ) );
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return p;
+      }
+
       // How far the shape's points at the middles of the grid's edges lie from the edges.
       inline dm_grid_errors dm_grid_error(
-        const shape_core &core, int ka, int ke, mem::arena_ref scratch
+        const shape_core &core, const vec3 *points, int ka, int ke, mem::arena_ref scratch
       ) {
         const usize    mark = scratch.pos(); // the direction arrays, given back at the end
         const vec3    *az   = dm_azimuths( ka, scratch );
         const vec3    *az2  = dm_azimuths( ka + 1, scratch );
         const vec3    *el   = dm_elevations( ke, scratch );
         const vec3    *el2  = dm_elevations( ke + 1, scratch );
-        usize          na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
+        const usize    na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
         dm_grid_errors r = { 0, 0 };
         for( usize j = 0; j + 1 < ne; ++j ) {
+          const vec3 *ring = points + j * na, *above = ring + na;
           for( usize i = 0; i < na; ++i ) {
-            vec3 a = support( core, dm_grid_dir( az[i], el[j] ) );
             if( j > 0 ) {
-              vec3 b   = support( core, dm_grid_dir( az[( i + 1 ) % na], el[j] ) );
-              vec3 p   = support( core, dm_grid_dir( az2[2 * i + 1], el[j] ) );
-              fp64 x   = segment_distance( p, a, b );
-              r.around = x > r.around ? x : r.around;
+              const vec3 p = support( core, dm_grid_dir( az2[2 * i + 1], el[j] ) );
+              const fp64 x = segment_distance( p, ring[i], ring[( i + 1 ) % na] );
+              r.around     = x > r.around ? x : r.around;
             }
-            vec3 b = support( core, dm_grid_dir( az[i], el[j + 1] ) );
-            vec3 p = support( core, dm_grid_dir( az[i], el2[2 * j + 1] ) );
-            fp64 x = segment_distance( p, a, b );
-            r.up   = x > r.up ? x : r.up;
+            const vec3 p = support( core, dm_grid_dir( az[i], el2[2 * j + 1] ) );
+            const fp64 x = segment_distance( p, ring[i], above[i] );
+            r.up         = x > r.up ? x : r.up;
           }
         }
         scratch.pop( scratch.pos() - mark );
@@ -46363,7 +46398,8 @@ namespace styx {
       // The grid with 4 * 2^ka azimuths and 2 * 2^ke elevation steps; the poles are one vertex
       // each.
       inline void dm_grid(
-        dm_sphere &s, col::block_array<dm_tri> &tris, int ka, int ke, mem::arena_ref scratch
+        dm_sphere &s, col::block_array<dm_tri> &tris, const vec3 *points, int ka, int ke,
+        mem::arena_ref scratch
       ) {
         const vec3 *az = dm_azimuths( ka, scratch );
         const vec3 *el = dm_elevations( ke, scratch );
@@ -46372,7 +46408,7 @@ namespace styx {
         uint32      first = uint32( s.dirs.count );
         for( usize j = 1; j + 1 < ne; ++j ) {
           for( usize i = 0; i < na; ++i ) {
-            s.add( dm_grid_dir( az[i], el[j] ) );
+            s.put( dm_grid_dir( az[i], el[j] ), points[j * na + i] );
           }
         }
         uint32 north = s.add( vec3( 0, 1, 0 ) );
@@ -46417,23 +46453,32 @@ namespace styx {
           fp64 l = len( s.pts[i] );
           extent = l > extent ? l : extent;
         }
-        fp64 tol = extent > 0 ? extent * 1e-9 : 1;
+        const fp64 tol = extent > 0 ? extent * 1e-9 : 1, wide = 1024 * tol;
 
-        // Merge on a grid of cells tol wide: a point joins the first earlier point within tol in
-        // its cell or a neighbouring one, in index order, so the result is the same every time.
+        // Merge on a grid of cells much wider than tol, so that a point has to look in more than
+        // its own only close to a side: it joins an earlier point within tol, looked for in the
+        // same order every time.
         uint32                       *rep  = scratch.push_array<uint32>( nv );
         uint32                       *next = scratch.push_array<uint32>( nv );
         uint32                       *mult = scratch.push_array_zeroed<uint32>( nv );
         col::hash_map<uint64, uint32> cells( scratch, nv );
         for( usize i = 0; i < nv; ++i ) {
-          const vec3 &p     = s.pts[i];
-          int64       cx    = int64( std::floor( p.x / tol ) );
-          int64       cy    = int64( std::floor( p.y / tol ) );
-          int64       cz    = int64( std::floor( p.z / tol ) );
+          const vec3 &p  = s.pts[i];
+          int64       cx = int64( std::floor( p.x / wide ) );
+          int64       cy = int64( std::floor( p.y / wide ) );
+          int64       cz = int64( std::floor( p.z / wide ) );
+          // the cells that hold what is within tol: mostly this one alone
+          const vec3  low = p - vec3( 2 * tol ), high = p + vec3( 2 * tol );
+          const int64 x0    = int64( std::floor( low.x / wide ) ) - cx;
+          const int64 y0    = int64( std::floor( low.y / wide ) ) - cy;
+          const int64 z0    = int64( std::floor( low.z / wide ) ) - cz;
+          const int64 x1    = int64( std::floor( high.x / wide ) ) - cx;
+          const int64 y1    = int64( std::floor( high.y / wide ) ) - cy;
+          const int64 z1    = int64( std::floor( high.z / wide ) ) - cz;
           uint32      found = dm_none;
-          for( int64 dx = -1; dx <= 1 && found == dm_none; ++dx ) {
-            for( int64 dy = -1; dy <= 1 && found == dm_none; ++dy ) {
-              for( int64 dz = -1; dz <= 1 && found == dm_none; ++dz ) {
+          for( int64 dx = x0; dx <= x1 && found == dm_none; ++dx ) {
+            for( int64 dy = y0; dy <= y1 && found == dm_none; ++dy ) {
+              for( int64 dz = z0; dz <= z1 && found == dm_none; ++dz ) {
                 uint32 *head = cells.find( dm_cell_key( cx + dx, cy + dy, cz + dz ) );
                 for( uint32 j = head ? *head : dm_none; j != dm_none; j = next[j] ) {
                   if( len( s.pts[j] - p ) <= tol ) {
@@ -46640,19 +46685,21 @@ namespace styx {
         if( dm_start_for( core ) == dm_start_grid ) {
           // From 8 azimuths and 4 elevation steps, double whichever direction is too coarse while
           // the grid fits the budget.
-          int ka = 1, ke = 1;
+          int         ka = 1, ke = 1;
+          const vec3 *points = dm_grid_points( core, ka, ke, scratch );
           for( int level = 0; level < max_levels; ++level ) {
-            dm_grid_errors e      = dm_grid_error( core, ka, ke, scratch );
+            dm_grid_errors e      = dm_grid_error( core, points, ka, ke, scratch );
             int            ka2    = ka + ( e.around > max_error ? 1 : 0 );
             int            ke2    = ke + ( e.up > max_error ? 1 : 0 );
             uint64         needed = ( uint64( 4 ) << ka2 ) * ( uint64( 4 ) << ke2 );
             if( ( ka2 == ka && ke2 == ke ) || needed > max_triangles ) {
               break;
             }
-            ka = ka2;
-            ke = ke2;
+            ka     = ka2;
+            ke     = ke2;
+            points = dm_grid_points( core, ka, ke, scratch );
           }
-          dm_grid( s, tris, ka, ke, scratch );
+          dm_grid( s, tris, points, ka, ke, scratch );
         } else {
           // Two levels always (128 triangles), so every side of the shape is sampled; then a level
           // at a time while some edge is further than max_error from the shape and the next level
@@ -46660,14 +46707,15 @@ namespace styx {
           const int forced_levels = 2;
           dm_octahedron( s, tris );
           for( int level = 0; level < max_levels; ++level ) {
-            if(
-              level >= forced_levels &&
-              ( 4 * tris.count > max_triangles || !dm_too_coarse( s, tris, max_error, scratch ) )
-            ) {
+            if( level >= forced_levels && 4 * tris.count > max_triangles ) {
+              break;
+            }
+            const dm_edges e = dm_edges_of( s, tris, scratch );
+            if( level >= forced_levels && !dm_too_coarse( s, tris, e, max_error, scratch ) ) {
               break;
             }
             col::block_array<dm_tri> next( scratch );
-            dm_split_all( s, tris, next );
+            dm_split_all( s, tris, e, next );
             tris = std::move( next );
           }
         }
