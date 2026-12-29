@@ -32355,6 +32355,12 @@ namespace styx {
     constexpr uint32 hull_climb_verticesf = 32;
 #endif
 
+    // The integral of p p^T over a body or a surface, p from an origin: what gives an inertia,
+    // whose tensor is the trace times I less this.
+    struct second_moments {
+      fp64 xx, yy, zz, xy, yz, zx;
+    };
+
     // The lean convex hull a shape keeps, made by make_hull_data (hull.h) in an arena: only what
     // the shape reads. A shape points to it and never owns it, so many shapes can share one. The
     // vertices are relative to the hull's centre of mass (its volume centroid; the centroid of
@@ -32416,6 +32422,10 @@ namespace styx {
                          // build estimates a solid's within about 2% (refine_mean_width, hull.h,
                          // makes it exact); a flat hull's, a quarter of its perimeter, and a
                          // segment's, half its length, are exact
+      // The second moments of the hull's body and of its surface about its origin, from which
+      // shape_mass_estimate takes its mass. 0 unless dimension is 3, or when filled by hand.
+      second_moments solid;
+      second_moments surface;
       // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
       // from it on, each face's last and first corners are the chord it shares with the piece
       // it was split from. Every piece of a split face, the first one in the face's place
@@ -32435,24 +32445,26 @@ namespace styx {
     // and the manifold's face is read from its list. A flat hull has two faces, the polygon seen
     // from each side; a segment or a point has none.
     struct polygon_hull {
-      const fp64   *x;             // padded_count each
-      const fp64   *y;             //
-      const fp64   *z;             //
-      const fp64   *nx;            // face_padded_count each: the outward normals, length 1
-      const fp64   *ny;            //
-      const fp64   *nz;            //
-      const fp64   *offsets;       // face_count
-      const uint32 *face_first;    // face_count + 1: face f's corners are
-      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
-      const fp32   *face_gap;      // as hull_data's, but its faces are never split
-      uint32        vertex_count;
-      uint32        padded_count; // vertex_count rounded up to a multiple of 4
-      uint32        face_count;
-      uint32        face_padded_count; // face_count rounded up to a multiple of 4
-      uint32        dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;            // 0 unless dimension is 3
-      fp64          area;              // as hull_data's
-      fp64          mean_width;        //
+      const fp64    *x;             // padded_count each
+      const fp64    *y;             //
+      const fp64    *z;             //
+      const fp64    *nx;            // face_padded_count each: the outward normals, length 1
+      const fp64    *ny;            //
+      const fp64    *nz;            //
+      const fp64    *offsets;       // face_count
+      const uint32  *face_first;    // face_count + 1: face f's corners are
+      const uint32  *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
+      const fp32    *face_gap;      // as hull_data's, but its faces are never split
+      uint32         vertex_count;
+      uint32         padded_count; // vertex_count rounded up to a multiple of 4
+      uint32         face_count;
+      uint32         face_padded_count; // face_count rounded up to a multiple of 4
+      uint32         dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64           volume;            // 0 unless dimension is 3
+      fp64           area;              // as hull_data's
+      fp64           mean_width;        //
+      second_moments solid;             //
+      second_moments surface;           //
     };
 
     // A hull_data with its vertices and normals stored in fp32, made from a finished hull_data
@@ -32467,27 +32479,29 @@ namespace styx {
     // start table are the hull_data's, unchanged: rounding moves no vertex past another along an
     // edge, so the climb stays exact. The volume stays fp64, since it costs nothing.
     struct hull_dataf {
-      const fp32   *x;                 // padded_count each
-      const fp32   *y;                 //
-      const fp32   *z;                 //
-      const fp32   *nx;                // face_count each: the outward normals, length 1 to
-      const fp32   *ny;                // float's rounding
-      const fp32   *nz;                //
-      const uint32 *face_edges;        // as hull_data's
-      const uint32 *vertex_first;      //
-      const uint32 *vertex_neighbours; //
-      const uint32 *vertex_across;     //
-      const fp32   *face_gap;          //
-      uint32        vertex_count;
-      uint32        padded_count;
-      uint32        face_count;
-      uint32        dimension;
-      uint32        starts[27];
-      fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
-      fp64          volume;
-      fp64          area;        // as hull_data's, fp64
-      fp64          mean_width;  //
-      uint32        piece_first; // as hull_data's
+      const fp32    *x;                 // padded_count each
+      const fp32    *y;                 //
+      const fp32    *z;                 //
+      const fp32    *nx;                // face_count each: the outward normals, length 1 to
+      const fp32    *ny;                // float's rounding
+      const fp32    *nz;                //
+      const uint32  *face_edges;        // as hull_data's
+      const uint32  *vertex_first;      //
+      const uint32  *vertex_neighbours; //
+      const uint32  *vertex_across;     //
+      const fp32    *face_gap;          //
+      uint32         vertex_count;
+      uint32         padded_count;
+      uint32         face_count;
+      uint32         dimension;
+      uint32         starts[27];
+      fp32           bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
+      fp64           volume;
+      fp64           area;        // as hull_data's, fp64
+      fp64           mean_width;  //
+      second_moments solid;       //
+      second_moments surface;     //
+      uint32         piece_first; // as hull_data's
     };
 
     // A polygon_hull with its vertices, normals and plane offsets stored in fp32, made by
@@ -32495,25 +32509,27 @@ namespace styx {
     // recomputed in fp64 from the rounded normal and a rounded corner before they are rounded
     // themselves, so each face's plane goes through its own stored corners to fp32's rounding.
     struct polygon_hullf {
-      const fp32   *x;             // padded_count each
-      const fp32   *y;             //
-      const fp32   *z;             //
-      const fp32   *nx;            // face_padded_count each
-      const fp32   *ny;            //
-      const fp32   *nz;            //
-      const fp32   *offsets;       // face_count
-      const uint32 *face_first;    // as polygon_hull's
-      const uint32 *face_vertices; //
-      const fp32   *face_gap;      //
-      uint32        vertex_count;
-      uint32        padded_count;
-      uint32        face_count;
-      uint32        face_padded_count;
-      uint32        dimension;
-      fp32          bound; // as hull_dataf's
-      fp64          volume;
-      fp64          area;       // as hull_data's, fp64
-      fp64          mean_width; //
+      const fp32    *x;             // padded_count each
+      const fp32    *y;             //
+      const fp32    *z;             //
+      const fp32    *nx;            // face_padded_count each
+      const fp32    *ny;            //
+      const fp32    *nz;            //
+      const fp32    *offsets;       // face_count
+      const uint32  *face_first;    // as polygon_hull's
+      const uint32  *face_vertices; //
+      const fp32    *face_gap;      //
+      uint32         vertex_count;
+      uint32         padded_count;
+      uint32         face_count;
+      uint32         face_padded_count;
+      uint32         dimension;
+      fp32           bound; // as hull_dataf's
+      fp64           volume;
+      fp64           area;       // as hull_data's, fp64
+      fp64           mean_width; //
+      second_moments solid;      //
+      second_moments surface;    //
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
@@ -32691,6 +32707,15 @@ namespace styx {
       const shape_core &core, mem::arena_ref scratch
     );
     mass_properties shape_mass_properties_unrounded( const shape &s, mem::arena_ref scratch );
+
+    // The same in a few ns for a solid hull, from what its build keeps (hull_data::solid and
+    // surface), where the exact one walks all of it: about 5 us at 24 vertices. Without a radius it
+    // is exact up to rounding. With one the volume is shape_volume's, the centre is taken to stay
+    // at the origin, and the inertia is close: over 2,000 hulls, boxes and flat ones among them, it
+    // was off by 0.5% on the mean and 4.4% at most with a radius of 5% of the hull's reach, 1.3%
+    // and 6.3% at 10%, 3% and 10% at 20%. Other shapes get the exact one.
+    mass_properties shape_mass_estimate( const shape_core &core, mem::arena_ref scratch );
+    mass_properties shape_mass_estimate( const shape &s, mem::arena_ref scratch );
 
   } // namespace geometric
 } // namespace styx
@@ -33289,6 +33314,16 @@ namespace styx {
         m.zx += w * ( a.z * b.x + a.x * b.z ) / 2;
       }
 
+      // Adds w times m's second moments.
+      inline void add_second( body_moments &to, const body_moments &m, fp64 w ) {
+        to.xx += w * m.xx;
+        to.yy += w * m.yy;
+        to.zz += w * m.zz;
+        to.xy += w * m.xy;
+        to.yz += w * m.yz;
+        to.zx += w * m.zx;
+      }
+
       // The centre of mass, and the inertia tensor about it per unit density: the second moments
       // moved to the centre (S - V c c^T), then trace( S ) I - S. No volume: everything 0.
       inline mass_properties mass_of( const body_moments &m ) {
@@ -33302,6 +33337,83 @@ namespace styx {
         return mass_properties{
           m.volume, c, mat3( yy + zz, -xy, -zx, -xy, xx + zz, -yz, -zx, -yz, xx + yy )
         };
+      }
+
+      inline second_moments second_of( const body_moments &m ) {
+        return second_moments{ m.xx, m.yy, m.zz, m.xy, m.yz, m.zx };
+      }
+
+      // Second moments about the origin taken about s instead; `m` has their volume and first
+      // moment about the origin.
+      inline second_moments second_about(
+        const second_moments &a, const body_moments &m, const vec3 &s
+      ) {
+        body_moments r = { 0, vec3( 0, 0, 0 ), a.xx, a.yy, a.zz, a.xy, a.yz, a.zx };
+        add_outer( r, m.first * 2 - s * m.volume, s, -1 );
+        return second_of( r );
+      }
+
+      // What a hull keeps for its mass; all 0 for another shape.
+      struct hull_solid {
+        fp64           volume, area;
+        second_moments solid, surface;
+      };
+
+      inline hull_solid hull_solid_of( const shape_core &core ) {
+        const shape_params &p = core.params;
+        switch( core.type ) {
+          case shape_hull: {
+            const hull_data &h = *p.hull.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          case shape_polygon_hull: {
+            const polygon_hull &h = *p.polygon_hull.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          case shape_hullf: {
+            const hull_dataf &h = *p.hullf.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          case shape_polygon_hullf: {
+            const polygon_hullf &h = *p.polygon_hullf.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          default: {
+            return hull_solid{ 0, 0, { 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 } };
+          } break;
+        }
+      }
+
+      // A solid hull's mass when rounded by r to `volume`. The layer that r adds is a prism on each
+      // face, and round the edges and corners what is left of the volume.
+      //
+      // The prisms' second moments are r times the surface's, then r^2 times the sum of
+      // integral( p ) n^T over the faces, which by the divergence theorem is the volume times I,
+      // and then r^3 / 3 times the sum of area n n^T. Its trace is the area, here spread alike
+      // over the axes. All but that last spread is exact.
+      //
+      // Edges and corners lie further out than the faces, and their part as well, by about r. How
+      // far isn't kept: 1.5 times the surface's mean square, and 1 + r over its root, fitted best
+      // of what was tried on 2,000 random hulls with radii of 1 to 40% of their reach.
+      inline mass_properties hull_mass_estimate( const hull_solid &h, fp64 r, fp64 volume ) {
+        const second_moments &a = h.solid, &b = h.surface;
+        fp64                  layer = 0, alike = 0; // times the surface's, and times I
+        if( r > 0 ) {
+          const fp64 rest = volume - h.volume - h.area * r;
+          const fp64 out  = std::sqrt( ( b.xx + b.yy + b.zz ) / h.area );
+          layer           = r + rest / h.area * 1.5 * ( 1 + r / out );
+          alike           = ( h.volume + h.area * r / 9 ) * r * r;
+        }
+        body_moments m;
+        m.volume = volume;
+        m.first  = vec3( 0, 0, 0 );
+        m.xx     = a.xx + b.xx * layer + alike;
+        m.yy     = a.yy + b.yy * layer + alike;
+        m.zz     = a.zz + b.zz * layer + alike;
+        m.xy     = a.xy + b.xy * layer;
+        m.yz     = a.yz + b.yz * layer;
+        m.zx     = a.zx + b.zx * layer;
+        return mass_of( m );
       }
 
       // The integral of cos^p over [t0, t1], by the reduction cos^p = cos^(p-1) sin / p +
@@ -33780,6 +33892,7 @@ namespace styx {
       struct hull_moments_res {
         body_moments moments;
         fp64         mean_width;
+        body_moments solid, surface; // the core's alone; the surface's volume is its area
       };
 
       inline hull_moments_res hull_moments(
@@ -33787,7 +33900,7 @@ namespace styx {
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         uint32 dimension, fp64 r, bool inertia, mem::arena_ref scratch
       ) {
-        hull_moments_res res = { no_moments(), 0 };
+        hull_moments_res res = { no_moments(), 0, no_moments(), no_moments() };
         body_moments    &m   = res.moments;
         if( vertices == 0 ) {
           return res;
@@ -33848,17 +33961,20 @@ namespace styx {
                 add_outer( poly, s, s, t / 12 );
               }
               if( dimension == 3 ) { // the core's tetrahedron from the origin
-                const fp64 v = dot( p0, cross( p1, p2 ) ) / 6;
-                m.volume += v;
-                m.first = m.first + s * ( v / 4 );
+                const fp64    v = dot( p0, cross( p1, p2 ) ) / 6;
+                body_moments &c = res.solid;
+                c.volume += v;
+                c.first = c.first + s * ( v / 4 );
                 if( inertia ) {
-                  add_outer( m, p0, p0, v / 20 );
-                  add_outer( m, p1, p1, v / 20 );
-                  add_outer( m, p2, p2, v / 20 );
-                  add_outer( m, s, s, v / 20 );
+                  add_outer( c, p0, p0, v / 20 );
+                  add_outer( c, p1, p1, v / 20 );
+                  add_outer( c, p2, p2, v / 20 );
+                  add_outer( c, s, s, v / 20 );
                 }
               }
             }
+            poly.volume = area;
+            add_moments( res.surface, poly );
             // the prism on the face
             m.volume += r * area;
             m.first = m.first + poly.first * r + n * ( r * r / 2 * area );
@@ -33894,6 +34010,7 @@ namespace styx {
           }
           res.mean_width = edge_sum / ( 4 * pi );
         }
+        add_moments( m, res.solid );
         // the corners' ball sectors
         for( uint32 v = 0; v < vertices; ++v ) {
           const vec3 p( x[v], y[v], z[v] );
@@ -34536,6 +34653,17 @@ namespace styx {
       const shape &s, mem::arena_ref scratch
     ) {
       return shape_mass_properties_unrounded( s.core, scratch );
+    }
+
+    inline mass_properties shape_mass_estimate( const shape_core &core, mem::arena_ref scratch ) {
+      const helpers::hull_solid h = helpers::hull_solid_of( core );
+      if( h.solid.xx + h.solid.yy + h.solid.zz <= 0 ) { // no solid hull, or one filled by hand
+        return shape_mass_properties( core, scratch );
+      }
+      return helpers::hull_mass_estimate( h, core.radius, shape_volume( core ) );
+    }
+    inline mass_properties shape_mass_estimate( const shape &s, mem::arena_ref scratch ) {
+      return shape_mass_estimate( s.core, scratch );
     }
 
     inline fp64 bound_of( const shape_core &core ) {
@@ -38651,19 +38779,54 @@ namespace styx {
       // The form's surface area (both sides of a flat hull) and mean width, which every writer
       // stores. A solid's area is its polygons' areas summed and its mean width the estimate
       // above; a flat hull's mean width is a quarter of its perimeter and a segment's half its
-      // length, both exact. Computed in fp64 from the form before any face is split, so every
-      // layout and precision stores the same values.
+      // length, both exact. With them a solid's second moments (hull_data::solid and surface).
+      // Computed in fp64 from the form before any face is split, so every layout and precision
+      // stores the same values.
       struct hull_measured {
-        fp64 area, mean_width;
+        fp64           area, mean_width;
+        second_moments solid, surface;
       };
 
+      // A solid's, from a fan of triangles over each face, each with the tetrahedron it makes with
+      // the origin. A triangle's second moments are its area over 12 times the sum of p p^T over
+      // its corners and their sum, a tetrahedron's its volume over 20 times the same sum.
+      inline hull_measured hull_solid_measure( const hull_form &h ) {
+        body_moments solid = no_moments(), surface = no_moments();
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          const vec3   n = h.normals[f];
+          const vec3   p0( h.x[h.corners[b]], h.y[h.corners[b]], h.z[h.corners[b]] );
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            const uint32 u = h.corners[k], v = h.corners[k + 1];
+            const vec3   p1( h.x[u], h.y[u], h.z[u] ), p2( h.x[v], h.y[v], h.z[v] );
+            const vec3   s     = p0 + p1 + p2;
+            const fp64   twice = dot( cross( p1 - p0, p2 - p0 ), n );
+            body_moments sum   = no_moments();
+            add_outer( sum, p0, p0, 1 );
+            add_outer( sum, p1, p1, 1 );
+            add_outer( sum, p2, p2, 1 );
+            add_outer( sum, s, s, 1 );
+            surface.volume += twice;
+            add_second( surface, sum, twice / 24 );
+            add_second( solid, sum, dot( p0, cross( p1, p2 ) ) / 120 );
+          }
+        }
+        return hull_measured{ surface.volume / 2,
+                              hull_mean_width_estimate( h.x, h.y, h.z, h.vertex_count ),
+                              second_of( solid ), second_of( surface ) };
+      }
+
       inline hull_measured hull_form_measure( const hull_form &h ) {
+        if( h.dimension == 3 ) {
+          return hull_solid_measure( h );
+        }
+        const second_moments none{ 0, 0, 0, 0, 0, 0 };
         if( h.dimension == 1 ) {
           const vec3 d( h.x[1] - h.x[0], h.y[1] - h.y[0], h.z[1] - h.z[0] );
-          return { 0, len( d ) / 2 };
+          return { 0, len( d ) / 2, none, none };
         }
         if( h.face_count == 0 ) {
-          return { 0, 0 };
+          return { 0, 0, none, none };
         }
         fp64 area = 0;
         for( uint32 f = 0; f < h.face_count; ++f ) {
@@ -38677,16 +38840,13 @@ namespace styx {
             );
           }
         }
-        if( h.dimension == 2 ) {
-          fp64         perimeter = 0;
-          const uint32 b = h.face_first[0], e = h.face_first[1];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
-            perimeter += len( vec3( h.x[v] - h.x[u], h.y[v] - h.y[u], h.z[v] - h.z[u] ) );
-          }
-          return { area / 2, perimeter / 4 };
+        fp64         perimeter = 0;
+        const uint32 b = h.face_first[0], e = h.face_first[1];
+        for( uint32 k = b; k < e; ++k ) {
+          const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
+          perimeter += len( vec3( h.x[v] - h.x[u], h.y[v] - h.y[u], h.z[v] - h.z[u] ) );
         }
-        return { area / 2, hull_mean_width_estimate( h.x, h.y, h.z, h.vertex_count ) };
+        return { area / 2, perimeter / 4, none, none };
       }
 
       // Each vertex's neighbours along the edges, into out. Full (face order): each directed edge
@@ -39273,6 +39433,8 @@ namespace styx {
         r->volume        = h.volume;
         r->area          = mz.area;
         r->mean_width    = mz.mean_width;
+        r->solid         = mz.solid;
+        r->surface       = mz.surface;
         r->piece_first   = s.piece_first;
         STYX_HOOK_LEAN_PHASE( 4 );
         hull_fill_starts( *r );
@@ -39395,6 +39557,8 @@ namespace styx {
         r->volume      = h.volume;
         r->area        = h.area;
         r->mean_width  = h.mean_width;
+        r->solid       = h.solid;
+        r->surface     = h.surface;
         r->piece_first = h.piece_first;
         return r;
       }
@@ -39447,6 +39611,8 @@ namespace styx {
         w->volume        = h.volume;
         w->area          = mz.area;
         w->mean_width    = mz.mean_width;
+        w->solid         = mz.solid;
+        w->surface       = mz.surface;
         w->piece_first   = s.piece_first;
         hull_fill_starts( *w );
         return { hull_round_lean( *w, out, false ), w };
@@ -39873,6 +40039,8 @@ namespace styx {
         r->volume                    = h.volume;
         r->area                      = mz.area;
         r->mean_width                = mz.mean_width;
+        r->solid                     = mz.solid;
+        r->surface                   = mz.surface;
         return r;
       }
 
@@ -39931,6 +40099,8 @@ namespace styx {
         r->volume            = h.volume;
         r->area              = h.area;
         r->mean_width        = h.mean_width;
+        r->solid             = h.solid;
+        r->surface           = h.surface;
         return r;
       }
 
@@ -39970,6 +40140,8 @@ namespace styx {
         w->volume                   = h.volume;
         w->area                     = mz.area;
         w->mean_width               = mz.mean_width;
+        w->solid                    = mz.solid;
+        w->surface                  = mz.surface;
         return { hull_round_polygons( *w, out ), w };
       }
 
@@ -44200,6 +44372,8 @@ namespace styx {
       r->volume      = h.volume;
       r->area        = h.area;
       r->mean_width  = h.mean_width;
+      r->solid       = h.solid;
+      r->surface     = h.surface;
       r->piece_first = h.piece_first;
       return r;
     }
@@ -44254,6 +44428,8 @@ namespace styx {
       r->volume            = h.volume;
       r->area              = h.area;
       r->mean_width        = h.mean_width;
+      r->solid             = h.solid;
+      r->surface           = h.surface;
       return r;
     }
 
@@ -44732,31 +44908,42 @@ namespace styx {
 
     namespace helpers {
       // The shift a rounded copy applies: the hull rounded by r's centre of mass, 0 without
-      // volume; and the exact mean width from the same walk.
+      // volume; and from the same walk the exact mean width, and the second moments about there.
       struct rounded_shift {
-        vec3 s;
-        fp64 mean_width;
+        vec3           s;
+        fp64           mean_width;
+        second_moments solid, surface;
       };
 
-      inline rounded_shift shift_from( const hull_moments_res &m ) {
+      // `solid` and `surface` are the hull's own, about its origin. They stay 0 in a hull filled by
+      // hand, whose mass is then worked out in full.
+      inline rounded_shift shift_from(
+        const hull_moments_res &m, const second_moments &solid, const second_moments &surface
+      ) {
         const fp64 v = m.moments.volume;
-        return { v > 0 ? m.moments.first / v : vec3( 0, 0, 0 ), m.mean_width };
+        const vec3 s = v > 0 ? m.moments.first / v : vec3( 0, 0, 0 );
+        if( solid.xx + solid.yy + solid.zz <= 0 ) {
+          return { s, m.mean_width, solid, surface };
+        }
+        return {
+          s, m.mean_width, second_about( solid, m.solid, s ), second_about( surface, m.surface, s )
+        };
       }
       inline rounded_shift rounded_shift_of( const hull_data &h, fp64 r, mem::arena_ref scratch ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
       inline rounded_shift rounded_shift_of(
         const polygon_hull &h, fp64 r, mem::arena_ref scratch
       ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
       inline rounded_shift rounded_shift_of( const hull_dataf &h, fp64 r, mem::arena_ref scratch ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
       inline rounded_shift rounded_shift_of(
         const polygon_hullf &h, fp64 r, mem::arena_ref scratch
       ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
 
       // The vertices less s, padding included, in out.
@@ -44803,6 +44990,8 @@ namespace styx {
       c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }
@@ -44827,6 +45016,8 @@ namespace styx {
       c->offsets = offsets;
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }
@@ -44847,6 +45038,8 @@ namespace styx {
       c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }
@@ -44875,6 +45068,8 @@ namespace styx {
       c->offsets = offsets;
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }
@@ -46865,6 +47060,7 @@ namespace styx {
       STYX_LAYOUT_TYPE( h, mat3f );
       STYX_LAYOUT_TYPE( h, mat4f );
       STYX_LAYOUT_TYPE( h, shape_params );
+      STYX_LAYOUT_TYPE( h, second_moments );
       STYX_LAYOUT_TYPE( h, hull_data );
       STYX_LAYOUT_FIELD( h, hull_data, x );
       STYX_LAYOUT_FIELD( h, hull_data, y );
@@ -46883,6 +47079,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_data, volume );
       STYX_LAYOUT_FIELD( h, hull_data, area );
       STYX_LAYOUT_FIELD( h, hull_data, mean_width );
+      STYX_LAYOUT_FIELD( h, hull_data, solid );
+      STYX_LAYOUT_FIELD( h, hull_data, surface );
       STYX_LAYOUT_FIELD( h, hull_data, piece_first );
       STYX_LAYOUT_TYPE( h, polygon_hull );
       STYX_LAYOUT_FIELD( h, polygon_hull, x );
@@ -46903,6 +47101,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hull, volume );
       STYX_LAYOUT_FIELD( h, polygon_hull, area );
       STYX_LAYOUT_FIELD( h, polygon_hull, mean_width );
+      STYX_LAYOUT_FIELD( h, polygon_hull, solid );
+      STYX_LAYOUT_FIELD( h, polygon_hull, surface );
       STYX_LAYOUT_TYPE( h, hull_dataf );
       STYX_LAYOUT_FIELD( h, hull_dataf, x );
       STYX_LAYOUT_FIELD( h, hull_dataf, y );
@@ -46924,6 +47124,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_dataf, volume );
       STYX_LAYOUT_FIELD( h, hull_dataf, area );
       STYX_LAYOUT_FIELD( h, hull_dataf, mean_width );
+      STYX_LAYOUT_FIELD( h, hull_dataf, solid );
+      STYX_LAYOUT_FIELD( h, hull_dataf, surface );
       STYX_LAYOUT_FIELD( h, hull_dataf, piece_first );
       STYX_LAYOUT_TYPE( h, polygon_hullf );
       STYX_LAYOUT_FIELD( h, polygon_hullf, x );
@@ -46945,6 +47147,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hullf, volume );
       STYX_LAYOUT_FIELD( h, polygon_hullf, area );
       STYX_LAYOUT_FIELD( h, polygon_hullf, mean_width );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, solid );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, surface );
       STYX_LAYOUT_TYPE( h, convex_hull );
       STYX_LAYOUT_FIELD( h, convex_hull, x );
       STYX_LAYOUT_FIELD( h, convex_hull, y );
@@ -52747,7 +52951,20 @@ namespace styx {
     // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Scratch is
     // given back. A hull takes about 210 bytes per vertex of it, and the broad phase, which now and
     // then makes a tree anew, up to 32 per body in the world.
+    //
+    // The mass and inertia are the shape's own times the density. A rounded hull's inertia is an
+    // estimate, off by about 0.5% with a radius of 5% of its reach
+    // (geometric::shape_mass_estimate).
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
+
+    // The same with the shape's volume and inertia per unit density given, such as the exact ones
+    // of a rounded hull (geometric::shape_mass_properties), worked out once for all the bodies of
+    // that hull and radius. They can be any others too: `volume` times the density is the mass, and
+    // `centre` isn't read.
+    body_id add_body(
+      world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
+      mem::arena_ref scratch
+    );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
     // the last search. False for a stale id, which changes nothing. Looks at all the world's joints
@@ -54117,6 +54334,18 @@ namespace styx {
     inline body_id add_body(
       world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
     ) {
+      geometric::mass_properties m;
+      m.volume = 0;
+      if( density > 0 ) {
+        m = shape_mass_estimate( s.core, scratch );
+      }
+      return add_body( w, s, m, density, scratch );
+    }
+
+    inline body_id add_body(
+      world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
+      mem::arena_ref scratch
+    ) {
       const body_id id = helpers::take_body_slot( w );
       body          b  = helpers::free_body( id.generation );
       b.used           = true;
@@ -54125,15 +54354,12 @@ namespace styx {
       b.core           = s.core;
       b.friction       = 0.6;
       b.bound          = geometric::bound_of( s.core );
-      if( density > 0 ) {
-        const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
-        if( m.volume > 0 ) {
-          b.inverse_mass          = 1 / ( density * m.volume );
-          b.inertia_local         = m.inertia * density;
-          b.inverse_inertia_local = inverse( b.inertia_local );
-          b.inverse_inertia       = helpers::world_inverse_inertia( b );
-          b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
-        }
+      if( density > 0 && m.volume > 0 ) {
+        b.inverse_mass          = 1 / ( density * m.volume );
+        b.inertia_local         = m.inertia * density;
+        b.inverse_inertia_local = inverse( b.inertia_local );
+        b.inverse_inertia       = helpers::world_inverse_inertia( b );
+        b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
       }
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;

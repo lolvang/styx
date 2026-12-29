@@ -751,6 +751,89 @@ namespace styx {
       }
     }
 
+    // How far a tensor is off another, of its size.
+    inline fp64 tensor_off( const mat3 &a, const mat3 &b ) {
+      fp64 off = 0, size = 0;
+      for( uint32 i = 0; i < 3; ++i ) {
+        for( uint32 j = 0; j < 3; ++j ) {
+          off += ( a( i, j ) - b( i, j ) ) * ( a( i, j ) - b( i, j ) );
+          size += b( i, j ) * b( i, j );
+        }
+      }
+      return std::sqrt( off / size );
+    }
+
+    inline mat3 second_matrix( const second_moments &m ) {
+      return mat3( vec3( m.xx, m.xy, m.zx ), vec3( m.xy, m.yy, m.yz ), vec3( m.zx, m.yz, m.zz ) );
+    }
+
+    // The mass that a hull keeps against the exact one: without a radius the same, with one close,
+    // in all four layouts, a copy with its centre moved among them.
+    TEST_CASE( "hull mass estimate" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 57 );
+      const fp64         shares[3] = { 0, 0.05, 0.2 };
+      fp64               worst[3] = {}, sum[3] = {}, copies = 0, volumes = 0, kept = 0;
+      uint32             count = 0;
+      for( uint32 i = 0; i < 100; ++i ) {
+        const uint32 n = 5 + i % 40;
+        const vec3   size( 1, rng.drand( 0.2, 1 ), rng.drand( 0.2, 1 ) );
+        vec3         p[48];
+        vec3f        pf[48];
+        random_directions( p, n, i + 1 );
+        for( uint32 k = 0; k < n; ++k ) {
+          p[k]  = vec3( p[k].x * size.x + 3, p[k].y * size.y, p[k].z * size.z - 1 );
+          pf[k] = vec3f( fp32( p[k].x ), fp32( p[k].y ), fp32( p[k].z ) );
+        }
+        const hull_data_placed base = make_hull_data( p, n, a, a );
+        const fp64 reach = bound_of( make_hull( vec3(), quat::identity(), base.hull ).core );
+        for( uint32 k = 0; k < 3; ++k ) {
+          const fp64  r        = shares[k] * reach;
+          const quat  q        = quat::identity();
+          const shape hulls[4] = {
+            make_hull( vec3(), q, base.hull, r ),
+            make_hull( vec3(), q, make_polygon_hull( p, n, a, a ).hull, r ),
+            make_hull( vec3(), q, make_hull_dataf( pf, n, a, a ).hull, r ),
+            make_hull( vec3(), q, make_polygon_hullf( pf, n, a, a ).hull, r ),
+          };
+          for( const shape &s : hulls ) {
+            const usize           mark  = a.pos();
+            const mass_properties m     = shape_mass_estimate( s, a );
+            const mass_properties exact = shape_mass_properties( s, a );
+            CHECK( a.pos() == mark );
+            const fp64 off = tensor_off( m.inertia, exact.inertia );
+            worst[k]       = std::fmax( worst[k], off );
+            sum[k] += off;
+            volumes = std::fmax( volumes, std::fabs( m.volume / exact.volume - 1 ) );
+          }
+          const hull_data_placed c    = hull_rounded_copy( base, r, a, a );
+          const shape            copy = make_hull( vec3(), q, c.hull, r );
+          // the moments moved with the vertices are the ones the moved vertices give
+          const geometric::helpers::hull_moments_res m =
+            geometric::helpers::hull_data_moments( *c.hull, 0, true, a );
+          const mat3 solid = second_matrix( geometric::helpers::second_of( m.solid ) );
+          const mat3 outer = second_matrix( geometric::helpers::second_of( m.surface ) );
+          kept             = std::fmax( kept, tensor_off( second_matrix( c.hull->solid ), solid ) );
+          kept   = std::fmax( kept, tensor_off( second_matrix( c.hull->surface ), outer ) );
+          copies = std::fmax(
+            copies,
+            tensor_off(
+              shape_mass_estimate( copy, a ).inertia, shape_mass_properties( copy, a ).inertia
+            )
+          );
+        }
+        count += 4;
+      }
+      CHECK( worst[0] < 1e-6 ); // the float layouts' vertices are rounded
+      CHECK( sum[1] / count < 0.01 );
+      CHECK( worst[1] < 0.06 );
+      CHECK( sum[2] / count < 0.05 );
+      CHECK( worst[2] < 0.15 );
+      CHECK( copies < 0.15 );
+      CHECK( kept < 1e-12 );
+      CHECK( volumes < 0.01 );
+    }
+
     TEST_CASE( "hull: rounded copies" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       const quat         q = norm( quat( 0.3, -0.5, 0.2, 0.8 ) );

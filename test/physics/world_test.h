@@ -75,11 +75,11 @@ namespace styx {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
       for( uint32 rounded = 0; rounded < 2; ++rounded ) {
         const shape_kinds k = every_kind( rounded * 0.1, memory, scratch );
-        world w = make_world( 2 * kind_count, 0, memory, contacts.a, contacts.b, contacts.resting );
+        world w = make_world( 3 * kind_count, 0, memory, contacts.a, contacts.b, contacts.resting );
         for( uint32 i = 0; i < kind_count; ++i ) {
           const usize                before = scratch.pos();
           const body                &b      = *find_body( w, add_body( w, k.s[i], 700, scratch ) );
-          const geo::mass_properties m      = shape_mass_properties( k.s[i], scratch );
+          const geo::mass_properties m      = shape_mass_estimate( k.s[i], scratch );
           CHECK( scratch.pos() == before );
           CHECK( b.position == k.s[i].position );
           CHECK( b.rotation == k.s[i].rotation );
@@ -99,6 +99,15 @@ namespace styx {
             CHECK( len( b.inverse_inertia * spin - there ) < 1e-12 * len( there ) );
           } else {
             CHECK( b.inverse_inertia == mat3( 0.0 ) );
+          }
+          // given the exact mass, it has that
+          const geo::mass_properties exact = shape_mass_properties( k.s[i], scratch );
+          const body_id              given = add_body( w, k.s[i], exact, 700, scratch );
+          const body                &g     = *find_body( w, given );
+          CHECK( is_static( g ) == ( exact.volume == 0 ) );
+          if( exact.volume > 0 ) {
+            CHECK( g.inverse_mass * 700 * exact.volume == Approx( 1 ).epsilon( 1e-12 ) );
+            CHECK( close( g.inertia_local, exact.inertia * 700 ) );
           }
           const body &still = *find_body( w, add_body( w, k.s[i], 0, scratch ) );
           CHECK( is_static( still ) );

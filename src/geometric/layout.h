@@ -30,6 +30,7 @@ namespace styx {
       STYX_LAYOUT_TYPE( h, mat3f );
       STYX_LAYOUT_TYPE( h, mat4f );
       STYX_LAYOUT_TYPE( h, shape_params );
+      STYX_LAYOUT_TYPE( h, second_moments );
       STYX_LAYOUT_TYPE( h, hull_data );
       STYX_LAYOUT_FIELD( h, hull_data, x );
       STYX_LAYOUT_FIELD( h, hull_data, y );
@@ -48,6 +49,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_data, volume );
       STYX_LAYOUT_FIELD( h, hull_data, area );
       STYX_LAYOUT_FIELD( h, hull_data, mean_width );
+      STYX_LAYOUT_FIELD( h, hull_data, solid );
+      STYX_LAYOUT_FIELD( h, hull_data, surface );
       STYX_LAYOUT_FIELD( h, hull_data, piece_first );
       STYX_LAYOUT_TYPE( h, polygon_hull );
       STYX_LAYOUT_FIELD( h, polygon_hull, x );
@@ -68,6 +71,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hull, volume );
       STYX_LAYOUT_FIELD( h, polygon_hull, area );
       STYX_LAYOUT_FIELD( h, polygon_hull, mean_width );
+      STYX_LAYOUT_FIELD( h, polygon_hull, solid );
+      STYX_LAYOUT_FIELD( h, polygon_hull, surface );
       STYX_LAYOUT_TYPE( h, hull_dataf );
       STYX_LAYOUT_FIELD( h, hull_dataf, x );
       STYX_LAYOUT_FIELD( h, hull_dataf, y );
@@ -89,6 +94,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, hull_dataf, volume );
       STYX_LAYOUT_FIELD( h, hull_dataf, area );
       STYX_LAYOUT_FIELD( h, hull_dataf, mean_width );
+      STYX_LAYOUT_FIELD( h, hull_dataf, solid );
+      STYX_LAYOUT_FIELD( h, hull_dataf, surface );
       STYX_LAYOUT_FIELD( h, hull_dataf, piece_first );
       STYX_LAYOUT_TYPE( h, polygon_hullf );
       STYX_LAYOUT_FIELD( h, polygon_hullf, x );
@@ -110,6 +117,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, polygon_hullf, volume );
       STYX_LAYOUT_FIELD( h, polygon_hullf, area );
       STYX_LAYOUT_FIELD( h, polygon_hullf, mean_width );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, solid );
+      STYX_LAYOUT_FIELD( h, polygon_hullf, surface );
       STYX_LAYOUT_TYPE( h, convex_hull );
       STYX_LAYOUT_FIELD( h, convex_hull, x );
       STYX_LAYOUT_FIELD( h, convex_hull, y );

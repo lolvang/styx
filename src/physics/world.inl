@@ -55,6 +55,18 @@ namespace styx {
     inline body_id add_body(
       world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
     ) {
+      geometric::mass_properties m;
+      m.volume = 0;
+      if( density > 0 ) {
+        m = shape_mass_estimate( s.core, scratch );
+      }
+      return add_body( w, s, m, density, scratch );
+    }
+
+    inline body_id add_body(
+      world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
+      mem::arena_ref scratch
+    ) {
       const body_id id = helpers::take_body_slot( w );
       body          b  = helpers::free_body( id.generation );
       b.used           = true;
@@ -63,15 +75,12 @@ namespace styx {
       b.core           = s.core;
       b.friction       = 0.6;
       b.bound          = geometric::bound_of( s.core );
-      if( density > 0 ) {
-        const geometric::mass_properties m = shape_mass_properties( s.core, scratch );
-        if( m.volume > 0 ) {
-          b.inverse_mass          = 1 / ( density * m.volume );
-          b.inertia_local         = m.inertia * density;
-          b.inverse_inertia_local = inverse( b.inertia_local );
-          b.inverse_inertia       = helpers::world_inverse_inertia( b );
-          b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
-        }
+      if( density > 0 && m.volume > 0 ) {
+        b.inverse_mass          = 1 / ( density * m.volume );
+        b.inertia_local         = m.inertia * density;
+        b.inverse_inertia_local = inverse( b.inertia_local );
+        b.inverse_inertia       = helpers::world_inverse_inertia( b );
+        b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
       }
       b.awake_inverse_mass          = b.inverse_mass;
       b.awake_inverse_inertia_local = b.inverse_inertia_local;

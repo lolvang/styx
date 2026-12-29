@@ -143,6 +143,26 @@ rim or the surface, with the points doubled from 16 until two counts agree to 1e
 about 1.5 µs for an ellipse and 18 µs for an ellipsoid of moderate proportions, and up to
 milliseconds for ones 1000 times longer than they are thin. Ask once per body, when it is made.
 
+A hull keeps what its mass needs from its build: the second moments of its body and of its surface,
+96 bytes. `shape_mass_estimate` takes the same three from them in about 11 ns, whatever the hull's
+size, where the exact walk takes 1.4 µs at 8 vertices, 5 at 24 and 56 at 256. Without a radius it
+is exact up to rounding. With one the volume is `shape_volume`'s, the centre is taken to stay at the
+origin, and the inertia is close, because how far out the edges and corners lie isn't kept.
+
+How far the inertia tensor is off the exact one, in % of its size, over 2,000 random hulls (one in
+five a box). The radius is a share of the hull's reach, its furthest point from the centre of mass.
+Lower is better.
+
+| Radius | Mean | Worst |
+|---|---|---|
+| 1% | 0.03 | 1.1 |
+| 5% | 0.5 | 4.4 |
+| 10% | 1.3 | 6.3 |
+| 20% | 3.0 | 10 |
+| 40% | 5.2 | 16 |
+
+Other shapes get their exact mass from it, and so do flat hulls and hulls filled by hand.
+
 Only hulls and the rounded ellipse and ellipsoid use the scratch, and give it back. The centre is
 returned rather than assumed at the origin because rounding a lopsided hull moves its centre of
 mass: the added layer's centre is the surface's centroid, not the volume's. `hull_rounded_copy(

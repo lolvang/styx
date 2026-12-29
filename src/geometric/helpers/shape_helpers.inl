@@ -592,6 +592,16 @@ namespace styx {
         m.zx += w * ( a.z * b.x + a.x * b.z ) / 2;
       }
 
+      // Adds w times m's second moments.
+      inline void add_second( body_moments &to, const body_moments &m, fp64 w ) {
+        to.xx += w * m.xx;
+        to.yy += w * m.yy;
+        to.zz += w * m.zz;
+        to.xy += w * m.xy;
+        to.yz += w * m.yz;
+        to.zx += w * m.zx;
+      }
+
       // The centre of mass, and the inertia tensor about it per unit density: the second moments
       // moved to the centre (S - V c c^T), then trace( S ) I - S. No volume: everything 0.
       inline mass_properties mass_of( const body_moments &m ) {
@@ -605,6 +615,83 @@ namespace styx {
         return mass_properties{
           m.volume, c, mat3( yy + zz, -xy, -zx, -xy, xx + zz, -yz, -zx, -yz, xx + yy )
         };
+      }
+
+      inline second_moments second_of( const body_moments &m ) {
+        return second_moments{ m.xx, m.yy, m.zz, m.xy, m.yz, m.zx };
+      }
+
+      // Second moments about the origin taken about s instead; `m` has their volume and first
+      // moment about the origin.
+      inline second_moments second_about(
+        const second_moments &a, const body_moments &m, const vec3 &s
+      ) {
+        body_moments r = { 0, vec3( 0, 0, 0 ), a.xx, a.yy, a.zz, a.xy, a.yz, a.zx };
+        add_outer( r, m.first * 2 - s * m.volume, s, -1 );
+        return second_of( r );
+      }
+
+      // What a hull keeps for its mass; all 0 for another shape.
+      struct hull_solid {
+        fp64           volume, area;
+        second_moments solid, surface;
+      };
+
+      inline hull_solid hull_solid_of( const shape_core &core ) {
+        const shape_params &p = core.params;
+        switch( core.type ) {
+          case shape_hull: {
+            const hull_data &h = *p.hull.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          case shape_polygon_hull: {
+            const polygon_hull &h = *p.polygon_hull.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          case shape_hullf: {
+            const hull_dataf &h = *p.hullf.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          case shape_polygon_hullf: {
+            const polygon_hullf &h = *p.polygon_hullf.data;
+            return hull_solid{ h.volume, h.area, h.solid, h.surface };
+          } break;
+          default: {
+            return hull_solid{ 0, 0, { 0, 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0, 0 } };
+          } break;
+        }
+      }
+
+      // A solid hull's mass when rounded by r to `volume`. The layer that r adds is a prism on each
+      // face, and round the edges and corners what is left of the volume.
+      //
+      // The prisms' second moments are r times the surface's, then r^2 times the sum of
+      // integral( p ) n^T over the faces, which by the divergence theorem is the volume times I,
+      // and then r^3 / 3 times the sum of area n n^T. Its trace is the area, here spread alike
+      // over the axes. All but that last spread is exact.
+      //
+      // Edges and corners lie further out than the faces, and their part as well, by about r. How
+      // far isn't kept: 1.5 times the surface's mean square, and 1 + r over its root, fitted best
+      // of what was tried on 2,000 random hulls with radii of 1 to 40% of their reach.
+      inline mass_properties hull_mass_estimate( const hull_solid &h, fp64 r, fp64 volume ) {
+        const second_moments &a = h.solid, &b = h.surface;
+        fp64                  layer = 0, alike = 0; // times the surface's, and times I
+        if( r > 0 ) {
+          const fp64 rest = volume - h.volume - h.area * r;
+          const fp64 out  = std::sqrt( ( b.xx + b.yy + b.zz ) / h.area );
+          layer           = r + rest / h.area * 1.5 * ( 1 + r / out );
+          alike           = ( h.volume + h.area * r / 9 ) * r * r;
+        }
+        body_moments m;
+        m.volume = volume;
+        m.first  = vec3( 0, 0, 0 );
+        m.xx     = a.xx + b.xx * layer + alike;
+        m.yy     = a.yy + b.yy * layer + alike;
+        m.zz     = a.zz + b.zz * layer + alike;
+        m.xy     = a.xy + b.xy * layer;
+        m.yz     = a.yz + b.yz * layer;
+        m.zx     = a.zx + b.zx * layer;
+        return mass_of( m );
       }
 
       // The integral of cos^p over [t0, t1], by the reduction cos^p = cos^(p-1) sin / p +
@@ -1083,6 +1170,7 @@ namespace styx {
       struct hull_moments_res {
         body_moments moments;
         fp64         mean_width;
+        body_moments solid, surface; // the core's alone; the surface's volume is its area
       };
 
       inline hull_moments_res hull_moments(
@@ -1090,7 +1178,7 @@ namespace styx {
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         uint32 dimension, fp64 r, bool inertia, mem::arena_ref scratch
       ) {
-        hull_moments_res res = { no_moments(), 0 };
+        hull_moments_res res = { no_moments(), 0, no_moments(), no_moments() };
         body_moments    &m   = res.moments;
         if( vertices == 0 ) {
           return res;
@@ -1151,17 +1239,20 @@ namespace styx {
                 add_outer( poly, s, s, t / 12 );
               }
               if( dimension == 3 ) { // the core's tetrahedron from the origin
-                const fp64 v = dot( p0, cross( p1, p2 ) ) / 6;
-                m.volume += v;
-                m.first = m.first + s * ( v / 4 );
+                const fp64    v = dot( p0, cross( p1, p2 ) ) / 6;
+                body_moments &c = res.solid;
+                c.volume += v;
+                c.first = c.first + s * ( v / 4 );
                 if( inertia ) {
-                  add_outer( m, p0, p0, v / 20 );
-                  add_outer( m, p1, p1, v / 20 );
-                  add_outer( m, p2, p2, v / 20 );
-                  add_outer( m, s, s, v / 20 );
+                  add_outer( c, p0, p0, v / 20 );
+                  add_outer( c, p1, p1, v / 20 );
+                  add_outer( c, p2, p2, v / 20 );
+                  add_outer( c, s, s, v / 20 );
                 }
               }
             }
+            poly.volume = area;
+            add_moments( res.surface, poly );
             // the prism on the face
             m.volume += r * area;
             m.first = m.first + poly.first * r + n * ( r * r / 2 * area );
@@ -1197,6 +1288,7 @@ namespace styx {
           }
           res.mean_width = edge_sum / ( 4 * pi );
         }
+        add_moments( m, res.solid );
         // the corners' ball sectors
         for( uint32 v = 0; v < vertices; ++v ) {
           const vec3 p( x[v], y[v], z[v] );

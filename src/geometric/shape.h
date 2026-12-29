@@ -64,6 +64,12 @@ namespace styx {
     constexpr uint32 hull_climb_verticesf = 32;
 #endif
 
+    // The integral of p p^T over a body or a surface, p from an origin: what gives an inertia,
+    // whose tensor is the trace times I less this.
+    struct second_moments {
+      fp64 xx, yy, zz, xy, yz, zx;
+    };
+
     // The lean convex hull a shape keeps, made by make_hull_data (hull.h) in an arena: only what
     // the shape reads. A shape points to it and never owns it, so many shapes can share one. The
     // vertices are relative to the hull's centre of mass (its volume centroid; the centroid of
@@ -125,6 +131,10 @@ namespace styx {
                          // build estimates a solid's within about 2% (refine_mean_width, hull.h,
                          // makes it exact); a flat hull's, a quarter of its perimeter, and a
                          // segment's, half its length, are exact
+      // The second moments of the hull's body and of its surface about its origin, from which
+      // shape_mass_estimate takes its mass. 0 unless dimension is 3, or when filled by hand.
+      second_moments solid;
+      second_moments surface;
       // 0, or the first face split off a face of 5 or more corners (helpers::hull_split_form):
       // from it on, each face's last and first corners are the chord it shares with the piece
       // it was split from. Every piece of a split face, the first one in the face's place
@@ -144,24 +154,26 @@ namespace styx {
     // and the manifold's face is read from its list. A flat hull has two faces, the polygon seen
     // from each side; a segment or a point has none.
     struct polygon_hull {
-      const fp64   *x;             // padded_count each
-      const fp64   *y;             //
-      const fp64   *z;             //
-      const fp64   *nx;            // face_padded_count each: the outward normals, length 1
-      const fp64   *ny;            //
-      const fp64   *nz;            //
-      const fp64   *offsets;       // face_count
-      const uint32 *face_first;    // face_count + 1: face f's corners are
-      const uint32 *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
-      const fp32   *face_gap;      // as hull_data's, but its faces are never split
-      uint32        vertex_count;
-      uint32        padded_count; // vertex_count rounded up to a multiple of 4
-      uint32        face_count;
-      uint32        face_padded_count; // face_count rounded up to a multiple of 4
-      uint32        dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
-      fp64          volume;            // 0 unless dimension is 3
-      fp64          area;              // as hull_data's
-      fp64          mean_width;        //
+      const fp64    *x;             // padded_count each
+      const fp64    *y;             //
+      const fp64    *z;             //
+      const fp64    *nx;            // face_padded_count each: the outward normals, length 1
+      const fp64    *ny;            //
+      const fp64    *nz;            //
+      const fp64    *offsets;       // face_count
+      const uint32  *face_first;    // face_count + 1: face f's corners are
+      const uint32  *face_vertices; // face_vertices[face_first[f] .. face_first[f + 1])
+      const fp32    *face_gap;      // as hull_data's, but its faces are never split
+      uint32         vertex_count;
+      uint32         padded_count; // vertex_count rounded up to a multiple of 4
+      uint32         face_count;
+      uint32         face_padded_count; // face_count rounded up to a multiple of 4
+      uint32         dimension;         // 3 a solid, 2 a flat polygon, 1 a segment, 0 a point
+      fp64           volume;            // 0 unless dimension is 3
+      fp64           area;              // as hull_data's
+      fp64           mean_width;        //
+      second_moments solid;             //
+      second_moments surface;           //
     };
 
     // A hull_data with its vertices and normals stored in fp32, made from a finished hull_data
@@ -176,27 +188,29 @@ namespace styx {
     // start table are the hull_data's, unchanged: rounding moves no vertex past another along an
     // edge, so the climb stays exact. The volume stays fp64, since it costs nothing.
     struct hull_dataf {
-      const fp32   *x;                 // padded_count each
-      const fp32   *y;                 //
-      const fp32   *z;                 //
-      const fp32   *nx;                // face_count each: the outward normals, length 1 to
-      const fp32   *ny;                // float's rounding
-      const fp32   *nz;                //
-      const uint32 *face_edges;        // as hull_data's
-      const uint32 *vertex_first;      //
-      const uint32 *vertex_neighbours; //
-      const uint32 *vertex_across;     //
-      const fp32   *face_gap;          //
-      uint32        vertex_count;
-      uint32        padded_count;
-      uint32        face_count;
-      uint32        dimension;
-      uint32        starts[27];
-      fp32          bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
-      fp64          volume;
-      fp64          area;        // as hull_data's, fp64
-      fp64          mean_width;  //
-      uint32        piece_first; // as hull_data's
+      const fp32    *x;                 // padded_count each
+      const fp32    *y;                 //
+      const fp32    *z;                 //
+      const fp32    *nx;                // face_count each: the outward normals, length 1 to
+      const fp32    *ny;                // float's rounding
+      const fp32    *nz;                //
+      const uint32  *face_edges;        // as hull_data's
+      const uint32  *vertex_first;      //
+      const uint32  *vertex_neighbours; //
+      const uint32  *vertex_across;     //
+      const fp32    *face_gap;          //
+      uint32         vertex_count;
+      uint32         padded_count;
+      uint32         face_count;
+      uint32         dimension;
+      uint32         starts[27];
+      fp32           bound; // the largest |x|, |y| or |z|: the support's fp32 scan's margin
+      fp64           volume;
+      fp64           area;        // as hull_data's, fp64
+      fp64           mean_width;  //
+      second_moments solid;       //
+      second_moments surface;     //
+      uint32         piece_first; // as hull_data's
     };
 
     // A polygon_hull with its vertices, normals and plane offsets stored in fp32, made by
@@ -204,25 +218,27 @@ namespace styx {
     // recomputed in fp64 from the rounded normal and a rounded corner before they are rounded
     // themselves, so each face's plane goes through its own stored corners to fp32's rounding.
     struct polygon_hullf {
-      const fp32   *x;             // padded_count each
-      const fp32   *y;             //
-      const fp32   *z;             //
-      const fp32   *nx;            // face_padded_count each
-      const fp32   *ny;            //
-      const fp32   *nz;            //
-      const fp32   *offsets;       // face_count
-      const uint32 *face_first;    // as polygon_hull's
-      const uint32 *face_vertices; //
-      const fp32   *face_gap;      //
-      uint32        vertex_count;
-      uint32        padded_count;
-      uint32        face_count;
-      uint32        face_padded_count;
-      uint32        dimension;
-      fp32          bound; // as hull_dataf's
-      fp64          volume;
-      fp64          area;       // as hull_data's, fp64
-      fp64          mean_width; //
+      const fp32    *x;             // padded_count each
+      const fp32    *y;             //
+      const fp32    *z;             //
+      const fp32    *nx;            // face_padded_count each
+      const fp32    *ny;            //
+      const fp32    *nz;            //
+      const fp32    *offsets;       // face_count
+      const uint32  *face_first;    // as polygon_hull's
+      const uint32  *face_vertices; //
+      const fp32    *face_gap;      //
+      uint32         vertex_count;
+      uint32         padded_count;
+      uint32         face_count;
+      uint32         face_padded_count;
+      uint32         dimension;
+      fp32           bound; // as hull_dataf's
+      fp64           volume;
+      fp64           area;       // as hull_data's, fp64
+      fp64           mean_width; //
+      second_moments solid;      //
+      second_moments surface;    //
     };
 
     // The core's parameters, one member per shape_type. No member assumes where the origin is
@@ -400,6 +416,15 @@ namespace styx {
       const shape_core &core, mem::arena_ref scratch
     );
     mass_properties shape_mass_properties_unrounded( const shape &s, mem::arena_ref scratch );
+
+    // The same in a few ns for a solid hull, from what its build keeps (hull_data::solid and
+    // surface), where the exact one walks all of it: about 5 us at 24 vertices. Without a radius it
+    // is exact up to rounding. With one the volume is shape_volume's, the centre is taken to stay
+    // at the origin, and the inertia is close: over 2,000 hulls, boxes and flat ones among them, it
+    // was off by 0.5% on the mean and 4.4% at most with a radius of 5% of the hull's reach, 1.3%
+    // and 6.3% at 10%, 3% and 10% at 20%. Other shapes get the exact one.
+    mass_properties shape_mass_estimate( const shape_core &core, mem::arena_ref scratch );
+    mass_properties shape_mass_estimate( const shape &s, mem::arena_ref scratch );
 
   } // namespace geometric
 } // namespace styx

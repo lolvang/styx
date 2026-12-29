@@ -440,6 +440,8 @@ namespace styx {
       r->volume      = h.volume;
       r->area        = h.area;
       r->mean_width  = h.mean_width;
+      r->solid       = h.solid;
+      r->surface     = h.surface;
       r->piece_first = h.piece_first;
       return r;
     }
@@ -494,6 +496,8 @@ namespace styx {
       r->volume            = h.volume;
       r->area              = h.area;
       r->mean_width        = h.mean_width;
+      r->solid             = h.solid;
+      r->surface           = h.surface;
       return r;
     }
 
@@ -972,31 +976,42 @@ namespace styx {
 
     namespace helpers {
       // The shift a rounded copy applies: the hull rounded by r's centre of mass, 0 without
-      // volume; and the exact mean width from the same walk.
+      // volume; and from the same walk the exact mean width, and the second moments about there.
       struct rounded_shift {
-        vec3 s;
-        fp64 mean_width;
+        vec3           s;
+        fp64           mean_width;
+        second_moments solid, surface;
       };
 
-      inline rounded_shift shift_from( const hull_moments_res &m ) {
+      // `solid` and `surface` are the hull's own, about its origin. They stay 0 in a hull filled by
+      // hand, whose mass is then worked out in full.
+      inline rounded_shift shift_from(
+        const hull_moments_res &m, const second_moments &solid, const second_moments &surface
+      ) {
         const fp64 v = m.moments.volume;
-        return { v > 0 ? m.moments.first / v : vec3( 0, 0, 0 ), m.mean_width };
+        const vec3 s = v > 0 ? m.moments.first / v : vec3( 0, 0, 0 );
+        if( solid.xx + solid.yy + solid.zz <= 0 ) {
+          return { s, m.mean_width, solid, surface };
+        }
+        return {
+          s, m.mean_width, second_about( solid, m.solid, s ), second_about( surface, m.surface, s )
+        };
       }
       inline rounded_shift rounded_shift_of( const hull_data &h, fp64 r, mem::arena_ref scratch ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
       inline rounded_shift rounded_shift_of(
         const polygon_hull &h, fp64 r, mem::arena_ref scratch
       ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
       inline rounded_shift rounded_shift_of( const hull_dataf &h, fp64 r, mem::arena_ref scratch ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
       inline rounded_shift rounded_shift_of(
         const polygon_hullf &h, fp64 r, mem::arena_ref scratch
       ) {
-        return shift_from( hull_data_moments( h, r, false, scratch ) );
+        return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
 
       // The vertices less s, padding included, in out.
@@ -1043,6 +1058,8 @@ namespace styx {
       c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }
@@ -1067,6 +1084,8 @@ namespace styx {
       c->offsets = offsets;
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }
@@ -1087,6 +1106,8 @@ namespace styx {
       c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }
@@ -1115,6 +1136,8 @@ namespace styx {
       c->offsets = offsets;
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
+        c->solid      = t.solid;
+        c->surface    = t.surface;
       }
       return { c, base.centroid + t.s };
     }

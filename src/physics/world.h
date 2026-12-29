@@ -337,7 +337,20 @@ namespace styx {
     // A full world is reported through STYX_MEM_FAIL, then abort, as a full arena is. Scratch is
     // given back. A hull takes about 210 bytes per vertex of it, and the broad phase, which now and
     // then makes a tree anew, up to 32 per body in the world.
+    //
+    // The mass and inertia are the shape's own times the density. A rounded hull's inertia is an
+    // estimate, off by about 0.5% with a radius of 5% of its reach
+    // (geometric::shape_mass_estimate).
     body_id add_body( world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch );
+
+    // The same with the shape's volume and inertia per unit density given, such as the exact ones
+    // of a rounded hull (geometric::shape_mass_properties), worked out once for all the bodies of
+    // that hull and radius. They can be any others too: `volume` times the density is the mass, and
+    // `centre` isn't read.
+    body_id add_body(
+      world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
+      mem::arena_ref scratch
+    );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
     // the last search. False for a stale id, which changes nothing. Looks at all the world's joints

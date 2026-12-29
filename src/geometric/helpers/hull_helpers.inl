@@ -681,19 +681,54 @@ namespace styx {
       // The form's surface area (both sides of a flat hull) and mean width, which every writer
       // stores. A solid's area is its polygons' areas summed and its mean width the estimate
       // above; a flat hull's mean width is a quarter of its perimeter and a segment's half its
-      // length, both exact. Computed in fp64 from the form before any face is split, so every
-      // layout and precision stores the same values.
+      // length, both exact. With them a solid's second moments (hull_data::solid and surface).
+      // Computed in fp64 from the form before any face is split, so every layout and precision
+      // stores the same values.
       struct hull_measured {
-        fp64 area, mean_width;
+        fp64           area, mean_width;
+        second_moments solid, surface;
       };
 
+      // A solid's, from a fan of triangles over each face, each with the tetrahedron it makes with
+      // the origin. A triangle's second moments are its area over 12 times the sum of p p^T over
+      // its corners and their sum, a tetrahedron's its volume over 20 times the same sum.
+      inline hull_measured hull_solid_measure( const hull_form &h ) {
+        body_moments solid = no_moments(), surface = no_moments();
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+          const vec3   n = h.normals[f];
+          const vec3   p0( h.x[h.corners[b]], h.y[h.corners[b]], h.z[h.corners[b]] );
+          for( uint32 k = b + 1; k + 1 < e; ++k ) {
+            const uint32 u = h.corners[k], v = h.corners[k + 1];
+            const vec3   p1( h.x[u], h.y[u], h.z[u] ), p2( h.x[v], h.y[v], h.z[v] );
+            const vec3   s     = p0 + p1 + p2;
+            const fp64   twice = dot( cross( p1 - p0, p2 - p0 ), n );
+            body_moments sum   = no_moments();
+            add_outer( sum, p0, p0, 1 );
+            add_outer( sum, p1, p1, 1 );
+            add_outer( sum, p2, p2, 1 );
+            add_outer( sum, s, s, 1 );
+            surface.volume += twice;
+            add_second( surface, sum, twice / 24 );
+            add_second( solid, sum, dot( p0, cross( p1, p2 ) ) / 120 );
+          }
+        }
+        return hull_measured{ surface.volume / 2,
+                              hull_mean_width_estimate( h.x, h.y, h.z, h.vertex_count ),
+                              second_of( solid ), second_of( surface ) };
+      }
+
       inline hull_measured hull_form_measure( const hull_form &h ) {
+        if( h.dimension == 3 ) {
+          return hull_solid_measure( h );
+        }
+        const second_moments none{ 0, 0, 0, 0, 0, 0 };
         if( h.dimension == 1 ) {
           const vec3 d( h.x[1] - h.x[0], h.y[1] - h.y[0], h.z[1] - h.z[0] );
-          return { 0, len( d ) / 2 };
+          return { 0, len( d ) / 2, none, none };
         }
         if( h.face_count == 0 ) {
-          return { 0, 0 };
+          return { 0, 0, none, none };
         }
         fp64 area = 0;
         for( uint32 f = 0; f < h.face_count; ++f ) {
@@ -707,16 +742,13 @@ namespace styx {
             );
           }
         }
-        if( h.dimension == 2 ) {
-          fp64         perimeter = 0;
-          const uint32 b = h.face_first[0], e = h.face_first[1];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
-            perimeter += len( vec3( h.x[v] - h.x[u], h.y[v] - h.y[u], h.z[v] - h.z[u] ) );
-          }
-          return { area / 2, perimeter / 4 };
+        fp64         perimeter = 0;
+        const uint32 b = h.face_first[0], e = h.face_first[1];
+        for( uint32 k = b; k < e; ++k ) {
+          const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
+          perimeter += len( vec3( h.x[v] - h.x[u], h.y[v] - h.y[u], h.z[v] - h.z[u] ) );
         }
-        return { area / 2, hull_mean_width_estimate( h.x, h.y, h.z, h.vertex_count ) };
+        return { area / 2, perimeter / 4, none, none };
       }
 
       // Each vertex's neighbours along the edges, into out. Full (face order): each directed edge
@@ -1303,6 +1335,8 @@ namespace styx {
         r->volume        = h.volume;
         r->area          = mz.area;
         r->mean_width    = mz.mean_width;
+        r->solid         = mz.solid;
+        r->surface       = mz.surface;
         r->piece_first   = s.piece_first;
         STYX_HOOK_LEAN_PHASE( 4 );
         hull_fill_starts( *r );
@@ -1425,6 +1459,8 @@ namespace styx {
         r->volume      = h.volume;
         r->area        = h.area;
         r->mean_width  = h.mean_width;
+        r->solid       = h.solid;
+        r->surface     = h.surface;
         r->piece_first = h.piece_first;
         return r;
       }
@@ -1477,6 +1513,8 @@ namespace styx {
         w->volume        = h.volume;
         w->area          = mz.area;
         w->mean_width    = mz.mean_width;
+        w->solid         = mz.solid;
+        w->surface       = mz.surface;
         w->piece_first   = s.piece_first;
         hull_fill_starts( *w );
         return { hull_round_lean( *w, out, false ), w };
@@ -1903,6 +1941,8 @@ namespace styx {
         r->volume                    = h.volume;
         r->area                      = mz.area;
         r->mean_width                = mz.mean_width;
+        r->solid                     = mz.solid;
+        r->surface                   = mz.surface;
         return r;
       }
 
@@ -1961,6 +2001,8 @@ namespace styx {
         r->volume            = h.volume;
         r->area              = h.area;
         r->mean_width        = h.mean_width;
+        r->solid             = h.solid;
+        r->surface           = h.surface;
         return r;
       }
 
@@ -2000,6 +2042,8 @@ namespace styx {
         w->volume                   = h.volume;
         w->area                     = mz.area;
         w->mean_width               = mz.mean_width;
+        w->solid                    = mz.solid;
+        w->surface                  = mz.surface;
         return { hull_round_polygons( *w, out ), w };
       }
 

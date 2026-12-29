@@ -234,6 +234,17 @@ namespace styx {
       return shape_mass_properties_unrounded( s.core, scratch );
     }
 
+    inline mass_properties shape_mass_estimate( const shape_core &core, mem::arena_ref scratch ) {
+      const helpers::hull_solid h = helpers::hull_solid_of( core );
+      if( h.solid.xx + h.solid.yy + h.solid.zz <= 0 ) { // no solid hull, or one filled by hand
+        return shape_mass_properties( core, scratch );
+      }
+      return helpers::hull_mass_estimate( h, core.radius, shape_volume( core ) );
+    }
+    inline mass_properties shape_mass_estimate( const shape &s, mem::arena_ref scratch ) {
+      return shape_mass_estimate( s.core, scratch );
+    }
+
     inline fp64 bound_of( const shape_core &core ) {
       return ( helpers::core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
     }

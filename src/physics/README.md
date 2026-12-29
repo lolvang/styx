@@ -55,8 +55,17 @@ bool gone = physics::find_body( w, b ) == nullptr; // true, also when a new body
 A body and a joint are plain structs with public fields, and `bodies` and `joints` are plain arrays.
 A body keeps its place for as long as it lives. An id is that place and a generation, which goes up
 each time the place is freed, so an old id finds nothing instead of someone else's body. In a loop
-over all of them, skip those whose `used` is false. The mass and the inertia come from the shape and
-the density.
+over all of them, skip those whose `used` is false.
+
+The mass and the inertia come from the shape and the density. A hull with rounded edges gets an
+estimate of its inertia, off by about 0.5% when the radius is 5% of the hull's reach and by 1.3% at
+10% ([geometric](../geometric/README.md) has the table). To use the exact one, or any other, give it
+to `add_body` yourself. It is per unit density, so bodies of the same hull and radius can share it:
+
+```cpp
+geometric::mass_properties m = geometric::shape_mass_properties( rock, scratch );
+physics::body_id c = physics::add_body( w, rock, m, 2600, scratch );
+```
 
 To remove many bodies, such as a part of the world that is left behind, give them all to
 `remove_bodies`. It goes through the world's joints and contacts once instead of once per body:

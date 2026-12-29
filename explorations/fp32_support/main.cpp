@@ -112,6 +112,8 @@ namespace {
     }
     r->volume     = h.volume;
     r->mean_width = h.mean_width;
+    r->solid      = h.solid;
+    r->surface    = h.surface;
     r->face_gap   = h.face_gap;
     return r;
   }
