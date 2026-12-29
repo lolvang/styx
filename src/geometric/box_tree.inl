@@ -39,10 +39,11 @@ namespace styx {
     }
 
     inline void add_boxes(
-      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch,
+      thr::worker *threads
     ) {
       if( count > s.tree[tree].count / 2 + 32 ) {
-        helpers::remake_tree( s, tree, slots, count, scratch );
+        helpers::remake_tree( s, tree, slots, count, scratch, threads );
         return;
       }
       for( uint32 i = 0; i < count; ++i ) {
@@ -94,7 +95,7 @@ namespace styx {
       }
     }
 
-    inline void tend_trees( box_trees &s, mem::arena_ref scratch ) {
+    inline void tend_trees( box_trees &s, mem::arena_ref scratch, thr::worker *threads ) {
       for( uint32 tree = 0; tree < 2 && s.rebuilding == no_tree; ++tree ) {
         const box_tree &t     = s.tree[tree];
         const bool      grown = t.area > s.rebuild_grown * t.made_area;
@@ -102,15 +103,17 @@ namespace styx {
           continue;
         }
         if( helpers::in_parts( s, t ) ) {
-          helpers::begin_rebuild( s, tree, scratch );
+          helpers::begin_rebuild( s, tree, scratch, threads );
           return;
         }
-        helpers::remake_tree( s, tree, nullptr, 0, scratch );
+        helpers::remake_tree( s, tree, nullptr, 0, scratch, threads );
       }
       if( s.rebuilding != no_tree ) {
         const fp64 count = s.tree[s.rebuilding].count + 1.0; // it may be empty by now
         const fp64 part  = count < helpers::part_items ? count : helpers::part_items;
-        helpers::go_on_rebuilding( s, count * std::log2( part + 2 ) / s.rebuild_steps, scratch );
+        helpers::go_on_rebuilding(
+          s, count * std::log2( part + 2 ) / s.rebuild_steps, scratch, threads
+        );
       }
     }
 

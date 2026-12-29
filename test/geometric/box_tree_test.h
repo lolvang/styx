@@ -104,5 +104,69 @@ namespace styx {
         CHECK( wrong_searches( s, room, rng, spread, scratch ) == 0 );
       }
     }
+
+    // Whether two pairs of trees that had the same done to them are the same to the bit.
+    inline bool same_trees( const box_trees &a, const box_trees &b, uint32 room ) {
+      bool same = a.node_count == b.node_count && a.spare_node == b.spare_node &&
+                  a.rebuilding == b.rebuilding;
+      for( uint32 k = 0; k < 2; ++k ) {
+        same = same && a.tree[k].root == b.tree[k].root && a.tree[k].area == b.tree[k].area &&
+               a.tree[k].count == b.tree[k].count;
+      }
+      for( uint32 i = 0; i < room; ++i ) {
+        same = same && a.items[i].tree == b.items[i].tree &&
+               ( a.items[i].tree == no_tree || a.items[i].place == b.items[i].place );
+      }
+      return same && std::memcmp( a.nodes, b.nodes, a.node_count * sizeof( box_node ) ) == 0 &&
+             std::memcmp( a.above, b.above, a.node_count * sizeof( uint32 ) ) == 0;
+    }
+
+    // Trees made on several threads are the ones that a single thread makes: all at once, in
+    // parts, of boxes in one point, and of few.
+    TEST_CASE( "box_tree_the_same_on_threads" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      thr::pool_options  four;
+      four.threads = 4;
+      thr::pool    pool( memory, four );
+      const uint32 room = 6000;
+      for( uint32 pass = 0; pass < 4; ++pass ) {
+        xor_shift::Rng32 rng( 5 + pass );
+        const uint32     steps  = pass % 2 == 0 ? 8 : 1;
+        const uint32     count  = pass == 3 ? 200 : room;
+        box_trees        alone  = make_box_trees( room, 1.2, steps, memory );
+        box_trees        shared = make_box_trees( room, 1.2, steps, memory );
+        uint32          *list   = memory.push_array<uint32>( room );
+        uint32           wrong = 0, in_parts = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          const bool one_point = pass == 1 && i % 3 != 0;
+          list[i]              = i;
+          alone.items[i].box   = shared.items[i].box =
+            one_point ? rounded_out( axis_box{ vec3( 1, 1, 1 ), vec3( 2, 2, 2 ) } ) :
+                        random_box( rng, 20 );
+        }
+        add_boxes( alone, 1, list, count, scratch );
+        add_boxes( shared, 1, list, count, scratch, &pool.outside );
+        wrong += same_trees( alone, shared, room ) ? 0 : 1;
+        for( uint32 step = 0; step < 30; ++step ) {
+          uint32 moved = 0;
+          for( uint32 i = step % 2; i < count; i += 2 ) {
+            alone.items[i].box = shared.items[i].box = random_box( rng, 20 + step );
+            list[moved++]                            = i;
+          }
+          move_boxes( alone, 1, list, moved, scratch );
+          move_boxes( shared, 1, list, moved, scratch );
+          tend_trees( alone, scratch );
+          tend_trees( shared, scratch, &pool.outside );
+          in_parts += shared.rebuilding != no_tree ? 1 : 0;
+          wrong += same_trees( alone, shared, room ) ? 0 : 1;
+          wrong += scratch.pos() != 0 ? 1 : 0;
+        }
+        CAPTURE( pass );
+        CHECK( wrong == 0 );
+        CHECK( ( in_parts > 0 ) == ( steps > 1 ) );
+        CHECK( faults_of( shared, count ) == 0 );
+        CHECK( wrong_searches( shared, room, rng, 20, scratch ) == 0 );
+      }
+    }
   } // namespace box_tree_test
 } // namespace styx

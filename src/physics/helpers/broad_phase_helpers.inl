@@ -246,7 +246,7 @@ namespace styx {
         }
         for( uint32 tree = 0; tree < 2; ++tree ) {
           move_boxes( p.trees, tree, s.moved[tree].slots, s.moved[tree].count, scratch );
-          add_boxes( p.trees, tree, s.added[tree].slots, s.added[tree].count, scratch );
+          add_boxes( p.trees, tree, s.added[tree].slots, s.added[tree].count, scratch, threads );
         }
         if( wider ) {
           drop_idle( w );

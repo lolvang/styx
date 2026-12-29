@@ -224,7 +224,7 @@ namespace styx {
         world &w, fp64 reach, fp64 ahead, mem::arena_ref scratch, thr::worker *threads
       ) {
         update_trees( w, reach, ahead, scratch, threads );
-        tend_trees( w.broad.trees, scratch );
+        tend_trees( w.broad.trees, scratch, threads );
         const col::slice<body_pair> kept  = bring_pairs_up_to_date( w, scratch, threads );
         const uint32                many  = uint32( kept.count );
         body_pair                  *pairs = scratch.push_array<body_pair>( many );

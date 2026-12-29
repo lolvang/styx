@@ -8,8 +8,9 @@ two bodies, without the engine.
 Everything is in the namespace `styx::geometric`; vectors and quaternions are `styx` types.
 Include `src/geometric/geometric.h`, or the single header `single_headers/styx_geometric.h`. It
 builds on [vecmath](../vecmath/README.md), [memory](../memory/README.md),
-[collections](../collections/README.md), [algo](../algo/README.md) and
-[batch](../batch/README.md). [physics](../physics/README.md) is built on top of it.
+[collections](../collections/README.md), [threads](../threads/README.md),
+[algo](../algo/README.md) and [batch](../batch/README.md). [physics](../physics/README.md) is built
+on top of it.
 
 - [Example](#example): two shapes to a contact manifold
 - [Shapes](#shapes) and their support functions, volume and mass properties
@@ -220,6 +221,10 @@ As items move the boxes in a tree grow, and searches get slower. `tend_trees`, c
 or so, makes a tree anew when its boxes have grown too much. For a large tree it does so a part at
 a time, so that no call takes long. The two numbers given to `make_box_trees` are how much is too
 much, here 1.5 times, and over how many calls the work is spread, here 16.
+
+`tend_trees` and `add_boxes` can make a tree on several threads: give them a worker of your
+[pool](../threads/README.md) last. The tree is the same to the bit. For 1,000 items, making the
+nodes takes about 0.11 ms on one thread and 0.035 on 12.
 
 ## Small helpers
 

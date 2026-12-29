@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../collections/collections.h"
+#include "../threads/jobs.h"
 #include "axis_box.h"
 
 #if defined( _MSC_VER )
@@ -65,13 +66,16 @@ namespace styx {
 
     // Puts an item that is in no tree in one. A tree that is added to one by one is made anew now
     // and then. Scratch holds up to 32 bytes per item in the tree and is given back, here and
-    // below, but for 36 in tend_trees.
+    // below, but for 36 in tend_trees; and 32 more where there are threads.
     void add_box(
       box_trees &s, uint32 tree, uint32 slot, const axis_boxf &box, mem::arena_ref scratch
     );
-    // Puts many in, all at once when that is better. Their boxes are in `items` already.
+    // Puts many in, all at once when that is better. Their boxes are in `items` already. `threads`:
+    // a worker of the caller's pool, to make the tree on, here and in tend_trees. It comes out the
+    // same.
     void add_boxes(
-      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch
+      box_trees &s, uint32 tree, const uint32 *slots, uint32 count, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
     );
     // Takes an item out of its tree.
     void take_out_box( box_trees &s, uint32 slot );
@@ -84,7 +88,7 @@ namespace styx {
 
     // Rebuilds the trees whose boxes have grown too much, one at a time, a part per call. Call it
     // now and then, such as once a step.
-    void tend_trees( box_trees &s, mem::arena_ref scratch );
+    void tend_trees( box_trees &s, mem::arena_ref scratch, thr::worker *threads = nullptr );
 
     // Slots found, the arena's last block, with room to grow.
     struct slot_list {

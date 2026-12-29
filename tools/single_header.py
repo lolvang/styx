@@ -58,7 +58,7 @@ LAYERS: tuple[Layer, ...] = (
     Layer(
         "geometric",
         ("geometric/geometric.h",),
-        ("base", "os", "memory", "collections", "util", "vecmath", "batch", "algo"),
+        ("base", "os", "memory", "collections", "threads", "util", "vecmath", "batch", "algo"),
     ),
     Layer("physics", ("physics/physics.h",), ("types", "memory", "collections", "threads", "vecmath", "batch", "algo", "geometric")),
 )

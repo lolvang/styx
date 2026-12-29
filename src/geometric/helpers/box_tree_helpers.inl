@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "../../helpers/bits.inl"
+#include "../../threads/jobs.h"
 
 // Trees of boxes (namespace styx::geometric::helpers, not part of the API).
 
@@ -214,73 +215,115 @@ namespace styx {
       // ---- Making a tree of many at once ----
 
       // Splits items[0 .. n) in two where the parts' areas times their numbers are least, of 15
-      // planes across each axis, or in the middle where all lie in one point. Returns how many
-      // are in the first part.
+      // planes across each axis, or 7 for a few items, or in the middle where all lie in one point.
+      // Returns how many are in the first part.
       inline uint32 split_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
-        constexpr uint32 bins    = 16;
-        axis_boxf        centres = empty_box(); // of twice the centres
+        constexpr uint32 most_bins = 16;
+        const uint32     bins      = n <= 16 ? 8 : most_bins;
+        axis_boxf        centres   = empty_box(); // of twice the centres
         for( uint32 i = 0; i < n; ++i ) {
           const axis_boxf &b = box[items[i]];
           const vec3f      c = b.lower + b.upper;
           centres.lower      = emin( c, centres.lower );
           centres.upper      = emax( c, centres.upper );
         }
-        fp64   best       = 0;
-        fp32   best_scale = 0;
-        uint32 axis = 3, cut = 0;
+        vec3f scale( 0, 0, 0 );
         for( uint32 k = 0; k < 3; ++k ) {
           const fp32 wide = centres.upper.a[k] - centres.lower.a[k];
-          if( !( wide > 1e-20f ) ) {
+          scale.a[k]      = wide > 1e-20f ? ( fp32( bins ) - 0.001f ) / wide : 0;
+        }
+        axis_boxf bin[3][most_bins];
+        uint32    in[3][most_bins] = {};
+        for( uint32 k = 0; k < 3; ++k ) {
+          for( uint32 j = 0; j < bins; ++j ) {
+            bin[k][j] = empty_box();
+          }
+        }
+        for( uint32 i = 0; i < n; ++i ) {
+          const axis_boxf &b  = box[items[i]];
+          const vec3f      at = ( b.lower + b.upper - centres.lower ) * scale;
+          for( uint32 k = 0; k < 3; ++k ) {
+            const uint32 j = uint32( int32( at.a[k] ) );
+            bin[k][j]      = joined( bin[k][j], b );
+            ++in[k][j];
+          }
+        }
+        fp64   best = 0;
+        uint32 axis = 3, cut = 0;
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( scale.a[k] == 0 ) {
             continue;
           }
-          const fp32 scale = 15.999f / wide;
-          axis_boxf  bin[bins];
-          uint32     in[bins] = {};
-          for( uint32 j = 0; j < bins; ++j ) {
-            bin[j] = empty_box();
-          }
-          for( uint32 i = 0; i < n; ++i ) {
-            const axis_boxf &b = box[items[i]];
-            const uint32 j = uint32( ( b.lower.a[k] + b.upper.a[k] - centres.lower.a[k] ) * scale );
-            bin[j]         = joined( bin[j], b );
-            ++in[j];
-          }
-          fp64      after[bins];
+          fp64      after[most_bins];
           axis_boxf all   = empty_box();
           uint32    count = 0;
           for( uint32 j = bins - 1; j > 0; --j ) {
-            all = joined( all, bin[j] );
-            count += in[j];
+            all = joined( all, bin[k][j] );
+            count += in[k][j];
             after[j] = fp64( area_of( all ) ) * count;
           }
           all   = empty_box();
           count = 0;
           for( uint32 j = 0; j + 1 < bins; ++j ) {
-            all = joined( all, bin[j] );
-            count += in[j];
+            all = joined( all, bin[k][j] );
+            count += in[k][j];
             const fp64 cost = fp64( area_of( all ) ) * count + after[j + 1];
             if( count > 0 && count < n && ( axis == 3 || cost < best ) ) {
-              best       = cost;
-              best_scale = scale;
-              axis       = k;
-              cut        = j;
+              best = cost;
+              axis = k;
+              cut  = j;
             }
           }
         }
         if( axis == 3 ) {
           return n / 2;
         }
-        const fp32 from  = centres.lower.a[axis];
+        // without branches, which would go wrong half of the time
+        const fp32 from = centres.lower.a[axis], by = scale.a[axis];
         uint32     first = 0;
         for( uint32 i = 0; i < n; ++i ) {
           const axis_boxf &b = box[items[i]];
-          if( uint32( ( b.lower.a[axis] + b.upper.a[axis] - from ) * best_scale ) <= cut ) {
-            const uint32 t = items[i];
-            items[i]       = items[first];
-            items[first++] = t;
-          }
+          const uint32     j = uint32( int32( ( b.lower.a[axis] + b.upper.a[axis] - from ) * by ) );
+          const uint32     below = j <= cut ? 1 : 0;
+          const uint32     swap  = ( items[i] ^ items[first] ) & ( 0u - below );
+          items[i] ^= swap;
+          items[first] ^= swap;
+          first += below;
         }
         return first;
+      }
+
+      // Where the parts of a node's items begin, and the last one ends.
+      struct node_parts {
+        uint32 start[9];
+      };
+
+      // Parts items[0 .. n), more than 8, for the 8 places of a node: the largest part in two
+      // again and again.
+      inline node_parts part_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
+        node_parts p = { { 0, n } };
+        for( uint32 count = 1; count < 8; ++count ) {
+          uint32 most = 0, which = 0;
+          for( uint32 i = 0; i < count; ++i ) {
+            if( p.start[i + 1] - p.start[i] > most ) {
+              most  = p.start[i + 1] - p.start[i];
+              which = i;
+            }
+          }
+          const uint32 first = split_boxes( items + p.start[which], most, box );
+          for( uint32 i = count; i > which; --i ) {
+            p.start[i + 1] = p.start[i];
+          }
+          p.start[which + 1] = p.start[which] + first;
+        }
+        return p;
+      }
+
+      // Items that are few enough each have a place of the node.
+      inline void place_items( uint32 *child, const uint32 *items, uint32 n ) {
+        for( uint32 i = 0; i < 8; ++i ) {
+          child[i] = i < n ? box_leaf | items[i] : no_box;
+        }
       }
 
       // Makes the node hold items[0 .. n), two or more, with new nodes below it. An item i becomes
@@ -288,33 +331,115 @@ namespace styx {
       inline void make_node(
         box_trees &s, uint32 node, uint32 *items, uint32 n, const axis_boxf *box
       ) {
-        uint32 start[9] = { 0, n }, count = 1;
-        while( count < 8 && count < n ) {
-          uint32 most = 0, which = 0;
-          for( uint32 i = 0; i < count; ++i ) {
-            if( start[i + 1] - start[i] > most ) {
-              most  = start[i + 1] - start[i];
-              which = i;
-            }
-          }
-          const uint32 first = split_boxes( items + start[which], most, box );
-          for( uint32 i = count; i > which; --i ) {
-            start[i + 1] = start[i];
-          }
-          start[which + 1] = start[which] + first;
-          ++count;
+        if( n <= 8 ) {
+          place_items( s.nodes[node].child, items, n );
+          return;
         }
+        const node_parts p = part_boxes( items, n, box );
         for( uint32 i = 0; i < 8; ++i ) {
-          const uint32 many  = i < count ? start[i + 1] - start[i] : 0;
-          uint32       child = no_box;
-          if( many == 1 ) {
-            child = box_leaf | items[start[i]];
-          } else if( many > 1 ) {
+          const uint32 many  = p.start[i + 1] - p.start[i];
+          uint32       child = box_leaf | items[p.start[i]];
+          if( many > 1 ) {
             child = take_node( s );
-            make_node( s, child, items + start[i], many, box );
+            make_node( s, child, items + p.start[i], many, box );
           }
           s.nodes[node].child[i] = child;
         }
+      }
+
+      // ---- The same on several threads ----
+      //
+      // The nodes are made apart from the tree's, as their children only, each with room of its own
+      // that its number of items gives. Then they are numbered as make_node would have done, so the
+      // tree is the same.
+
+      struct loose_node {
+        uint32 child[8];
+      };
+
+      // A node to make, for items[0 .. n). It and those below it are nodes[at .. at + n - 1) at
+      // most.
+      struct node_job {
+        loose_node      *nodes;
+        const axis_boxf *box;
+        uint32          *items;
+        uint32           n, at;
+      };
+
+      // The parts from .. to of a node.
+      struct parts_job {
+        const node_job   *of;
+        const node_parts *parts;
+        uint32            from, to;
+      };
+
+      // Parts of so few items aren't shared: some microseconds of work.
+      constexpr uint32 least_shared_items = 64;
+
+      inline void make_loose_parts( const parts_job &j, thr::worker &me );
+
+      inline void make_loose_node( const node_job &j, thr::worker &me ) {
+        if( j.n <= 8 ) {
+          place_items( j.nodes[j.at].child, j.items, j.n );
+          return;
+        }
+        const node_parts p = part_boxes( j.items, j.n, j.box );
+        if( j.n > least_shared_items ) {
+          make_loose_parts( parts_job{ &j, &p, 0, 8 }, me );
+          return;
+        }
+        for( uint32 i = 0; i < 8; ++i ) {
+          make_loose_parts( parts_job{ &j, &p, i, i + 1 }, me );
+        }
+      }
+
+      inline void make_loose_parts( const parts_job &j, thr::worker &me ) {
+        if( j.to - j.from > 1 ) {
+          const uint32 middle = ( j.from + j.to ) / 2;
+          thr::both(
+            me, make_loose_parts, parts_job{ j.of, j.parts, j.from, middle },
+            parts_job{ j.of, j.parts, middle, j.to }
+          );
+          return;
+        }
+        const node_job &of    = *j.of;
+        const uint32    start = j.parts->start[j.from], many = j.parts->start[j.to] - start;
+        uint32          child = box_leaf | of.items[start];
+        if( many > 1 ) {
+          child = of.at + 1 + start - j.from; // each part before it has a node less than items
+          make_loose_node( node_job{ of.nodes, of.box, of.items + start, many, child }, me );
+        }
+        of.nodes[of.at].child[j.from] = child;
+      }
+
+      // Makes nodes of the tree of loose ones.
+      inline void take_loose( box_trees &s, uint32 node, const loose_node *nodes, uint32 at ) {
+        for( uint32 i = 0; i < 8; ++i ) {
+          uint32 child = nodes[at].child[i];
+          if( child != no_box && ( child & box_leaf ) == 0 ) {
+            const uint32 taken = take_node( s );
+            take_loose( s, taken, nodes, child );
+            child = taken;
+          }
+          s.nodes[node].child[i] = child;
+        }
+      }
+
+      // make_node on the caller's pool, when there is one and enough to do. Scratch then holds 32
+      // bytes per item and is given back.
+      inline void make_node_on(
+        thr::worker *threads, box_trees &s, uint32 node, uint32 *items, uint32 n,
+        const axis_boxf *box, mem::arena_ref scratch
+      ) {
+        if( threads == nullptr || threads->of->threads < 2 || n <= 2 * least_shared_items ) {
+          make_node( s, node, items, n, box );
+          return;
+        }
+        const usize mark  = scratch.pos();
+        loose_node *nodes = scratch.push_array<loose_node>( n );
+        make_loose_node( node_job{ nodes, box, items, n, 0 }, *threads );
+        take_loose( s, node, nodes, 0 );
+        scratch.pop( scratch.pos() - mark );
       }
 
       // The boxes in a node and all below it, from the items' up. When the nodes are `fresh` from
@@ -375,11 +500,11 @@ namespace styx {
       }
 
       // Makes all below a node anew, with more items in it, which the tree already counts. Returns
-      // how many items it then holds. Scratch holds 32 bytes for each in the tree and is given
-      // back.
+      // how many items it then holds. Scratch holds 32 bytes for each in the tree, 64 with threads,
+      // and is given back.
       inline uint32 remake(
         box_trees &s, box_tree &t, uint32 node, const uint32 *more, uint32 more_count,
-        mem::arena_ref scratch
+        mem::arena_ref scratch, thr::worker *threads
       ) {
         const usize mark  = scratch.pos();
         uint32     *slots = scratch.push_array<uint32>( t.count );
@@ -393,7 +518,7 @@ namespace styx {
           box[i]   = s.items[slots[i]].box;
           items[i] = i;
         }
-        make_node( s, node, items, count, box );
+        make_node_on( threads, s, node, items, count, box, scratch );
         name_items( s, node, slots );
         refit( s, t, node, true );
         climb( s, t, node );
@@ -403,7 +528,8 @@ namespace styx {
 
       // Makes a whole tree anew, with more items, which are not in any (remake).
       inline void remake_tree(
-        box_trees &s, uint32 tree, const uint32 *more, uint32 more_count, mem::arena_ref scratch
+        box_trees &s, uint32 tree, const uint32 *more, uint32 more_count, mem::arena_ref scratch,
+        thr::worker *threads
       ) {
         box_tree &t = s.tree[tree];
         for( uint32 i = 0; i < more_count; ++i ) {
@@ -420,7 +546,7 @@ namespace styx {
           t.root          = empty_node( s );
           s.above[t.root] = no_box;
         }
-        remake( s, t, t.root, more, more_count, scratch );
+        remake( s, t, t.root, more, more_count, scratch, threads );
         t.added     = 0;
         t.made_area = t.area;
       }
@@ -446,7 +572,7 @@ namespace styx {
         for( uint32 depth = 1;; ++depth ) {
           const uint32 place = s.above[node];
           if( depth > most_depth( items ) || place == no_box ) {
-            remake( s, t, node, nullptr, 0, scratch );
+            remake( s, t, node, nullptr, 0, scratch, nullptr );
             return;
           }
           const uint32 up = place >> 3;
@@ -488,7 +614,7 @@ namespace styx {
         t.made_area += t.area - before;
         ++t.added;
         if( is_patched( t ) && !in_parts( s, t ) ) {
-          remake_tree( s, tree, nullptr, 0, scratch );
+          remake_tree( s, tree, nullptr, 0, scratch, nullptr );
         }
       }
 
@@ -570,9 +696,11 @@ namespace styx {
         }
       }
 
-      // Makes the top anew and lists the parts. Scratch holds up to 36 bytes per item and
-      // is given back.
-      inline void begin_rebuild( box_trees &s, uint32 tree, mem::arena_ref scratch ) {
+      // Makes the top anew and lists the parts. Scratch holds up to 36 bytes per item, 68
+      // with threads, and is given back.
+      inline void begin_rebuild(
+        box_trees &s, uint32 tree, mem::arena_ref scratch, thr::worker *threads
+      ) {
         const usize mark = scratch.pos();
         box_tree   &t    = s.tree[tree];
         uint32     *held = scratch.push_array<uint32>( s.node_count );
@@ -589,7 +717,7 @@ namespace styx {
           for( uint32 i = 0; i < g.count; ++i ) {
             items[i] = i;
           }
-          make_node( s, t.root, items, g.count, g.box );
+          make_node_on( threads, s, t.root, items, g.count, g.box, scratch );
           hang_groups( s, t, t.root, g );
           count_items( s, t.root, held );
         }
@@ -607,14 +735,16 @@ namespace styx {
       // Makes parts anew until `work` runs out, an item in a part of n taking log2 n of it. The
       // tree changes in the meantime: a listed node may be gone, and is then left out, or used anew
       // elsewhere in the tree, where remaking it does no harm.
-      inline void go_on_rebuilding( box_trees &s, fp64 work, mem::arena_ref scratch ) {
+      inline void go_on_rebuilding(
+        box_trees &s, fp64 work, mem::arena_ref scratch, thr::worker *threads
+      ) {
         box_tree &t = s.tree[s.rebuilding];
         while( s.next_part < s.part_count && work > 0 ) {
           const uint32 n = s.parts[s.next_part++];
           if( s.area[n] < 0 || root_above( s, n ) != t.root ) {
             continue;
           }
-          const uint32 count = remake( s, t, n, nullptr, 0, scratch );
+          const uint32 count = remake( s, t, n, nullptr, 0, scratch, threads );
           work -= count * std::log2( fp64( count + 2 ) );
         }
         if( s.next_part == s.part_count ) {

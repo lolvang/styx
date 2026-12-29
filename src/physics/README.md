@@ -199,8 +199,8 @@ physics::step( w, nullptr, 1.0 / 60, o, scratch, &p.outside );
 
 From a job in the pool, pass the worker that the job was given. `find_pairs`,
 `find_contacts`, `soft_step`, `avbd_step` and `update_boxes` take one in the same way. The rest of
-the step still runs on one thread: which bodies sleep and wake, the seams, and keeping the trees of
-boxes good for searches.
+the step still runs on one thread: which bodies sleep and wake, the seams, and moving boxes in their
+trees.
 
 No more threads take part than the work is worth. The soft step goes through the contacts one colour
 at a time, a colour being contacts that share no moving body, and each colour is shared on its own.
