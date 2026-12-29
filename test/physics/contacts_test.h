@@ -444,6 +444,75 @@ namespace styx {
       CHECK( continued > 50 );
     }
 
+    // A contact is copied without the places that hold no point: all else is there, and the
+    // history's points also where it has more than the contact.
+    TEST_CASE( "physics_contacts_copy" ) {
+      contact_pair from, to;
+      std::memset( static_cast<void *>( &from ), 0, sizeof( from ) );
+      std::memset( static_cast<void *>( &to ), 0, sizeof( to ) );
+      fp64       n    = 0;
+      const auto next = [&n]() {
+        n += 1;
+        return vec3( n, n + 0.25, n + 0.5 );
+      };
+      from.key.a      = 3;
+      from.key.b      = 5;
+      from.key.from   = 7;
+      from.key.count  = 2;
+      from.m.normal   = next();
+      from.h.count    = 4;
+      from.h.normal_b = next();
+      for( uint32 k = 0; k < geo::manifold_point_room; ++k ) {
+        from.m.points[k]        = { next(), next(), n };
+        from.h.point_a[k]       = next();
+        from.h.point_b[k]       = next();
+        from.anchors.local_a[k] = next();
+        from.anchors.local_b[k] = next();
+      }
+      from.h.found_offset    = next();
+      from.h.found_turn      = quat( 0.5, -0.5, 0.5, 0.5 );
+      from.h.still_frames    = 9;
+      from.h.refine_depth[0] = 1;
+      from.h.refine_depth[1] = 2;
+      from.h.refine_rising   = true;
+      from.anchors.normal_b  = next();
+      from.impulse.twist     = 11;
+      from.blow.given[1]     = 12;
+      from.sleep.force       = 13;
+      ph::copy_contact( to, from );
+      for( uint32 k = 0; k < geo::manifold_point_room; ++k ) { // what isn't there is not copied
+        if( k >= from.key.count ) {
+          CHECK( to.m.points[k].distance == 0 );
+          from.m.points[k]        = { vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), 0 };
+          from.anchors.local_a[k] = from.anchors.local_b[k] = vec3( 0, 0, 0 );
+        }
+        if( k >= from.h.count ) {
+          from.h.point_a[k] = from.h.point_b[k] = vec3( 0, 0, 0 );
+        }
+        CHECK( len( to.m.points[k].point_a - from.m.points[k].point_a ) == 0 );
+        CHECK( len( to.m.points[k].point_b - from.m.points[k].point_b ) == 0 );
+        CHECK( to.m.points[k].distance == from.m.points[k].distance );
+        CHECK( len( to.h.point_a[k] - from.h.point_a[k] ) == 0 );
+        CHECK( len( to.h.point_b[k] - from.h.point_b[k] ) == 0 );
+        CHECK( len( to.anchors.local_a[k] - from.anchors.local_a[k] ) == 0 );
+        CHECK( len( to.anchors.local_b[k] - from.anchors.local_b[k] ) == 0 );
+      }
+      CHECK( std::memcmp( &to.key, &from.key, sizeof( to.key ) ) == 0 );
+      CHECK( len( to.m.normal - from.m.normal ) == 0 );
+      CHECK( len( to.anchors.normal_b - from.anchors.normal_b ) == 0 );
+      CHECK( to.h.count == 4 );
+      CHECK( len( to.h.normal_b - from.h.normal_b ) == 0 );
+      CHECK( len( to.h.found_offset - from.h.found_offset ) == 0 );
+      CHECK( dot( to.h.found_turn, from.h.found_turn ) == 1 );
+      CHECK( to.h.still_frames == 9 );
+      CHECK( to.h.refine_depth[0] == 1 );
+      CHECK( to.h.refine_depth[1] == 2 );
+      CHECK( to.h.refine_rising );
+      CHECK( to.impulse.twist == 11 );
+      CHECK( to.blow.given[1] == 12 );
+      CHECK( to.sleep.force == 13 );
+    }
+
     // A world dumped between two searches goes on as if nothing had happened.
     TEST_CASE( "physics_contacts_dump_and_restore" ) {
       using namespace region_test;

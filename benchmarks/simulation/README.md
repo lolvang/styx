@@ -341,8 +341,23 @@ The kept pairs are also sorted and merged by one thread.
 
 The search goes about 10 times as fast on 16 threads in the heap and the storm. Stacks gain 3 times:
 a contact is quick to compute there and is 2,160 bytes, so the threads wait for memory. Smaller or
-larger rounds, and copying only the points a contact has, didn't change that by more than the noise,
-or cost elsewhere.
+larger rounds didn't change that by more than the noise, or cost elsewhere.
+
+Copying only the points that a contact has does help. The table is from before that:
+
+| contacts of | alone, before | alone, now | speedup | 8 threads, before | 8 threads, now | speedup |
+|---|---:|---:|---:|---:|---:|---:|
+| stacks | 206 | 145 | 1.42 | 69 | 58 | 1.19 |
+| the pyramid, settling | 576 | 475 | 1.21 | 248 | 217 | 1.14 |
+
+Legend: ns per body and step, lower is better; speedup = before / now, above 1 is faster. Medians,
+with games running on the other half of the processor, so not to be compared with the table above.
+The houses gain 7 % on 8 threads; the rest changes by about the noise, up to 4 %. Alone, the copying
+by itself made these two 5 to 9 % slower, as the processor no longer saw what comes next: there the
+gain is from asking for the contacts ahead.
+
+Tried without a gain worth its code: vectors of 24 bytes instead of 32 in the parts that only the
+next search reads, and writing those parts over the last step's.
 
 The soft step goes 7 times as fast in the stacks and the storm, and 5 times in the heap, whose
 contacts need 11 colours, the last ones with few contacts each. In mixed most colours are too few

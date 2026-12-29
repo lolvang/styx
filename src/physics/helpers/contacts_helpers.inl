@@ -403,24 +403,112 @@ namespace styx {
         s.bytes += s.arena.pos() - before;
       }
 
+      // Copies of the parts with points, without the places that hold none. Most contacts use four
+      // or fewer of the seven, and the search is held back by how much memory it goes through.
+      inline void copy_manifold( contact_manifold &to, const contact_manifold &from, uint32 n ) {
+        to.normal = from.normal;
+        for( uint32 k = 0; k < n; ++k ) {
+          to.points[k] = from.points[k];
+        }
+      }
+      inline void copy_anchors( contact_anchors &to, const contact_anchors &from, uint32 n ) {
+        to.normal_b = from.normal_b;
+        for( uint32 k = 0; k < n; ++k ) {
+          to.local_a[k] = from.local_a[k];
+          to.local_b[k] = from.local_b[k];
+        }
+      }
+      // It may have more points than the contact, as those out of reach are left out there.
+      inline void copy_history(
+        geometric::manifold_history &to, const geometric::manifold_history &from
+      ) {
+        to.count = from.count;
+        for( uint32 k = 0; k < from.count; ++k ) {
+          to.point_a[k] = from.point_a[k];
+          to.point_b[k] = from.point_b[k];
+        }
+        to.normal_b        = from.normal_b;
+        to.found_offset    = from.found_offset;
+        to.found_turn      = from.found_turn;
+        to.still_frames    = from.still_frames;
+        to.refine_depth[0] = from.refine_depth[0];
+        to.refine_depth[1] = from.refine_depth[1];
+        to.refine_rising   = from.refine_rising;
+      }
+
+      inline void copy_contact( contact_pair &to, const contact_pair &from ) {
+        to.key = from.key;
+        copy_manifold( to.m, from.m, from.key.count );
+        copy_history( to.h, from.h );
+        copy_anchors( to.anchors, from.anchors, from.key.count );
+        to.impulse = from.impulse;
+        to.blow    = from.blow;
+        to.sleep   = from.sleep;
+      }
+
+      // How many contacts ahead of the search their memory is asked for. As the places without
+      // points are skipped, the processor doesn't see by itself what comes next.
+      constexpr uint32 contacts_ahead = 3;
+      // From how many old contacts on: fewer are in the cache already, and asking costs time.
+      constexpr uint32 fetch_contacts_from = 1024;
+
+      // Asks for what a search reads of an old contact with n points, to continue it.
+      inline void fetch_continued( const contact_set &s, uint32 i, uint32 n ) {
+        const geometric::manifold_history &h    = s.histories[i];
+        const contact_anchors             &a    = s.anchors[i];
+        const char                        *rest = reinterpret_cast<const char *>( &h.normal_b );
+        thr::fetch( &h.count, sizeof( h.count ) );
+        thr::fetch( h.point_a, n * sizeof( h.point_a[0] ) );
+        thr::fetch( h.point_b, n * sizeof( h.point_b[0] ) );
+        thr::fetch( rest, usize( reinterpret_cast<const char *>( &h + 1 ) - rest ) );
+        thr::fetch( a.local_a, n * sizeof( a.local_a[0] ) );
+        thr::fetch( a.local_b, n * sizeof( a.local_b[0] ) );
+        thr::fetch( &a.normal_b, sizeof( a.normal_b ) );
+        thr::fetch( &s.impulses[i], sizeof( s.impulses[i] ) );
+        thr::fetch( &s.sleeps[i], sizeof( s.sleeps[i] ) );
+      }
+
+      // Asks for the place that a new contact with n points is put in.
+      inline void fetch_place( const contact_set &s, uint32 i, uint32 n ) {
+        const contact_manifold &m = s.manifolds[i];
+        fetch_continued( s, i, n );
+        thr::fetch( &m.normal, sizeof( m.normal ) );
+        thr::fetch( m.points, n * sizeof( m.points[0] ) );
+        thr::fetch( &s.blows[i], sizeof( s.blows[i] ) );
+      }
+
+      // For a search on one thread that has come to `next` in the old contacts and puts one with n
+      // points: the threads of a pool gain nothing by it.
+      inline void fetch_ahead(
+        const contact_set &s, const contact_set &old, uint32 next, uint32 n
+      ) {
+        const uint32 soon = next + contacts_ahead, place = s.count + contacts_ahead;
+        if( soon < old.count ) {
+          fetch_continued( old, soon, old.keys[soon].count );
+        }
+        if( place < s.room ) {
+          fetch_place( s, place, n );
+        }
+      }
+
       inline void put_contact( contact_set &s, uint32 i, const contact_pair &c ) {
-        s.keys[i]      = c.key;
-        s.manifolds[i] = c.m;
-        s.histories[i] = c.h;
-        s.anchors[i]   = c.anchors;
-        s.impulses[i]  = c.impulse;
-        s.blows[i]     = c.blow;
-        s.sleeps[i]    = c.sleep;
+        s.keys[i] = c.key;
+        copy_manifold( s.manifolds[i], c.m, c.key.count );
+        copy_history( s.histories[i], c.h );
+        copy_anchors( s.anchors[i], c.anchors, c.key.count );
+        s.impulses[i] = c.impulse;
+        s.blows[i]    = c.blow;
+        s.sleeps[i]   = c.sleep;
       }
 
       inline void move_contact( contact_set &s, uint32 to, uint32 from ) {
-        s.keys[to]      = s.keys[from];
-        s.manifolds[to] = s.manifolds[from];
-        s.histories[to] = s.histories[from];
-        s.anchors[to]   = s.anchors[from];
-        s.impulses[to]  = s.impulses[from];
-        s.blows[to]     = s.blows[from];
-        s.sleeps[to]    = s.sleeps[from];
+        s.keys[to] = s.keys[from];
+        copy_manifold( s.manifolds[to], s.manifolds[from], s.keys[from].count );
+        copy_history( s.histories[to], s.histories[from] );
+        copy_anchors( s.anchors[to], s.anchors[from], s.keys[from].count );
+        s.impulses[to] = s.impulses[from];
+        s.blows[to]    = s.blows[from];
+        s.sleeps[to]   = s.sleeps[from];
       }
 
       // The order of contacts and pairs, by a, then b.
@@ -477,7 +565,7 @@ namespace styx {
         sb.core.radius += grow / 2;
         geometric::manifold_history h;
         if( old != nullptr ) {
-          h = *old;
+          copy_history( h, *old );
         }
         const vec3              no_direction( 0, 0, 0 );
         geometric::manifold_res m;

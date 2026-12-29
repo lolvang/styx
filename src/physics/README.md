@@ -253,7 +253,8 @@ the solvers, without sleep and seams. From
 
 The contacts of boxes at rest in stacks gain the least: they are quick to compute, and reading and
 writing them takes most of the time. At 2,160 bytes each, those of this step and the last one don't
-fit in the cache.
+fit in the cache. So the places without points are not copied, and a search on one thread asks for
+the memory of the contacts ahead of it.
 
 ## Sleeping
 

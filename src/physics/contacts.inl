@@ -99,7 +99,7 @@ namespace styx {
           }
           const contact_pair c = search_pair( s, some[i], next, me.scratch );
           if( c.key.count != 0 ) {
-            new( r.found + from + n++ ) contact_pair( c );
+            copy_contact( r.found[from + n++], c );
           }
         }
         r.counts[from / pairs_at_once] = n;
@@ -162,6 +162,9 @@ namespace styx {
           }
           const contact_pair c = search_pair( s, p, next, scratch );
           if( c.key.count != 0 ) {
+            if( old.count >= fetch_contacts_from && c.key.from != no_contact ) {
+              fetch_ahead( w.contacts, old, next, c.key.count );
+            }
             put_contact( w.contacts, w.contacts.count++, c );
           }
         }
