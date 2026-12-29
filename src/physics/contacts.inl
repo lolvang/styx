@@ -69,7 +69,7 @@ namespace styx {
         contact_pair c      = contact_from( m, g, a, b, p, o.reach );
         const vec3   normal = m.contact.normal; // 0 when they are too far apart to meet
         if( c.key.count == 0 && s.ahead > 0 && dot( normal, normal ) > 0 ) {
-          c = coming_contact( w, p, old.history, o, s.ahead, normal, scratch );
+          c = coming_contact( a, b, p, o, s.ahead, normal, scratch );
           if( c.key.count == 0 ) {
             c = stopping_contact( a, b, p, g, m.contact, o, s.ahead, scratch );
           }

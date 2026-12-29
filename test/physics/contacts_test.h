@@ -164,16 +164,16 @@ namespace styx {
       }
     }
 
-    // The quick test before a coming contact is looked for: pairs that it rules out never overlap
-    // by more than the margin on their way, however round shapes spin.
-    TEST_CASE( "physics_contacts_may_hit" ) {
+    // The cast that looks for a coming contact: pairs that it rules out never overlap by more than
+    // the margin on their way, however round shapes spin.
+    TEST_CASE( "physics_contacts_cast" ) {
       mem::growing_arena    scratch( 1 << 16, 1 << 16, 1 << 26 );
       split_mix::Rng64      rng( 17 );
       const contact_options o;
       const fp64            ahead   = 1.0 / 60;
       fp64                  deepest = 0;
       uint32                out = 0, in = 0;
-      for( uint32 i = 0; i < 1500; ++i ) {
+      for( uint32 i = 0; i < 4000; ++i ) {
         body b[2];
         for( uint32 k = 0; k < 2; ++k ) {
           const vec3   at       = k == 0 ? vec3( 0, 0, 0 ) : 1.6 * random_vec3( rng );
@@ -197,7 +197,14 @@ namespace styx {
         if( d.distance <= o.reach - contact_margin ) {
           continue;
         }
-        if( ph::may_hit( b[0], b[1], o, ahead ) ) {
+        geo::cast_options how;
+        how.touch             = 0.1 * ( o.reach - contact_margin );
+        how.overlap           = contact_margin;
+        const geo::cast_res c = geo::cast(
+          shape_of( b[0] ), ph::path_of( b[0], ahead ), shape_of( b[1] ),
+          ph::path_of( b[1], ahead ), how
+        );
+        if( c.status != geo::cast_missed ) {
           ++in;
           continue;
         }
@@ -205,8 +212,8 @@ namespace styx {
         for( uint32 k = 1; k <= 8; ++k ) {
           const shape            sa = shape_of( ph::body_after( b[0], ahead * k / 8 ) );
           const shape            sb = shape_of( ph::body_after( b[1], ahead * k / 8 ) );
-          const geo::contact_res c  = geo::contact( sa, sb, scratch, 0 );
-          deepest                   = std::fmax( deepest, -c.distance );
+          const geo::contact_res at = geo::contact( sa, sb, scratch, 0 );
+          deepest                   = std::fmax( deepest, -at.distance );
         }
       }
       CHECK( deepest <= contact_margin + 1e-6 );

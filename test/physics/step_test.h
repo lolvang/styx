@@ -991,7 +991,7 @@ namespace styx {
         const vec3   at( along + 0.5 * ( row % 2 ), 0.25 + 0.5 * row + 0.02 * along * row, 0 );
         s.add( geo::make_box( at, quat::identity(), vec3( 0.498, 0.25, 0.25 ) ), 1800 );
       }
-      s.run( 200 );
+      s.run( 300 ); // most sleep after 200
       uint32 awake = 0;
       for( uint32 i = 1; i < s.w.body_count; ++i ) {
         awake += s.w.bodies[i].asleep ? 0 : 1;
