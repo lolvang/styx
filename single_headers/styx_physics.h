@@ -52941,6 +52941,19 @@ namespace styx {
       const broad_phase_options &o = broad_phase_options()
     );
 
+    // A body to add. What has a value here can be left out.
+    struct new_body {
+      geometric::shape shape;   // where it is placed too
+      fp64             density; // kg/m^3 for lengths in m, 0 for a static body
+      // its volume and its inertia per unit density, or nullptr for the shape's own; see add_body
+      const geometric::mass_properties *mass             = nullptr;
+      vec3                              velocity         = vec3( 0, 0, 0 );
+      vec3                              angular_velocity = vec3( 0, 0, 0 );
+      fp64                              friction         = 0.6; // as body's, and these two
+      fp64                              restitution      = 0;
+      fp64                              rolling          = 0;
+    };
+
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,
     // restitution 0 and no rolling resistance. density is in kg/m^3 for lengths in m; at 0 the body
     // is static, and so is one whose shape has no volume, whatever its density.
@@ -52964,6 +52977,24 @@ namespace styx {
     body_id add_body(
       world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
       mem::arena_ref scratch
+    );
+    body_id add_body( world &w, const new_body &b, mem::arena_ref scratch );
+
+    // The same for many bodies at once, such as the pieces of one that broke or a new part of the
+    // world: they get the slots that add_body would give them in the same order, and the world
+    // goes on the same. Their ids go to `ids`, one for each, unless that is nullptr.
+    //
+    // When they are more than about half of what the world holds, their tree of boxes is made once
+    // with all of them in it: about 0.26 us each for hulls, against 0.4 one by one. Fewer take as
+    // long as one by one. `threads`, the calling thread's worker in a pool, shares the work from 64
+    // bodies on: 0.1 us each on 8 threads when they are many, 0.3 when they are few in a large
+    // world, where finding each its place in the tree is left to one thread.
+    //
+    // Scratch holds up to 12 bytes per new body, and up to 64 per body in the world where the tree
+    // is made anew, and is given back.
+    void add_bodies(
+      world &w, const new_body *bodies, uint32 count, body_id *ids, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
     );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in
@@ -53398,6 +53429,7 @@ namespace styx {
     } // namespace helpers
   } // namespace physics
 } // namespace styx
+
 #include <cmath>
 #include <cstring>
 
@@ -53415,6 +53447,9 @@ namespace styx {
       // How many bodies a thread should have at least in a short loop: some tenths of a microsecond
       // of work.
       constexpr uint32 least_bodies = 64;
+
+      // How many new bodies: 0.15 us each at the least.
+      constexpr uint32 least_added = 16;
 
       // How many pairs of bodies, where each only has its boxes compared.
       constexpr uint32 least_checks = 64;
@@ -53717,20 +53752,27 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
+      inline uint32 tree_of( const body &b ) { return is_static( b ) ? 0 : 1; }
+
+      // What the broad phase holds of a new body, but for the trees and the list of changed ones.
+      inline void box_added( world &w, uint32 slot ) {
+        broad_phase &p = w.broad;
+        const body  &b = w.bodies[slot];
+        look_at( p, slot, b );
+        p.moves[slot] = b.inverse_mass != 0;
+        p.trees.items[slot].box =
+          larger_box( p, slot, b, tree_of( b ), grown( p.exact[slot], p.reach / 2 ) );
+      }
+
       // For add_body: the body can be found from now on.
       inline void note_added( world &w, uint32 slot, mem::arena_ref scratch ) {
         broad_phase &p = w.broad;
         if( !p.options.enabled ) {
           return;
         }
-        const body  &b    = w.bodies[slot];
-        const uint32 tree = is_static( b ) ? 0 : 1;
-        look_at( p, slot, b );
-        p.moves[slot] = b.inverse_mass != 0;
-        const geometric::axis_boxf box =
-          larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
+        box_added( w, slot );
         mark_changed( p, slot );
-        add_box( p.trees, tree, slot, box, scratch );
+        add_box( p.trees, tree_of( w.bodies[slot] ), slot, p.trees.items[slot].box, scratch );
       }
 
       // For remove_body and remove_bodies, last: the body is gone and its slot free.
@@ -53922,6 +53964,101 @@ namespace styx {
           scratch.pop( scratch.pos() - mark );
         }
         return col::slice<body_pair>{ to, count };
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+// Putting new bodies in a world (namespace styx::physics::helpers, not part of the API).
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // Writes a new body in the slot, which must be taken.
+      inline void fill_body( world &w, body_id id, const new_body &n, mem::arena_ref scratch ) {
+        body b             = free_body( id.generation );
+        b.used             = true;
+        b.position         = n.shape.position;
+        b.rotation         = n.shape.rotation;
+        b.velocity         = n.velocity;
+        b.angular_velocity = n.angular_velocity;
+        b.core             = n.shape.core;
+        b.friction         = n.friction;
+        b.restitution      = n.restitution;
+        b.rolling          = n.rolling;
+        b.bound            = geometric::bound_of( n.shape.core );
+        if( n.density > 0 ) {
+          const geometric::mass_properties m =
+            n.mass != nullptr ? *n.mass : shape_mass_estimate( n.shape.core, scratch );
+          if( m.volume > 0 ) {
+            b.inverse_mass          = 1 / ( n.density * m.volume );
+            b.inertia_local         = m.inertia * n.density;
+            b.inverse_inertia_local = inverse( b.inertia_local );
+            b.inverse_inertia       = world_inverse_inertia( b );
+            b.gyroscopic            = uneven_inertia( b.inertia_local );
+          }
+        }
+        b.awake_inverse_mass          = b.inverse_mass;
+        b.awake_inverse_inertia_local = b.inverse_inertia_local;
+        w.bodies[id.slot]             = b;
+      }
+
+      // Many at once. What only one body has is done on the threads: the body and its box. The
+      // lists that all share follow after, in the order given.
+      struct bulk_add {
+        world          *w;
+        const new_body *bodies;
+        const body_id  *ids; // the slots taken for them
+      };
+
+      inline void fill_bodies( const bulk_add &s, uint32 from, uint32 to, mem::arena_ref scratch ) {
+        for( uint32 i = from; i < to; ++i ) {
+          fill_body( *s.w, s.ids[i], s.bodies[i], scratch );
+          if( s.w->broad.options.enabled ) {
+            box_added( *s.w, s.ids[i].slot );
+          }
+        }
+      }
+
+      inline void fill_part( void *data, uint32 from, uint32 to, thr::worker &me ) {
+        fill_bodies( **static_cast<const bulk_add **>( data ), from, to, me.scratch );
+      }
+
+      inline void add_listed(
+        world &w, const new_body *bodies, uint32 count, body_id *ids, mem::arena_ref scratch,
+        thr::worker *threads
+      ) {
+        const usize mark  = scratch.pos();
+        body_id    *taken = ids != nullptr ? ids : scratch.push_array<body_id>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          taken[i] = take_body_slot( w );
+        }
+        const bulk_add  s    = { &w, bodies, taken };
+        const bulk_add *data = &s;
+        const uint32    most = threads_for( threads, count, least_added );
+        if( most > 1 ) {
+          thr::run_pieces( *threads, fill_part, data, count, piece_for( count, most ), most );
+        } else {
+          fill_bodies( s, 0, count, scratch );
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          note_active( w, taken[i].slot );
+        }
+        if( w.broad.options.enabled ) {
+          uint32 *slots = scratch.push_array<uint32>( count );
+          for( uint32 tree = 0; tree < 2; ++tree ) {
+            uint32 held = 0;
+            for( uint32 i = 0; i < count; ++i ) {
+              const uint32 slot = taken[i].slot;
+              if( tree_of( w.bodies[slot] ) == tree ) {
+                mark_changed( w.broad, slot );
+                slots[held++] = slot;
+              }
+            }
+            add_boxes( w.broad.trees, tree, slots, held, scratch, threads );
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers
   } // namespace physics
@@ -54334,39 +54471,29 @@ namespace styx {
     inline body_id add_body(
       world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
     ) {
-      geometric::mass_properties m;
-      m.volume = 0;
-      if( density > 0 ) {
-        m = shape_mass_estimate( s.core, scratch );
-      }
-      return add_body( w, s, m, density, scratch );
+      return add_body( w, new_body{ s, density }, scratch );
     }
 
     inline body_id add_body(
       world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
       mem::arena_ref scratch
     ) {
+      return add_body( w, new_body{ s, density, &m }, scratch );
+    }
+
+    inline body_id add_body( world &w, const new_body &n, mem::arena_ref scratch ) {
       const body_id id = helpers::take_body_slot( w );
-      body          b  = helpers::free_body( id.generation );
-      b.used           = true;
-      b.position       = s.position;
-      b.rotation       = s.rotation;
-      b.core           = s.core;
-      b.friction       = 0.6;
-      b.bound          = geometric::bound_of( s.core );
-      if( density > 0 && m.volume > 0 ) {
-        b.inverse_mass          = 1 / ( density * m.volume );
-        b.inertia_local         = m.inertia * density;
-        b.inverse_inertia_local = inverse( b.inertia_local );
-        b.inverse_inertia       = helpers::world_inverse_inertia( b );
-        b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
-      }
-      b.awake_inverse_mass          = b.inverse_mass;
-      b.awake_inverse_inertia_local = b.inverse_inertia_local;
-      w.bodies[id.slot]             = b;
+      helpers::fill_body( w, id, n, scratch );
       helpers::note_active( w, id.slot );
       helpers::note_added( w, id.slot, scratch );
       return id;
+    }
+
+    inline void add_bodies(
+      world &w, const new_body *bodies, uint32 count, body_id *ids, mem::arena_ref scratch,
+      thr::worker *threads
+    ) {
+      helpers::add_listed( w, bodies, count, ids, scratch, threads );
     }
 
     inline contact_pair contact_at( const contact_set &s, uint32 i ) {

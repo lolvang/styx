@@ -39,6 +39,19 @@ namespace styx {
       CHECK( physics::find_body( w, ids[0] ) == nullptr );
       CHECK( physics::find_body( w, ids[1] ) == nullptr );
 
+      const geometric::shape piece[2] = { ball, ball };
+      const vec3             fling    = vec3( 1, 0, 0 );
+      physics::new_body      pieces[2];
+      physics::body_id       made[2];
+      for( uint32 i = 0; i < count; ++i ) {
+        pieces[i] = physics::new_body{ piece[i], 700 }; // kg/m^3; the rest has values of its own
+        pieces[i].velocity = fling;
+      }
+      physics::add_bodies( w, pieces, count, made, scratch );
+
+      CHECK( physics::find_body( w, made[1] )->velocity == fling );
+      physics::remove_bodies( w, made, count, scratch );
+
       b = physics::add_body( w, ball, 700, scratch );
 
       physics::step_options o; // 22 substeps, resting bodies fall asleep

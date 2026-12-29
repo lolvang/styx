@@ -327,6 +327,19 @@ namespace styx {
       const broad_phase_options &o = broad_phase_options()
     );
 
+    // A body to add. What has a value here can be left out.
+    struct new_body {
+      geometric::shape shape;   // where it is placed too
+      fp64             density; // kg/m^3 for lengths in m, 0 for a static body
+      // its volume and its inertia per unit density, or nullptr for the shape's own; see add_body
+      const geometric::mass_properties *mass             = nullptr;
+      vec3                              velocity         = vec3( 0, 0, 0 );
+      vec3                              angular_velocity = vec3( 0, 0, 0 );
+      fp64                              friction         = 0.6; // as body's, and these two
+      fp64                              restitution      = 0;
+      fp64                              rolling          = 0;
+    };
+
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,
     // restitution 0 and no rolling resistance. density is in kg/m^3 for lengths in m; at 0 the body
     // is static, and so is one whose shape has no volume, whatever its density.
@@ -350,6 +363,24 @@ namespace styx {
     body_id add_body(
       world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
       mem::arena_ref scratch
+    );
+    body_id add_body( world &w, const new_body &b, mem::arena_ref scratch );
+
+    // The same for many bodies at once, such as the pieces of one that broke or a new part of the
+    // world: they get the slots that add_body would give them in the same order, and the world
+    // goes on the same. Their ids go to `ids`, one for each, unless that is nullptr.
+    //
+    // When they are more than about half of what the world holds, their tree of boxes is made once
+    // with all of them in it: about 0.26 us each for hulls, against 0.4 one by one. Fewer take as
+    // long as one by one. `threads`, the calling thread's worker in a pool, shares the work from 64
+    // bodies on: 0.1 us each on 8 threads when they are many, 0.3 when they are few in a large
+    // world, where finding each its place in the tree is left to one thread.
+    //
+    // Scratch holds up to 12 bytes per new body, and up to 64 per body in the world where the tree
+    // is made anew, and is given back.
+    void add_bodies(
+      world &w, const new_body *bodies, uint32 count, body_id *ids, mem::arena_ref scratch,
+      thr::worker *threads = nullptr
     );
 
     // Removes the body and every joint to it, and wakes the bodies it was joined to or touched in

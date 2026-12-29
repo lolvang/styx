@@ -257,20 +257,27 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
+      inline uint32 tree_of( const body &b ) { return is_static( b ) ? 0 : 1; }
+
+      // What the broad phase holds of a new body, but for the trees and the list of changed ones.
+      inline void box_added( world &w, uint32 slot ) {
+        broad_phase &p = w.broad;
+        const body  &b = w.bodies[slot];
+        look_at( p, slot, b );
+        p.moves[slot] = b.inverse_mass != 0;
+        p.trees.items[slot].box =
+          larger_box( p, slot, b, tree_of( b ), grown( p.exact[slot], p.reach / 2 ) );
+      }
+
       // For add_body: the body can be found from now on.
       inline void note_added( world &w, uint32 slot, mem::arena_ref scratch ) {
         broad_phase &p = w.broad;
         if( !p.options.enabled ) {
           return;
         }
-        const body  &b    = w.bodies[slot];
-        const uint32 tree = is_static( b ) ? 0 : 1;
-        look_at( p, slot, b );
-        p.moves[slot] = b.inverse_mass != 0;
-        const geometric::axis_boxf box =
-          larger_box( p, slot, b, tree, grown( p.exact[slot], p.reach / 2 ) );
+        box_added( w, slot );
         mark_changed( p, slot );
-        add_box( p.trees, tree, slot, box, scratch );
+        add_box( p.trees, tree_of( w.bodies[slot] ), slot, p.trees.items[slot].box, scratch );
       }
 
       // For remove_body and remove_bodies, last: the body is gone and its slot free.

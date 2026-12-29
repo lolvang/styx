@@ -1,6 +1,7 @@
 #pragma once
 
 #include "helpers/active_helpers.inl"
+#include "helpers/adding_helpers.inl"
 #include "helpers/broad_phase_helpers.inl"
 #include "helpers/removal_helpers.inl"
 #include "helpers/resting_helpers.inl"
@@ -55,39 +56,29 @@ namespace styx {
     inline body_id add_body(
       world &w, const geometric::shape &s, fp64 density, mem::arena_ref scratch
     ) {
-      geometric::mass_properties m;
-      m.volume = 0;
-      if( density > 0 ) {
-        m = shape_mass_estimate( s.core, scratch );
-      }
-      return add_body( w, s, m, density, scratch );
+      return add_body( w, new_body{ s, density }, scratch );
     }
 
     inline body_id add_body(
       world &w, const geometric::shape &s, const geometric::mass_properties &m, fp64 density,
       mem::arena_ref scratch
     ) {
+      return add_body( w, new_body{ s, density, &m }, scratch );
+    }
+
+    inline body_id add_body( world &w, const new_body &n, mem::arena_ref scratch ) {
       const body_id id = helpers::take_body_slot( w );
-      body          b  = helpers::free_body( id.generation );
-      b.used           = true;
-      b.position       = s.position;
-      b.rotation       = s.rotation;
-      b.core           = s.core;
-      b.friction       = 0.6;
-      b.bound          = geometric::bound_of( s.core );
-      if( density > 0 && m.volume > 0 ) {
-        b.inverse_mass          = 1 / ( density * m.volume );
-        b.inertia_local         = m.inertia * density;
-        b.inverse_inertia_local = inverse( b.inertia_local );
-        b.inverse_inertia       = helpers::world_inverse_inertia( b );
-        b.gyroscopic            = helpers::uneven_inertia( b.inertia_local );
-      }
-      b.awake_inverse_mass          = b.inverse_mass;
-      b.awake_inverse_inertia_local = b.inverse_inertia_local;
-      w.bodies[id.slot]             = b;
+      helpers::fill_body( w, id, n, scratch );
       helpers::note_active( w, id.slot );
       helpers::note_added( w, id.slot, scratch );
       return id;
+    }
+
+    inline void add_bodies(
+      world &w, const new_body *bodies, uint32 count, body_id *ids, mem::arena_ref scratch,
+      thr::worker *threads
+    ) {
+      helpers::add_listed( w, bodies, count, ids, scratch, threads );
     }
 
     inline contact_pair contact_at( const contact_set &s, uint32 i ) {

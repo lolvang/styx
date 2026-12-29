@@ -15,6 +15,9 @@ namespace styx {
       // of work.
       constexpr uint32 least_bodies = 64;
 
+      // How many new bodies: 0.15 us each at the least.
+      constexpr uint32 least_added = 16;
+
       // How many pairs of bodies, where each only has its boxes compared.
       constexpr uint32 least_checks = 64;
 

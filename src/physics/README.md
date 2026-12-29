@@ -67,6 +67,33 @@ geometric::mass_properties m = geometric::shape_mass_properties( rock, scratch )
 physics::body_id c = physics::add_body( w, rock, m, 2600, scratch );
 ```
 
+To add many bodies, such as the pieces of one that broke, give them all to `add_bodies`. Each can
+have its speed, its friction and its mass from the start:
+
+```cpp
+for( uint32 i = 0; i < count; ++i ) {
+  pieces[i] = physics::new_body{ piece[i], 700 }; // kg/m^3; the rest has values of its own
+  pieces[i].velocity = fling;
+}
+physics::add_bodies( w, pieces, count, made, scratch ); // their ids go to `made`
+```
+
+The world comes out the same to the bit as with `add_body` for each in turn, also with a thread of a
+pool as the last argument.
+
+| World | Added | one by one | at once | at once, 8 threads |
+|---|---|---|---|---|
+| empty | 200 | 490 | 310 | 170 |
+| empty | 20,000 | 400 | 260 | 95 |
+| 4,000 bodies | 200 | 390 | 370 | 300 |
+| 4,000 bodies | 20,000 | 450 | 290 | 110 |
+| 30,000 bodies | 200 | 460 | 460 | 360 |
+| 30,000 bodies | 20,000 | 500 | 480 | 230 |
+
+Legend: ns per added body, a hull with 24 vertices, lower is better; clang, v4, on one half of a
+Ryzen 9 9950X3D, the threads kept awake. At once is faster when the added are more than about half
+of what is there, as their tree of boxes is then made once.
+
 To remove many bodies, such as a part of the world that is left behind, give them all to
 `remove_bodies`. It goes through the world's joints and contacts once instead of once per body:
 

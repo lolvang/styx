@@ -168,6 +168,94 @@ namespace styx {
       }
     }
 
+    // add_bodies against add_body for each, alone and on threads: a few into a heap that moves and
+    // has lost some bodies, then many, of every kind of shape, some static, some with a given mass.
+    // The ids are the same, and so are the worlds, then and in the steps that follow.
+    TEST_CASE( "physics_add_bodies" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
+      thr::pool_options  how;
+      how.threads = 4;
+      thr::pool         pool( memory, how );
+      const shape_kinds kinds[2] =
+        { every_kind( 0, memory, memory ), every_kind( 0.1, memory, memory ) };
+      const geo::mass_properties given = { 0.4, vec3( 0, 0, 0 ), mat3::identity() * 0.05 };
+      step_scene                 s[3] = { step_scene( 500 ), step_scene( 500 ), step_scene( 500 ) };
+      for( step_scene &one : s ) {
+        one.add( geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 30, 1, 30 ) ), 0 );
+        for( uint32 i = 0; i < 40; ++i ) {
+          one.add_cube( vec3( i % 5 * 1.1, 0.6 + i / 25 * 1.1, i / 5 % 5 * 1.1 ) );
+        }
+        one.run( 10 );
+        for( uint32 i = 3; i < 40; i += 4 ) {
+          remove_body( one.w, id_of_body( one.w, i ) );
+        }
+      }
+      split_mix::Rng64 rng( 5 );
+      uint32           wrong = 0;
+      for( uint32 count : { 5u, 0u, 60u, 300u } ) {
+        new_body *more = memory.push_array<new_body>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          new_body b{ kinds[i / 13 % 2].s[i % 13], i % 9 == 4 ? 0.0 : 700.0 };
+          b.shape.position   = random_vec3( rng ) * 8 + vec3( 0, 11, 0 );
+          b.shape.rotation   = random_turn( rng );
+          b.mass             = i % 7 == 2 ? &given : nullptr;
+          b.velocity         = i % 9 == 4 ? vec3( 0, 0, 0 ) : random_vec3( rng ) * 3;
+          b.angular_velocity = i % 9 == 4 ? vec3( 0, 0, 0 ) : random_vec3( rng );
+          b.friction         = 0.4;
+          b.restitution      = i % 3 * 0.1;
+          b.rolling          = i % 2 * 0.05;
+          more[i]            = b;
+        }
+        body_id *ids[3];
+        for( uint32 k = 0; k < 3; ++k ) {
+          ids[k]           = memory.push_array<body_id>( count + 1 );
+          const usize mark = s[k].scratch.pos();
+          if( k == 0 ) {
+            for( uint32 i = 0; i < count; ++i ) {
+              ids[k][i] = add_body( s[k].w, more[i], s[k].scratch );
+            }
+          } else {
+            thr::worker *threads = k == 2 ? &pool.outside : nullptr;
+            add_bodies( s[k].w, more, count, ids[k], s[k].scratch, threads );
+          }
+          wrong += s[k].scratch.pos() != mark ? 1 : 0;
+        }
+        for( uint32 k = 1; k < 3; ++k ) {
+          for( uint32 i = 0; i < count; ++i ) {
+            wrong += ids[k][i].slot != ids[0][i].slot ? 1 : 0;
+            wrong += ids[k][i].generation != ids[0][i].generation ? 1 : 0;
+          }
+          wrong += differences( s[0].w, s[k].w );
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const body &b = s[1].at( ids[1][i] );
+          wrong += b.velocity == more[i].velocity && b.friction == 0.4 ? 0 : 1;
+          wrong += b.restitution == more[i].restitution && b.rolling == more[i].rolling ? 0 : 1;
+          if( more[i].mass != nullptr && more[i].density > 0 ) {
+            wrong += b.inverse_mass == 1 / ( 700 * given.volume ) ? 0 : 1;
+          }
+        }
+        for( uint32 i = 0; i < 12; ++i ) {
+          for( step_scene &one : s ) {
+            one.run( 1 );
+          }
+          wrong += differences( s[0].w, s[1].w ) + differences( s[0].w, s[2].w );
+        }
+      }
+      CHECK( wrong == 0 );
+      CHECK( s[0].w.contacts.count > 50 );
+      // without a place for the ids, and without a broad phase
+      broad_phase_options none;
+      none.enabled = false;
+      contact_arenas contacts;
+      world          w = make_world( 9, 0, memory, contacts.a, contacts.b, contacts.resting, none );
+      const new_body two[2] = { { kinds[0].s[5], 700 }, { kinds[0].s[6], 0 } };
+      add_bodies( w, two, 2, nullptr, s[0].scratch );
+      CHECK( w.body_count == 2 );
+      CHECK( !is_static( w.bodies[0] ) );
+      CHECK( is_static( w.bodies[1] ) );
+    }
+
     // A search in more than one round, with and without contacts to continue: a carpet of balls.
     TEST_CASE( "physics_threads_many_pairs" ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 );
