@@ -168,5 +168,67 @@ namespace styx {
         CHECK( wrong_searches( shared, room, rng, 20, scratch ) == 0 );
       }
     }
+
+    // Items that wander far in short steps, and now and then one in a long one, are moved from
+    // place to place: the tree stays whole and shallow without being rebuilt.
+    TEST_CASE( "box_tree_items_wander" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      const uint32       count = 1500;
+      xor_shift::Rng32   rng( 11 );
+      box_trees          s    = make_box_trees( count, 1.5, 1, memory );
+      uint32            *list = memory.push_array<uint32>( count );
+      vec3      *at = memory.push_array<vec3>( count ), *way = memory.push_array<vec3>( count );
+      const vec3 half( 0.5 );
+      for( uint32 i = 0; i < count; ++i ) {
+        list[i]        = i;
+        at[i]          = gjk_test::random_point( rng, 15 );
+        way[i]         = gjk_test::random_point( rng, 0.6 );
+        s.items[i].box = rounded_out( axis_box{ at[i] - half, at[i] + half } );
+      }
+      add_boxes( s, 1, list, count, scratch );
+      uint32 wrong = 0, moved = 0;
+      for( uint32 step = 0; step < 80; ++step ) {
+        for( uint32 i = 0; i < count; ++i ) {
+          at[i] = rng.next() % 500 == 0 ? gjk_test::random_point( rng, 40 ) : at[i] + way[i];
+          s.items[i].box = rounded_out( axis_box{ at[i] - half, at[i] + half } );
+          list[i]        = s.items[i].place;
+        }
+        uint32 *all = scratch.push_array<uint32>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          all[i] = i;
+        }
+        move_boxes( s, 1, all, count, scratch );
+        scratch.pop( scratch.pos() );
+        for( uint32 i = 0; i < count; ++i ) {
+          moved += list[i] != s.items[i].place ? 1 : 0;
+        }
+        wrong += faults_of( s, count );
+        tree_tally t = {};
+        tally_node( s, s.tree[1].root, 1, t );
+        wrong += t.deepest > geometric::helpers::most_depth( count ) ? 1 : 0;
+      }
+      CHECK( wrong == 0 );
+      CHECK( moved > count );
+      CHECK( wrong_searches( s, count, rng, 40, scratch ) == 0 );
+    }
+
+    // A large item among small ones gets a place in the root, wherever it lies among them.
+    TEST_CASE( "box_tree_large_items_on_top" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      const uint32       count = 600;
+      xor_shift::Rng32   rng( 7 );
+      box_trees          s    = make_box_trees( count, 1.5, 1, memory );
+      uint32            *list = memory.push_array<uint32>( count );
+      for( uint32 i = 0; i < count; ++i ) {
+        const vec3 at = i == 300 ? vec3( 0, 0, 0 ) : gjk_test::random_point( rng, 10 );
+        const vec3 half( i == 300 ? 6 : 0.3 );
+        list[i]        = i;
+        s.items[i].box = rounded_out( axis_box{ at - half, at + half } );
+      }
+      add_boxes( s, 1, list, count, scratch );
+      CHECK( s.items[300].place >> 3 == s.tree[1].root );
+      CHECK( faults_of( s, count ) == 0 );
+      CHECK( wrong_searches( s, count, rng, 12, scratch ) == 0 );
+    }
   } // namespace box_tree_test
 } // namespace styx

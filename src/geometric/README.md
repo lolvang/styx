@@ -222,9 +222,12 @@ or so, makes a tree anew when its boxes have grown too much. For a large tree it
 a time, so that no call takes long. The two numbers given to `make_box_trees` are how much is too
 much, here 1.5 times, and over how many calls the work is spread, here 16.
 
+A few large items among many small ones don't slow the searches for the small ones down much: when a
+tree is made, an item that is large next to the rest of a node's gets a place of its own there.
+
 `tend_trees` and `add_boxes` can make a tree on several threads: give them a worker of your
 [pool](../threads/README.md) last. The tree is the same to the bit. For 1,000 items, making the
-nodes takes about 0.11 ms on one thread and 0.035 on 12.
+nodes takes about 0.06 ms on one thread and 0.03 on 12.
 
 ## Small helpers
 

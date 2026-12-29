@@ -293,28 +293,79 @@ namespace styx {
         return first;
       }
 
-      // Where the parts of a node's items begin, and the last one ends.
+      // Where the parts of a node's items begin, and the last one ends. There may be fewer than 8:
+      // those after them are empty.
       struct node_parts {
         uint32 start[9];
       };
 
-      // Parts items[0 .. n), more than 8, for the 8 places of a node: the largest part in two
-      // again and again.
+      // An item with more than this part of the area of the box round all items of a node is large
+      // there, and at most so many of them get a place of their own.
+      constexpr fp32   large_part = 0.1f;
+      constexpr uint32 most_large = 4;
+
+      // Puts the large ones of a node's items first, the largest before the others, and returns how
+      // many they are. Else each would lie among small ones further down, whose nodes' boxes it
+      // would stretch. It stops when the others fit in one node.
+      inline uint32 large_first( uint32 *items, uint32 n, const axis_boxf *box ) {
+        axis_boxf all = empty_box();
+        for( uint32 i = 0; i < n; ++i ) {
+          all = joined( all, box[items[i]] );
+        }
+        const fp32 limit = large_part * area_of( all );
+        uint32     count = 0;
+        while( count < most_large && n - count > 8 ) {
+          uint32 which = count;
+          fp32   most  = area_of( box[items[count]] );
+          for( uint32 i = count + 1; i < n; ++i ) {
+            const fp32 area = area_of( box[items[i]] );
+            which           = area > most ? i : which;
+            most            = area > most ? area : most;
+          }
+          if( !( most > limit ) ) {
+            break;
+          }
+          const uint32 item = items[which];
+          items[which]      = items[count];
+          items[count++]    = item;
+        }
+        return count;
+      }
+
+      // Parts items[0 .. n), more than 8, for the 8 places of a node: first the large ones, then
+      // the part with the largest box in two again and again, but none that fits in one node. That
+      // leaves places empty at times, but makes fewer and fuller nodes.
       inline node_parts part_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
-        node_parts p = { { 0, n } };
-        for( uint32 count = 1; count < 8; ++count ) {
-          uint32 most = 0, which = 0;
+        node_parts   p       = { { 0, n, n, n, n, n, n, n, n } };
+        fp32         area[8] = {};
+        const uint32 large   = large_first( items, n, box );
+        for( uint32 i = 1; i <= large; ++i ) {
+          p.start[i] = i;
+        }
+        for( uint32 count = large + 1; count < 8; ++count ) {
+          uint32 which = 8;
           for( uint32 i = 0; i < count; ++i ) {
-            if( p.start[i + 1] - p.start[i] > most ) {
-              most  = p.start[i + 1] - p.start[i];
+            if( p.start[i + 1] - p.start[i] > 8 && ( which == 8 || area[i] > area[which] ) ) {
               which = i;
             }
           }
-          const uint32 first = split_boxes( items + p.start[which], most, box );
+          if( which == 8 ) {
+            break;
+          }
+          const uint32 start = p.start[which];
+          const uint32 first = split_boxes( items + start, p.start[which + 1] - start, box );
           for( uint32 i = count; i > which; --i ) {
             p.start[i + 1] = p.start[i];
+            area[i]        = area[i - 1];
           }
-          p.start[which + 1] = p.start[which] + first;
+          p.start[which + 1] = start + first;
+          for( uint32 i = which; i < which + 2; ++i ) {
+            axis_boxf all = empty_box();
+            for( uint32 k = p.start[i]; k < p.start[i + 1]; ++k ) {
+              all = joined( all, box[items[k]] );
+            }
+            area[i] = area_of( all );
+          }
         }
         return p;
       }
@@ -338,8 +389,10 @@ namespace styx {
         const node_parts p = part_boxes( items, n, box );
         for( uint32 i = 0; i < 8; ++i ) {
           const uint32 many  = p.start[i + 1] - p.start[i];
-          uint32       child = box_leaf | items[p.start[i]];
-          if( many > 1 ) {
+          uint32       child = no_box;
+          if( many == 1 ) {
+            child = box_leaf | items[p.start[i]];
+          } else if( many > 1 ) {
             child = take_node( s );
             make_node( s, child, items + p.start[i], many, box );
           }
@@ -404,8 +457,10 @@ namespace styx {
         }
         const node_job &of    = *j.of;
         const uint32    start = j.parts->start[j.from], many = j.parts->start[j.to] - start;
-        uint32          child = box_leaf | of.items[start];
-        if( many > 1 ) {
+        uint32          child = no_box;
+        if( many == 1 ) {
+          child = box_leaf | of.items[start];
+        } else if( many > 1 ) {
           child = of.at + 1 + start - j.from; // each part before it has a node less than items
           make_loose_node( node_job{ of.nodes, of.box, of.items + start, many, child }, me );
         }
