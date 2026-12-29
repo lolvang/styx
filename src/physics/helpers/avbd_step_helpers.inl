@@ -540,8 +540,9 @@ namespace styx {
         uint32                  alone_count;
         const fp64             *hits; // what joined bodies were hit with before the solve, or null
         // where the sweeps are
-        wide_stop stop;
-        uint32    iteration, pass; // pass: from 1
+        wide_stop   stop;
+        force_notes notes;
+        uint32      iteration, pass; // pass: from 1
       };
 
       // One joint tree as one block, unless it is done.
@@ -559,8 +560,8 @@ namespace styx {
           move_body( *s.w, trees.body[q], trees.move[q], s.start, s.stop );
           s.state->bodies[trees.body[q]].taken = s.iteration + 1;
         }
-        for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.rows.hit != nullptr; ++q ) {
-          if( s.rows.hit[trees.body[q]] ) {
+        for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.notes != note_none; ++q ) {
+          if( is_noted( s.notes, s.rows.hit, s.stop, trees.body[q] ) ) {
             note_forces( trees.body[q], s.rows, s.start, s.o->tuning );
           }
         }
@@ -678,7 +679,7 @@ namespace styx {
             }
           } break;
           case do_groups: {
-            sweep_groups( s.wide, from, to, s.rows, s.stop );
+            sweep_groups( s.wide, from, to, s.rows, s.stop, s.notes );
           } break;
           case do_dual: {
             update_groups( s.wide, from, to, s.stop.done, o.tuning );
@@ -768,7 +769,7 @@ namespace styx {
             move_body(
               w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), s.start, s.stop
             );
-            if( s.rows.hit != nullptr && s.rows.hit[i] ) {
+            if( is_noted( s.notes, s.rows.hit, s.stop, i ) ) {
               note_forces( i, s.rows, s.start, s.o->tuning );
             }
           }
@@ -806,8 +807,16 @@ namespace styx {
         hit_stop.enabled     = false;
         hit_stop.done        = resting;
         s.pass               = 0;
+        const bool notes     = hit != nullptr && o.tuning.uneven_passes > 0;
         for( s.iteration = 0; s.iteration < o.iterations; ++s.iteration ) {
-          s.stop = stop;
+          // A group that isn't calm after its first pass here takes the others, and moves again in
+          // the next iteration if there is one. None is calm in the first iteration.
+          const bool last = s.iteration + 1 == o.iterations;
+          s.stop          = stop;
+          s.notes         = !notes                   ? note_none :
+                            last && !passes_on       ? note_all :
+                            stops && s.iteration > 0 ? note_calm :
+                                                       note_none;
           ++s.pass;
           sweep_bodies( s );
           if( passes_on ) {
@@ -820,6 +829,7 @@ namespace styx {
             }
             s.stop = hit_stop;
             for( uint32 more = 1; left && more < o.hit_passes; ++more ) {
+              s.notes = notes && last && more + 1 == o.hit_passes ? note_all : note_none;
               ++s.pass;
               sweep_bodies( s );
             }

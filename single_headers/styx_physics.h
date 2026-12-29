@@ -58313,6 +58313,22 @@ namespace styx {
         }
       }
 
+      // Whose forces a sweep notes for even_velocities, of the bodies of groups with a hit. Only
+      // those of a body's last move are read, and noting them costs about as much as the move.
+      enum force_notes : uint32 {
+        note_none = 0, // they all move again
+        note_calm = 1, // a group that nobody has stirred yet may be done after this sweep
+        note_all  = 2,
+      };
+
+      inline bool is_noted( force_notes notes, const uint8 *hit, const wide_stop &stop, uint32 i ) {
+        if( notes == note_none || hit == nullptr || !hit[i] ) {
+          return false;
+        }
+        return notes == note_all ||
+               stop.stirred[stop.group[i]].load( std::memory_order_relaxed ) == 0;
+      }
+
       // What a body's stiffness is shared out over: the weights of those it touches or is joined
       // to, summed, and how many they are.
       struct body_loads {
@@ -58749,7 +58765,8 @@ namespace styx {
       // One Newton step for each body of the groups from `from` to `to`.
       template <class F>
       inline void sweep_groups(
-        const wide_sweep<F> &s, uint32 from, uint32 to, const step_rows &rows, const wide_stop &stop
+        const wide_sweep<F> &s, uint32 from, uint32 to, const step_rows &rows,
+        const wide_stop &stop, force_notes notes
       ) {
         for( uint32 g = from; g < to; ++g ) {
           wide_body<F> &b      = s.groups[g];
@@ -58782,8 +58799,9 @@ namespace styx {
             }
           }
           uint32 noted = 0;
-          for( uint32 i = 0; i < F::width && rows.hit != nullptr; ++i ) {
-            noted |= ( active >> i & 1 ) != 0 && rows.hit[b.index[i]] ? 1u << i : 0;
+          for( uint32 i = 0; i < F::width && notes != note_none; ++i ) {
+            const bool on = ( active >> i & 1 ) != 0;
+            noted |= on && is_noted( notes, rows.hit, stop, b.index[i] ) ? 1u << i : 0;
           }
           if( noted != 0 ) {
             note_forces( b, noted, rows );
@@ -60168,8 +60186,9 @@ namespace styx {
         uint32                  alone_count;
         const fp64             *hits; // what joined bodies were hit with before the solve, or null
         // where the sweeps are
-        wide_stop stop;
-        uint32    iteration, pass; // pass: from 1
+        wide_stop   stop;
+        force_notes notes;
+        uint32      iteration, pass; // pass: from 1
       };
 
       // One joint tree as one block, unless it is done.
@@ -60187,8 +60206,8 @@ namespace styx {
           move_body( *s.w, trees.body[q], trees.move[q], s.start, s.stop );
           s.state->bodies[trees.body[q]].taken = s.iteration + 1;
         }
-        for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.rows.hit != nullptr; ++q ) {
-          if( s.rows.hit[trees.body[q]] ) {
+        for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.notes != note_none; ++q ) {
+          if( is_noted( s.notes, s.rows.hit, s.stop, trees.body[q] ) ) {
             note_forces( trees.body[q], s.rows, s.start, s.o->tuning );
           }
         }
@@ -60306,7 +60325,7 @@ namespace styx {
             }
           } break;
           case do_groups: {
-            sweep_groups( s.wide, from, to, s.rows, s.stop );
+            sweep_groups( s.wide, from, to, s.rows, s.stop, s.notes );
           } break;
           case do_dual: {
             update_groups( s.wide, from, to, s.stop.done, o.tuning );
@@ -60396,7 +60415,7 @@ namespace styx {
             move_body(
               w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), s.start, s.stop
             );
-            if( s.rows.hit != nullptr && s.rows.hit[i] ) {
+            if( is_noted( s.notes, s.rows.hit, s.stop, i ) ) {
               note_forces( i, s.rows, s.start, s.o->tuning );
             }
           }
@@ -60434,8 +60453,16 @@ namespace styx {
         hit_stop.enabled     = false;
         hit_stop.done        = resting;
         s.pass               = 0;
+        const bool notes     = hit != nullptr && o.tuning.uneven_passes > 0;
         for( s.iteration = 0; s.iteration < o.iterations; ++s.iteration ) {
-          s.stop = stop;
+          // A group that isn't calm after its first pass here takes the others, and moves again in
+          // the next iteration if there is one. None is calm in the first iteration.
+          const bool last = s.iteration + 1 == o.iterations;
+          s.stop          = stop;
+          s.notes         = !notes                   ? note_none :
+                            last && !passes_on       ? note_all :
+                            stops && s.iteration > 0 ? note_calm :
+                                                       note_none;
           ++s.pass;
           sweep_bodies( s );
           if( passes_on ) {
@@ -60448,6 +60475,7 @@ namespace styx {
             }
             s.stop = hit_stop;
             for( uint32 more = 1; left && more < o.hit_passes; ++more ) {
+              s.notes = notes && last && more + 1 == o.hit_passes ? note_all : note_none;
               ++s.pass;
               sweep_bodies( s );
             }

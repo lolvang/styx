@@ -124,6 +124,22 @@ namespace styx {
         }
       }
 
+      // Whose forces a sweep notes for even_velocities, of the bodies of groups with a hit. Only
+      // those of a body's last move are read, and noting them costs about as much as the move.
+      enum force_notes : uint32 {
+        note_none = 0, // they all move again
+        note_calm = 1, // a group that nobody has stirred yet may be done after this sweep
+        note_all  = 2,
+      };
+
+      inline bool is_noted( force_notes notes, const uint8 *hit, const wide_stop &stop, uint32 i ) {
+        if( notes == note_none || hit == nullptr || !hit[i] ) {
+          return false;
+        }
+        return notes == note_all ||
+               stop.stirred[stop.group[i]].load( std::memory_order_relaxed ) == 0;
+      }
+
       // What a body's stiffness is shared out over: the weights of those it touches or is joined
       // to, summed, and how many they are.
       struct body_loads {
@@ -560,7 +576,8 @@ namespace styx {
       // One Newton step for each body of the groups from `from` to `to`.
       template <class F>
       inline void sweep_groups(
-        const wide_sweep<F> &s, uint32 from, uint32 to, const step_rows &rows, const wide_stop &stop
+        const wide_sweep<F> &s, uint32 from, uint32 to, const step_rows &rows,
+        const wide_stop &stop, force_notes notes
       ) {
         for( uint32 g = from; g < to; ++g ) {
           wide_body<F> &b      = s.groups[g];
@@ -593,8 +610,9 @@ namespace styx {
             }
           }
           uint32 noted = 0;
-          for( uint32 i = 0; i < F::width && rows.hit != nullptr; ++i ) {
-            noted |= ( active >> i & 1 ) != 0 && rows.hit[b.index[i]] ? 1u << i : 0;
+          for( uint32 i = 0; i < F::width && notes != note_none; ++i ) {
+            const bool on = ( active >> i & 1 ) != 0;
+            noted |= on && is_noted( notes, rows.hit, stop, b.index[i] ) ? 1u << i : 0;
           }
           if( noted != 0 ) {
             note_forces( b, noted, rows );
