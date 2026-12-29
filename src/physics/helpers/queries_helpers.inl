@@ -118,6 +118,47 @@ namespace styx {
         }
       }
 
+      // Whether a body met at a time comes before the first so far.
+      inline bool is_earlier( fp64 time, uint32 slot, fp64 than_time, uint32 than_slot ) {
+        return than_slot == no_body || time < than_time ||
+               ( time == than_time && slot < than_slot );
+      }
+
+      // Take the body if it is the first that is met so far.
+      inline void try_ray(
+        const world &w, uint32 slot, const vec3 &from, const vec3 &move, const body_filter &f,
+        ray_body &best
+      ) {
+        const body &b = w.bodies[slot];
+        if( !passes( b, slot, f ) ) {
+          return;
+        }
+        const geometric::ray_res r = geometric::cast_ray( from, move, shape_of( b ) );
+        if(
+          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
+        ) {
+          best = ray_body{ slot, r };
+        }
+      }
+
+      inline void try_cast(
+        const world &w, uint32 slot, const geometric::shape &s, const geometric::shape_motion &m,
+        const body_filter &f, const geometric::cast_options &o, cast_body &best
+      ) {
+        const body &b = w.bodies[slot];
+        if( !passes( b, slot, f ) ) {
+          return;
+        }
+        const vec3                    none( 0, 0, 0 );
+        const geometric::shape_motion still = { none, none, 0 };
+        const geometric::cast_res     r     = geometric::cast( s, m, shape_of( b ), still, o );
+        if(
+          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
+        ) {
+          best = cast_body{ slot, r };
+        }
+      }
+
       struct by_slot {
         bool before( uint32 a, uint32 b ) const { return a < b; }
       };

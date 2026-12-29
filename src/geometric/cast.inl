@@ -1,0 +1,49 @@
+#pragma once
+#include "helpers/cast_helpers.inl"
+
+namespace styx {
+  namespace geometric {
+    inline shape_motion make_motion( const shape &s, const vec3 &move, const vec3 &turn ) {
+      const bool turns = turn.x != 0 || turn.y != 0 || turn.z != 0;
+      return shape_motion{
+        move, turn, turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0
+      };
+    }
+
+    inline shape shape_at( const shape &s, const shape_motion &m, fp64 time ) {
+      shape r    = s;
+      r.position = s.position + m.move * time;
+      r.rotation = rotation_step( s.rotation, m.turn, time );
+      return r;
+    }
+
+    inline cast_res cast(
+      const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
+      const cast_options &o, const vec3 &direction
+    ) {
+      return helpers::advance( a, move_a, b, move_b, o, 0.5 * o.touch, direction );
+    }
+
+    inline ray_res cast_ray( const vec3 &from, const vec3 &move, const shape &s ) {
+      if( s.core.type == shape_point ) {
+        return helpers::ray_to_sphere( from, move, s.position, s.core.radius );
+      }
+      if( s.core.type == shape_box && s.core.radius == 0 ) {
+        return helpers::ray_to_box( from, move, s );
+      }
+      const vec3         none( 0, 0, 0 );
+      const shape_motion still = { none, none, 0 };
+      cast_options       o;
+      // On the surface to rounding. A round goes all the way to the plane that the last one found,
+      // which on a flat side is the side itself.
+      o.touch = 1e-9 * ( 1 + len( from - s.position ) );
+      const cast_res c =
+        helpers::advance( make_point( from ), shape_motion{ move, none, 0 }, s, still, o, 0, none );
+      fp64 time = c.time;
+      if( c.status == cast_touches ) { // the rest of the way, to the plane where it stopped
+        time = std::fmin( time + c.distance / -dot( move, c.normal ), 1.0 );
+      }
+      return ray_res{ c.status, time, from + move * time, c.normal };
+    }
+  } // namespace geometric
+} // namespace styx

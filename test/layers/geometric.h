@@ -7,6 +7,7 @@
 // first).
 #include "../geometric/axis_box_test.h"
 #include "../geometric/box_tree_test.h"
+#include "../geometric/cast_test.h"
 #include "../geometric/contact_test.h"
 
 #include "../geometric/manifold_test.h"

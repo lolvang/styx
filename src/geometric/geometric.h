@@ -14,6 +14,7 @@
 
 #include "axis_box.h"
 #include "box_tree.h"
+#include "cast.h"
 #include "contact.h"
 #include "debug_mesh.h"
 #include "gjk.h"

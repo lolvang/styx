@@ -56,6 +56,28 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
     );
 
+    // The first body that a ray or a moving shape meets. The bodies are taken to stand still where
+    // they are now.
+    struct ray_body {
+      uint32             slot; // no_body when it meets none
+      geometric::ray_res hit;
+    };
+    struct cast_body {
+      uint32              slot; // no_body when it meets none
+      geometric::cast_res hit;  // the shape is its A, so the normal is towards the shape
+    };
+
+    // The first body on the way from `from` to `from + move`; the lowest slot of those that are met
+    // at the same time. One that the ray starts in is met at time 0. No memory.
+    ray_body cast_ray( const world &w, const vec3 &from, const vec3 &move, const body_filter &f );
+
+    // The same for a shape that moves, and may turn. One that it overlaps where it starts is met at
+    // time 0, whichever way it goes. No memory.
+    cast_body cast_shape(
+      const world &w, const geometric::shape &s, const geometric::shape_motion &m,
+      const body_filter &f, const geometric::cast_options &o = geometric::cast_options()
+    );
+
     // One body's pairs: those that find_pairs gives with the body in them when it doesn't look
     // ahead (`ahead` 0), in the same order. So
     // the body itself is not in them, nor are those that it can't collide with. None for a stale

@@ -20,6 +20,37 @@ namespace styx {
         }
         return bits;
       }
+
+      // Which of the node's boxes the path meets at `until` or before, as bits, and when.
+      STYX_FORCE_INLINE uint32
+        boxes_passed( const box_node &n, const box_path &p, fp32 until, fp32 *time ) {
+        uint32 bits = 0;
+        for( uint32 half = 0; half < 8; half += 4 ) {
+          __m128 enter = _mm_setzero_ps(), leave = _mm_set1_ps( until );
+          for( uint32 k = 0; k < 3; ++k ) {
+            if( !p.goes[k] ) {
+              continue;
+            }
+            const bool   up    = p.to_enter[k] > 0;
+            const fp32  *first = up ? n.lower[k] : n.upper[k], *last = up ? n.upper[k] : n.lower[k];
+            const fp32   front = up ? p.from.upper.a[k] : p.from.lower.a[k];
+            const fp32   back  = up ? p.from.lower.a[k] : p.from.upper.a[k];
+            const __m128 in    = _mm_mul_ps(
+              _mm_sub_ps( _mm_load_ps( first + half ), _mm_set1_ps( front ) ),
+              _mm_set1_ps( p.to_enter[k] )
+            );
+            const __m128 out = _mm_mul_ps(
+              _mm_sub_ps( _mm_load_ps( last + half ), _mm_set1_ps( back ) ),
+              _mm_set1_ps( p.to_leave[k] )
+            );
+            enter = _mm_max_ps( in, enter );
+            leave = _mm_min_ps( out, leave );
+          }
+          _mm_store_ps( time + half, enter );
+          bits |= uint32( _mm_movemask_ps( _mm_cmple_ps( enter, leave ) ) ) << half;
+        }
+        return bits & boxes_met( n, p.over );
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx

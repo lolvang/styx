@@ -17,6 +17,32 @@ namespace styx {
         }
         return bits;
       }
+
+      // Which of the node's boxes the path meets at `until` or before, as bits, and when.
+      STYX_FORCE_INLINE uint32
+        boxes_passed( const box_node &n, const box_path &p, fp32 until, fp32 *time ) {
+        uint32 bits = boxes_met( n, p.over );
+        for( uint32 i = 0; i < 8; ++i ) {
+          fp32 enter = 0, leave = until;
+          for( uint32 k = 0; k < 3; ++k ) {
+            if( !p.goes[k] ) {
+              continue;
+            }
+            const bool up    = p.to_enter[k] > 0;
+            const fp32 first = up ? n.lower[k][i] : n.upper[k][i];
+            const fp32 last  = up ? n.upper[k][i] : n.lower[k][i];
+            const fp32 front = up ? p.from.upper.a[k] : p.from.lower.a[k];
+            const fp32 back  = up ? p.from.lower.a[k] : p.from.upper.a[k];
+            const fp32 in    = ( first - front ) * p.to_enter[k];
+            const fp32 out   = ( last - back ) * p.to_leave[k];
+            enter            = in > enter ? in : enter;
+            leave            = out < leave ? out : leave;
+          }
+          time[i] = enter;
+          bits &= enter <= leave ? ~0u : ~( 1u << i );
+        }
+        return bits;
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx

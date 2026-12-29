@@ -165,11 +165,40 @@ and accuracy.
 | cheaply, that they are far apart along a direction | `distance_along` |
 | how far apart they are, and the closest points | `distance` |
 | the point of a shape nearest to a point | `nearest_surface` |
+| when and where moving shapes first touch | `cast` |
+| where a ray enters a shape | `cast_ray` |
 | depth, normal and points of an overlap | `contact`, the default |
 | the same, and the distance when apart | `gjk_epa_contact` |
 | a rough depth, with no memory | `mpr_penetration` |
 | up to four points or a few more, to rest one on the other | `manifold` |
 | the same, for round or noisy hull sides | `cap_manifold` |
+
+## Casts
+
+A cast tells when shapes that move first touch, and where. Asking whether they overlap after each
+step misses a fast one: a bullet is before the wall in one step and behind it in the next.
+
+```cpp
+const geo::shape bullet = geo::make_sphere( vec3( -5, 0, 0 ), 0.01 );
+const geo::shape wall   = geo::make_box( vec3( 0, 0, 0 ), quat::identity(), vec3( 0.001, 2, 2 ) );
+
+// 1 km/s for a 60th of a second, at a wall 2 mm thick that stands still
+const geo::shape_motion flight = geo::make_motion( bullet, vec3( 1000.0 / 60, 0, 0 ) );
+const geo::shape_motion still  = geo::make_motion( wall, vec3( 0, 0, 0 ) );
+
+const geo::cast_res hit = geo::cast( bullet, flight, wall, still );
+// hit.time: the share of the motion before they touch; hit.normal: ( -1, 0, 0 )
+```
+
+Both shapes may move and turn. The time runs from 0 to 1 over the motion, and `shape_at` gives a
+shape as it is at a time. The cast stops when the shapes are between half of the option `touch` and
+all of it apart, 0.1 mm unless you say otherwise, so the normal and the closest points are those of
+two shapes that are not yet in each other. Shapes that overlap from the start give no normal: ask
+`contact`.
+
+`cast_ray` is the same for a point against a shape that stands still. It gives where the ray enters
+and the surface's normal there. Spheres and boxes without radius have formulas of their own, and all
+other kinds go through the cast.
 
 ## Boxes along the axes
 
@@ -211,6 +240,23 @@ add_box( trees, 1, slot, rounded_out( box_of( s ) ), scratch );
 geometric::slot_list found = geometric::no_slots( arena );
 find_in_tree( trees, 1, rounded_out( box_of( other ) ), found ); // found.data[0 .. found.count)
 ```
+
+For something that moves, or a ray, `search_path` and `next_met` hand out the items whose boxes it
+meets, about in the order that it meets them. You test each and tell how early the best hit is, and
+all that lies behind that is passed over:
+
+```cpp
+geometric::box_search q     = search_path( trees, 3, box, move ); // 3: both trees
+fp64                  first = 1;
+for( geometric::box_met m = next_met( trees, q, first ); m.slot != geometric::no_box;
+     m                    = next_met( trees, q, first ) ) {
+  const geometric::ray_res r = geometric::cast_ray( from, move, shape_of_item( m.slot ) );
+  first                      = r.status == geometric::cast_missed ? first : r.time;
+}
+```
+
+Leave `first` at 1 to get everything along the way. For a ray, `box` is the point it starts from.
+The comparison is with the boxes, so give a box that turns as it goes room to turn in.
 
 When items move, write their new boxes in `trees.items[slot].box` and give `move_boxes` the slots.
 `add_boxes` puts many in at once, and `take_out_box` takes one out. Moving a box costs more than
@@ -291,6 +337,7 @@ layer's `layout_fingerprint()`.
 | `axis_box.h` | boxes along the world's axes: a shape's box, and what is done with boxes |
 | `box_tree.h` | trees of boxes, eight to a node, which the physics layer searches |
 | `hull.h` | the hull builders ([hulls.md](hulls.md)) |
+| `cast.h` | when moving shapes first touch, and rays |
 | `gjk.h` | distance and intersection with GJK |
 | `contact.h` | `contact` and `gjk_epa_contact` |
 | `manifold.h` | `manifold`, `cap_manifold` and their histories |

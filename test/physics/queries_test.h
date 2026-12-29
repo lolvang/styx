@@ -161,6 +161,77 @@ namespace styx {
     }
 
     // What a caller asks: is there room, what is under this point, and what a stale id gives.
+    // Rays and moving shapes against every body by itself, with a broad phase and without.
+    TEST_CASE( "physics_queries_casts" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      contact_arenas     contacts;
+      split_mix::Rng64   rng( 10 );
+      const shape_kinds  k      = every_kind( 0.05, memory, scratch );
+      const uint32       bodies = 150;
+      world w = make_world( bodies, 0, memory, contacts.a, contacts.b, contacts.resting );
+      for( uint32 i = 0; i < bodies; ++i ) {
+        shape s    = k.s[i % kind_count];
+        s.position = random_vec3( rng ) * 8;
+        s.rotation = random_turn( rng );
+        body &b    = *find_body( w, add_body( w, s, i % 4 == 0 ? 0 : 1, scratch ) );
+        b.group    = i % 3;
+      }
+      for( uint32 i = 0; i < 5; ++i ) {
+        remove_body( w, id_of_body( w, 11 * i + 3 ) );
+      }
+      update_boxes( w, scratch );
+      uint32                  wrong = 0, rays = 0, casts = 0, inside = 0, missed = 0;
+      const uint32            kinds[] = { body_kinds_static, body_kinds_moving, body_kinds_all };
+      const vec3              none( 0, 0, 0 );
+      const geo::shape_motion still = { none, none, 0 };
+      for( uint32 i = 0; i < 400; ++i ) {
+        body_filter f;
+        f.kinds       = body_kinds( kinds[i % 3] );
+        f.except      = i % 2 == 0 ? no_body : i % bodies;
+        f.group       = i / 3 % 3;
+        shape s       = k.s[i % kind_count];
+        s.position    = random_vec3( rng ) * 9;
+        s.rotation    = random_turn( rng );
+        const vec3 go = random_vec3( rng ) * 12;
+
+        const geo::shape_motion m =
+          geo::make_motion( s, go, i % 4 == 0 ? none : random_vec3( rng ) * 2 );
+        ray_body  r{ no_body, {} };
+        cast_body c{ no_body, {} };
+        for( uint32 j = 0; j < w.body_count; ++j ) {
+          if( !passes_filter( w, j, f ) ) {
+            continue;
+          }
+          const geo::ray_res  hit = geo::cast_ray( s.position, go, shape_of( w.bodies[j] ) );
+          const geo::cast_res met = geo::cast( s, m, shape_of( w.bodies[j] ), still );
+          if( hit.status != geo::cast_missed && ( r.slot == no_body || hit.time < r.hit.time ) ) {
+            r = ray_body{ j, hit };
+          }
+          if( met.status != geo::cast_missed && ( c.slot == no_body || met.time < c.hit.time ) ) {
+            c = cast_body{ j, met };
+          }
+        }
+        for( uint32 pass = 0; pass < 2; ++pass ) {
+          w.broad.options.enabled = pass == 0;
+          const ray_body  a       = cast_ray( w, s.position, go, f );
+          const cast_body b       = cast_shape( w, s, m, f );
+          wrong += a.slot != r.slot || b.slot != c.slot ? 1 : 0;
+          wrong += r.slot != no_body && a.hit.time != r.hit.time ? 1 : 0;
+          wrong += c.slot != no_body && b.hit.time != c.hit.time ? 1 : 0;
+        }
+        w.broad.options.enabled = true;
+        rays += r.slot != no_body ? 1 : 0;
+        casts += c.slot != no_body ? 1 : 0;
+        inside += c.hit.status == geo::cast_overlaps ? 1 : 0;
+        missed += c.slot == no_body ? 1 : 0;
+      }
+      CHECK( wrong == 0 );
+      CHECK( rays > 50 );
+      CHECK( casts - inside > 50 );
+      CHECK( inside > 10 );
+      CHECK( missed > 20 );
+    }
+
     TEST_CASE( "physics_queries_simple" ) {
       mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
       contact_arenas     contacts;
@@ -187,6 +258,20 @@ namespace styx {
       CHECK( c.d.normal.y == Approx( 1 ) );
       CHECK( find_closest( w, geo::make_point( vec3( 4, 2.5, 0 ) ), 2.4, any ).slot == no_body );
       CHECK( find_closest( w, geo::make_point( vec3( 0, 1, 0 ) ), 1, any ).slot == box.slot );
+
+      // down onto the box, past it onto the ground, and a ball that rolls into the box
+      const vec3     down( 0, -8, 0 );
+      const ray_body on_box = cast_ray( w, vec3( 0, 6, 0 ), down, any );
+      CHECK( on_box.slot == box.slot );
+      CHECK( on_box.hit.time == Approx( 0.5 ) );
+      CHECK( on_box.hit.normal.y == Approx( 1 ) );
+      CHECK( cast_ray( w, vec3( 3, 6, 0 ), down, any ).slot == ground.slot );
+      CHECK( cast_ray( w, vec3( 3, 6, 0 ), -down, any ).slot == no_body );
+      const shape     ball = geo::make_sphere( vec3( 5, 0.6, 0 ), 0.5 );
+      const cast_body roll = cast_shape( w, ball, geo::make_motion( ball, vec3( -7, 0, 0 ) ), any );
+      CHECK( roll.slot == box.slot );
+      CHECK( roll.hit.time == Approx( 0.5 ).margin( 1e-4 ) );
+      CHECK( roll.hit.normal.x == Approx( 1 ) );
 
       const contact_options          o;
       const col::slice<contact_pair> cs = find_contacts_of( w, box, o, memory, scratch );

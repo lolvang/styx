@@ -34568,6 +34568,43 @@ namespace styx {
     void make_room( slot_list &l );
     // Adds the items of a tree whose boxes meet b, in no order.
     void find_in_tree( const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out );
+
+    // A box that goes straight from where it is, or a point for a ray: what it is compared by.
+    struct box_path {
+      axis_boxf from, over;               // where it starts, and all it passes over
+      fp32      to_enter[3], to_leave[3]; // 1 / how far it goes, a little less and a little more
+      bool      goes[3];                  // whether it goes anywhere along the axis
+    };
+
+    // A search for the items whose boxes a moving box meets, which hands them out one by one, about
+    // in the order that it meets them. The caller finds out what each item is hit by, and tells how
+    // early the best hit is, so that all that lies behind it is passed over:
+    //
+    //   box_search q = search_path( s, 3, box, move );
+    //   fp64       first = 1;
+    //   for( box_met m = next_met( s, q, first ); m.slot != no_box; m = next_met( s, q, first ) ) {
+    //     ... if the item is hit at a time t before `first`: first = t
+    //   }
+    //
+    // With `until` left at 1 it goes through all of them. The trees mustn't change meanwhile. It
+    // takes 4 KB on the stack and no other memory.
+    struct box_search {
+      box_path path;
+      uint32   count;
+      // to look at yet, the next one last: at most 7 for each node on the way down and the two
+      // roots. No tree gets deeper than 70 nodes (helpers::most_depth, twice while in parts).
+      uint32 child[512];
+      fp32   time[512];
+    };
+    // `trees`: 1 for the first, 2 for the second, 3 for both.
+    box_search search_path( const box_trees &s, uint32 trees, const axis_box &b, const vec3 &move );
+
+    struct box_met {
+      uint32 slot; // no_box when there are no more
+      fp64   time; // when the boxes meet, 0 to 1 over the move, or a little before
+    };
+    // The next one that is met at `until` or before.
+    box_met next_met( const box_trees &s, box_search &q, fp64 until );
   } // namespace geometric
 } // namespace styx
 
@@ -34603,6 +34640,34 @@ namespace styx {
         }
         return uint32( _mm256_movemask_ps( r ) );
       }
+
+      // Which of the node's boxes the path meets at `until` or before, as bits, and when.
+      STYX_FORCE_INLINE uint32
+        boxes_passed( const box_node &n, const box_path &p, fp32 until, fp32 *time ) {
+        __m256 enter = _mm256_setzero_ps(), leave = _mm256_set1_ps( until );
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( !p.goes[k] ) {
+            continue;
+          }
+          const bool   up    = p.to_enter[k] > 0;
+          const fp32  *first = up ? n.lower[k] : n.upper[k], *last = up ? n.upper[k] : n.lower[k];
+          const fp32   front = up ? p.from.upper.a[k] : p.from.lower.a[k];
+          const fp32   back  = up ? p.from.lower.a[k] : p.from.upper.a[k];
+          const __m256 in    = _mm256_mul_ps(
+            _mm256_sub_ps( _mm256_load_ps( first ), _mm256_set1_ps( front ) ),
+            _mm256_set1_ps( p.to_enter[k] )
+          );
+          const __m256 out = _mm256_mul_ps(
+            _mm256_sub_ps( _mm256_load_ps( last ), _mm256_set1_ps( back ) ),
+            _mm256_set1_ps( p.to_leave[k] )
+          );
+          enter = _mm256_max_ps( in, enter );
+          leave = _mm256_min_ps( out, leave );
+        }
+        _mm256_store_ps( time, enter );
+        return boxes_met( n, p.over ) &
+               uint32( _mm256_movemask_ps( _mm256_cmp_ps( enter, leave, _CMP_LE_OQ ) ) );
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -34628,6 +34693,37 @@ namespace styx {
           bits |= uint32( _mm_movemask_ps( r ) ) << half;
         }
         return bits;
+      }
+
+      // Which of the node's boxes the path meets at `until` or before, as bits, and when.
+      STYX_FORCE_INLINE uint32
+        boxes_passed( const box_node &n, const box_path &p, fp32 until, fp32 *time ) {
+        uint32 bits = 0;
+        for( uint32 half = 0; half < 8; half += 4 ) {
+          __m128 enter = _mm_setzero_ps(), leave = _mm_set1_ps( until );
+          for( uint32 k = 0; k < 3; ++k ) {
+            if( !p.goes[k] ) {
+              continue;
+            }
+            const bool   up    = p.to_enter[k] > 0;
+            const fp32  *first = up ? n.lower[k] : n.upper[k], *last = up ? n.upper[k] : n.lower[k];
+            const fp32   front = up ? p.from.upper.a[k] : p.from.lower.a[k];
+            const fp32   back  = up ? p.from.lower.a[k] : p.from.upper.a[k];
+            const __m128 in    = _mm_mul_ps(
+              _mm_sub_ps( _mm_load_ps( first + half ), _mm_set1_ps( front ) ),
+              _mm_set1_ps( p.to_enter[k] )
+            );
+            const __m128 out = _mm_mul_ps(
+              _mm_sub_ps( _mm_load_ps( last + half ), _mm_set1_ps( back ) ),
+              _mm_set1_ps( p.to_leave[k] )
+            );
+            enter = _mm_max_ps( in, enter );
+            leave = _mm_min_ps( out, leave );
+          }
+          _mm_store_ps( time + half, enter );
+          bits |= uint32( _mm_movemask_ps( _mm_cmple_ps( enter, leave ) ) ) << half;
+        }
+        return bits & boxes_met( n, p.over );
       }
     } // namespace helpers
   } // namespace geometric
@@ -34659,6 +34755,39 @@ namespace styx {
         }
         return bits;
       }
+
+      // Which of the node's boxes the path meets at `until` or before, as bits, and when.
+      STYX_FORCE_INLINE uint32
+        boxes_passed( const box_node &n, const box_path &p, fp32 until, fp32 *time ) {
+        const uint32     lane_bits[4] = { 1, 2, 4, 8 };
+        const uint32x4_t each         = vld1q_u32( lane_bits );
+        uint32           bits         = 0;
+        for( uint32 half = 0; half < 8; half += 4 ) {
+          float32x4_t enter = vdupq_n_f32( 0 ), leave = vdupq_n_f32( until );
+          for( uint32 k = 0; k < 3; ++k ) {
+            if( !p.goes[k] ) {
+              continue;
+            }
+            const bool  up    = p.to_enter[k] > 0;
+            const fp32 *first = up ? n.lower[k] : n.upper[k], *last = up ? n.upper[k] : n.lower[k];
+            const fp32  front    = up ? p.from.upper.a[k] : p.from.lower.a[k];
+            const fp32  back     = up ? p.from.lower.a[k] : p.from.upper.a[k];
+            const float32x4_t in = vmulq_f32(
+              vsubq_f32( vld1q_f32( first + half ), vdupq_n_f32( front ) ),
+              vdupq_n_f32( p.to_enter[k] )
+            );
+            const float32x4_t out = vmulq_f32(
+              vsubq_f32( vld1q_f32( last + half ), vdupq_n_f32( back ) ),
+              vdupq_n_f32( p.to_leave[k] )
+            );
+            enter = vmaxq_f32( in, enter );
+            leave = vminq_f32( out, leave );
+          }
+          vst1q_f32( time + half, enter );
+          bits |= uint32( vaddvq_u32( vandq_u32( each, vcleq_f32( enter, leave ) ) ) ) << half;
+        }
+        return bits & boxes_met( n, p.over );
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -34678,6 +34807,32 @@ namespace styx {
             meet = meet & ( n.lower[k][i] <= b.upper.a[k] ) & ( n.upper[k][i] >= b.lower.a[k] );
           }
           bits |= meet ? 1u << i : 0;
+        }
+        return bits;
+      }
+
+      // Which of the node's boxes the path meets at `until` or before, as bits, and when.
+      STYX_FORCE_INLINE uint32
+        boxes_passed( const box_node &n, const box_path &p, fp32 until, fp32 *time ) {
+        uint32 bits = boxes_met( n, p.over );
+        for( uint32 i = 0; i < 8; ++i ) {
+          fp32 enter = 0, leave = until;
+          for( uint32 k = 0; k < 3; ++k ) {
+            if( !p.goes[k] ) {
+              continue;
+            }
+            const bool up    = p.to_enter[k] > 0;
+            const fp32 first = up ? n.lower[k][i] : n.upper[k][i];
+            const fp32 last  = up ? n.upper[k][i] : n.lower[k][i];
+            const fp32 front = up ? p.from.upper.a[k] : p.from.lower.a[k];
+            const fp32 back  = up ? p.from.lower.a[k] : p.from.upper.a[k];
+            const fp32 in    = ( first - front ) * p.to_enter[k];
+            const fp32 out   = ( last - back ) * p.to_leave[k];
+            enter            = in > enter ? in : enter;
+            leave            = out < leave ? out : leave;
+          }
+          time[i] = enter;
+          bits &= enter <= leave ? ~0u : ~( 1u << i );
         }
         return bits;
       }
@@ -35532,6 +35687,40 @@ namespace styx {
           }
         }
       }
+
+      // The times when a box is entered and left are rounded a few times on the way. They are made
+      // so much earlier and later, which is more, so that no box is missed.
+      constexpr fp64 path_slack = 1.0 / ( 1 << 20 );
+
+      inline box_path path_of( const axis_box &b, const vec3 &move ) {
+        box_path p;
+        p.from = rounded_out( b );
+        p.over = rounded_out( swept( b, move ) );
+        for( uint32 k = 0; k < 3; ++k ) {
+          // along an axis that it hardly moves on, what it passes over says enough
+          p.goes[k]        = std::fabs( move.a[k] ) > 1e-30;
+          const fp64 scale = p.goes[k] ? 1 / move.a[k] : 0;
+          p.to_enter[k]    = fp32( scale * ( 1 - path_slack ) );
+          p.to_leave[k]    = fp32( scale * ( 1 + path_slack ) );
+        }
+        return p;
+      }
+
+      // Adds those of a node's children that are met in time, the first to be met last.
+      inline void add_children( const box_node &n, box_search &q, fp32 until ) {
+        alignas( 32 ) fp32 time[8];
+        const uint32       from = q.count;
+        for( uint32 bits = boxes_passed( n, q.path, until, time ); bits != 0; bits &= bits - 1 ) {
+          const uint32 j = styx::helpers::lowest_bit( bits );
+          uint32       i = q.count++;
+          for( ; i > from && q.time[i - 1] < time[j]; --i ) {
+            q.time[i]  = q.time[i - 1];
+            q.child[i] = q.child[i - 1];
+          }
+          q.time[i]  = time[j];
+          q.child[i] = n.child[j];
+        }
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -35675,6 +35864,36 @@ namespace styx {
       if( s.tree[tree].root != no_box ) {
         helpers::find_in_node( s, s.tree[tree].root, b, out );
       }
+    }
+
+    inline box_search search_path(
+      const box_trees &s, uint32 trees, const axis_box &b, const vec3 &move
+    ) {
+      box_search q;
+      q.path  = helpers::path_of( b, move );
+      q.count = 0;
+      for( uint32 tree = 2; tree-- > 0; ) {
+        if( ( trees >> tree & 1 ) != 0 && s.tree[tree].root != no_box ) {
+          q.child[q.count]  = s.tree[tree].root;
+          q.time[q.count++] = 0;
+        }
+      }
+      return q;
+    }
+
+    inline box_met next_met( const box_trees &s, box_search &q, fp64 until ) {
+      while( q.count > 0 ) {
+        const uint32 c = q.child[--q.count];
+        const fp32   t = q.time[q.count];
+        if( t > until ) {
+          continue;
+        }
+        if( ( c & box_leaf ) != 0 ) {
+          return box_met{ c & ~box_leaf, t };
+        }
+        helpers::add_children( s.nodes[c], q, fp32( until ) );
+      }
+      return box_met{ no_box, 1 };
     }
   } // namespace geometric
 } // namespace styx
@@ -36222,10 +36441,8 @@ namespace styx {
         return run;
       }
 
-      // GJK from the support point in -direction (the shapes' offset when direction is 0).
-      inline gjk_run gjk(
-        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
-      ) {
+      // The support point in -direction (the shapes' offset when direction is 0), to start from.
+      inline gjk_vertex gjk_first( const gjk_shape &a, const gjk_shape &b, const vec3 &direction ) {
         vec3 d = direction;
         if( d.x == 0 && d.y == 0 && d.z == 0 ) {
           d = a.position - b.position;
@@ -36237,6 +36454,14 @@ namespace styx {
         first.a = gjk_support( a, -d );
         first.b = gjk_support( b, d );
         first.w = first.a - first.b;
+        return first;
+      }
+
+      // GJK from that point.
+      inline gjk_run gjk(
+        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
+      ) {
+        const gjk_vertex first = gjk_first( a, b, direction );
         return gjk_seeded( a, b, &first, 1, radius, 1 );
       }
 
@@ -36311,6 +36536,330 @@ namespace styx {
       return surface_point{ d.distance, d.point_b };
     }
 
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    // Casts: when shapes that move first touch, and where. cast() takes two shapes that both may
+    // move and turn, cast_ray() a point that moves past a shape.
+    //
+    // Time runs from 0 to 1 over the whole motion. The answer is found by conservative advancement:
+    // GJK gives the distance and the normal, the shapes go on for as long as they can't have met
+    // along that normal, and so on until they touch. So a fast shape never slips through another,
+    // however thin, and a shape that doesn't turn takes a few rounds. Misses are cheap, as GJK
+    // knows the motion and stops at the first direction that shows them to pass each other.
+
+    enum cast_status : uint32 {
+      cast_missed    = 0, // they don't touch
+      cast_touches   = 1, // they first touch at `time`
+      cast_overlaps  = 2, // they overlap at the start: time is 0, and contact() tells how
+      cast_undecided = 3, // the rounds ran out: they don't touch before `time`. Only shapes that
+                          // turn far while they are close come to this
+    };
+
+    // How a shape moves over a cast: its position goes straight by `move`, while it turns about its
+    // position by the vector `turn` (its axis, as long as the angle in radians), at even speeds.
+    struct shape_motion {
+      vec3 move;
+      vec3 turn;
+      fp64 arm; // no point of the core is further from the position than this
+    };
+
+    // The arm comes from the core, a search through all points of a hull. One that is kept, such as
+    // bound_of() less the radius, can be filled in instead.
+    shape_motion make_motion(
+      const shape &s, const vec3 &move, const vec3 &turn = vec3( 0, 0, 0 )
+    );
+
+    // The shape where the motion has taken it at a time.
+    shape shape_at( const shape &s, const shape_motion &m, fp64 time );
+
+    struct cast_options {
+      // Shapes this close touch, m. The answer lies between half of it and all of it apart, short
+      // of the exact touch, so that the normal is good.
+      fp64 touch = 1e-4;
+      // Shapes that can't come to overlap by more than this before the end, as seen from where they
+      // are, pass each other. Above 0, m, it leaves out those that barely meet.
+      fp64   overlap     = 0;
+      uint32 most_rounds = 32;
+    };
+
+    struct cast_res {
+      cast_status status;
+      fp64        time;       // of the touch, 0 to 1; 1 when missed
+      fp64        distance;   // at that time, radii included
+      vec3        point_a;    // the closest points then, in the world
+      vec3        point_b;    //
+      vec3        normal;     // length 1, from B towards A; 0 when missed or overlapping
+      uint32      rounds;     // distance queries
+      uint32      iterations; // support calls on each shape, all rounds together
+    };
+
+    // When A and B first touch. An overlap deeper than the options' is never missed, and shapes
+    // that never come within `touch` are never reported; those between the two may be either.
+    // `direction` is a guess of the normal at the start; 0 starts from the shapes' positions. No
+    // memory.
+    cast_res cast(
+      const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
+      const cast_options &o = cast_options(), const vec3 &direction = vec3( 0, 0, 0 )
+    );
+
+    struct ray_res {
+      cast_status status;
+      fp64        time;   // of the hit as a share of the ray, 0 to 1; 1 when missed
+      vec3        at;     // the point where it enters the shape
+      vec3        normal; // the shape's there, length 1; 0 when missed or started inside
+    };
+
+    // Where a ray from `from` to `from + move` enters a shape, radius included. A ray that starts
+    // inside overlaps. Exact to rounding for flat sides and spheres, within about 1e-9 m on other
+    // curved ones. Rays that only graze a shape may go either way.
+    ray_res cast_ray( const vec3 &from, const vec3 &move, const shape &s );
+  } // namespace geometric
+} // namespace styx
+
+
+// Internals of cast.inl (namespace styx::geometric::helpers, not part of the API).
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // How far at most turning takes any point of the shape over the whole motion: a turn about
+      // its own axis moves nothing of a round shape.
+      inline fp64 most_turned( const shape &s, const shape_motion &m ) {
+        vec3 turn = m.turn;
+        if( is_round( s.core.type ) ) {
+          const vec3 axle = rotate( vec3( 0, 1, 0 ), s.rotation );
+          turn            = turn - axle * dot( turn, axle );
+        }
+        return len( turn ) * m.arm;
+      }
+
+      // The same along a direction n of length 1: a turn about n moves nothing along it. A round
+      // shape's own axis turns with it, so only the whole bound holds there.
+      inline fp64 turned_along( const shape &s, const shape_motion &m, fp64 most, const vec3 &n ) {
+        return is_round( s.core.type ) ? most :
+                                         std::fmin( most, len( cross( m.turn, n ) ) * m.arm );
+      }
+
+      inline void place_at( gjk_shape &g, const shape &s, const shape_motion &m, fp64 time ) {
+        g.position = s.position + m.move * time;
+        if( m.arm > 0 ) {
+          g.rotation = mat3( rotation_step( s.rotation, m.turn, time ) );
+        }
+      }
+
+      // Lets the two go on until they are at most o.touch apart. Each round goes until they could
+      // be `aim` apart by the last normal, which is less than that.
+      inline cast_res advance(
+        const shape &a, const shape_motion &ma, const shape &b, const shape_motion &mb,
+        const cast_options &o, fp64 aim, const vec3 &direction
+      ) {
+        cast_res res;
+        res.status     = cast_missed;
+        res.time       = 1;
+        res.distance   = 0;
+        res.point_a    = vec3( 0, 0, 0 );
+        res.point_b    = vec3( 0, 0, 0 );
+        res.normal     = vec3( 0, 0, 0 );
+        res.rounds     = 0;
+        res.iterations = 0;
+
+        const fp64 ra = a.core.radius, rb = b.core.radius;
+        const fp64 turned_a = most_turned( a, ma ), turned_b = most_turned( b, mb );
+        const vec3 closing = ma.move - mb.move;
+        gjk_shape  sa = gjk_prepare( a ), sb = gjk_prepare( b );
+        fp64       time = 0;
+
+        // The guess alone shows most pairs that miss, and takes the others some of the way: they
+        // are at least as far apart as they are along it.
+        vec3       normal = direction == vec3( 0, 0, 0 ) ? a.position - b.position : direction;
+        const fp64 length = len( normal );
+        if( length > 0 ) {
+          normal = normal / length;
+          const fp64 gap =
+            dot( gjk_support( sa, -normal ) - gjk_support( sb, normal ), normal ) - ( ra + rb );
+          const fp64 rate = turned_along( a, ma, turned_a, normal ) +
+                            turned_along( b, mb, turned_b, normal ) - dot( closing, normal );
+          ++res.iterations;
+          if( gap > 0 && !( gap - rate < -o.overlap ) ) {
+            return res;
+          }
+          if( gap > o.touch ) {
+            time = std::fmin( ( gap - aim ) / rate, 1.0 );
+            place_at( sa, a, ma, time );
+            place_at( sb, b, mb, time );
+          }
+        }
+        while( res.rounds < o.most_rounds ) {
+          const fp64     left = 1 - time;
+          contact_motion rest;
+          rest.move_a            = ma.move * left;
+          rest.move_b            = mb.move * left;
+          rest.room              = ( turned_a + turned_b ) * left - o.overlap;
+          rest.stop_room         = 0;
+          rest.stop_reach        = 0;
+          const gjk_vertex first = gjk_first( sa, sb, normal );
+          gjk_run          run   = gjk_seeded( sa, sb, &first, 1, ra + rb, 1, &rest );
+          ++res.rounds;
+          res.iterations += run.iterations;
+          if( run.apart ) {
+            return res;
+          }
+          if( run.intersect && time == 0 ) {
+            res.status = cast_overlaps;
+            res.time   = 0;
+            return res;
+          }
+          if( run.intersect && !run.deep ) { // within the radii: on to the distance
+            run = gjk_seeded( sa, sb, run.simplex, run.count, -1.0, 0 );
+            res.iterations += run.iterations;
+          }
+          // Only rounding brings the cores together here. The last normal then holds, and any
+          // point that they share will do.
+          const fp64 core    = run.deep ? 0 : len( run.v );
+          const vec3 n       = run.deep ? normal : run.v / core;
+          const fp64 d       = core - ( ra + rb );
+          const fp64 rate    = turned_along( a, ma, turned_a, n ) +
+                               turned_along( b, mb, turned_b, n ) - dot( closing, n );
+          const bool arrived = d <= o.touch;
+          if( !( d - rate * left < -o.overlap ) && !( arrived && time > 0 ) ) {
+            return res;
+          }
+          if( arrived ) {
+            res.status   = cast_touches;
+            res.time     = time;
+            res.distance = d;
+            res.normal   = time > 0 && core < 0.01 * o.touch ? normal : n;
+            res.point_a  = run.point_a - res.normal * ra;
+            res.point_b  = run.point_b + res.normal * rb;
+            return res;
+          }
+          normal = n;
+          time   = std::fmin( time + ( d - aim ) / rate, 1.0 );
+          place_at( sa, a, ma, time );
+          place_at( sb, b, mb, time );
+        }
+        res.status = cast_undecided;
+        res.time   = time;
+        return res;
+      }
+
+      inline ray_res ray_result( cast_status status, fp64 time, const vec3 &at, const vec3 &n ) {
+        return ray_res{ status, time, at, n };
+      }
+
+      inline ray_res ray_to_sphere(
+        const vec3 &from, const vec3 &move, const vec3 &centre, fp64 radius
+      ) {
+        const vec3 none( 0, 0, 0 ), to = from - centre;
+        const fp64 c = dot( to, to ) - radius * radius;
+        if( c <= 0 ) {
+          return ray_result( cast_overlaps, 0, from, none );
+        }
+        const fp64 mm = dot( move, move ), b = -dot( to, move );
+        if( !( b > 0 ) ) {
+          return ray_result( cast_missed, 1, from + move, none ); // away from it, or no ray
+        }
+        // the root from how far the line passes the centre, which stays exact from far away
+        const vec3 off  = to + move * ( b / mm );
+        const fp64 room = radius * radius - dot( off, off );
+        if( room < 0 ) {
+          return ray_result( cast_missed, 1, from + move, none );
+        }
+        const fp64 time = c / ( b + std::sqrt( mm * room ) );
+        if( time > 1 ) {
+          return ray_result( cast_missed, 1, from + move, none );
+        }
+        const vec3 at = from + move * time;
+        const fp64 l  = len( at - centre );
+        return ray_result( cast_touches, time, at, l > 0 ? ( at - centre ) / l : norm( -move ) );
+      }
+
+      // Between the planes of each pair of sides: the ray is inside from the last that it enters
+      // until the first that it leaves.
+      inline ray_res ray_to_box( const vec3 &from, const vec3 &move, const shape &s ) {
+        const vec3  none( 0, 0, 0 );
+        const quat  back = conj( s.rotation );
+        const vec3  p = rotate( from - s.position, back ), d = rotate( move, back );
+        const fp64 *half = s.core.params.values;
+        fp64        in = 0, out = 1;
+        uint32      side = 3;
+        for( uint32 k = 0; k < 3; ++k ) {
+          if( d.a[k] == 0 ) {
+            if( std::fabs( p.a[k] ) > half[k] ) {
+              return ray_result( cast_missed, 1, from + move, none );
+            }
+            continue;
+          }
+          const fp64 way   = d.a[k] > 0 ? 1 : -1;
+          const fp64 enter = ( -way * half[k] - p.a[k] ) / d.a[k];
+          const fp64 leave = ( way * half[k] - p.a[k] ) / d.a[k];
+          if( enter > in || ( enter == in && side == 3 && p.a[k] * way < -half[k] ) ) {
+            in   = enter;
+            side = k;
+          }
+          out = std::fmin( out, leave );
+        }
+        if( in > out ) {
+          return ray_result( cast_missed, 1, from + move, none );
+        }
+        if( side == 3 ) {
+          return ray_result( cast_overlaps, 0, from, none );
+        }
+        vec3 n( 0, 0, 0 );
+        n.a[side] = d.a[side] > 0 ? -1 : 1;
+        return ray_result( cast_touches, in, from + move * in, rotate( n, s.rotation ) );
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    inline shape_motion make_motion( const shape &s, const vec3 &move, const vec3 &turn ) {
+      const bool turns = turn.x != 0 || turn.y != 0 || turn.z != 0;
+      return shape_motion{
+        move, turn, turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0
+      };
+    }
+
+    inline shape shape_at( const shape &s, const shape_motion &m, fp64 time ) {
+      shape r    = s;
+      r.position = s.position + m.move * time;
+      r.rotation = rotation_step( s.rotation, m.turn, time );
+      return r;
+    }
+
+    inline cast_res cast(
+      const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
+      const cast_options &o, const vec3 &direction
+    ) {
+      return helpers::advance( a, move_a, b, move_b, o, 0.5 * o.touch, direction );
+    }
+
+    inline ray_res cast_ray( const vec3 &from, const vec3 &move, const shape &s ) {
+      if( s.core.type == shape_point ) {
+        return helpers::ray_to_sphere( from, move, s.position, s.core.radius );
+      }
+      if( s.core.type == shape_box && s.core.radius == 0 ) {
+        return helpers::ray_to_box( from, move, s );
+      }
+      const vec3         none( 0, 0, 0 );
+      const shape_motion still = { none, none, 0 };
+      cast_options       o;
+      // On the surface to rounding. A round goes all the way to the plane that the last one found,
+      // which on a flat side is the side itself.
+      o.touch = 1e-9 * ( 1 + len( from - s.position ) );
+      const cast_res c =
+        helpers::advance( make_point( from ), shape_motion{ move, none, 0 }, s, still, o, 0, none );
+      fp64 time = c.time;
+      if( c.status == cast_touches ) { // the rest of the way, to the plane where it stopped
+        time = std::fmin( time + c.distance / -dot( move, c.normal ), 1.0 );
+      }
+      return ray_res{ c.status, time, from + move * time, c.normal };
+    }
   } // namespace geometric
 } // namespace styx
 
@@ -61809,6 +62358,28 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
     );
 
+    // The first body that a ray or a moving shape meets. The bodies are taken to stand still where
+    // they are now.
+    struct ray_body {
+      uint32             slot; // no_body when it meets none
+      geometric::ray_res hit;
+    };
+    struct cast_body {
+      uint32              slot; // no_body when it meets none
+      geometric::cast_res hit;  // the shape is its A, so the normal is towards the shape
+    };
+
+    // The first body on the way from `from` to `from + move`; the lowest slot of those that are met
+    // at the same time. One that the ray starts in is met at time 0. No memory.
+    ray_body cast_ray( const world &w, const vec3 &from, const vec3 &move, const body_filter &f );
+
+    // The same for a shape that moves, and may turn. One that it overlaps where it starts is met at
+    // time 0, whichever way it goes. No memory.
+    cast_body cast_shape(
+      const world &w, const geometric::shape &s, const geometric::shape_motion &m,
+      const body_filter &f, const geometric::cast_options &o = geometric::cast_options()
+    );
+
     // One body's pairs: those that find_pairs gives with the body in them when it doesn't look
     // ahead (`ahead` 0), in the same order. So
     // the body itself is not in them, nor are those that it can't collide with. None for a stale
@@ -61951,6 +62522,47 @@ namespace styx {
         }
       }
 
+      // Whether a body met at a time comes before the first so far.
+      inline bool is_earlier( fp64 time, uint32 slot, fp64 than_time, uint32 than_slot ) {
+        return than_slot == no_body || time < than_time ||
+               ( time == than_time && slot < than_slot );
+      }
+
+      // Take the body if it is the first that is met so far.
+      inline void try_ray(
+        const world &w, uint32 slot, const vec3 &from, const vec3 &move, const body_filter &f,
+        ray_body &best
+      ) {
+        const body &b = w.bodies[slot];
+        if( !passes( b, slot, f ) ) {
+          return;
+        }
+        const geometric::ray_res r = geometric::cast_ray( from, move, shape_of( b ) );
+        if(
+          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
+        ) {
+          best = ray_body{ slot, r };
+        }
+      }
+
+      inline void try_cast(
+        const world &w, uint32 slot, const geometric::shape &s, const geometric::shape_motion &m,
+        const body_filter &f, const geometric::cast_options &o, cast_body &best
+      ) {
+        const body &b = w.bodies[slot];
+        if( !passes( b, slot, f ) ) {
+          return;
+        }
+        const vec3                    none( 0, 0, 0 );
+        const geometric::shape_motion still = { none, none, 0 };
+        const geometric::cast_res     r     = geometric::cast( s, m, shape_of( b ), still, o );
+        if(
+          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
+        ) {
+          best = cast_body{ slot, r };
+        }
+      }
+
       struct by_slot {
         bool before( uint32 a, uint32 b ) const { return a < b; }
       };
@@ -62054,6 +62666,56 @@ namespace styx {
       }
       for( uint32 i = 0; i < w.body_count; ++i ) {
         helpers::try_closest( w, i, reach, f, q, best );
+      }
+      return best;
+    }
+
+    inline ray_body cast_ray(
+      const world &w, const vec3 &from, const vec3 &move, const body_filter &f
+    ) {
+      ray_body best;
+      best.slot = no_body;
+      best.hit  = geometric::ray_res{ geometric::cast_missed, 1, from + move, vec3( 0, 0, 0 ) };
+      if( w.broad.options.enabled ) {
+        const geometric::box_trees &trees = w.broad.trees;
+        // more than a hit is found early by
+        const geometric::axis_box box = grown( geometric::axis_box{ from, from }, linear_slop );
+        geometric::box_search     q   = search_path( trees, f.kinds, box, move );
+        geometric::box_met        m   = next_met( trees, q, 1 );
+        for( ; m.slot != geometric::no_box; m = next_met( trees, q, best.hit.time ) ) {
+          helpers::try_ray( w, m.slot, from, move, f, best );
+        }
+        return best;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        helpers::try_ray( w, i, from, move, f, best );
+      }
+      return best;
+    }
+
+    inline cast_body cast_shape(
+      const world &w, const geometric::shape &s, const geometric::shape_motion &m,
+      const body_filter &f, const geometric::cast_options &o
+    ) {
+      cast_body best;
+      best.slot       = no_body;
+      best.hit        = geometric::cast_res{};
+      best.hit.status = geometric::cast_missed;
+      best.hit.time   = 1;
+      if( w.broad.options.enabled ) {
+        const geometric::box_trees &trees = w.broad.trees;
+        // whichever way it has turned, and as far from it as it touches
+        const fp64 more = len( m.turn ) * m.arm + o.touch + linear_slop;
+
+        geometric::box_search q = search_path( trees, f.kinds, grown( box_of( s ), more ), m.move );
+        geometric::box_met    at = next_met( trees, q, 1 );
+        for( ; at.slot != geometric::no_box; at = next_met( trees, q, best.hit.time ) ) {
+          helpers::try_cast( w, at.slot, s, m, f, o, best );
+        }
+        return best;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        helpers::try_cast( w, i, s, m, f, o, best );
       }
       return best;
     }

@@ -464,10 +464,8 @@ namespace styx {
         return run;
       }
 
-      // GJK from the support point in -direction (the shapes' offset when direction is 0).
-      inline gjk_run gjk(
-        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
-      ) {
+      // The support point in -direction (the shapes' offset when direction is 0), to start from.
+      inline gjk_vertex gjk_first( const gjk_shape &a, const gjk_shape &b, const vec3 &direction ) {
         vec3 d = direction;
         if( d.x == 0 && d.y == 0 && d.z == 0 ) {
           d = a.position - b.position;
@@ -479,6 +477,14 @@ namespace styx {
         first.a = gjk_support( a, -d );
         first.b = gjk_support( b, d );
         first.w = first.a - first.b;
+        return first;
+      }
+
+      // GJK from that point.
+      inline gjk_run gjk(
+        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
+      ) {
+        const gjk_vertex first = gjk_first( a, b, direction );
         return gjk_seeded( a, b, &first, 1, radius, 1 );
       }
 

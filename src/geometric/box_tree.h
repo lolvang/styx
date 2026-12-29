@@ -103,6 +103,43 @@ namespace styx {
     void make_room( slot_list &l );
     // Adds the items of a tree whose boxes meet b, in no order.
     void find_in_tree( const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out );
+
+    // A box that goes straight from where it is, or a point for a ray: what it is compared by.
+    struct box_path {
+      axis_boxf from, over;               // where it starts, and all it passes over
+      fp32      to_enter[3], to_leave[3]; // 1 / how far it goes, a little less and a little more
+      bool      goes[3];                  // whether it goes anywhere along the axis
+    };
+
+    // A search for the items whose boxes a moving box meets, which hands them out one by one, about
+    // in the order that it meets them. The caller finds out what each item is hit by, and tells how
+    // early the best hit is, so that all that lies behind it is passed over:
+    //
+    //   box_search q = search_path( s, 3, box, move );
+    //   fp64       first = 1;
+    //   for( box_met m = next_met( s, q, first ); m.slot != no_box; m = next_met( s, q, first ) ) {
+    //     ... if the item is hit at a time t before `first`: first = t
+    //   }
+    //
+    // With `until` left at 1 it goes through all of them. The trees mustn't change meanwhile. It
+    // takes 4 KB on the stack and no other memory.
+    struct box_search {
+      box_path path;
+      uint32   count;
+      // to look at yet, the next one last: at most 7 for each node on the way down and the two
+      // roots. No tree gets deeper than 70 nodes (helpers::most_depth, twice while in parts).
+      uint32 child[512];
+      fp32   time[512];
+    };
+    // `trees`: 1 for the first, 2 for the second, 3 for both.
+    box_search search_path( const box_trees &s, uint32 trees, const axis_box &b, const vec3 &move );
+
+    struct box_met {
+      uint32 slot; // no_box when there are no more
+      fp64   time; // when the boxes meet, 0 to 1 over the move, or a little before
+    };
+    // The next one that is met at `until` or before.
+    box_met next_met( const box_trees &s, box_search &q, fp64 until );
   } // namespace geometric
 } // namespace styx
 

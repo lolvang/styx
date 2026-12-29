@@ -53,6 +53,56 @@ namespace styx {
       return best;
     }
 
+    inline ray_body cast_ray(
+      const world &w, const vec3 &from, const vec3 &move, const body_filter &f
+    ) {
+      ray_body best;
+      best.slot = no_body;
+      best.hit  = geometric::ray_res{ geometric::cast_missed, 1, from + move, vec3( 0, 0, 0 ) };
+      if( w.broad.options.enabled ) {
+        const geometric::box_trees &trees = w.broad.trees;
+        // more than a hit is found early by
+        const geometric::axis_box box = grown( geometric::axis_box{ from, from }, linear_slop );
+        geometric::box_search     q   = search_path( trees, f.kinds, box, move );
+        geometric::box_met        m   = next_met( trees, q, 1 );
+        for( ; m.slot != geometric::no_box; m = next_met( trees, q, best.hit.time ) ) {
+          helpers::try_ray( w, m.slot, from, move, f, best );
+        }
+        return best;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        helpers::try_ray( w, i, from, move, f, best );
+      }
+      return best;
+    }
+
+    inline cast_body cast_shape(
+      const world &w, const geometric::shape &s, const geometric::shape_motion &m,
+      const body_filter &f, const geometric::cast_options &o
+    ) {
+      cast_body best;
+      best.slot       = no_body;
+      best.hit        = geometric::cast_res{};
+      best.hit.status = geometric::cast_missed;
+      best.hit.time   = 1;
+      if( w.broad.options.enabled ) {
+        const geometric::box_trees &trees = w.broad.trees;
+        // whichever way it has turned, and as far from it as it touches
+        const fp64 more = len( m.turn ) * m.arm + o.touch + linear_slop;
+
+        geometric::box_search q = search_path( trees, f.kinds, grown( box_of( s ), more ), m.move );
+        geometric::box_met    at = next_met( trees, q, 1 );
+        for( ; at.slot != geometric::no_box; at = next_met( trees, q, best.hit.time ) ) {
+          helpers::try_cast( w, at.slot, s, m, f, o, best );
+        }
+        return best;
+      }
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        helpers::try_cast( w, i, s, m, f, o, best );
+      }
+      return best;
+    }
+
     inline col::slice<body_pair> find_pairs_of(
       const world &w, body_id id, fp64 reach, mem::arena_ref arena
     ) {

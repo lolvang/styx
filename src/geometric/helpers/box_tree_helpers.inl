@@ -865,6 +865,40 @@ namespace styx {
           }
         }
       }
+
+      // The times when a box is entered and left are rounded a few times on the way. They are made
+      // so much earlier and later, which is more, so that no box is missed.
+      constexpr fp64 path_slack = 1.0 / ( 1 << 20 );
+
+      inline box_path path_of( const axis_box &b, const vec3 &move ) {
+        box_path p;
+        p.from = rounded_out( b );
+        p.over = rounded_out( swept( b, move ) );
+        for( uint32 k = 0; k < 3; ++k ) {
+          // along an axis that it hardly moves on, what it passes over says enough
+          p.goes[k]        = std::fabs( move.a[k] ) > 1e-30;
+          const fp64 scale = p.goes[k] ? 1 / move.a[k] : 0;
+          p.to_enter[k]    = fp32( scale * ( 1 - path_slack ) );
+          p.to_leave[k]    = fp32( scale * ( 1 + path_slack ) );
+        }
+        return p;
+      }
+
+      // Adds those of a node's children that are met in time, the first to be met last.
+      inline void add_children( const box_node &n, box_search &q, fp32 until ) {
+        alignas( 32 ) fp32 time[8];
+        const uint32       from = q.count;
+        for( uint32 bits = boxes_passed( n, q.path, until, time ); bits != 0; bits &= bits - 1 ) {
+          const uint32 j = styx::helpers::lowest_bit( bits );
+          uint32       i = q.count++;
+          for( ; i > from && q.time[i - 1] < time[j]; --i ) {
+            q.time[i]  = q.time[i - 1];
+            q.child[i] = q.child[i - 1];
+          }
+          q.time[i]  = time[j];
+          q.child[i] = n.child[j];
+        }
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx

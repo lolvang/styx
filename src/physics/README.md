@@ -542,15 +542,27 @@ fp64                  height = under.slot == physics::no_body ? 10 : under.d.dis
 // everything one body touches where it is now, found again
 const col::slice<physics::contact_pair> touched =
   physics::find_contacts_of( w, b, o.contacts, arena, scratch );
+
+// the first body that a shot hits, and where
+const physics::ray_body shot =
+  physics::cast_ray( w, muzzle, 200 * aim, physics::body_filter() );
+
+// how far a character can walk before something is in the way
+const geometric::shape_motion walk  = geometric::make_motion( character, vec3( 0.1, 0, 0 ) );
+const physics::cast_body      ahead = physics::cast_shape( w, character, walk, solid );
+fp64                          share = ahead.hit.time; // 1 when nothing is
 ```
 
 `find_near` gives the bodies whose bounds come within a reach of the shape, `find_within` those that
 are, `find_closest` the closest one and where, and `find_pairs_of` and `find_contacts_of` what
-`find_pairs` and `find_contacts` would give for one body. They ask the broad phase which bodies are
-close: 0.1 to 1 us at 10,000 bodies and little more at 100,000, on the same processor. Without one
-each goes through all bodies, 25 to 60 us at 10,000. The broad phase knows where the last step left
-the bodies, and of those added and removed since. If you moved a body yourself, call `update_boxes`
-before you search; `step` needs no such call.
+`find_pairs` and `find_contacts` would give for one body. `cast_ray` and `cast_shape` give the first
+body that a ray or a moving shape meets, with the bodies standing still where they are. They all ask
+the broad phase which bodies are close: 0.1 to 1 us at 10,000 bodies and little more at 100,000, on
+the same processor. Without one each goes through all bodies, 25 to 60 us at 10,000. A ray of 50 m
+among 10,000 bodies takes 1.1 us, a ball that goes as far 1.4 and a box that also turns 3.7; at
+100,000 they take 1.5, 1.7 and 4.2, and a ray that has to try all of those 2,400. The broad phase
+knows where the last step left the bodies, and of those added and removed since. If you moved a body
+yourself, call `update_boxes` before you search; `step` needs no such call.
 
 ## Memory and copies
 

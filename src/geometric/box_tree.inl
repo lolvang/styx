@@ -144,5 +144,35 @@ namespace styx {
         helpers::find_in_node( s, s.tree[tree].root, b, out );
       }
     }
+
+    inline box_search search_path(
+      const box_trees &s, uint32 trees, const axis_box &b, const vec3 &move
+    ) {
+      box_search q;
+      q.path  = helpers::path_of( b, move );
+      q.count = 0;
+      for( uint32 tree = 2; tree-- > 0; ) {
+        if( ( trees >> tree & 1 ) != 0 && s.tree[tree].root != no_box ) {
+          q.child[q.count]  = s.tree[tree].root;
+          q.time[q.count++] = 0;
+        }
+      }
+      return q;
+    }
+
+    inline box_met next_met( const box_trees &s, box_search &q, fp64 until ) {
+      while( q.count > 0 ) {
+        const uint32 c = q.child[--q.count];
+        const fp32   t = q.time[q.count];
+        if( t > until ) {
+          continue;
+        }
+        if( ( c & box_leaf ) != 0 ) {
+          return box_met{ c & ~box_leaf, t };
+        }
+        helpers::add_children( s.nodes[c], q, fp32( until ) );
+      }
+      return box_met{ no_box, 1 };
+    }
   } // namespace geometric
 } // namespace styx
