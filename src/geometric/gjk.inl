@@ -5,29 +5,24 @@ namespace styx {
   namespace geometric {
 
     inline distance_res distance( const shape &a, const shape &b, const vec3 &direction ) {
-      const helpers::gjk_shape sa  = helpers::gjk_prepare( a );
-      const helpers::gjk_shape sb  = helpers::gjk_prepare( b );
-      const helpers::gjk_run   run = helpers::gjk( sa, sb, direction, -1.0 );
+      const helpers::gjk_shape sa = helpers::gjk_prepare( a );
+      const helpers::gjk_shape sb = helpers::gjk_prepare( b );
+      return helpers::distance_of( a, b, sa, sb, helpers::gjk( sa, sb, direction, -1.0 ) );
+    }
 
-      distance_res res;
-      res.converged  = run.converged;
-      res.iterations = run.iterations;
-      res.distance   = 0;
-      res.point_a    = vec3( 0, 0, 0 );
-      res.point_b    = vec3( 0, 0, 0 );
-      res.normal     = vec3( 0, 0, 0 );
-      if( run.deep ) {
-        res.status = gjk_deep;
-        return res;
+    inline distance_res distance_within(
+      const shape &a, const shape &b, fp64 reach, const vec3 &direction
+    ) {
+      const helpers::gjk_shape sa = helpers::gjk_prepare( a );
+      const helpers::gjk_shape sb = helpers::gjk_prepare( b );
+      const vec3               none( 0, 0, 0 );
+      const fp64               slack = helpers::touch_slack( sa.position, sb.position );
+      const contact_motion     m{ none, none, a.core.radius + b.core.radius + reach + slack, 0, 0 };
+      const helpers::gjk_run   run = helpers::gjk( sa, sb, direction, -1.0, &m );
+      if( run.apart ) {
+        return distance_res{ gjk_beyond, true, run.iterations, reach, none, none, none };
       }
-      const fp64 d = len( run.v );
-      res.normal   = run.v / d;
-      res.point_a  = run.point_a - res.normal * a.core.radius;
-      res.point_b  = run.point_b + res.normal * b.core.radius;
-      res.distance = d - ( a.core.radius + b.core.radius );
-      res.status = res.distance > helpers::touch_slack( sa.position, sb.position ) ? gjk_separated :
-                                                                                     gjk_shallow;
-      return res;
+      return helpers::distance_of( a, b, sa, sb, run );
     }
 
     inline fp64 distance_along( const shape &a, const shape &b, const vec3 &direction ) {
@@ -35,9 +30,13 @@ namespace styx {
     }
 
     inline bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction ) {
+      return gjk_within( a, b, 0, direction );
+    }
+
+    inline bool gjk_within( const shape &a, const shape &b, fp64 reach, const vec3 &direction ) {
       const helpers::gjk_shape sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
-      const fp64               r  = a.core.radius + b.core.radius;
+      const fp64               r  = a.core.radius + b.core.radius + reach;
       return helpers::gjk( sa, sb, direction, r ).intersect;
     }
 

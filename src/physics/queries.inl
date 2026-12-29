@@ -19,9 +19,7 @@ namespace styx {
       for( usize i = 0; i < close.count; ++i ) {
         const uint32           slot  = close.data[i];
         const geometric::shape there = shape_of( w.bodies[slot] );
-        const bool             in = reach > 0 ? geometric::distance( s, there ).distance <= reach :
-                                                geometric::gjk_intersect( s, there );
-        if( in ) {
+        if( geometric::gjk_within( s, there, std::fmax( reach, 0.0 ) ) ) {
           close.data[count++] = slot;
         }
       }

@@ -20,7 +20,7 @@ point of the simplex closest to the origin. The default intersection test, `inte
 MPR instead (see MPR below).
 
 ```cpp
-enum gjk_status : uint32 { gjk_separated, gjk_shallow, gjk_deep };
+enum gjk_status : uint32 { gjk_separated, gjk_shallow, gjk_deep, gjk_beyond };
 
 struct distance_res {
   gjk_status status;
@@ -43,6 +43,19 @@ answer: the status is shallow, the distance is minus the depth, and the points a
 When the cores themselves touch or overlap the status is deep, and the depth needs EPA (see
 Contact below). `gjk_intersect` stops as soon as it finds a direction that separates the shapes. The
 optional direction is a guess of the normal, such as last frame's.
+
+```cpp
+bool         gjk_within( const shape &a, const shape &b, fp64 reach,
+                         const vec3 &direction = vec3( 0, 0, 0 ) );
+distance_res distance_within( const shape &a, const shape &b, fp64 reach,
+                              const vec3 &direction = vec3( 0, 0, 0 ) );
+```
+
+When only shapes closer than some reach matter, say so in the question. `gjk_within` answers whether
+they are at most that far apart and stops as soon as it knows, either way. `distance_within` gives
+what `distance` gives, to the bit, for shapes within the reach. For others it stops once it knows
+that they are further apart, and the status is beyond. To find the closest of many shapes, pass the
+distance of the closest so far.
 
 ```cpp
 fp64 distance_along( const shape &a, const shape &b, const vec3 &direction );

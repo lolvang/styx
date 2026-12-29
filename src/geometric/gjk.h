@@ -26,6 +26,8 @@ namespace styx {
                          // the points and normal hold as when separated
       gjk_deep = 2,      // the cores touch or overlap: only the status is known (the depth needs
                          // EPA); distance is 0 and the points and normal are 0
+      gjk_beyond = 3,    // from distance_within only: the shapes are further apart than its reach.
+                         // Only that is known; distance is the reach, the points and normal are 0
     };
 
     // The result of distance(). point_a - point_b == normal * distance, up to rounding.
@@ -44,6 +46,13 @@ namespace styx {
     // guess of the normal (last frame's, for example); 0 starts from the shapes' positions.
     distance_res distance(
       const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 )
+    );
+
+    // The same for shapes no further than `reach` apart, to the bit. Of others it only finds that
+    // they are (gjk_beyond), which takes fewer steps. For the closest of many shapes, with the
+    // distance of the closest so far.
+    distance_res distance_within(
+      const shape &a, const shape &b, fp64 reach, const vec3 &direction = vec3( 0, 0, 0 )
     );
 
     // How two shapes will move, for a contact query to say more about shapes that are apart: not
@@ -78,6 +87,12 @@ namespace styx {
     // Whether two shapes touch or overlap, radii included. Stops as soon as a separating
     // direction is found, so it is cheaper than distance() for shapes that are apart.
     bool gjk_intersect( const shape &a, const shape &b, const vec3 &direction = vec3( 0, 0, 0 ) );
+
+    // Whether two shapes are at most `reach` (0 or more) apart, up to rounding: gjk_intersect with
+    // one of them that much larger all round. Stops as soon as that is known, either way.
+    bool gjk_within(
+      const shape &a, const shape &b, fp64 reach, const vec3 &direction = vec3( 0, 0, 0 )
+    );
   } // namespace geometric
 } // namespace styx
 

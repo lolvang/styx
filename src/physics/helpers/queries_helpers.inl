@@ -9,11 +9,13 @@ namespace styx {
       struct search_shape {
         const geometric::shape *s;
         fp64                    bound, reach;
-        geometric::axis_box     box;
+        geometric::axis_box     box; // grown by half the reach
+        geometric::axis_box     own; // the shape's
       };
 
       inline search_shape searched( const geometric::shape &s, fp64 reach ) {
-        return search_shape{ &s, bound_of( s.core ), reach, box_of( s, reach ) };
+        const geometric::axis_box own = box_of( s );
+        return search_shape{ &s, bound_of( s.core ), reach, grown( own, reach / 2 ), own };
       }
 
       inline bool passes( const body &b, uint32 slot, const body_filter &f ) {
@@ -64,8 +66,11 @@ namespace styx {
         if( !may_reach( q, b, slot, f ) ) {
           return;
         }
-        const geometric::distance_res d = geometric::distance( *q.s, shape_of( b ) );
-        if( d.distance > reach || !is_closer( d, slot, best ) ) {
+        const geometric::distance_res d =
+          geometric::distance_within( *q.s, shape_of( b ), q.reach );
+        if(
+          d.status == geometric::gjk_beyond || d.distance > reach || !is_closer( d, slot, best )
+        ) {
           return;
         }
         best.slot = slot;
@@ -73,7 +78,8 @@ namespace styx {
         // the slop is far above the rounding of the bounds
         const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
         if( closer < q.reach ) {
-          q = searched( *q.s, closer );
+          q.reach = closer;
+          q.box   = grown( q.own, closer / 2 );
         }
       }
 

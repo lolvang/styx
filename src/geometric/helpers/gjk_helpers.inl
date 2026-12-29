@@ -294,8 +294,8 @@ namespace styx {
       struct gjk_run {
         bool deep;      // the cores touch or overlap
         bool intersect; // intersect mode: the shapes, radii included, touch or overlap
-        bool apart;     // intersect mode: v shows them to be apart, too far for the motion
-                        // when there is one; false when it ran on to the distance
+        bool apart;     // v shows them to be apart, too far for the motion when there is one;
+                        // false when it ran on to the distance
         bool       converged;
         uint32     iterations;
         vec3       v;
@@ -310,7 +310,8 @@ namespace styx {
       // found on the way. radius < 0 runs to convergence for the distance; radius >= 0 (the sum
       // of the shapes' radii) answers only whether the shapes intersect and stops as soon as
       // that is known, or, with a motion, that they are too far apart for it; between the two it
-      // runs to the distance. iterations is the count to start from (gjk() counts its first
+      // runs to the distance. With a motion and radius < 0 it runs to the distance unless the
+      // cores are too far apart. iterations is the count to start from (gjk() counts its first
       // support).
       inline gjk_run gjk_seeded(
         const gjk_shape &a, const gjk_shape &b, const gjk_vertex *seed, uint32 seeds, fp64 radius,
@@ -389,7 +390,7 @@ namespace styx {
           n.w = n.a - n.b;
           ++run.iterations;
           const fp64 vw = dot( v, n.w );
-          if( radius >= 0 && vw > 0 && vw * vw > rr * vv ) {
+          if( ( radius >= 0 || motion != nullptr ) && vw > 0 && vw * vw > rr * vv ) {
             // v separates the cores by more than the radii
             const fp64 l = motion == nullptr ? 0 : std::sqrt( vv );
             if( motion == nullptr || vw > reach * l + motion_reach( *motion, v, l ) ) {
@@ -482,10 +483,36 @@ namespace styx {
 
       // GJK from that point.
       inline gjk_run gjk(
-        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius
+        const gjk_shape &a, const gjk_shape &b, const vec3 &direction, fp64 radius,
+        const contact_motion *motion = nullptr
       ) {
         const gjk_vertex first = gjk_first( a, b, direction );
-        return gjk_seeded( a, b, &first, 1, radius, 1 );
+        return gjk_seeded( a, b, &first, 1, radius, 1, motion );
+      }
+
+      // What distance() gives after a run to the distance.
+      inline distance_res distance_of(
+        const shape &a, const shape &b, const gjk_shape &sa, const gjk_shape &sb, const gjk_run &run
+      ) {
+        distance_res res;
+        res.converged  = run.converged;
+        res.iterations = run.iterations;
+        res.distance   = 0;
+        res.point_a    = vec3( 0, 0, 0 );
+        res.point_b    = vec3( 0, 0, 0 );
+        res.normal     = vec3( 0, 0, 0 );
+        if( run.deep ) {
+          res.status = gjk_deep;
+          return res;
+        }
+        const fp64 d = len( run.v );
+        res.normal   = run.v / d;
+        res.point_a  = run.point_a - res.normal * a.core.radius;
+        res.point_b  = run.point_b + res.normal * b.core.radius;
+        res.distance = d - ( a.core.radius + b.core.radius );
+        res.status =
+          res.distance > touch_slack( sa.position, sb.position ) ? gjk_separated : gjk_shallow;
+        return res;
       }
 
       inline surface_point nearest_on_box( const vec3 &p, const shape &s ) {

@@ -399,6 +399,50 @@ namespace styx {
 
     TEST_CASE( "gjk: every pair of kinds" ) { gjk_every_pair( 4 ); }
 
+    // With a reach: the distance to the bit within it, only that they are further apart beyond.
+    TEST_CASE( "gjk: a reach" ) {
+      xor_shift::Rng32 rng( 41 );
+      uint32           wrong = 0, inside = 0, beyond = 0, fewer = 0, more = 0;
+      for( uint32 i = 0; i < 3000; ++i ) {
+        const fp64  radius = i % 3 == 0 ? 0.2 : 0;
+        const shape a =
+          make_box( random_point( rng, 2 ), random_rotation( rng ), vec3( 0.5, 0.3, 0.8 ), radius );
+        const vec3         at      = random_point( rng, 2 );
+        const quat         q       = random_rotation( rng );
+        const shape        b       = i % 4 == 0 ? make_box( at, q, vec3( 0.4 ) ) :
+                                     i % 4 == 1 ? make_cylinder( at, q, 0.4, 0.6 ) :
+                                     i % 4 == 2 ? make_segment( at, q, 0.7, 0.1 ) :
+                                                  make_point( at );
+        const distance_res d       = distance( a, b );
+        const fp64         reach[] = { 0, 0.3, 1, d.distance * 0.99, d.distance * 1.01, 1e300 };
+        for( const fp64 r : reach ) {
+          if( r < 0 ) {
+            continue;
+          }
+          const bool         in = d.distance <= r;
+          const distance_res w  = distance_within( a, b, r );
+          wrong += gjk_within( a, b, r ) == in ? 0 : 1;
+          if( w.status == gjk_beyond ) {
+            wrong += in || w.distance != r ? 1 : 0;
+            ++beyond;
+          } else {
+            const bool same = w.status == d.status && w.distance == d.distance &&
+                              w.normal == d.normal && w.point_a == d.point_a &&
+                              w.point_b == d.point_b;
+            wrong += same ? 0 : 1;
+          }
+          inside += in ? 1 : 0;
+          fewer += w.iterations < d.iterations ? 1 : 0;
+          more += w.iterations > d.iterations ? 1 : 0;
+        }
+      }
+      CHECK( wrong == 0 );
+      CHECK( more == 0 );
+      CHECK( inside > 1000 );
+      CHECK( beyond > 1000 );
+      CHECK( fewer > 1000 );
+    }
+
     // GJK seeded with 1 to 4 support points (as another algorithm would hand them over) reaches
     // the same distance as from one direction, and the same intersection answer.
     inline void gjk_seeded_pairs( int per ) {
