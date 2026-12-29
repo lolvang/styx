@@ -27,6 +27,25 @@ namespace styx {
     // How many threads can run at once: the logical CPUs this process may use, at least 1.
     uint32 cpu_count();
 
+    // Logical CPUs, a bit each by the OS's number. Empty: none, or not known.
+    struct cpu_set {
+      uint64 bits[16];
+    };
+
+    // How many cores the CPUs that this process may use belong to, at least 1. Where the OS doesn't
+    // tell which CPUs share a core, each counts as one.
+    uint32 core_count();
+
+    // Those of one such core that this process may use, for an index below core_count(). The cores
+    // are in the order of their lowest CPUs. Empty on macOS.
+    cpu_set core_cpus( uint32 core );
+
+    // Lets the thread that calls it run on these CPUs only, and returns those it could run on
+    // before. Changes nothing and returns none when the OS refuses, for an empty set, and on macOS.
+    // On Linux a thread that is started later inherits it, and cpu_count, core_count and core_cpus
+    // see only these CPUs when the thread calls them.
+    cpu_set stay_on( const cpu_set &cpus );
+
     enum priority : uint32 {
       priority_normal,
       priority_low,  // for work that nobody waits for: gives way to normal threads

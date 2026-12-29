@@ -36,6 +36,52 @@ namespace styx {
       return n != 0 ? n : 1;
     }
 
+    namespace helpers {
+      struct core {
+        cpu_set cpus;
+        uint32  below; // how many cores come before it; all of them when there is no such core
+      };
+
+      inline core find_core( uint32 index ) {
+        core            c   = { {}, 0 };
+        styx_win32_size own = 0, all = 0;
+        GetProcessAffinityMask( GetCurrentProcess(), &own, &all );
+        win32_processor_info info[512]; // 64 CPUs at most, and what they share
+        unsigned long        bytes = sizeof( info );
+        if( !GetLogicalProcessorInformation(
+              reinterpret_cast<struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION *>( info ), &bytes
+            ) ) {
+          bytes = 0;
+        }
+        const uint32 n = uint32( bytes / sizeof( info[0] ) );
+        while( own != 0 ) {
+          const styx_win32_size lowest = own & ( ~own + 1 );
+          styx_win32_size       shared = lowest;
+          for( uint32 i = 0; i < n; ++i ) {
+            if( info[i].relation == 0 && ( info[i].cpus & lowest ) != 0 ) {
+              shared = info[i].cpus & own;
+            }
+          }
+          if( c.below == index ) {
+            c.cpus.bits[0] = shared;
+            return c;
+          }
+          ++c.below;
+          own &= ~shared;
+        }
+        return c;
+      }
+    } // namespace helpers
+
+    inline cpu_set stay_on( const cpu_set &cpus ) {
+      cpu_set before = {};
+      if( cpus.bits[0] != 0 ) {
+        before.bits[0] =
+          SetThreadAffinityMask( GetCurrentThread(), styx_win32_size( cpus.bits[0] ) );
+      }
+      return before;
+    }
+
     inline void set_priority( priority p ) {
       const int levels[] = { 0, helpers::win32_priority_lowest, helpers::win32_priority_highest };
       SetThreadPriority( GetCurrentThread(), levels[p] );
@@ -58,12 +104,15 @@ namespace styx {
 #include <pthread.h>
 #include <unistd.h>
 
+#include <cstdio>
 #include <cstring>
 
 #if defined( __APPLE__ )
 #include <mach/mach.h>
 #include <mach/semaphore.h>
+#include <sys/sysctl.h>
 #elif defined( __linux__ )
+#include <fcntl.h>
 #include <linux/futex.h>
 #include <sched.h>
 #include <sys/resource.h>
@@ -106,6 +155,15 @@ namespace styx {
       return n > 0 ? uint32( n ) : 1;
     }
 
+    inline uint32 core_count() {
+      int    n     = 0;
+      size_t bytes = sizeof( n );
+      return sysctlbyname( "hw.physicalcpu", &n, &bytes, nullptr, 0 ) == 0 && n > 0 ? uint32( n ) :
+                                                                                      cpu_count();
+    }
+    inline cpu_set core_cpus( uint32 ) { return cpu_set{}; }
+    inline cpu_set stay_on( const cpu_set & ) { return cpu_set{}; }
+
     inline void set_priority( priority ) {}
 
     static_assert( sizeof( semaphore_t ) <= sizeof( uintptr ), "semaphore::handle holds it" );
@@ -134,6 +192,95 @@ namespace styx {
       }
       const long n = sysconf( _SC_NPROCESSORS_ONLN ); // more CPUs than a cpu_set_t holds
       return n > 0 ? uint32( n ) : 1;
+    }
+
+    static_assert( sizeof( cpu_set ) == sizeof( cpu_set_t ), "one is copied to the other" );
+
+    namespace helpers {
+      inline cpu_set own_cpus() {
+        cpu_set_t own;
+        cpu_set   s = {};
+        if( sched_getaffinity( 0, sizeof( own ), &own ) == 0 ) {
+          std::memcpy( &s, &own, sizeof( s ) );
+        }
+        return s;
+      }
+
+      inline bool has_cpu( const cpu_set &s, uint32 cpu ) {
+        return ( s.bits[cpu / 64] >> ( cpu % 64 ) & 1 ) != 0;
+      }
+
+      // The CPUs that share this one's core, with itself; from a list such as "0,16" or "0-1".
+      inline cpu_set siblings_of( uint32 cpu ) {
+        cpu_set s = {};
+        char    text[256];
+        std::snprintf(
+          text, sizeof( text ), "/sys/devices/system/cpu/cpu%u/topology/thread_siblings_list", cpu
+        );
+        const int     file = ::open( text, O_RDONLY | O_CLOEXEC );
+        const ssize_t n    = file >= 0 ? ::read( file, text, sizeof( text ) ) : 0;
+        if( file >= 0 ) {
+          ::close( file );
+        }
+        uint32 from = 0, now = 0;
+        bool   digits = false, range = false;
+        for( ssize_t i = 0; i <= n; ++i ) {
+          const char c = i < n ? text[i] : ',';
+          if( c >= '0' && c <= '9' ) {
+            now    = digits ? now * 10 + uint32( c - '0' ) : uint32( c - '0' );
+            digits = true;
+            continue;
+          }
+          if( digits && c == '-' ) {
+            from  = now;
+            range = true;
+          } else if( digits ) {
+            for( uint32 k = range ? from : now; k <= now && k < 1024; ++k ) {
+              s.bits[k / 64] |= uint64( 1 ) << ( k % 64 );
+            }
+            range = false;
+          }
+          digits = false;
+        }
+        s.bits[cpu / 64] |= uint64( 1 ) << ( cpu % 64 );
+        return s;
+      }
+
+      struct core {
+        cpu_set cpus;
+        uint32  below; // how many cores come before it; all of them when there is no such core
+      };
+
+      inline core find_core( uint32 index ) {
+        core    c    = { {}, 0 };
+        cpu_set left = own_cpus();
+        for( uint32 cpu = 0; cpu < 1024; ++cpu ) {
+          if( !has_cpu( left, cpu ) ) {
+            continue;
+          }
+          cpu_set shared = siblings_of( cpu );
+          for( uint32 i = 0; i < 16; ++i ) {
+            shared.bits[i] &= left.bits[i];
+            left.bits[i] &= ~shared.bits[i];
+          }
+          if( c.below == index ) {
+            c.cpus = shared;
+            return c;
+          }
+          ++c.below;
+        }
+        return c;
+      }
+    } // namespace helpers
+
+    inline cpu_set stay_on( const cpu_set &cpus ) {
+      const cpu_set before = helpers::own_cpus();
+      cpu_set_t     s;
+      std::memcpy( &s, &cpus, sizeof( s ) );
+      if( CPU_COUNT( &s ) == 0 || sched_setaffinity( 0, sizeof( s ), &s ) != 0 ) {
+        return cpu_set{};
+      }
+      return before;
     }
 
     inline void set_priority( priority p ) {
@@ -171,6 +318,14 @@ namespace styx {
 
 namespace styx {
   namespace os {
+#if !defined( __APPLE__ )
+    inline uint32 core_count() {
+      const uint32 n = helpers::find_core( ~0u ).below;
+      return n != 0 ? n : cpu_count();
+    }
+    inline cpu_set core_cpus( uint32 core ) { return helpers::find_core( core ).cpus; }
+#endif
+
     inline void pause() {
 #if defined( __aarch64__ )
       __asm__ __volatile__( "isb" ); // yield does nothing on most ARM cores

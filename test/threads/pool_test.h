@@ -380,6 +380,38 @@ namespace styx {
 
     inline void fetch_wide( const wide_args &a ) { thr::fetch( &a, sizeof( a ) ); }
 
+    // Threads tied to cores do the same work, also when they are more than the cores, and the one
+    // that made the pool can go where it could before once the pool has ended.
+    TEST_CASE( "thr_pool_own_cores" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, usize( 1 ) << 30 );
+      const os::cpu_set  first = os::core_cpus( 0 );
+      const os::cpu_set  free  = os::stay_on( first );
+      os::stay_on( free );
+      const uint32 cores = os::core_count();
+      for( uint32 threads : { 1u, 2u, cores, cores + 1 } ) {
+        uint64              out[most_items]  = {};
+        std::atomic<uint32> seen[most_items] = {};
+        {
+          thr::pool_options o;
+          o.threads   = threads;
+          o.own_cores = true;
+          thr::pool       p( arena, o );
+          const item_data d = { out, seen, 200 };
+          thr::run_pieces( p.outside, do_items, d, most_items, 4 );
+          const os::cpu_set now = os::stay_on( first );
+          CHECK( std::memcmp( &now, &first, sizeof( now ) ) == 0 );
+        }
+        uint32 wrong = 0;
+        for( uint32 i = 0; i < most_items; ++i ) {
+          wrong += out[i] != turn_over( i, 200 ) || seen[i].load() != 1 ? 1 : 0;
+        }
+        CHECK( wrong == 0 );
+        const os::cpu_set after = os::stay_on( first );
+        os::stay_on( after );
+        CHECK( std::memcmp( &after, &free, sizeof( after ) ) == 0 );
+      }
+    }
+
     // Every argument once, in order, whatever the grain, with memory fetched ahead or not.
     TEST_CASE( "thr_run_all_grains" ) {
       mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 28 );

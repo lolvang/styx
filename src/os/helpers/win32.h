@@ -25,6 +25,7 @@ extern "C" {
 union _LARGE_INTEGER;
 struct _SYSTEM_INFO;
 struct _SECURITY_ATTRIBUTES;
+struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION;
 __declspec( dllimport ) int __stdcall  QueryPerformanceCounter( union _LARGE_INTEGER *count );
 __declspec( dllimport ) int __stdcall  QueryPerformanceFrequency( union _LARGE_INTEGER *frequency );
 __declspec( dllimport ) void __stdcall GetSystemInfo( struct _SYSTEM_INFO *info );
@@ -46,6 +47,12 @@ __declspec( dllimport ) void *__stdcall GetCurrentThread( void );
 __declspec( dllimport ) void *__stdcall GetCurrentProcess( void );
 __declspec( dllimport ) int __stdcall   GetProcessAffinityMask(
   void *process, styx_win32_size *own, styx_win32_size *all
+);
+__declspec( dllimport ) styx_win32_size __stdcall SetThreadAffinityMask(
+  void *thread, styx_win32_size cpus
+);
+__declspec( dllimport ) int __stdcall GetLogicalProcessorInformation(
+  struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION *all, unsigned long *bytes
 );
 __declspec( dllimport ) int __stdcall   SetThreadPriority( void *thread, int priority );
 __declspec( dllimport ) void *__stdcall CreateSemaphoreA(
@@ -80,6 +87,13 @@ namespace styx {
         unsigned long   allocation_granularity;
         unsigned short  processor_level;
         unsigned short  processor_revision;
+      };
+
+      // SYSTEM_LOGICAL_PROCESSOR_INFORMATION's layout, for GetLogicalProcessorInformation.
+      struct win32_processor_info {
+        styx_win32_size    cpus;
+        int                relation; // what the CPUs share: 0 for a core
+        unsigned long long about[2];
       };
     } // namespace helpers
   } // namespace os

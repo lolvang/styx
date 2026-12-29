@@ -136,6 +136,7 @@ struct pool_options {
   os::priority level;        // of the pool's own threads
   uint32       jobs_ahead;   // how far ahead to call a job's fetch function: 4
   usize        scratch_room; // bytes each thread's scratch may grow to: 1 GiB
+  bool         own_cores;    // ties each thread to a core of its own: false
 };
 ```
 
@@ -143,6 +144,38 @@ Each thread has an arena for temporary data, `me.scratch`, that is put back afte
 
 Different kinds of work can have a pool each. Loading files gets one with low priority, so that it
 gives way to the simulation's.
+
+### A core for each thread
+
+Most cores run two threads at once, each then slower than alone. With 8 threads on 8 such cores,
+Windows puts two on one core at times though another core has nothing to do. `own_cores` ties each
+thread to a core, and lets the OS choose between the core's two CPUs:
+
+```cpp
+thr::pool_options o;
+o.threads   = os::core_count();
+o.own_cores = true;
+thr::pool p( arena, o );
+```
+
+| a physics step, 8 threads on 8 cores | as they come | own cores | speedup |
+|---|---:|---:|---:|
+| alone | 3.98 | 3.10 | 1.28 |
+| beside 1 busy thread | 3.90 | 3.32 | 1.18 |
+| beside 4 | 3.92 | 3.44 | 1.14 |
+
+Legend: ms per step, lower is better; speedup above 1 = faster. Means over the pyramid of 4,900
+boxes in [`physics-scenes`](../../benchmarks/simulation/README.md), two runs each, on Windows with a
+game open on the other half. The longest steps were 11 to 12 ms as they come, and with own cores 8
+to 9 alone, but up to 21 beside others.
+
+It is off unless asked for, as it changes what the caller's thread may do:
+
+- The thread that makes the pool is tied too, until the pool ends. Without that most of the gain is
+  lost.
+- Use it for one pool at a time, as each begins at the first core.
+- On Linux, threads that the tied one starts meanwhile are tied with it: make other pools first.
+- With more threads than cores there is nothing to gain. On macOS it does nothing.
 
 ### Keeping them awake
 

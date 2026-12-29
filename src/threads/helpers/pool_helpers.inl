@@ -469,6 +469,9 @@ namespace styx {
         box         &b  = p.mail[me.index];
         const uint32 i  = me.index;
         os::set_priority( p.options.level );
+        if( p.options.own_cores ) {
+          os::stay_on( os::core_cpus( i % os::core_count() ) );
+        }
         uint16 last_turn[slot_room] = {};
         uint32 at                   = i; // whose queue it looked at last
         for( ;; ) {

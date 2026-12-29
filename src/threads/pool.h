@@ -36,6 +36,13 @@ namespace styx {
       os::priority level      = os::priority_normal; // of the pool's own threads
       uint32       jobs_ahead = 4;                   // how far ahead to call a job's fetch function
       usize        scratch_room = usize( 1 ) << 30;  // bytes each thread's scratch may grow to
+      // Ties each thread to a core: the one that makes the pool to the first, until the pool ends,
+      // the next to the second, and round again when there are more threads than cores. For a pool
+      // with at most as many threads as cores: otherwise the OS puts two on one core at times.
+      //
+      // For one pool at a time, as each begins at the first core. On Linux, other threads that the
+      // tied one starts meanwhile are tied with it, so make other pools before this one.
+      bool own_cores = false;
     };
 
     // Threads that wait for work. The thread that makes it is one of them, as `outside`, and does
@@ -51,6 +58,7 @@ namespace styx {
       worker       outside;
       pool_options options;
       uint32       threads;
+      os::cpu_set  before; // where the thread that made it could run, when that is tied
 
       // Set once, apart from what changes, as every thread reads them all the time.
       helpers::line      *lines; // for each slot one per thread

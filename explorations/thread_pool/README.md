@@ -474,6 +474,10 @@ lower is better. Differences below about 0.5 are noise.
 **Don't tell Windows where threads should run.** The hints do nothing that shows. Tying threads to
 CPUs makes the slowest bursts 3 to 4 times slower as soon as something else runs.
 
+That holds for a thread on every CPU, and for a single CPU each. With one thread per core it does
+pay to tie each to its core, both CPUs of it: see `own_cores` in [the
+library](../../src/threads/README.md#a-core-for-each-thread).
+
 ## The library's pool
 
 It takes loops from `pool.h`, single jobs from `mail.h`, work that splits itself from `fork.h`, and

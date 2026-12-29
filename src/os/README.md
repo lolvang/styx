@@ -118,6 +118,7 @@ struct thread {
 bool   start_thread( thread &t );
 void   join_thread( thread &t );
 uint32 cpu_count();
+uint32 core_count();
 void   set_priority( priority p );
 void   pause();
 ```
@@ -126,12 +127,38 @@ void   pause();
 struct must stay where it is until `join_thread`, which every started thread needs.
 
 `cpu_count` counts the logical CPUs the process may use, which can be fewer than the machine has.
-On macOS it is all of them.
+On macOS it is all of them. `core_count` counts the cores that these CPUs belong to, as many have
+two each.
 
 `set_priority` is for the thread that calls it: normal, low or high. Linux gives high only to those
 with the right to it, and on macOS the call does nothing.
 
 `pause` tells the CPU that the thread is in a loop that waits for another one.
+
+---
+
+### Tying a thread to a core
+
+```cpp
+struct cpu_set {
+  uint64 bits[16]; // a bit for each logical CPU, by the OS's number
+};
+
+cpu_set core_cpus( uint32 core );       // below core_count()
+cpu_set stay_on( const cpu_set &cpus ); // gives back where the thread could run before
+```
+
+`stay_on` is for the thread that calls it. Give it what it returned to let the thread go again:
+
+```cpp
+const os::cpu_set before = os::stay_on( os::core_cpus( 0 ) );
+// this thread runs on the first core only
+os::stay_on( before );
+```
+
+On Linux the threads that a tied thread starts are tied with it, and the three calls that count or
+name CPUs see only its own when it makes them. macOS has no such call: there the sets are empty and
+nothing happens.
 
 ---
 
