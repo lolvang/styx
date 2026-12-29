@@ -27,6 +27,18 @@ python build.py explore scenes threads=12
 This prints a table instead: what each part of a step took, the widest joint gap, the deepest overlap
 and the scene's count.
 
+```
+python build.py explore scenes trees
+```
+
+This prints how good the broad phase's [trees of boxes](../../src/geometric/README.md) are in each
+scene: how full the nodes are, and how many of them a search visits. The motion doesn't depend on
+the trees, so the figures have no noise, and small scenes tell as much as large ones.
+
+Visits are what to compare two ways of making the trees by. The load says why one is better, but
+fuller nodes can also have larger boxes that are visited more. With another size of nodes a visit
+costs something else, so then only times will do.
+
 ## The scenes
 
 | Name | Moving bodies | What happens |

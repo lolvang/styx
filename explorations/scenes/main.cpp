@@ -7,7 +7,9 @@
 //   record=FILE    a recording for playback.py instead of the table
 //   clock          with record: no motion, only what each step took
 //   threads=N      the steps share their work among N threads (0: one per CPU); all on one without
+//   trees          instead of the table: how good the broad phase's trees are (trees.h)
 #include "scenes.h"
+#include "trees.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -298,7 +300,8 @@ static woken wake_all(
 
 // ---- Running ----
 
-static void run_scene( const scene &which, recorder *r, thr::worker *threads ) {
+// trees: count those of the first run, and leave out the others.
+static void run_scene( const scene &which, recorder *r, bool trees, thr::worker *threads ) {
   const usize        room = usize( 1 ) << 32;
   mem::growing_arena memory( 1 << 20, 1 << 20, room ), scratch( 1 << 20, 1 << 20, room );
   mem::growing_arena contacts_a( 1 << 20, 1 << 20, room ), contacts_b( 1 << 20, 1 << 20, room );
@@ -348,8 +351,9 @@ static void run_scene( const scene &which, recorder *r, thr::worker *threads ) {
     }
     step_times mean  = {};
     fp64       worst = 0, gap = 0, overlap = 0;
-    bool       lost = false;
-    fp64       done = 0;
+    bool       lost     = false;
+    fp64       done     = 0;
+    tree_tally tally[2] = {};
     for( uint32 f = 0; f < frames; ++f ) {
       step_times spent = {};
       for( uint32 n = 0; n < steps; ++n ) {
@@ -357,6 +361,9 @@ static void run_scene( const scene &which, recorder *r, thr::worker *threads ) {
         const step_times t = timed_step( s, state, dt, o );
         for( uint32 p = 0; p < part_count; ++p ) {
           spent.ms[p] += t.ms[p];
+        }
+        if( trees ) {
+          tally_trees( s.w, tally );
         }
       }
       fp64 whole = 0;
@@ -378,6 +385,10 @@ static void run_scene( const scene &which, recorder *r, thr::worker *threads ) {
         }
         end_frame( *r );
       }
+    }
+    if( trees ) {
+      print_trees( which.name, tally );
+      return;
     }
     if( r == nullptr || motion ) {
       const woken after = wake_all( s, state, dt, steps, o );
@@ -404,7 +415,7 @@ static void run_scene( const scene &which, recorder *r, thr::worker *threads ) {
 
 int main( int argc, char **argv ) {
   const char       *path  = nullptr;
-  bool              clock = false, named = false, shared = false;
+  bool              clock = false, named = false, shared = false, trees = false;
   thr::pool_options on;
   for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "list" ) == 0 ) {
@@ -417,6 +428,8 @@ int main( int argc, char **argv ) {
       path = argv[i] + 7;
     } else if( std::strcmp( argv[i], "clock" ) == 0 ) {
       clock = true;
+    } else if( std::strcmp( argv[i], "trees" ) == 0 ) {
+      trees = true;
     } else if( std::strncmp( argv[i], "threads=", 8 ) == 0 ) {
       shared     = true;
       on.threads = uint32( std::strtoul( argv[i] + 8, nullptr, 10 ) );
@@ -432,6 +445,10 @@ int main( int argc, char **argv ) {
       named = true;
     }
   }
+  if( trees && path != nullptr ) {
+    std::printf( "trees prints a table, it doesn't go with record\n" );
+    return 1;
+  }
   recorder           r = {};
   mem::growing_arena memory( 1 << 20, 1 << 20, 1 << 26 );
   if( path != nullptr ) {
@@ -446,6 +463,8 @@ int main( int argc, char **argv ) {
     r.last   = memory.push_array<int32>( r.room );
     r.before = memory.push_array<int32>( r.room );
     r.out    = memory.push_array<int32>( r.room );
+  } else if( trees ) {
+    print_trees_head();
   } else {
     std::printf(
       "ms per frame of 1/60 s, the mean of each part, and all together the mean and the worst; the "
@@ -471,7 +490,7 @@ int main( int argc, char **argv ) {
       run = run || std::strcmp( argv[i], s.name ) == 0;
     }
     if( run ) {
-      run_scene( s, path != nullptr ? &r : nullptr, shared ? &pool.outside : nullptr );
+      run_scene( s, path != nullptr ? &r : nullptr, trees, shared ? &pool.outside : nullptr );
     }
   }
   if( r.file != nullptr ) {
