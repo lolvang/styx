@@ -613,6 +613,13 @@
       "cpu": "oldest"
     },
     {
+      "step": "hull-cut",
+      "description": "A convex hull cut by planes inside a frame, straight on its faces against building each piece again with make_hull_data: planes in awkward places, pieces cut again and again, the time for one plane and for breaking a hull into cells, in explorations/hull_cut",
+      "source": "explorations/hull_cut/main.cpp",
+      "levels": ["v4", "v3", "v1", "neon"],
+      "cpu": "oldest"
+    },
+    {
       "step": "hull-apex",
       "description": "EXPERIMENT: an apex on every hull face of 5 or more corners (a fan of triangles, lifted until convex), the same on the double hull and the float hull: structure, build cost, convexity, the support against the furthest real vertex, query time, and gjk_epa_contact, manifold and cap_manifold against the double hull, in explorations/hull_apex",
       "source": "explorations/hull_apex/main.cpp",
