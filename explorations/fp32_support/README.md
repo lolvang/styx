@@ -133,7 +133,7 @@ The first run also put the allowance in EPA's convergence test. The tolerance th
 
 The first fp32 scan checked its range with the largest |d| component taken by ?:. MSVC made branches of those, which mispredict as directions change: on directions recorded from random queries (a replay since removed from main.cpp), its scan took 28 ns at 16 vertices against 14 for the widened one. On resting stacks, whose directions repeat, the gap was 2 ns. Flush-to-zero made no difference. With the check written as std::fabs and a sum, the same directions took 17 ns, as the widened scan does.
 
-The library's filtered scan (furthest_along_filtered) has the same check, so it probably pays the same price under MSVC. That has not been measured.
+The library's filtered scan (furthest_along_filtered) has the same check, but hardly pays for it. Measured on 2026-12-30 with random directions and 112 to 4,096 points, the sum instead made MSVC's code up to 13% faster at v2, between 9% slower and 8% faster at v4, and mostly changed nothing with clang (one size of seven, 112 points at v2, got 11% faster). What changing directions do cost there, some 10 to 40 ns a call with both compilers, is mostly the second pass guessing wrong which blocks and registers hold the candidates. Listing those without branches made the scan up to 25% faster when directions change, and up to 54% slower when they repeat. It was left as it is: solid float hulls climb from fewer points than the filter starts at, so contact queries hardly ever reach it.
 
 ---
 
