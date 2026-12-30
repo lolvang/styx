@@ -15,13 +15,13 @@ python explorations/scenes/playback.py
 This records every scene and writes `build/scenes.html`, one file that opens in any browser. It takes
 four to six minutes. `--only hills,bridge` records just those and keeps the rest, `--clock` takes the
 times again, and `--page` writes the page from the last recording. `--threads 8` gives the steps a
-[pool](../../src/threads/README.md) of 8 threads. The motion is the same to the bit, only the times
-differ.
+[pool](../../src/threads/README.md) of 8 threads, for the times each tied to a core of its own. Take
+no more than the computer has cores. The motion is the same to the bit, only the times differ.
 
 ```
 python build.py explore scenes
 python build.py explore scenes wrecking mixer
-python build.py explore scenes threads=8
+python build.py explore scenes threads=8 cores
 ```
 
 This prints a table instead: what each part of a step took, the widest joint gap, the deepest overlap

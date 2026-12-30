@@ -7,6 +7,7 @@
 //   record=FILE    a recording for playback.py instead of the table
 //   clock          with record: no motion, only what each step took
 //   threads=N      the steps share their work among N threads (0: one per CPU); all on one without
+//   cores          with threads=N: ties each thread to a core of its own, for steadier times
 //   trees          instead of the table: how good the broad phase's trees are (trees.h)
 #include "scenes.h"
 #include "trees.h"
@@ -444,6 +445,8 @@ int main( int argc, char **argv ) {
       path = argv[i] + 7;
     } else if( std::strcmp( argv[i], "clock" ) == 0 ) {
       clock = true;
+    } else if( std::strcmp( argv[i], "cores" ) == 0 ) {
+      on.own_cores = true;
     } else if( std::strcmp( argv[i], "trees" ) == 0 ) {
       trees = true;
     } else if( std::strncmp( argv[i], "threads=", 8 ) == 0 ) {
@@ -496,7 +499,8 @@ int main( int argc, char **argv ) {
     );
   }
   if( !shared ) {
-    on.threads = 1;
+    on.threads   = 1;
+    on.own_cores = false;
   }
   mem::growing_arena pool_memory( 1 << 16, 1 << 16, 1 << 24 );
   thr::pool          pool( pool_memory, on );

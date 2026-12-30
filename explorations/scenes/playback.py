@@ -7,8 +7,9 @@
     python explorations/scenes/playback.py --page            write the page again from the last recording
 
 The motion is recorded several scenes at a time; the times come from a second pass, one scene after
-another, so that they don't slow each other down. With --threads the times have all of them, and the
-scenes recorded together share them, four each.
+another, so that they don't slow each other down. With --threads the times have all of them, each
+tied to a core of its own, and the scenes recorded together share them, four each. More threads than
+the computer has cores only slow the times down.
 
 Writes build/scenes.html, one file that opens in any browser; the recordings go to build/scenes.
 """
@@ -127,7 +128,7 @@ def main(argv: list[str]) -> int:
             with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
                 list(pool.map(lambda name: run(name, f"{name}.motion", *shared), chosen))
         for name in chosen:
-            run(name, f"{name}.clock", "clock", *([f"threads={threads}"] if threads else []))
+            run(name, f"{name}.clock", "clock", *([f"threads={threads}", "cores"] if threads else []))
     with concurrent.futures.ProcessPoolExecutor(workers()) as pool:
         scenes = list(pool.map(read_record, [RECORDS / f"{name}.motion" for name in names]))
     for scene in scenes:
