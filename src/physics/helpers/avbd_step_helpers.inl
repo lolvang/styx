@@ -594,7 +594,7 @@ namespace styx {
           s.state->bodies[trees.body[q]].taken = s.iteration + 1;
         }
         for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.notes != note_none; ++q ) {
-          if( is_noted( s.notes, s.rows.hit, s.stop, trees.body[q] ) ) {
+          if( is_noted( s.notes, s.rows.noted, s.stop, trees.body[q] ) ) {
             note_forces( trees.body[q], s.rows, s.start, s.o->tuning );
           }
         }
@@ -802,7 +802,7 @@ namespace styx {
             move_body(
               w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), s.start, s.stop
             );
-            if( is_noted( s.notes, s.rows.hit, s.stop, i ) ) {
+            if( is_noted( s.notes, s.rows.noted, s.stop, i ) ) {
               note_forces( i, s.rows, s.start, s.o->tuning );
             }
           }
@@ -834,13 +834,14 @@ namespace styx {
         const bool      stops   = o.stop_at > 0 || ( joints != nullptr && o.free_stop_at > 0 );
         const wide_stop stop = { stops, o.stop_at, o.free_stop_at, group, is_free, done, stirred };
         // the passes that only the groups with a hit take, and that no group stops by
-        const bool passes_on = hit != nullptr && o.hit_passes > 1;
-        uint8     *resting   = passes_on ? scratch.push_array<uint8>( w.body_count ) : nullptr;
-        wide_stop  hit_stop  = stop;
-        hit_stop.enabled     = false;
-        hit_stop.done        = resting;
-        s.pass               = 0;
-        const bool notes     = hit != nullptr && o.tuning.uneven_passes > 0;
+        const bool passes_on  = hit != nullptr && o.hit_passes > 1;
+        uint8     *resting    = passes_on ? scratch.push_array<uint8>( w.body_count ) : nullptr;
+        wide_stop  hit_stop   = stop;
+        hit_stop.enabled      = false;
+        hit_stop.done         = resting;
+        s.pass                = 0;
+        const bool calm_notes = s.rows.noted != nullptr && o.tuning.uneven_calm > 0;
+        bool       notes      = s.rows.noted != nullptr && hit != nullptr;
         for( s.iteration = 0; s.iteration < o.iterations; ++s.iteration ) {
           // A group that isn't calm after its first pass here takes the others, and moves again in
           // the next iteration if there is one. None is calm in the first iteration.
@@ -867,6 +868,15 @@ namespace styx {
               sweep_bodies( s );
             }
             s.stop = stop;
+          }
+          if( calm_notes && s.iteration == 0 ) {
+            notes = note_calm_groups(
+              w, s.solved, s.solved_count, group, s.rows, s.start, o.tuning.uneven_calm, s.h,
+              scratch
+            );
+          }
+          if( notes && s.rows.forces == nullptr ) {
+            s.rows.forces = scratch.push_array_zeroed<pair_force>( s.pair_count );
           }
           each_group( s, do_dual );
           each_record( s, do_dual_alone );
@@ -1055,7 +1065,15 @@ namespace styx {
         each_record( s, do_rows );
         each_body( s, do_guess );
         each_group( s, do_fill );
-        rows.hit = mark_hits( w, touched, ends, s.source.marks, s.pair_count, group, scratch );
+        rows.hit   = mark_hits( w, touched, ends, s.source.marks, s.pair_count, group, scratch );
+        rows.noted = nullptr;
+        if( o.tuning.uneven_passes > 0 && ( rows.hit != nullptr || o.tuning.uneven_calm > 0 ) ) {
+          rows.noted = scratch.push_array_zeroed<uint8>( w.body_count );
+          for( uint32 q = 0; q < s.solved_count; ++q ) {
+            rows.noted[s.solved[q]] = rows.hit != nullptr ? rows.hit[s.solved[q]] : 0;
+          }
+        }
+        // with one iteration only, a hit's are noted before the calm ones are known
         rows.forces =
           rows.hit != nullptr ? scratch.push_array_zeroed<pair_force>( s.pair_count ) : nullptr;
         solve_bodies( s, touched, group, scratch );
@@ -1068,13 +1086,13 @@ namespace styx {
         if( floating.any ) {
           keep_momentum( w, floating, rows, s.start, h, true );
         }
-        const bool evens = rows.hit != nullptr && o.tuning.uneven_passes > 0;
+        const bool evens = rows.noted != nullptr && rows.forces != nullptr;
         if( evens ) {
-          even_velocities(
+          const bool evened = even_velocities(
             w, touched, rows, s.start, points, state.contacts.items, contact, s.pair_count,
             joints != nullptr ? &joints->rows.by_body : nullptr, o.tuning, h, scratch
           );
-          if( floating.any ) {
+          if( evened && floating.any ) {
             keep_momentum( w, floating, rows, s.start, h, false );
           }
         }

@@ -149,8 +149,9 @@ namespace styx {
         fp64          weight, smooth_weight;
         const uint8  *smooth; // null without joints, and so is tree
         const uint32 *tree;   // no_tree for a body in none
-        const uint8  *hit;    // the bodies of groups with a hit, null without any, and so is forces
-        pair_force   *forces; // per pair, noted as those bodies move
+        const uint8  *hit;    // the bodies of groups with a hit, null without any
+        uint8        *noted;  // the bodies whose forces are noted; null when none are to be
+        pair_force   *forces; // per pair, noted as those bodies move; null while there are none
       };
 
       constexpr uint32 no_tree   = 0xFFFFFFFFu;

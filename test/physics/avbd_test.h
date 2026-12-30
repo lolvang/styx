@@ -242,6 +242,45 @@ namespace styx {
       }
     }
 
+    // What something static holds at one end turns as fast as it should when a crate presses on the
+    // other: a floating slab 4 to 12 times as heavy as the crate turned 3 to 4 times too fast, and
+    // a plank as heavy as it, that tips over an edge, a third too slowly.
+    TEST_CASE( "physics_avbd_pressed_lever_turns_right" ) {
+      for( uint32 k = 0; k < 6; ++k ) {
+        CAPTURE( k );
+        fp64 speed[2]; // by AVBD, and by the soft step with many substeps
+        for( int soft = 0; soft < 2; ++soft ) {
+          avbd_scene s( 4 );
+          s.o.avbd.lanes    = k % 2 == 0 ? 4 : 8;
+          const bool floats = k / 2 < 2;
+          const vec3 crate( 0.4, 0.2, 0.4 );
+          if( soft == 1 ) {
+            s.o.solver        = solver_soft;
+            s.o.soft.substeps = 64;
+          }
+          if( floats ) {
+            s.w.gravity = vec3( 0, 0, 0 );
+            const vec3 slab( 3, 0.5, 3 ), foot( 0.2, 0.2, 0.2 );
+            s.add( geo::make_box( vec3( 0, 0, 0 ), quat::identity(), slab ), k / 2 == 0 ? 28 : 85 );
+            s.add( geo::make_box( vec3( -1, 0.7, 0.13 ), quat::identity(), crate ), 1000 );
+            s.add( geo::make_box( vec3( 2.5, -0.7, 0 ), quat::identity(), foot ), 1000 );
+            s.add( geo::make_box( vec3( 2.5, -1.9, 0 ), quat::identity(), vec3( 1, 1, 1 ) ), 0 );
+          } else {
+            const vec3 plank( 3, 0.1, 0.5 ), edge( 0.15, 0.4, 0.5 );
+            s.add( geo::make_box( vec3( 0, 0, 0 ), quat::identity(), plank ), 213 );
+            s.add( geo::make_box( vec3( 2.5, 0.3, 0 ), quat::identity(), crate ), 1000 );
+            s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), edge ), 0 );
+          }
+          for( uint32 n = 0; n < 40; ++n ) {
+            s.w.bodies[1].velocity.y -= floats ? 10.0 / 60 : 0;
+            s.run( 1 );
+          }
+          speed[soft] = s.w.bodies[0].angular_velocity.z;
+        }
+        CHECK( std::fabs( speed[0] / speed[1] - 1 ) < 0.15 );
+      }
+    }
+
     // A crate thrown at a hanging chain neither pulls its joints apart nor gets energy from them.
     TEST_CASE( "physics_avbd_chain_is_hit" ) {
       avbd_scene s( 8 );

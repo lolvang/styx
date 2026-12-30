@@ -26,23 +26,98 @@ namespace styx {
         }
       }
 
-      // Per body, whether it is on a contact of two moving bodies whose sides were pushed so
-      // unequally that the heavier one's speed is off by more than uneven_push over a second; null
-      // when none is. 1 byte per body from scratch.
-      inline const uint8 *mark_uneven(
-        const world &w, const step_rows &s, uint32 count, const avbd_tuning &t,
-        mem::arena_ref scratch
+      // The groups without a hit that even_velocities takes are of at most so many bodies: a few
+      // passes can't find the forces in a larger pile, which would then never come to rest. And in
+      // them only what moves at least this fast, in m/s, so that what settles is left alone.
+      constexpr uint32 calm_group = 16;
+      constexpr fp64   calm_speed = 0.2;
+
+      // How much a body speeds up or slows down in the step, with at most what its spin adds at its
+      // bound: m/s^2. 0 for one slower than calm_speed.
+      inline fp64 speed_change(
+        const world &w, uint32 i, const step_rows &s, const avbd_start &st, fp64 h
       ) {
-        uint8 *uneven = scratch.push_array_zeroed<uint8>( w.body_count );
-        bool   any    = false;
+        const fp64 bound = w.bodies[i].bound;
+        if( len( st.moved[i] ) + len( st.turned[i] ) * bound < calm_speed * h ) {
+          return 0;
+        }
+        const vec3 moved  = st.moved[i] - ( s.inertial[i] - st.position[i] );
+        const vec3 turned = st.turned[i] - rotation_delta( s.turn[i], st.rotation[i] );
+        return ( len( moved + w.gravity * ( h * h ) ) + len( turned ) * bound ) / ( h * h );
+      }
+
+      // Has the forces noted in the groups without a hit too, those of up to calm_group bodies
+      // where one changes its speed by about uneven_calm or more. Returns whether any are noted. 5
+      // bytes per body from scratch.
+      inline bool note_calm_groups(
+        const world &w, const uint32 *solved, uint32 count, const uint32 *group, const step_rows &s,
+        const avbd_start &st, fp64 uneven_calm, fp64 h, mem::arena_ref scratch
+      ) {
+        uint8  *moves = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint32 *size  = scratch.push_array_zeroed<uint32>( w.body_count );
+        for( uint32 q = 0; q < count; ++q ) {
+          ++size[group[solved[q]]];
+        }
+        bool any = s.hit != nullptr;
+        for( uint32 q = 0; q < count; ++q ) {
+          const uint32 i = solved[q];
+          // half of it, as the body isn't done moving yet
+          if( size[group[i]] <= calm_group && speed_change( w, i, s, st, h ) > 0.5 * uneven_calm ) {
+            moves[group[i]] = 1;
+            any             = true;
+          }
+        }
+        for( uint32 q = 0; q < count; ++q ) {
+          const uint32 i = solved[q];
+          s.noted[i]     = s.noted[i] || moves[group[i]] ? 1 : 0;
+        }
+        return any;
+      }
+
+      // How many times lighter bodies are that a few passes can't make carry another: what rests on
+      // such, without a hit, is left as its own stiffness held it.
+      constexpr fp64 light_ratio = 4;
+
+      // Per body, whether it is on a contact of two moving bodies whose sides were pushed so
+      // unequally that the heavier one's speed is off by more than uneven_push over a second, or
+      // uneven_calm in a group without a hit; null when none is. Without a hit it also has to
+      // change its speed by at least as much as it is off, as the sides under a heavy body at rest
+      // are uneven too, and far lighter ones mustn't carry it. 9 bytes per body from scratch.
+      inline const uint8 *mark_uneven(
+        const world &w, const step_rows &s, const avbd_start &st, uint32 count,
+        const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+      ) {
+        uint8 *uneven  = scratch.push_array_zeroed<uint8>( w.body_count );
+        fp64  *carried = scratch.push_array_zeroed<fp64>( w.body_count ); // by light ones, m/s^2
+        bool   any     = false;
         for( uint32 i = 0; i < count; ++i ) {
           const algo::edge c  = s.ends[i];
           const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
-          if( ia == 0 || ib == 0 || !s.hit[c.a] ) {
+          if( ia == 0 || ib == 0 || !s.noted[c.a] ) {
             continue;
           }
-          const vec3 excess = s.forces[i].push[0] + s.forces[i].push[1];
-          if( len( excess ) * ( ia < ib ? ia : ib ) > t.uneven_push ) {
+          if( ia > light_ratio * ib ) {
+            carried[c.b] += len( s.forces[i].push[0] ) * ib;
+          } else if( ib > light_ratio * ia ) {
+            carried[c.a] += len( s.forces[i].push[1] ) * ia;
+          }
+        }
+        const fp64 gravity = len( w.gravity ) > 0 ? len( w.gravity ) : 10;
+        for( uint32 i = 0; i < count; ++i ) {
+          const algo::edge c  = s.ends[i];
+          const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
+          if( ia == 0 || ib == 0 || !s.noted[c.a] ) {
+            continue;
+          }
+          const uint32 heavy = ia < ib ? c.a : c.b;
+          const fp64   off =
+            len( s.forces[i].push[0] + s.forces[i].push[1] ) * w.bodies[heavy].inverse_mass;
+          const bool is_hit = s.hit != nullptr && s.hit[c.a];
+          const bool takes  = is_hit ?
+                                off > t.uneven_push :
+                                off > t.uneven_calm && carried[heavy] < t.carried_from * gravity &&
+                                  speed_change( w, heavy, s, st, h ) > off;
+          if( takes ) {
             uneven[c.a] = uneven[c.b] = 1;
             any                       = true;
           }
@@ -149,17 +224,17 @@ namespace styx {
       // Gives the bodies on contacts that were pushed unequally their velocities anew: from where
       // they would go by themselves and each contact's shared force, then in uneven_passes passes
       // over those contacts. Joined bodies keep theirs and get the difference. by_joint is null in
-      // a world without joints. contact: per pair, the world's contact. Takes 1 byte per body, and
-      // 2.2 KB per such contact, from scratch.
-      inline void even_velocities(
+      // a world without joints. contact: per pair, the world's contact. Returns whether any were.
+      // Takes 10 bytes per body, and 2.2 KB per such contact, from scratch.
+      inline bool even_velocities(
         world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
         const moved_points &points, const avbd_contact_memory *memory, const uint32 *contact,
         uint32 count, const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h,
         mem::arena_ref scratch
       ) {
-        const uint8 *uneven = mark_uneven( w, s, count, t, scratch );
+        const uint8 *uneven = mark_uneven( w, s, st, count, t, h, scratch );
         if( uneven == nullptr ) {
-          return;
+          return false;
         }
         uint8 *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
         for( const uint32 i : touched ) {
@@ -198,6 +273,7 @@ namespace styx {
             hold_contact( w, shape[g.record], g, h );
           }
         }
+        return true;
       }
     } // namespace helpers
   } // namespace physics

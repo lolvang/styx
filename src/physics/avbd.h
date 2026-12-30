@@ -65,8 +65,12 @@ namespace styx {
       // Where the iterations of such a step still pushed two moving bodies' sides of a contact
       // unequally, by more than uneven_push m/s^2 of the heavier one's speed, the bodies on it get
       // their velocities anew from one push per contact, equal and opposite, in uneven_passes
-      // passes over those contacts. 0 passes leave the velocities as the moves gave them.
+      // passes over those contacts. 0 passes leave the velocities as the moves gave them. Where
+      // nothing hit, the few bodies of a group that speeds up or slows down do from uneven_calm on,
+      // 0 never: a plank tipping over an edge under a crate, say. Much less keeps heaps from coming
+      // to rest.
       fp64   uneven_push   = 20;
+      fp64   uneven_calm   = 1;
       uint32 uneven_passes = 4;
       // The share of an overlap that is taken away before the solve by moving the bodies apart,
       // which gives them no speed. The part that holds a resting body's weight stays.
