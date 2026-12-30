@@ -19,6 +19,7 @@
 #include "debug_mesh.h"
 #include "gjk.h"
 #include "hull.h"
+#include "hull_cut.h"
 #include "layout.h"
 #include "manifold.h"
 #include "mpr.h"

@@ -357,6 +357,7 @@ layer's `layout_fingerprint()`.
 | `axis_box.h` | boxes along the world's axes: a shape's box, and what is done with boxes |
 | `box_tree.h` | trees of boxes, eight to a node, which the physics layer searches |
 | `hull.h` | the hull builders ([hulls.md](hulls.md)) |
+| `hull_cut.h` | hulls cut by planes, to break bodies ([hulls.md](hulls.md#cutting-a-hull)) |
 | `cast.h` | when moving shapes first touch, and rays |
 | `gjk.h` | distance and intersection with GJK |
 | `contact.h` | `contact` and `gjk_epa_contact` |

@@ -1,6 +1,6 @@
-// Cutting a convex hull by planes, inside a frame: straight on its faces (cut.h) against building
-// each piece again from its points with make_hull_data. Checks the pieces, then times one plane
-// and a hull broken into many cells.
+// Cutting a convex hull by planes, inside a frame: straight on its faces (hull_cut.h) against
+// building each piece again from its points with make_hull_data. Checks the pieces, then times one
+// plane and a hull broken into many cells.
 //
 //   check    pieces of planes in awkward places, for several widths of "on the plane"
 //   storm    pieces cut again and again
@@ -12,12 +12,19 @@
 
 #include "../../src/styx.h"
 #include "../compiler.h"
-#include "cut.h"
 
 using namespace styx;
 using namespace styx::geometric;
+namespace gh = styx::geometric::helpers;
 
 namespace {
+  // A piece built from its points instead.
+  hull_data_placed rebuild(
+    const gh::cut_faces &c, mem::arena_ref out, mem::arena_ref scratch, fp64 tolerance
+  ) {
+    return make_hull_data( c.points, c.point_count, out, scratch, hull_interior_none, tolerance );
+  }
+
   vec3 in_ball( xor_shift::Rng32 &rng ) {
     for( ;; ) {
       const vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
@@ -103,7 +110,7 @@ namespace {
     fp64 edge;   // the shortest edge between whole faces
   };
 
-  verdict judge( const hull_data &h, const cut::faces &whole, mem::arena_ref s ) {
+  verdict judge( const hull_data &h, const gh::cut_faces &whole, mem::arena_ref s ) {
     verdict       r     = { true, 0, 0, DBL_MAX };
     const uint32 *f     = whole.first;
     const uint32  slots = h.vertex_first[h.vertex_count];
@@ -143,44 +150,44 @@ namespace {
   void check( mem::arena_ref out, mem::arena_ref s ) {
     const fp64 widths[4] = { 1e-12, 1e-9, 1e-6, 1e-3 };
     std::printf(
-      "%-20s %6s | %7s %6s %6s %6s | %8s %8s %8s %8s %8s | %8s %8s\n", "plane", "on", "pieces",
-      "one", "grazed", "open", "volume", "bulge", "climb", "edge", "apart", "re.vol", "re.bulge"
+      "%-20s %6s | %7s %6s %6s | %8s %8s %8s %8s %8s | %8s %8s\n", "plane", "on", "pieces", "one",
+      "open", "volume", "bulge", "climb", "edge", "apart", "re.vol", "re.bulge"
     );
     for( int place = 0; place < places; ++place ) {
       for( int w = 0; w < 4; ++w ) {
         xor_shift::Rng32 rng( 17 );
-        uint32           pieces = 0, whole = 0, failed = 0, open = 0;
+        uint32           pieces = 0, whole = 0, open = 0;
         fp64 lost = 0, bulge = 0, climb = 0, edge = DBL_MAX, apart = 0, relost = 0, rebulge = 0;
         for( int t = 0; t < 3000; ++t ) {
           const usize            mo = out.pos(), ms = s.pos();
           const hull_data_placed h      = make_kind( t % kinds, rng, out, s );
           const plane            p      = make_plane( place, *h.hull, rng );
-          const cut::faces       o      = cut::open_hull( *h.hull, s );
+          const gh::cut_faces    o      = gh::hull_open( *h.hull, s );
           fp64                   volume = 0, again = 0;
           uint32                 got = 0;
           hull_data_placed       placed[2];
           for( int side = 0; side < 2; ++side ) {
-            const vec3       n = side == 0 ? p.n : -p.n;
-            const fp64       d = side == 0 ? p.d : -p.d;
-            const cut::faces c = cut::cut_faces( o, n, d, widths[w], h.hull->face_count, s );
-            failed += c.grazed;
+            const vec3          n = side == 0 ? p.n : -p.n;
+            const fp64          d = side == 0 ? p.d : -p.d;
+            const gh::cut_faces c =
+              gh::hull_cut_faces( o, { n, d }, widths[w], h.hull->face_count, s );
             if( c.face_count == 0 ) {
               continue;
             }
             ++got;
-            placed[got - 1]    = cut::close_hull( c, out, s );
+            placed[got - 1]    = gh::hull_close( c, false, out, s ).hull;
             const hull_data *x = placed[got - 1].hull;
-            const verdict    v = judge( *x, cut::open_hull( *x, s ), s );
+            const verdict    v = judge( *x, gh::hull_open( *x, s ), s );
             ++pieces;
             open += v.closed ? 0 : 1;
             volume += x->volume;
             bulge              = v.bulge > bulge ? v.bulge : bulge;
             climb              = v.climb > climb ? v.climb : climb;
             edge               = v.edge < edge ? v.edge : edge;
-            const hull_data *y = cut::rebuild( c, out, s, hull_default_tolerance ).hull;
+            const hull_data *y = rebuild( c, out, s, hull_default_tolerance ).hull;
             again += y->volume;
             if( y->dimension == 3 ) {
-              const verdict u = judge( *y, cut::open_hull( *y, s ), s );
+              const verdict u = judge( *y, gh::hull_open( *y, s ), s );
               rebulge         = u.bulge > rebulge ? u.bulge : rebulge;
             }
           }
@@ -202,9 +209,9 @@ namespace {
           s.pop( s.pos() - ms );
         }
         std::printf(
-          "%-20s %6.0e | %7u %6u %6u %6u | %8.1e %8.1e %8.1e %8.1e %8.1e | %8.1e %8.1e\n",
-          place_names[place], widths[w], pieces, whole, failed, open, lost, bulge, climb, edge,
-          apart, relost, rebulge
+          "%-20s %6.0e | %7u %6u %6u | %8.1e %8.1e %8.1e %8.1e %8.1e | %8.1e %8.1e\n",
+          place_names[place], widths[w], pieces, whole, open, lost, bulge, climb, edge, apart,
+          relost, rebulge
         );
       }
     }
@@ -214,7 +221,7 @@ namespace {
   void storm( mem::arena_ref out, mem::arena_ref s ) {
     const fp64 widths[4] = { 1e-12, 1e-9, 1e-6, 1e-3 };
     std::printf(
-      "\n%6s | %8s %6s %6s | %8s %8s %8s | %6s\n", "on", "cuts", "grazed", "open", "bulge", "climb",
+      "\n%6s | %8s %6s %6s | %8s %8s %8s | %6s\n", "on", "cuts", "none", "open", "bulge", "climb",
       "volume", "most v"
     );
     for( int w = 0; w < 4; ++w ) {
@@ -226,21 +233,21 @@ namespace {
         const hull_data *h = make_kind( t % kinds, rng, out, s ).hull;
         for( int depth = 0; depth < 40; ++depth ) {
           // through a point near the middle, the piece about half
-          const fp64       size = cbrt( h->volume );
-          const vec3       n    = norm( in_ball( rng ) );
-          const fp64       d    = dot( n, in_ball( rng ) * ( 0.1 * size ) );
-          const fp64       on   = widths[w] * size;
-          const cut::faces o    = cut::open_hull( *h, s );
-          const cut::faces a    = cut::cut_faces( o, n, d, on, 0, s );
-          const cut::faces b    = cut::cut_faces( o, -n, -d, on, 0, s );
+          const fp64          size = cbrt( h->volume );
+          const vec3          n    = norm( in_ball( rng ) );
+          const fp64          d    = dot( n, in_ball( rng ) * ( 0.1 * size ) );
+          const fp64          on   = widths[w] * size;
+          const gh::cut_faces o    = gh::hull_open( *h, s );
+          const gh::cut_faces a    = gh::hull_cut_faces( o, { n, d }, on, 0, s );
+          const gh::cut_faces b    = gh::hull_cut_faces( o, { -n, -d }, on, 0, s );
           ++cuts;
-          if( a.grazed + b.grazed != 0 || a.face_count == 0 || b.face_count == 0 ) {
+          if( a.face_count == 0 || b.face_count == 0 ) {
             ++failed;
             break;
           }
-          const hull_data *x = cut::close_hull( a, out, s ).hull;
-          const hull_data *y = cut::close_hull( b, out, s ).hull;
-          const verdict    v = judge( *x, cut::open_hull( *x, s ), s );
+          const hull_data *x = gh::hull_close( a, false, out, s ).hull.hull;
+          const hull_data *y = gh::hull_close( b, false, out, s ).hull.hull;
+          const verdict    v = judge( *x, gh::hull_open( *x, s ), s );
           const fp64       e = fabs( ( x->volume + y->volume ) / h->volume - 1 );
           open += v.closed ? 0 : 1;
           const fp64 left = cbrt( x->volume );
@@ -301,20 +308,20 @@ namespace {
       }
       uint32 sink  = 0;
       auto   stage = [&]( int i, int how ) {
-        const cut::faces o = cut::open_hull( *h[i].hull, s );
+        const gh::cut_faces o = gh::hull_open( *h[i].hull, s );
         sink += o.face_count;
         if( how == 0 ) {
           return;
         }
         for( int side = 0; side < 2; ++side ) {
-          const vec3       n = side == 0 ? p[i].n : -p[i].n;
-          const fp64       d = side == 0 ? p[i].d : -p[i].d;
-          const cut::faces c = cut::cut_faces( o, n, d, 1e-9, 0, s );
+          const vec3          n = side == 0 ? p[i].n : -p[i].n;
+          const fp64          d = side == 0 ? p[i].d : -p[i].d;
+          const gh::cut_faces c = gh::hull_cut_faces( o, { n, d }, 1e-9, 0, s );
           sink += c.face_count;
           if( how == 2 ) {
-            sink += cut::close_hull( c, out, s ).hull->vertex_count;
+            sink += gh::hull_close( c, false, out, s ).hull.hull->vertex_count;
           } else if( how == 3 ) {
-            sink += cut::rebuild( c, out, s, hull_default_tolerance ).hull->vertex_count;
+            sink += rebuild( c, out, s, hull_default_tolerance ).hull->vertex_count;
           }
         }
       };
@@ -323,9 +330,9 @@ namespace {
         t[how] = best_of( 8, sets, out, s, [&]( int i ) { stage( i, how ); } );
       }
       for( int i = 0; i < sets; ++i ) {
-        const cut::faces c =
-          cut::cut_faces( cut::open_hull( *h[i].hull, s ), p[i].n, p[i].d, 1e-9, 0, s );
-        vo += cut::close_hull( c, out, s ).hull->vertex_count;
+        const gh::cut_faces c =
+          gh::hull_cut_faces( gh::hull_open( *h[i].hull, s ), { p[i].n, p[i].d }, 1e-9, 0, s );
+        vo += gh::hull_close( c, false, out, s ).hull.hull->vertex_count;
       }
       std::printf(
         "%-9s %4.0f %6.0f | %6.0f %6.0f %6.0f | %7.0f %7.0f %6.2f\n", kind_names[kind], v / sets,
@@ -358,17 +365,17 @@ namespace {
             at[i][k] = in_ball( rng ) * 0.5;
           }
         }
-        uint32 cuts = 0, bad = 0;
+        uint32 cuts = 0;
         fp64   lost = 0;
         auto   work = [&]( int i, int how ) {
-          const cut::faces o      = cut::open_hull( *h[i].hull, s );
-          fp64             volume = 0;
+          const gh::cut_faces o      = gh::hull_open( *h[i].hull, s );
+          fp64                volume = 0;
           for( int k = 0; k < cells; ++k ) {
-            const usize ms = s.pos();
-            cut::faces  f  = o;
-            uint32      order[100];
-            fp64        key[100];
-            int         n = 0;
+            const usize   ms = s.pos();
+            gh::cut_faces f  = o;
+            uint32        order[100];
+            fp64          key[100];
+            int           n = 0;
             for( int j = 0; j < cells; ++j ) {
               if( j != k ) {
                 const vec3 to = at[i][j] - at[i][k];
@@ -393,8 +400,8 @@ namespace {
               const vec3   m    = to / sqrt( key[q] );
               const uint32 were = f.point_count;
               const vec3  *old  = f.points;
-              f                 = cut::cut_faces(
-                f, m, dot( m, ( at[i][order[q]] + at[i][k] ) * 0.5 ), 1e-9, order[q], s
+              f                 = gh::hull_cut_faces(
+                f, { m, dot( m, ( at[i][order[q]] + at[i][k] ) * 0.5 ) }, 1e-9, order[q], s
               );
               if( how != 0 && ( f.points != old || f.point_count != were ) ) {
                 ++cuts;
@@ -405,11 +412,9 @@ namespace {
                 }
               }
             }
-            bad += f.grazed;
             if( f.face_count != 0 && how >= 2 ) {
-              const hull_data_placed x = how == 2 ?
-                                           cut::close_hull( f, out, s ) :
-                                           cut::rebuild( f, out, s, hull_default_tolerance );
+              const hull_data_placed x = how == 2 ? gh::hull_close( f, false, out, s ).hull :
+                                                    rebuild( f, out, s, hull_default_tolerance );
               volume += x.hull->volume;
             }
             s.pop( s.pos() - ms );
@@ -424,9 +429,8 @@ namespace {
           t[how] = best_of( 3, some, out, s, [&]( int i ) { work( i, how ); } ) / 1000;
         }
         std::printf(
-          "%-9s %5d | %6.1f %6.1f %6.1f | %7.1f %7.1f | %8.1e%s\n", kind_names[kind], cells,
-          fp64( cuts ) / ( 3 * 3 * some * cells ), t[0], t[1], t[2], t[3], lost,
-          bad != 0 ? " grazed" : ""
+          "%-9s %5d | %6.1f %6.1f %6.1f | %7.1f %7.1f | %8.1e\n", kind_names[kind], cells,
+          fp64( cuts ) / ( 3 * 3 * some * cells ), t[0], t[1], t[2], t[3], lost
         );
         out.pop( out.pos() - mo );
       }

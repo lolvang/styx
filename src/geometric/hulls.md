@@ -1,14 +1,15 @@
 # Convex hulls
 
 This page is about building the convex hull of a point set: the two layouts and their variants, the
-options of the build, the grid and sampling builders, float hulls, tolerance and memory. The
-builders are in `hull.h`, and the hull structs that shapes point to are in `shape.h`. Back to
-[the geometric layer](README.md).
+options of the build, the grid and sampling builders, float hulls, cutting a hull into pieces,
+tolerance and memory. The builders are in `hull.h`, the cuts in `hull_cut.h`, and the hull structs
+that shapes point to are in `shape.h`. Back to [the geometric layer](README.md).
 
 - [Building a hull](#building-a-hull): the two layouts and the centroid
 - [Build options](#build-options): reports, budgets, covering, merging
 - [Grid hull and support sampling](#grid-hull-and-support-sampling)
 - [Polygon and float hulls](#polygon-and-float-hulls)
+- [Cutting a hull](#cutting-a-hull): one plane, or many pieces
 - [Tolerance, storage and memory](#tolerance-storage-and-memory)
 
 ## Building a hull
@@ -185,6 +186,80 @@ hull_dataf_reported    make_hull_dataf_reported( const vec3f *points, usize coun
 polygon_hullf_placed   make_polygon_hullf( const vec3f *points, ... );
 polygon_hullf_reported make_polygon_hullf_reported( const vec3f *points, ... );
 ```
+
+## Cutting a hull
+
+A convex hull cut by a plane gives two convex hulls, so planes are enough to break a hull into any
+convex pieces. The pieces are new hulls. The one that is cut is only read, since other bodies may
+use it.
+
+```cpp
+struct hull_plane {
+  vec3 normal; // length 1
+  fp64 offset; // dot( normal, p ) <= offset is below the plane
+};
+
+hull_halves split_hull( const hull_data &h, const hull_plane &plane, mem::arena_ref out,
+                        mem::arena_ref scratch,
+                        const hull_cut_options &options = hull_cut_options() );
+
+hull_piece clip_hull( const hull_data &h, const hull_plane *planes, uint32 count,
+                      mem::arena_ref out, mem::arena_ref scratch,
+                      const hull_cut_options &options = hull_cut_options() );
+
+col::slice<hull_piece> clip_hull_cells( const hull_data &h, const hull_cell *cells, uint32 count,
+                                        mem::arena_ref out, mem::arena_ref scratch,
+                                        const hull_cut_options &options = hull_cut_options() );
+```
+
+`split_hull` gives both sides of one plane. `clip_hull` gives the one piece that is below all of
+its planes. `clip_hull_cells` gives many such pieces of one hull, one per list of planes, for a
+hull that shatters.
+
+`clip_hull_cells` makes the pieces asked for and no others, so it is up to the lists that nothing is
+missing. Two ways to make lists that together fill the hull:
+
+- Shatter it: pick points in the hull, and give each a list with the planes halfway to all the other
+  points.
+- Take a convex part out of it, such as a crater, whose planes are 0 to n - 1. The part is one list
+  with all of them, or several when it shatters. The rest is n lists: number i is outside plane i
+  (turned round) and inside planes 0 to i - 1. The first plane's piece is the largest, so begin with
+  the crater's floor, and all below it stays whole.
+
+The planes are in the hull's own space, where its centre of mass is the origin. Each piece comes
+with its own centre of mass in that space, which says where to place it:
+
+```cpp
+const hull_halves r = split_hull( hull, { vec3( 1, 0, 0 ), 0.2 }, arena, scratch );
+if( r.cut ) {
+  // the hull was at `position` with `rotation`
+  const vec3 arm = rotate( rotation, r.below.hull.centroid );
+  shape      s   = make_hull( position + arm, rotation, r.below.hull.hull );
+  // and moving with `velocity` and `spin`, this side moves with velocity + cross( spin, arm )
+}
+```
+
+When the plane misses the hull, `cut` is false and nothing is made. The same goes for a plane that
+only grazes it, and for one that would leave a piece thinner than `thinnest` in the options.
+`clip_hull` instead gives the whole hull again when no plane reaches it, and a null hull when
+nothing is left or the piece is too thin.
+
+With `face_sources` in the options, each piece also says where its faces came from: the number of
+the old hull's face, or that hull's face count plus the number of the plane that made it. A
+renderer can keep the old faces' material and draw the new ones as the inside.
+
+Two pieces that share a plane have the same corners along it, and their volumes add up to the
+hull's. The time for both pieces of one plane, and for a hull broken into the cells round a number
+of points, in us on one thread of a Ryzen 9 9950X3D, lower is better:
+
+| Hull | One plane | 10 pieces | 30 pieces |
+|---|---|---|---|
+| box | 1.6 | 40 | 215 |
+| rock, 23 corners | 11 | 88 | 350 |
+| ball, 64 corners | 26 | 143 | 486 |
+
+Building the pieces from their points instead takes 1.3 to 2 times as long, and moves the surface
+by up to the build's tolerance (explorations/hull_cut).
 
 ## Tolerance, storage and memory
 

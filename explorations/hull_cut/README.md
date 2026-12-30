@@ -6,7 +6,7 @@ The direct cut takes a little over half the time of a rebuild for one plane, giv
 
 ## Files
 
-`cut.h` is the cut, `main.cpp` checks and times it.
+`main.cpp` checks and times the cut, which is now in the library: `split_hull`, `clip_hull` and `clip_hull_cells` in `src/geometric/hull_cut.h`. It calls their steps in `helpers/hull_cut_helpers.inl`, to time each and to try other widths of the plane.
 
 ## Running
 
@@ -27,9 +27,9 @@ python build.py explore hull-cut time
 The hull is only read, never changed, since other bodies may use it. The work has three steps, so that several planes in a row cost only the middle one each:
 
 ```cpp
-cut::faces whole = cut::open_hull( hull, scratch );
-cut::faces some  = cut::cut_faces( whole, n, d, on, made, scratch ); // keeps dot( n, p ) <= d
-hull_data_placed piece = cut::close_hull( some, out, scratch );
+cut_faces  whole = hull_open( hull, scratch );
+cut_faces  some  = hull_cut_faces( whole, plane, on, made, scratch ); // what is below the plane
+hull_piece piece = hull_close( some, face_sources, out, scratch );
 ```
 
 Opening lists the corners of each whole face, with the pieces of split faces put together again. Cutting walks those lists: each face is kept, dropped or shortened, and the edges left open along the plane are chained into the new face. Closing makes the finished hull with the library's own last steps: its mass, the split of big faces, the neighbours and the start table.
@@ -40,7 +40,7 @@ A plane that only grazes the hull can cut off so little that no proper new face 
 
 ## The pieces
 
-Each row is 3,000 cuts of boxes, prisms, balls and rocks about 2 across, at `on` = 1e-6. All numbers are the worst of the row in the hulls' own units, lower is better. *Volume* is the two pieces' volume against the hull's, relative. *Bulge* is how far a corner stands outside a face. *Overlap* is the distance or depth between the two pieces put back where they came from. The last column is the volume again with both pieces built by `make_hull_data`, which leaves out corners within its tolerance of 1e-3.
+Each row is 3,000 cuts of boxes, prisms, balls and rocks about 2 across, at `on` = 1e-6, which the library uses, times the hull's mean width. All numbers are the worst of the row in the hulls' own units, lower is better. *Volume* is the two pieces' volume against the hull's, relative. *Bulge* is how far a corner stands outside a face. *Overlap* is the distance or depth between the two pieces put back where they came from. The last column is the volume again with both pieces built by `make_hull_data`, which leaves out corners within its tolerance of 1e-3.
 
 | Plane | Volume | Bulge | Overlap | Volume, rebuilt |
 |---|---|---|---|---|
@@ -60,7 +60,7 @@ At 1e-3 the pieces bulge, since a corner that far from the plane is still treate
 
 1e-6 of the hull's size is the choice: far enough from rounding, and wider than the fp32 hulls' storage, about 1e-7.
 
-Thin pieces that are valid hulls still come out, as thin as `on`. Whoever chooses the planes should skip those, for example when the furthest corner on one side is closer to the plane than the thinnest piece wanted.
+Thin pieces that are valid hulls still come out, as thin as `on`. The library takes the thinnest piece wanted as an option, measured straight in from each new face.
 
 ## Time
 

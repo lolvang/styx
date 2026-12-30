@@ -9,6 +9,7 @@
 #include "../geometric/box_tree_test.h"
 #include "../geometric/cast_test.h"
 #include "../geometric/contact_test.h"
+#include "../geometric/hull_cut_test.h"
 
 #include "../geometric/manifold_test.h"
 #include "../geometric/mpr_test.h"
