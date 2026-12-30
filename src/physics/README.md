@@ -691,6 +691,60 @@ among 10,000 bodies takes 1.1 us, a ball that goes as far 1.4 and a box that als
 knows where the last step left the bodies, and of those added and removed since. If you moved a body
 yourself, call `update_boxes` before you search; `step` needs no such call.
 
+### While a step runs
+
+The world must be left alone while it is stepped. What a game asks meanwhile, such as what a shot
+hits, it can ask a still world: a copy of the poses, the shapes and the broad phase's trees, without
+masses, joints or contacts. The first five searches take one in the place of a world, and give what
+the world would have given when it was copied:
+
+```cpp
+physics::still_world still = physics::make_still_world( 1000, arena ); // as many as the world's
+
+// each step
+physics::step( w, nullptr, 1.0 / 60, o, scratch );
+physics::copy_world( w, still );
+
+// while the next one runs, from any thread
+const physics::ray_body hit =
+  physics::cast_ray( still, muzzle, 200 * aim, physics::body_filter() );
+```
+
+It has the poses to [draw between](#drawing) too, in `still.poses`, so a program that
+keeps still worlds needs no `copy_poses`. Hulls are not copied: they must live for as long as a copy
+has a body with them. What was found is acted on in the world, between
+steps.
+
+| Bodies | `copy_world` | `copy_poses` alone |
+|---|---|---|
+| 10,000 | 64 | 43 |
+| 100,000 | 1,330 | - |
+
+Legend: µs for all bodies on one thread, lower is better; clang, v4, on a Ryzen 9 9950X3D. -: not
+measured. The searches themselves are as fast as in the world.
+
+### From a body to the game's own data and back
+
+Keep the `body_id` in the game's own struct, and the struct's index or address in the body's
+`lasting_id`, a 64-bit number that nothing in here reads:
+
+```cpp
+crate.body = physics::add_body( w, shape, 600, scratch );
+physics::find_body( w, crate.body )->lasting_id = crate_index;
+
+// from a search to the game's data
+if( hit.slot != physics::no_body ) {
+  crates[still.poses.bodies[hit.slot].lasting_id].health -= 10;
+}
+
+// from the game's data to the body, in the still world or, between steps, in the world
+const physics::body_pose *seen = physics::find_body( still, crate.body );
+physics::body            *body = physics::find_body( w, crate.body ); // nullptr when it is gone
+```
+
+A body that is [stored](#storing-bodies) and comes back has a new id and the same `lasting_id`,
+so write the new id into the struct then.
+
 ## Memory and copies
 
 Bodies and joints take their memory once, in `make_world`: 1,527 bytes for each body there is room
@@ -717,6 +771,7 @@ its shapes, so one in a `mem::region` can be dumped and restored if the hulls ar
 | `step.h` | `step`, which moves the world, and its options |
 | `contacts.h` | `find_pairs` and `find_contacts` |
 | `poses.h` | the bodies' poses copied out, and blended between two steps to be drawn |
+| `still.h` | a whole world copied out, to be searched while the next step runs |
 | `hits.h` | `find_hits`: what hit what in a step, and how hard |
 | `seams.h` | keeps bodies from catching on seams in the ground |
 | `soft_step.h` | the soft step solver |

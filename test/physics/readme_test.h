@@ -190,6 +190,13 @@ namespace styx {
       const col::slice<physics::contact_pair> touched =
         physics::find_contacts_of( w, b, o.contacts, arena, scratch );
 
+      physics::still_world still = physics::make_still_world( 100, arena );
+      physics::copy_world( w, still );
+      const physics::ray_body below =
+        physics::cast_ray( still, vec3( 3, 4, 0 ), vec3( 0, -10, 0 ), physics::body_filter() );
+      CHECK( below.slot != physics::no_body );
+      CHECK( below.hit.time == Approx( 0.4 ) );
+
       CHECK( room );
       CHECK( height == Approx( 4 ) );
       CHECK( touched.count == 1 );

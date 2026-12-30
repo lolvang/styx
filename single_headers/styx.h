@@ -56198,7 +56198,8 @@ namespace styx {
 // sleeping (sleep.h), and what happens at the borders of a world of which only a part is loaded
 // (borders.h), storing the rest (storing.h) and swapping parts of it round a focus (grid.h).
 // Searches from one body or shape are in queries.h, what hit what in a step in hits.h, and the
-// bodies' poses copied out to be drawn in poses.h. Which bodies are close enough to look at is kept
+// bodies' poses copied out to be drawn in poses.h, a whole world copied out to be searched while
+// the next step runs in still.h. Which bodies are close enough to look at is kept
 // in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
@@ -67530,6 +67531,233 @@ namespace styx {
 
 
 
+
+
+namespace styx {
+  namespace physics {
+    // Where the bodies were after a step, copied out of the world for what draws them. A step can
+    // then be under way while the last ones are drawn: the world must be left alone meanwhile, but
+    // the copies needn't.
+    //
+    //   body_poses a = make_poses( capacity, memory ), b = make_poses( capacity, memory );
+    //   // for each step:
+    //   swap a and b;
+    //   step( w, state, dt, o, scratch );
+    //   copy_poses( w, b );
+    //   // for each frame, `along` the way from the step before the latest to the latest, 0 to 1:
+    //   for( uint32 i = 0; i < b.count; ++i ) {
+    //     if( b.bodies[i].generation != 0 ) {
+    //       draw( b.bodies[i].lasting_id, pose_between( a, b, i, along ) );
+    //     }
+    //   }
+    //
+    // How many copies there are, when they are taken and on which thread is up to the caller. To
+    // draw while a step runs takes three: the two that are drawn between, and one for the step to
+    // be copied to.
+
+    // A body as it was when copied.
+    struct body_pose {
+      pose   at;
+      uint64 lasting_id; // the caller's own number for it (body)
+      uint32 generation; // the id's, with the slot as its place in the copy; 0 in a free slot
+      bool   asleep;
+      bool   moves; // neither asleep nor static
+    };
+
+    struct body_poses {
+      body_pose *bodies; // by slot
+      uint32     count;  // slots, free ones included
+      uint32     capacity;
+      vec3       shifted; // the world's own, which pose_between goes by
+    };
+
+    // Room for a world of so many bodies, 96 bytes for each, and none in it yet.
+    body_poses make_poses( uint32 bodies, mem::arena_ref memory );
+
+    // Copies all bodies' poses: 0.04 ms for 10,000. The room must be for as many as the world's:
+    // less is reported through STYX_MEM_FAIL, then abort.
+    void copy_poses( const world &w, body_poses &to );
+
+    // Where the body in a slot of `to` is `along` the way there from `from`, 0 to 1. One that
+    // wasn't there then, perhaps as another had the slot, is where it is in `to`.
+    //
+    // When the origin moved in between (move_origin), as it does in a grid, the way starts where
+    // that put it: all is relative to the origin that `to` has, and so must the camera be. A body
+    // that the caller moved by hand slides there; to have it jump, write its new pose into `from`
+    // too.
+    pose pose_between( const body_poses &from, const body_poses &to, uint32 slot, fp64 along );
+
+    // The same for two poses. The turn goes the shorter way, about its axis (nlerp), so a body that
+    // turns by more than half a round in a step seems to turn the other way.
+    pose pose_between( const pose &from, const pose &to, fp64 along );
+  } // namespace physics
+} // namespace styx
+
+
+
+namespace styx {
+  namespace physics {
+    inline body_poses make_poses( uint32 bodies, mem::arena_ref memory ) {
+      return body_poses{ memory.push_array<body_pose>( bodies ), 0, bodies, vec3( 0, 0, 0 ) };
+    }
+
+    inline void copy_poses( const world &w, body_poses &to ) {
+      if( to.capacity < w.body_count ) {
+        helpers::world_full( "poses", to.capacity );
+      }
+      to.count   = w.body_count;
+      to.shifted = w.shifted;
+      for( uint32 i = 0; i < to.count; ++i ) {
+        const body &b = w.bodies[i];
+        body_pose  &p = to.bodies[i];
+        p.at          = pose{ b.position, b.rotation };
+        p.lasting_id  = b.lasting_id;
+        p.generation  = b.used ? b.generation : 0;
+        p.asleep      = b.asleep;
+        p.moves       = b.inverse_mass != 0;
+      }
+    }
+
+    inline pose pose_between( const pose &from, const pose &to, fp64 along ) {
+      if( from.position == to.position && from.rotation == to.rotation ) {
+        return to; // to the bit, so that what lies still does so on the screen
+      }
+      return pose{
+        from.position + ( to.position - from.position ) * along,
+        nlerp( from.rotation, to.rotation, along )
+      };
+    }
+
+    inline pose pose_between(
+      const body_poses &from, const body_poses &to, uint32 slot, fp64 along
+    ) {
+      const body_pose &b = to.bodies[slot];
+      if( slot >= from.count || from.bodies[slot].generation != b.generation ) {
+        return b.at;
+      }
+      pose a = from.bodies[slot].at;
+      if( !( from.shifted == to.shifted ) ) {
+        a.position += to.shifted - from.shifted;
+      }
+      return pose_between( a, b.at, along );
+    }
+  } // namespace physics
+} // namespace styx
+
+namespace styx {
+  namespace physics {
+    // A world that stands still: where the bodies were after a step, with their shapes and the
+    // trees of boxes that the searches go through, and nothing of what moves them. The searches in
+    // queries.h take one in the place of a world, so a game can ask what a shot hits or how far a
+    // character can walk while the next step is under way.
+    //
+    //   still_world still = make_still_world( capacity, memory );
+    //   // for each step:
+    //   step( w, state, dt, o, scratch );
+    //   copy_world( w, still );
+    //   // while the next one runs:
+    //   ray_body shot = cast_ray( still, muzzle, 200 * aim, body_filter() );
+    //
+    // copy_world takes the poses too, so what draws needs no copy_poses beside it: pose_between
+    // goes from the poses of one still world to those of the next (poses.h). As with those, how
+    // many there are, when they are taken and on which thread is up to the caller. Many threads may
+    // search one at the same time.
+    //
+    // Ids are the world's own, so one from id_of_body here finds the body in the world once the
+    // step is done, unless it was removed.
+    //
+    // Hulls and the parts of combined shapes are not copied. They must live until the last copy
+    // with a body that has them is taken anew.
+
+    struct still_shape {
+      geometric::shape_core core;
+      fp64                  bound; // no point of the shape is further from the position
+      uint32                group;
+    };
+
+    struct still_world {
+      body_poses           poses;
+      still_shape         *shapes;    // by slot, as the poses; not set in a free slot
+      geometric::box_trees trees;     // only what a search reads: the roots and the nodes
+      bool                 has_trees; // else, as the world had none, each search tries every body
+    };
+
+    // Room for a world of so many bodies, 392 bytes for each, and none in it yet.
+    still_world make_still_world( uint32 bodies, mem::arena_ref memory );
+
+    // Copies the bodies and the trees: 0.06 ms for 10,000. As a search of the world itself it
+    // goes by where update_boxes (world.h) or the last step found the bodies. The room must be for
+    // as many as the world's: less is reported through STYX_MEM_FAIL, then abort.
+    void copy_world( const world &w, still_world &to );
+
+    // The body as it was, or nullptr for an id that was stale then or is of a later body. The
+    // caller's own number for it is its lasting_id. Valid until the next copy.
+    const body_pose *find_body( const still_world &s, body_id id );
+
+    // The id of the body in a slot in use, such as one that a search found.
+    body_id id_of_body( const still_world &s, uint32 slot );
+
+    // One of a body's shapes where it was. A free slot has none: its generation in the poses is 0.
+    geometric::shape shape_of( const still_world &s, uint32 slot, uint32 part = 0 );
+  } // namespace physics
+} // namespace styx
+
+#include <cstring>
+
+namespace styx {
+  namespace physics {
+    inline still_world make_still_world( uint32 bodies, mem::arena_ref memory ) {
+      still_world s;
+      s.poses     = make_poses( bodies, memory );
+      s.shapes    = memory.push_array<still_shape>( bodies );
+      s.trees     = geometric::make_box_trees( 0, 1, 1, memory );
+      s.has_trees = true;
+      // there are never more nodes than items
+      s.trees.nodes = memory.push_array<geometric::box_node>( bodies );
+      return s;
+    }
+
+    inline void copy_world( const world &w, still_world &to ) {
+      copy_poses( w, to.poses );
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        const body &b = w.bodies[i];
+        if( b.used ) {
+          to.shapes[i] = still_shape{ b.core, b.bound, b.group };
+        }
+      }
+      to.has_trees = w.broad.options.enabled;
+      if( to.has_trees ) {
+        const geometric::box_trees &from = w.broad.trees;
+        to.trees.tree[0]                 = from.tree[0];
+        to.trees.tree[1]                 = from.tree[1];
+        to.trees.node_count              = from.node_count;
+        if( from.node_count > 0 ) {
+          std::memcpy(
+            to.trees.nodes, from.nodes, from.node_count * sizeof( geometric::box_node )
+          );
+        }
+      }
+    }
+
+    inline const body_pose *find_body( const still_world &s, body_id id ) {
+      if( id.slot >= s.poses.count || id.generation == 0 ) {
+        return nullptr;
+      }
+      const body_pose &p = s.poses.bodies[id.slot];
+      return p.generation == id.generation ? &p : nullptr;
+    }
+
+    inline body_id id_of_body( const still_world &s, uint32 slot ) {
+      return body_id{ slot, s.poses.bodies[slot].generation };
+    }
+
+    inline geometric::shape shape_of( const still_world &s, uint32 slot, uint32 part ) {
+      const pose &at = s.poses.bodies[slot].at;
+      return part_of( geometric::shape{ at.position, at.rotation, s.shapes[slot].core }, part );
+    }
+  } // namespace physics
+} // namespace styx
+
 namespace styx {
   namespace physics {
     // Searches of the world from one body, or from a shape that need not be a body, for between
@@ -67540,8 +67768,10 @@ namespace styx {
     // moved any since the last step. In a world without one they look at every body there is, and
     // the time grows with their number.
     //
+    // All but the last two also search a still world (still.h), which gives what the world would
+    // have given when it was copied.
+    //
     // The shape can be a combined one too: part_a in the results says which of its parts it was.
-
 
     enum body_kinds : uint32 {
       body_kinds_static = 1,
@@ -67564,11 +67794,19 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     );
+    col::slice<uint32> find_near(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    );
 
     // The bodies that are within `reach` of the shape, by the distance between the shapes; at 0
     // those that touch or overlap it: is there room for it here? Their slots as find_near's.
     col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    );
+    col::slice<uint32> find_within(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     );
 
@@ -67585,6 +67823,9 @@ namespace styx {
     // (d.status is then gjk_deep, and only that is known of it).
     closest_body find_closest(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
+    );
+    closest_body find_closest(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f
     );
 
     // The first body that a ray or a moving shape meets. The bodies are taken to stand still where
@@ -67603,11 +67844,18 @@ namespace styx {
     // The first body on the way from `from` to `from + move`; the lowest slot of those that are met
     // at the same time. One that the ray starts in is met at time 0. No memory.
     ray_body cast_ray( const world &w, const vec3 &from, const vec3 &move, const body_filter &f );
+    ray_body cast_ray(
+      const still_world &w, const vec3 &from, const vec3 &move, const body_filter &f
+    );
 
     // The same for a shape that moves, and may turn. One that it overlaps where it starts is met at
     // time 0, whichever way it goes. No memory.
     cast_body cast_shape(
       const world &w, const geometric::shape &s, const geometric::shape_motion &m,
+      const body_filter &f, const geometric::cast_options &o = geometric::cast_options()
+    );
+    cast_body cast_shape(
+      const still_world &w, const geometric::shape &s, const geometric::shape_motion &m,
       const body_filter &f, const geometric::cast_options &o = geometric::cast_options()
     );
 
@@ -67640,6 +67888,50 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
+      // What a search reads of a body, in a world or in a still one.
+      struct searched_body {
+        const vec3                  &position;
+        const quat                  &rotation;
+        const geometric::shape_core &core;
+        fp64                         bound;
+        uint32                       group;
+        bool                         used, fixed;
+      };
+
+      // What is searched: one of the two is nullptr.
+      struct searched_world {
+        const world                *moving;
+        const still_world          *still;
+        const geometric::box_trees *trees; // nullptr when there are none
+        uint32                      count; // slots
+      };
+      inline searched_world search_in( const world &w ) {
+        return searched_world{
+          &w, nullptr, w.broad.options.enabled ? &w.broad.trees : nullptr, w.body_count
+        };
+      }
+      inline searched_world search_in( const still_world &s ) {
+        return searched_world{ nullptr, &s, s.has_trees ? &s.trees : nullptr, s.poses.count };
+      }
+
+      inline searched_body body_in( const searched_world &w, uint32 slot ) {
+        if( w.moving != nullptr ) {
+          const body &b = w.moving->bodies[slot];
+          return searched_body{ b.position, b.rotation, b.core,        b.bound,
+                                b.group,    b.used,     is_static( b ) };
+        }
+        const body_pose   &p = w.still->poses.bodies[slot];
+        const still_shape &s = w.still->shapes[slot];
+        return searched_body{
+          p.at.position,     p.at.rotation,         s.core, s.bound, s.group,
+          p.generation != 0, !p.moves && !p.asleep,
+        };
+      }
+
+      inline geometric::shape whole_shape( const searched_body &b ) {
+        return geometric::shape{ b.position, b.rotation, b.core };
+      }
+
       // What a search from a shape compares the bodies with.
       struct search_shape {
         const geometric::shape *s; // nullptr when only the bounds count
@@ -67659,8 +67951,8 @@ namespace styx {
         return search_shape{ nullptr, b.position, b.bound, reach, grown( own, reach / 2 ), own };
       }
 
-      inline bool passes( const body &b, uint32 slot, const body_filter &f ) {
-        const uint32 kind = is_static( b ) ? body_kinds_static : body_kinds_moving;
+      inline bool passes( const searched_body &b, uint32 slot, const body_filter &f ) {
+        const uint32 kind = b.fixed ? body_kinds_static : body_kinds_moving;
         return b.used && ( f.kinds & kind ) != 0 && slot != f.except &&
                ( f.group == 0 || b.group != f.group );
       }
@@ -67668,14 +67960,15 @@ namespace styx {
       // Whether the search looks at the body and the bounds let it be within the reach. The
       // spheres come first, as they rule out most.
       inline bool may_reach(
-        const search_shape &q, const body &b, uint32 slot, const body_filter &f
+        const search_shape &q, const searched_body &b, uint32 slot, const body_filter &f
       ) {
         return spheres_meet( q.position - b.position, q.bound, b.bound, q.reach ) &&
-               passes( b, slot, f ) && boxes_meet( q.box, box_of( b, q.reach ) );
+               passes( b, slot, f ) &&
+               boxes_meet( q.box, grown( box_of( b.position, b.rotation, b.core ), q.reach / 2 ) );
       }
 
       // Whether any of the body's shapes is within the reach.
-      inline bool is_within( const geometric::shape &s, const body &b, fp64 reach ) {
+      inline bool is_within( const geometric::shape &s, const searched_body &b, fp64 reach ) {
         return geometric::gjk_within( s, whole_shape( b ), reach );
       }
 
@@ -67705,10 +67998,10 @@ namespace styx {
       // Takes the body if it is the closest so far, and then has the search look only at what may
       // be as close.
       inline void try_closest(
-        const world &w, uint32 slot, fp64 reach, const body_filter &f, search_shape &q,
+        const searched_world &w, uint32 slot, fp64 reach, const body_filter &f, search_shape &q,
         closest_body &best
       ) {
-        const body &b = w.bodies[slot];
+        const searched_body b = body_in( w, slot );
         if( !may_reach( q, b, slot, f ) ) {
           return;
         }
@@ -67732,10 +68025,10 @@ namespace styx {
 
       // Goes through a node, the closest boxes first. `at` is the shape's own box.
       inline void find_closest_in_node(
-        const world &w, uint32 node, fp64 reach, const body_filter &f,
+        const searched_world &w, uint32 node, fp64 reach, const body_filter &f,
         const geometric::axis_boxf &at, search_shape &q, closest_body &best
       ) {
-        const geometric::box_node &n = w.broad.trees.nodes[node];
+        const geometric::box_node &n = w.trees->nodes[node];
         uint32                     child[8];
         fp64                       gap[8]; // squared
         uint32                     count = 0;
@@ -67779,10 +68072,10 @@ namespace styx {
 
       // Take the body if it is the first that is met so far.
       inline void try_ray(
-        const world &w, uint32 slot, const vec3 &from, const vec3 &move, const body_filter &f,
-        ray_body &best
+        const searched_world &w, uint32 slot, const vec3 &from, const vec3 &move,
+        const body_filter &f, ray_body &best
       ) {
-        const body &b = w.bodies[slot];
+        const searched_body b = body_in( w, slot );
         if( !passes( b, slot, f ) ) {
           return;
         }
@@ -67795,10 +68088,11 @@ namespace styx {
       }
 
       inline void try_cast(
-        const world &w, uint32 slot, const geometric::shape &s, const geometric::shape_motion &m,
-        const body_filter &f, const geometric::cast_options &o, cast_body &best
+        const searched_world &w, uint32 slot, const geometric::shape &s,
+        const geometric::shape_motion &m, const body_filter &f, const geometric::cast_options &o,
+        cast_body &best
       ) {
-        const body &b = w.bodies[slot];
+        const searched_body b = body_in( w, slot );
         if( !passes( b, slot, f ) ) {
           return;
         }
@@ -67840,15 +68134,15 @@ namespace styx {
       // The bodies that may be within the search's reach, by slot, as the arena's last block. The
       // list holds up to twice what it needs and all bodies that are close while it is made.
       inline col::slice<uint32> slots_reached(
-        const world &w, const search_shape &q, const body_filter &f, mem::arena_ref arena
+        const searched_world &w, const search_shape &q, const body_filter &f, mem::arena_ref arena
       ) {
-        if( w.broad.options.enabled ) {
+        if( w.trees != nullptr ) {
           const geometric::slot_list l =
-            slots_near( w.broad.trees, grown( q.box, q.reach / 2 ), f.kinds, arena );
+            slots_near( *w.trees, grown( q.box, q.reach / 2 ), f.kinds, arena );
           usize count = 0;
           for( usize i = 0; i < l.count; ++i ) {
             const uint32 slot = l.data[i];
-            if( may_reach( q, w.bodies[slot], slot, f ) ) {
+            if( may_reach( q, body_in( w, slot ), slot, f ) ) {
               l.data[count++] = slot;
             }
           }
@@ -67856,12 +68150,108 @@ namespace styx {
           return col::slice<uint32>{ count > 0 ? l.data : nullptr, count };
         }
         col::slice<uint32> found{ nullptr, 0 };
-        for( uint32 i = 0; i < w.body_count; ++i ) {
-          if( may_reach( q, w.bodies[i], i, f ) ) {
+        for( uint32 i = 0; i < w.count; ++i ) {
+          if( may_reach( q, body_in( w, i ), i, f ) ) {
             add_slot( found, i, arena );
           }
         }
         return found;
+      }
+
+      // ---- The searches of queries.h, in either kind of world ----
+
+      inline col::slice<uint32> all_within(
+        const searched_world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+        mem::arena_ref arena
+      ) {
+        const col::slice<uint32> close = slots_reached( w, searched( s, reach ), f, arena );
+        usize                    count = 0;
+        for( usize i = 0; i < close.count; ++i ) {
+          const uint32 slot = close.data[i];
+          if( is_within( s, body_in( w, slot ), std::fmax( reach, 0.0 ) ) ) {
+            close.data[count++] = slot;
+          }
+        }
+        arena.pop( ( close.count - count ) * sizeof( uint32 ) );
+        return col::slice<uint32>{ close.data, count };
+      }
+
+      inline closest_body closest_in(
+        const searched_world &w, const geometric::shape &s, fp64 reach, const body_filter &f
+      ) {
+        search_shape q = searched( s, reach );
+        closest_body best;
+        best.slot = no_body;
+        best.part = 0;
+        best.d    = geometric::distance_res{};
+        if( w.trees != nullptr ) {
+          const geometric::axis_boxf at = geometric::rounded_out( box_of( s, 0 ) );
+          for( uint32 tree = 0; tree < 2; ++tree ) {
+            const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
+            const uint32 root = w.trees->tree[tree].root;
+            if( ( f.kinds & kind ) != 0 && root != geometric::no_box ) {
+              find_closest_in_node( w, root, reach, f, at, q, best );
+            }
+          }
+          return best;
+        }
+        for( uint32 i = 0; i < w.count; ++i ) {
+          try_closest( w, i, reach, f, q, best );
+        }
+        return best;
+      }
+
+      inline ray_body first_on_ray(
+        const searched_world &w, const vec3 &from, const vec3 &move, const body_filter &f
+      ) {
+        ray_body best;
+        best.slot = no_body;
+        best.part = 0;
+        best.hit = geometric::ray_res{ geometric::cast_missed, 0, 1, from + move, vec3( 0, 0, 0 ) };
+        if( w.trees != nullptr ) {
+          const geometric::box_trees &trees = *w.trees;
+          // more than a hit is found early by
+          const geometric::axis_box box = grown( geometric::axis_box{ from, from }, linear_slop );
+          geometric::box_search     q   = search_path( trees, f.kinds, box, move );
+          geometric::box_met        m   = next_met( trees, q, 1 );
+          for( ; m.slot != geometric::no_box; m = next_met( trees, q, best.hit.time ) ) {
+            try_ray( w, m.slot, from, move, f, best );
+          }
+          return best;
+        }
+        for( uint32 i = 0; i < w.count; ++i ) {
+          try_ray( w, i, from, move, f, best );
+        }
+        return best;
+      }
+
+      inline cast_body first_in_way(
+        const searched_world &w, const geometric::shape &s, const geometric::shape_motion &m,
+        const body_filter &f, const geometric::cast_options &o
+      ) {
+        cast_body best;
+        best.slot       = no_body;
+        best.part       = 0;
+        best.hit        = geometric::cast_res{};
+        best.hit.status = geometric::cast_missed;
+        best.hit.time   = 1;
+        if( w.trees != nullptr ) {
+          const geometric::box_trees &trees = *w.trees;
+          // whichever way it has turned, and as far from it as it touches
+          const fp64 more = len( m.turn ) * m.arm + o.touch + linear_slop;
+
+          geometric::box_search q =
+            search_path( trees, f.kinds, grown( box_of( s ), more ), m.move );
+          geometric::box_met at = next_met( trees, q, 1 );
+          for( ; at.slot != geometric::no_box; at = next_met( trees, q, best.hit.time ) ) {
+            try_cast( w, at.slot, s, m, f, o, best );
+          }
+          return best;
+        }
+        for( uint32 i = 0; i < w.count; ++i ) {
+          try_cast( w, i, s, m, f, o, best );
+        }
+        return best;
       }
     } // namespace helpers
   } // namespace physics
@@ -67873,100 +68263,70 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     ) {
-      return helpers::slots_reached( w, helpers::searched( s, reach ), f, arena );
+      return helpers::slots_reached(
+        helpers::search_in( w ), helpers::searched( s, reach ), f, arena
+      );
     }
 
     inline col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     ) {
-      const col::slice<uint32> close = find_near( w, s, reach, f, arena );
-      usize                    count = 0;
-      for( usize i = 0; i < close.count; ++i ) {
-        const uint32 slot = close.data[i];
-        if( helpers::is_within( s, w.bodies[slot], std::fmax( reach, 0.0 ) ) ) {
-          close.data[count++] = slot;
-        }
-      }
-      arena.pop( ( close.count - count ) * sizeof( uint32 ) );
-      return col::slice<uint32>{ close.data, count };
+      return helpers::all_within( helpers::search_in( w ), s, reach, f, arena );
     }
 
     inline closest_body find_closest(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
     ) {
-      helpers::search_shape q = helpers::searched( s, reach );
-      closest_body          best;
-      best.slot = no_body;
-      best.part = 0;
-      best.d    = geometric::distance_res{};
-      if( w.broad.options.enabled ) {
-        const geometric::axis_boxf at = geometric::rounded_out( helpers::box_of( s, 0 ) );
-        for( uint32 tree = 0; tree < 2; ++tree ) {
-          const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
-          const uint32 root = w.broad.trees.tree[tree].root;
-          if( ( f.kinds & kind ) != 0 && root != geometric::no_box ) {
-            helpers::find_closest_in_node( w, root, reach, f, at, q, best );
-          }
-        }
-        return best;
-      }
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        helpers::try_closest( w, i, reach, f, q, best );
-      }
-      return best;
+      return helpers::closest_in( helpers::search_in( w ), s, reach, f );
     }
 
     inline ray_body cast_ray(
       const world &w, const vec3 &from, const vec3 &move, const body_filter &f
     ) {
-      ray_body best;
-      best.slot = no_body;
-      best.part = 0;
-      best.hit  = geometric::ray_res{ geometric::cast_missed, 0, 1, from + move, vec3( 0, 0, 0 ) };
-      if( w.broad.options.enabled ) {
-        const geometric::box_trees &trees = w.broad.trees;
-        // more than a hit is found early by
-        const geometric::axis_box box = grown( geometric::axis_box{ from, from }, linear_slop );
-        geometric::box_search     q   = search_path( trees, f.kinds, box, move );
-        geometric::box_met        m   = next_met( trees, q, 1 );
-        for( ; m.slot != geometric::no_box; m = next_met( trees, q, best.hit.time ) ) {
-          helpers::try_ray( w, m.slot, from, move, f, best );
-        }
-        return best;
-      }
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        helpers::try_ray( w, i, from, move, f, best );
-      }
-      return best;
+      return helpers::first_on_ray( helpers::search_in( w ), from, move, f );
     }
 
     inline cast_body cast_shape(
       const world &w, const geometric::shape &s, const geometric::shape_motion &m,
       const body_filter &f, const geometric::cast_options &o
     ) {
-      cast_body best;
-      best.slot       = no_body;
-      best.part       = 0;
-      best.hit        = geometric::cast_res{};
-      best.hit.status = geometric::cast_missed;
-      best.hit.time   = 1;
-      if( w.broad.options.enabled ) {
-        const geometric::box_trees &trees = w.broad.trees;
-        // whichever way it has turned, and as far from it as it touches
-        const fp64 more = len( m.turn ) * m.arm + o.touch + linear_slop;
+      return helpers::first_in_way( helpers::search_in( w ), s, m, f, o );
+    }
 
-        geometric::box_search q = search_path( trees, f.kinds, grown( box_of( s ), more ), m.move );
-        geometric::box_met    at = next_met( trees, q, 1 );
-        for( ; at.slot != geometric::no_box; at = next_met( trees, q, best.hit.time ) ) {
-          helpers::try_cast( w, at.slot, s, m, f, o, best );
-        }
-        return best;
-      }
-      for( uint32 i = 0; i < w.body_count; ++i ) {
-        helpers::try_cast( w, i, s, m, f, o, best );
-      }
-      return best;
+    inline col::slice<uint32> find_near(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    ) {
+      return helpers::slots_reached(
+        helpers::search_in( w ), helpers::searched( s, reach ), f, arena
+      );
+    }
+
+    inline col::slice<uint32> find_within(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    ) {
+      return helpers::all_within( helpers::search_in( w ), s, reach, f, arena );
+    }
+
+    inline closest_body find_closest(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f
+    ) {
+      return helpers::closest_in( helpers::search_in( w ), s, reach, f );
+    }
+
+    inline ray_body cast_ray(
+      const still_world &w, const vec3 &from, const vec3 &move, const body_filter &f
+    ) {
+      return helpers::first_on_ray( helpers::search_in( w ), from, move, f );
+    }
+
+    inline cast_body cast_shape(
+      const still_world &w, const geometric::shape &s, const geometric::shape_motion &m,
+      const body_filter &f, const geometric::cast_options &o
+    ) {
+      return helpers::first_in_way( helpers::search_in( w ), s, m, f, o );
     }
 
     inline col::slice<body_pair> find_pairs_of(
@@ -67978,9 +68338,10 @@ namespace styx {
       }
       const helpers::search_shape q = helpers::searched( *m, reach );
       body_filter                 f;
-      f.except                       = id.slot;
-      const col::slice<uint32> found = helpers::slots_reached( w, q, f, arena );
-      usize                    count = 0;
+      f.except = id.slot;
+      const col::slice<uint32> found =
+        helpers::slots_reached( helpers::search_in( w ), q, f, arena );
+      usize count = 0;
       for( usize i = 0; i < found.count; ++i ) {
         const uint32 slot = found.data[i];
         if( helpers::may_collide( w, id.slot, slot ) ) {
@@ -69623,118 +69984,6 @@ namespace styx {
         h->again   = helpers::is_hit( b.last, o );
       }
       return out;
-    }
-  } // namespace physics
-} // namespace styx
-
-
-namespace styx {
-  namespace physics {
-    // Where the bodies were after a step, copied out of the world for what draws them. A step can
-    // then be under way while the last ones are drawn: the world must be left alone meanwhile, but
-    // the copies needn't.
-    //
-    //   body_poses a = make_poses( capacity, memory ), b = make_poses( capacity, memory );
-    //   // for each step:
-    //   swap a and b;
-    //   step( w, state, dt, o, scratch );
-    //   copy_poses( w, b );
-    //   // for each frame, `along` the way from the step before the latest to the latest, 0 to 1:
-    //   for( uint32 i = 0; i < b.count; ++i ) {
-    //     if( b.bodies[i].generation != 0 ) {
-    //       draw( b.bodies[i].lasting_id, pose_between( a, b, i, along ) );
-    //     }
-    //   }
-    //
-    // How many copies there are, when they are taken and on which thread is up to the caller. To
-    // draw while a step runs takes three: the two that are drawn between, and one for the step to
-    // be copied to.
-
-    // A body as it was when copied.
-    struct body_pose {
-      pose   at;
-      uint64 lasting_id; // the caller's own number for it (body)
-      uint32 generation; // the id's, with the slot as its place in the copy; 0 in a free slot
-      bool   asleep;
-      bool   moves; // neither asleep nor static
-    };
-
-    struct body_poses {
-      body_pose *bodies; // by slot
-      uint32     count;  // slots, free ones included
-      uint32     capacity;
-      vec3       shifted; // the world's own, which pose_between goes by
-    };
-
-    // Room for a world of so many bodies, 96 bytes for each, and none in it yet.
-    body_poses make_poses( uint32 bodies, mem::arena_ref memory );
-
-    // Copies all bodies' poses: 0.04 ms for 10,000. The room must be for as many as the world's:
-    // less is reported through STYX_MEM_FAIL, then abort.
-    void copy_poses( const world &w, body_poses &to );
-
-    // Where the body in a slot of `to` is `along` the way there from `from`, 0 to 1. One that
-    // wasn't there then, perhaps as another had the slot, is where it is in `to`.
-    //
-    // When the origin moved in between (move_origin), as it does in a grid, the way starts where
-    // that put it: all is relative to the origin that `to` has, and so must the camera be. A body
-    // that the caller moved by hand slides there; to have it jump, write its new pose into `from`
-    // too.
-    pose pose_between( const body_poses &from, const body_poses &to, uint32 slot, fp64 along );
-
-    // The same for two poses. The turn goes the shorter way, about its axis (nlerp), so a body that
-    // turns by more than half a round in a step seems to turn the other way.
-    pose pose_between( const pose &from, const pose &to, fp64 along );
-  } // namespace physics
-} // namespace styx
-
-
-
-namespace styx {
-  namespace physics {
-    inline body_poses make_poses( uint32 bodies, mem::arena_ref memory ) {
-      return body_poses{ memory.push_array<body_pose>( bodies ), 0, bodies, vec3( 0, 0, 0 ) };
-    }
-
-    inline void copy_poses( const world &w, body_poses &to ) {
-      if( to.capacity < w.body_count ) {
-        helpers::world_full( "poses", to.capacity );
-      }
-      to.count   = w.body_count;
-      to.shifted = w.shifted;
-      for( uint32 i = 0; i < to.count; ++i ) {
-        const body &b = w.bodies[i];
-        body_pose  &p = to.bodies[i];
-        p.at          = pose{ b.position, b.rotation };
-        p.lasting_id  = b.lasting_id;
-        p.generation  = b.used ? b.generation : 0;
-        p.asleep      = b.asleep;
-        p.moves       = b.inverse_mass != 0;
-      }
-    }
-
-    inline pose pose_between( const pose &from, const pose &to, fp64 along ) {
-      if( from.position == to.position && from.rotation == to.rotation ) {
-        return to; // to the bit, so that what lies still does so on the screen
-      }
-      return pose{
-        from.position + ( to.position - from.position ) * along,
-        nlerp( from.rotation, to.rotation, along )
-      };
-    }
-
-    inline pose pose_between(
-      const body_poses &from, const body_poses &to, uint32 slot, fp64 along
-    ) {
-      const body_pose &b = to.bodies[slot];
-      if( slot >= from.count || from.bodies[slot].generation != b.generation ) {
-        return b.at;
-      }
-      pose a = from.bodies[slot].at;
-      if( !( from.shifted == to.shifted ) ) {
-        a.position += to.shifted - from.shifted;
-      }
-      return pose_between( a, b.at, along );
     }
   } // namespace physics
 } // namespace styx

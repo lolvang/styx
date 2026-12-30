@@ -20,6 +20,7 @@
 #include "../physics/queries_test.h"
 #include "../physics/readme_test.h"
 #include "../physics/seams_test.h"
+#include "../physics/still_test.h"
 #include "../physics/storing_test.h"
 #include "../physics/threads_test.h"
 

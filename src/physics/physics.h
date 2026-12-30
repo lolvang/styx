@@ -8,7 +8,8 @@
 // sleeping (sleep.h), and what happens at the borders of a world of which only a part is loaded
 // (borders.h), storing the rest (storing.h) and swapping parts of it round a focus (grid.h).
 // Searches from one body or shape are in queries.h, what hit what in a step in hits.h, and the
-// bodies' poses copied out to be drawn in poses.h. Which bodies are close enough to look at is kept
+// bodies' poses copied out to be drawn in poses.h, a whole world copied out to be searched while
+// the next step runs in still.h. Which bodies are close enough to look at is kept
 // in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
@@ -33,6 +34,7 @@
 #include "sleep.h"
 #include "soft_step.h"
 #include "step.h"
+#include "still.h"
 #include "storing.h"
 
 #include "layout.h"

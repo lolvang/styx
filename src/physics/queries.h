@@ -1,6 +1,7 @@
 #pragma once
 
 #include "contacts.h"
+#include "still.h"
 
 namespace styx {
   namespace physics {
@@ -12,8 +13,10 @@ namespace styx {
     // moved any since the last step. In a world without one they look at every body there is, and
     // the time grows with their number.
     //
+    // All but the last two also search a still world (still.h), which gives what the world would
+    // have given when it was copied.
+    //
     // The shape can be a combined one too: part_a in the results says which of its parts it was.
-
 
     enum body_kinds : uint32 {
       body_kinds_static = 1,
@@ -36,11 +39,19 @@ namespace styx {
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     );
+    col::slice<uint32> find_near(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    );
 
     // The bodies that are within `reach` of the shape, by the distance between the shapes; at 0
     // those that touch or overlap it: is there room for it here? Their slots as find_near's.
     col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
+      mem::arena_ref arena
+    );
+    col::slice<uint32> find_within(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
     );
 
@@ -57,6 +68,9 @@ namespace styx {
     // (d.status is then gjk_deep, and only that is known of it).
     closest_body find_closest(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f
+    );
+    closest_body find_closest(
+      const still_world &w, const geometric::shape &s, fp64 reach, const body_filter &f
     );
 
     // The first body that a ray or a moving shape meets. The bodies are taken to stand still where
@@ -75,11 +89,18 @@ namespace styx {
     // The first body on the way from `from` to `from + move`; the lowest slot of those that are met
     // at the same time. One that the ray starts in is met at time 0. No memory.
     ray_body cast_ray( const world &w, const vec3 &from, const vec3 &move, const body_filter &f );
+    ray_body cast_ray(
+      const still_world &w, const vec3 &from, const vec3 &move, const body_filter &f
+    );
 
     // The same for a shape that moves, and may turn. One that it overlaps where it starts is met at
     // time 0, whichever way it goes. No memory.
     cast_body cast_shape(
       const world &w, const geometric::shape &s, const geometric::shape_motion &m,
+      const body_filter &f, const geometric::cast_options &o = geometric::cast_options()
+    );
+    cast_body cast_shape(
+      const still_world &w, const geometric::shape &s, const geometric::shape_motion &m,
       const body_filter &f, const geometric::cast_options &o = geometric::cast_options()
     );
 
