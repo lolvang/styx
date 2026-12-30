@@ -9068,7 +9068,6 @@ namespace styx {
 
 #ifndef STYX_LAYER_UTIL
 #define STYX_LAYER_UTIL
-#include <utility>
 
 
 namespace styx {
@@ -9603,6 +9602,8 @@ namespace styx {
 
 #undef STYX_CPUINFO_X86
 #undef STYX_CPUINFO_ARM64
+
+#include <utility>
 
 namespace styx {
   namespace util {
@@ -38096,7 +38097,6 @@ namespace styx {
 
 #include <cfloat>
 #include <cstring>
-#include <utility>
 
 #include <cmath>
 
@@ -40924,7 +40924,7 @@ namespace styx {
         Mesh &m, uint32 i0, uint32 i1, uint32 i2, uint32 i3, const vec3 &nrm, Order &order
       ) {
         if( dot( m.points[i3] - m.points[i0], nrm ) > 0 ) {
-          std::swap( i1, i2 );
+          util::swap( i1, i2 );
         }
         qh_tet t = {
           { m.add_face( i0, i1, i2 ), m.add_face( i0, i3, i1 ), m.add_face( i1, i3, i2 ),
@@ -46604,7 +46604,7 @@ namespace styx {
         }
         vec3 p = s.dirs[a], q = s.dirs[b], r = s.dirs[c];
         if( dot( cross( q - p, r - p ), p + q + r ) < 0 ) {
-          std::swap( b, c );
+          util::swap( b, c );
         }
         tris.push( dm_tri{ { a, b, c } } );
       }

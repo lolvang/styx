@@ -1436,7 +1436,6 @@ namespace styx {
 
 #ifndef STYX_LAYER_UTIL
 #define STYX_LAYER_UTIL
-#include <utility>
 
 
 namespace styx {
@@ -1971,6 +1970,8 @@ namespace styx {
 
 #undef STYX_CPUINFO_X86
 #undef STYX_CPUINFO_ARM64
+
+#include <utility>
 
 namespace styx {
   namespace util {

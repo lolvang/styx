@@ -140,7 +140,8 @@ cpu.print_support();
 
 | File | What it holds |
 |---|---|
-| `utils.h` | includes the three below, and `util::swap` |
+| `utils.h` | includes the four below |
 | `random.h`, `.inl` | the random number generators |
 | `timer.h`, `.inl` | `timer::Timer` |
 | `cpuinfo.h` | the `cpuinfo` struct |
+| `swap.h` | `util::swap` |

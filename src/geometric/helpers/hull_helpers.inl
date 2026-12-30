@@ -1,10 +1,10 @@
 #pragma once
 #include <cfloat>
 #include <cstring>
-#include <utility>
 
 #include "../../memory/copy.h"
 #include "../../memory/equal.h"
+#include "../../util/swap.h"
 #include "hooks.inl"
 #include "segment_helpers.inl"
 
@@ -2807,7 +2807,7 @@ namespace styx {
         Mesh &m, uint32 i0, uint32 i1, uint32 i2, uint32 i3, const vec3 &nrm, Order &order
       ) {
         if( dot( m.points[i3] - m.points[i0], nrm ) > 0 ) {
-          std::swap( i1, i2 );
+          util::swap( i1, i2 );
         }
         qh_tet t = {
           { m.add_face( i0, i1, i2 ), m.add_face( i0, i3, i1 ), m.add_face( i1, i3, i2 ),

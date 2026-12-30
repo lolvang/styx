@@ -1,6 +1,7 @@
 #pragma once
 #include <utility>
 
+#include "../../util/swap.h"
 #include "segment_helpers.inl"
 
 namespace styx {
@@ -313,7 +314,7 @@ namespace styx {
         }
         vec3 p = s.dirs[a], q = s.dirs[b], r = s.dirs[c];
         if( dot( cross( q - p, r - p ), p + q + r ) < 0 ) {
-          std::swap( b, c );
+          util::swap( b, c );
         }
         tris.push( dm_tri{ { a, b, c } } );
       }
