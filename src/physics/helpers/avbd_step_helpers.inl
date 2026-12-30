@@ -611,7 +611,7 @@ namespace styx {
           s.state->bodies[trees.body[q]].taken = s.iteration + 1;
         }
         for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.notes != note_none; ++q ) {
-          if( is_noted( s.notes, s.rows.noted, s.stop, trees.body[q] ) ) {
+          if( is_noted( s.notes, s.rows, s.stop, trees.body[q] ) ) {
             note_forces( trees.body[q], s.rows, s.start, s.o->tuning );
           }
         }
@@ -819,7 +819,7 @@ namespace styx {
             move_body(
               w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), s.start, s.stop
             );
-            if( is_noted( s.notes, s.rows.noted, s.stop, i ) ) {
+            if( is_noted( s.notes, s.rows, s.stop, i ) ) {
               note_forces( i, s.rows, s.start, s.o->tuning );
             }
           }
@@ -861,11 +861,13 @@ namespace styx {
         bool       notes      = s.rows.noted != nullptr && hit != nullptr;
         for( s.iteration = 0; s.iteration < o.iterations; ++s.iteration ) {
           // A group that isn't calm after its first pass here takes the others, and moves again in
-          // the next iteration if there is one. None is calm in the first iteration.
+          // the next iteration if there is one. None is calm in the first iteration. The groups
+          // without a hit don't take those passes, so the last iteration is their last move.
           const bool last = s.iteration + 1 == o.iterations;
           s.stop          = stop;
           s.notes         = !notes                   ? note_none :
                             last && !passes_on       ? note_all :
+                            last                     ? note_unhit :
                             stops && s.iteration > 0 ? note_calm :
                                                        note_none;
           ++s.pass;

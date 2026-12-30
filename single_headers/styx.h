@@ -63083,19 +63083,22 @@ namespace styx {
       // Whose forces a sweep notes for even_velocities, of the bodies in step_rows::noted. Only
       // those of a body's last move are read, and noting them costs about as much as the move.
       enum force_notes : uint32 {
-        note_none = 0, // they all move again
-        note_calm = 1, // a group that nobody has stirred yet may be done after this sweep
-        note_all  = 2,
+        note_none  = 0, // they all move again
+        note_calm  = 1, // a group that nobody has stirred yet may be done after this sweep
+        note_unhit = 2, // the same for the groups with a hit, and the others are done after it
+        note_all   = 3,
       };
 
+      // Whether a group is stirred yet depends on the threads' timing. So where it isn't noted for
+      // that it has to move again, and be noted then.
       inline bool is_noted(
-        force_notes notes, const uint8 *noted, const wide_stop &stop, uint32 i
+        force_notes notes, const step_rows &rows, const wide_stop &stop, uint32 i
       ) {
-        if( notes == note_none || noted == nullptr || !noted[i] ) {
+        if( notes == note_none || rows.noted == nullptr || !rows.noted[i] ) {
           return false;
         }
-        return notes == note_all ||
-               stop.stirred[stop.group[i]].load( std::memory_order_relaxed ) == 0;
+        const bool ends = notes == note_all || ( notes == note_unhit && !rows.hit[i] );
+        return ends || stop.stirred[stop.group[i]].load( std::memory_order_relaxed ) == 0;
       }
 
       // What a body's stiffness is shared out over: the weights of those it touches or is joined
@@ -63581,7 +63584,7 @@ namespace styx {
           uint32 noted = 0;
           for( uint32 i = 0; i < F::width && notes != note_none; ++i ) {
             const bool on = ( active >> i & 1 ) != 0;
-            noted |= on && is_noted( notes, rows.noted, stop, b.index[i] ) ? 1u << i : 0;
+            noted |= on && is_noted( notes, rows, stop, b.index[i] ) ? 1u << i : 0;
           }
           if( noted != 0 ) {
             note_forces( b, noted, rows );
@@ -65057,7 +65060,7 @@ namespace styx {
           s.state->bodies[trees.body[q]].taken = s.iteration + 1;
         }
         for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.notes != note_none; ++q ) {
-          if( is_noted( s.notes, s.rows.noted, s.stop, trees.body[q] ) ) {
+          if( is_noted( s.notes, s.rows, s.stop, trees.body[q] ) ) {
             note_forces( trees.body[q], s.rows, s.start, s.o->tuning );
           }
         }
@@ -65265,7 +65268,7 @@ namespace styx {
             move_body(
               w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), s.start, s.stop
             );
-            if( is_noted( s.notes, s.rows.noted, s.stop, i ) ) {
+            if( is_noted( s.notes, s.rows, s.stop, i ) ) {
               note_forces( i, s.rows, s.start, s.o->tuning );
             }
           }
@@ -65307,11 +65310,13 @@ namespace styx {
         bool       notes      = s.rows.noted != nullptr && hit != nullptr;
         for( s.iteration = 0; s.iteration < o.iterations; ++s.iteration ) {
           // A group that isn't calm after its first pass here takes the others, and moves again in
-          // the next iteration if there is one. None is calm in the first iteration.
+          // the next iteration if there is one. None is calm in the first iteration. The groups
+          // without a hit don't take those passes, so the last iteration is their last move.
           const bool last = s.iteration + 1 == o.iterations;
           s.stop          = stop;
           s.notes         = !notes                   ? note_none :
                             last && !passes_on       ? note_all :
+                            last                     ? note_unhit :
                             stops && s.iteration > 0 ? note_calm :
                                                        note_none;
           ++s.pass;

@@ -324,6 +324,39 @@ namespace styx {
       }
     }
 
+    // Such a lever moves the same whether or not something hits the ground far away. In a step with
+    // a hit anywhere the forces of a group without one were noted only for the bodies swept before
+    // one of them moved, which on threads went by their timing.
+    TEST_CASE( "physics_avbd_hit_elsewhere_changes_nothing" ) {
+      for( uint32 k = 0; k < 4; ++k ) {
+        CAPTURE( k );
+        avbd_scene calm( 8 ), other( 8 );
+        for( avbd_scene *s : { &calm, &other } ) {
+          s->o.avbd.lanes = k % 2 == 0 ? 4 : 8;
+          const vec3 plank( 3, 0.1, 0.5 ), edge( 0.15, 0.4, 0.5 ), crate( 0.4, 0.2, 0.4 );
+          s->add( geo::make_box( vec3( 0, 0, 0 ), quat::identity(), plank ), k < 2 ? 213 : 60 );
+          s->add( geo::make_box( vec3( 2.5, 0.3, 0 ), quat::identity(), crate ), 1000 );
+          s->add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), edge ), 0 );
+          s->add( geo::make_box( vec3( 50, -0.5, 0 ), quat::identity(), vec3( 0.5 ) ), 0 );
+          s->add_cube( vec3( 50, 5, 0 ), 1000 );
+        }
+        uint32 different = 0;
+        for( uint32 n = 0; n < 40; ++n ) {
+          calm.w.bodies[4].position  = vec3( 50, 5, 0 );
+          calm.w.bodies[4].velocity  = vec3( 0, 0, 0 );
+          other.w.bodies[4].position = vec3( 50, 0.51, 0 );
+          other.w.bodies[4].velocity = vec3( 0, -8, 0 );
+          calm.run( 1 );
+          other.run( 1 );
+          for( uint32 i = 0; i < 2; ++i ) {
+            const body &a = calm.w.bodies[i], &b = other.w.bodies[i];
+            different += len( a.position - b.position ) + len( a.velocity - b.velocity ) > 0;
+          }
+        }
+        CHECK( different == 0 );
+      }
+    }
+
     // A crate thrown at a hanging chain neither pulls its joints apart nor gets energy from them.
     TEST_CASE( "physics_avbd_chain_is_hit" ) {
       avbd_scene s( 8 );

@@ -127,19 +127,22 @@ namespace styx {
       // Whose forces a sweep notes for even_velocities, of the bodies in step_rows::noted. Only
       // those of a body's last move are read, and noting them costs about as much as the move.
       enum force_notes : uint32 {
-        note_none = 0, // they all move again
-        note_calm = 1, // a group that nobody has stirred yet may be done after this sweep
-        note_all  = 2,
+        note_none  = 0, // they all move again
+        note_calm  = 1, // a group that nobody has stirred yet may be done after this sweep
+        note_unhit = 2, // the same for the groups with a hit, and the others are done after it
+        note_all   = 3,
       };
 
+      // Whether a group is stirred yet depends on the threads' timing. So where it isn't noted for
+      // that it has to move again, and be noted then.
       inline bool is_noted(
-        force_notes notes, const uint8 *noted, const wide_stop &stop, uint32 i
+        force_notes notes, const step_rows &rows, const wide_stop &stop, uint32 i
       ) {
-        if( notes == note_none || noted == nullptr || !noted[i] ) {
+        if( notes == note_none || rows.noted == nullptr || !rows.noted[i] ) {
           return false;
         }
-        return notes == note_all ||
-               stop.stirred[stop.group[i]].load( std::memory_order_relaxed ) == 0;
+        const bool ends = notes == note_all || ( notes == note_unhit && !rows.hit[i] );
+        return ends || stop.stirred[stop.group[i]].load( std::memory_order_relaxed ) == 0;
       }
 
       // What a body's stiffness is shared out over: the weights of those it touches or is joined
@@ -625,7 +628,7 @@ namespace styx {
           uint32 noted = 0;
           for( uint32 i = 0; i < F::width && notes != note_none; ++i ) {
             const bool on = ( active >> i & 1 ) != 0;
-            noted |= on && is_noted( notes, rows.noted, stop, b.index[i] ) ? 1u << i : 0;
+            noted |= on && is_noted( notes, rows, stop, b.index[i] ) ? 1u << i : 0;
           }
           if( noted != 0 ) {
             note_forces( b, noted, rows );
