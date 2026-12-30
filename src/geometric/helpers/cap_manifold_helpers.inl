@@ -2042,8 +2042,9 @@ namespace styx {
             pts, np, *wk.sa, *wk.sb, *wk.history, wk.options->warm_reach * wk.margin, scratch
           );
         }
-        uint32 picked =
-          reduce( pts, np, n, pick, wk.options->far_pick, old, wk.options->pick_keep );
+        uint32 picked = reduce(
+          pts, np, n, pick, wk.options->far_pick, old, wk.options->pick_keep, 0.02 * wk.margin
+        );
         if( wk.history->count > 0 && old == nullptr ) {
           picked = warm_pick(
             pts, np, n, f, pick, picked, *wk.sa, *wk.sb, *wk.history,

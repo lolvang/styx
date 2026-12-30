@@ -284,7 +284,19 @@ namespace styx {
       return same;
     }
 
-    // A table on a floor stands on four legs, and each goes on from its own points.
+    inline manifold_options each_by_itself() {
+      manifold_options o;
+      o.merged.enabled = false;
+      return o;
+    }
+    inline cap_manifold_options each_cap_by_itself() {
+      cap_manifold_options o;
+      o.merged.enabled = false;
+      return o;
+    }
+
+    // A table on a floor stands on four legs. Asked for each by itself, each goes on from its own
+    // points.
     TEST_CASE( "combined: a table has a contact at each leg" ) {
       mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
       const quat         none = quat::identity();
@@ -300,8 +312,11 @@ namespace styx {
       const shape floor               = make_box( vec3( 0, -0.499, 0 ), none, vec3( 5, 0.5, 5 ) );
       const col::slice<contact_res> c = contact( table, floor, arena );
       REQUIRE( c.count == 4 );
-      const col::slice<manifold_res> m = manifold( table, floor, arena );
-      const col::slice<manifold_res> o = cap_manifold( floor, table, arena );
+      const vec3                     guess( 0, 0, 0 );
+      const manifold_options         each = each_by_itself();
+      const col::slice<manifold_res> m    = manifold( table, floor, arena, 0.01, guess, {}, each );
+      const col::slice<manifold_res> o =
+        cap_manifold( floor, table, arena, 0.01, guess, {}, each_cap_by_itself() );
       REQUIRE( m.count == 4 );
       REQUIRE( o.count == 4 );
       for( uint32 i = 0; i < 4; ++i ) {
@@ -317,15 +332,14 @@ namespace styx {
         manifold_histories_of( { m.data, m.count }, table, floor, arena );
       // hardly moved: each leg goes on with its own points, where there are any
       table.rotation = norm( quat( 0, 0, 1e-6, 1 ) );
-      const vec3                     guess( 0, 0, 0 );
       const col::slice<manifold_res> n =
-        manifold( table, floor, arena, 0.01, guess, { last.data, last.count } );
+        manifold( table, floor, arena, 0.01, guess, { last.data, last.count }, each );
       REQUIRE( n.count == 4 );
       for( uint32 i = 0; i < 4; ++i ) {
         CHECK( n.data[i].still_frames == 1 );
       }
       const col::slice<manifold_res> some =
-        manifold( table, floor, arena, 0.01, guess, { last.data + 2, 2 } );
+        manifold( table, floor, arena, 0.01, guess, { last.data + 2, 2 }, each );
       REQUIRE( some.count == 4 );
       for( uint32 i = 0; i < 4; ++i ) {
         CHECK( some.data[i].still_frames == ( i < 2 ? 0u : 1u ) );
@@ -335,6 +349,137 @@ namespace styx {
       CHECK( manifold( parts[1], floor, arena ).count == 1 );
       CHECK( contact( parts[0], floor, arena ).count == 0 );
       CHECK( manifold( parts[0], floor, arena ).count == 0 );
+    }
+
+    // Together the legs have one manifold, with a point under the outer corner of each.
+    TEST_CASE( "combined: a table stands on a point under each leg" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      const quat         none = quat::identity();
+      const vec3         leg( 0.05, 0.4, 0.05 );
+      const shape        parts[5] = {
+        make_box( vec3( 0, 0.85, 0 ), none, vec3( 1, 0.05, 0.6 ) ),
+        make_box( vec3( -0.9, 0.4, -0.5 ), none, leg ),
+        make_box( vec3( 0.9, 0.4, -0.5 ), none, leg ),
+        make_box( vec3( -0.9, 0.4, 0.5 ), none, leg ),
+        make_box( vec3( 0.9, 0.4, 0.5 ), none, leg ),
+      };
+      shape       table = make_combined( parts, 5, arena, scratch );
+      const shape floor = make_box( vec3( 0, -0.499, 0 ), none, vec3( 5, 0.5, 5 ) );
+      for( uint32 cap = 0; cap < 2; ++cap ) {
+        for( uint32 swapped = 0; swapped < 2; ++swapped ) {
+          CAPTURE( cap, swapped );
+          const shape                   &a = swapped ? floor : table, &b = swapped ? table : floor;
+          const col::slice<manifold_res> m =
+            cap ? cap_manifold( a, b, arena ) : manifold( a, b, arena );
+          REQUIRE( m.count == 1 );
+          const manifold_res &r = m.data[0];
+          CHECK( r.normal.y == Approx( swapped ? -1 : 1 ) );
+          CHECK( r.contact.distance == Approx( -0.001 ) );
+          CHECK( r.contact.part_a + r.contact.part_b == 1 ); // the first leg
+          REQUIRE( r.count == 4 );
+          uint32 under = 0; // which corners
+          for( uint32 k = 0; k < 4; ++k ) {
+            const vec3 p = r.points[k].point_a;
+            CHECK( std::fabs( p.x ) == Approx( 0.94 ) ); // the margin in from the edge
+            CHECK( std::fabs( p.z ) == Approx( 0.54 ) );
+            under |= 1u << ( ( p.x > 0 ? 1 : 0 ) + ( p.z > 0 ? 2 : 0 ) );
+          }
+          CHECK( under == 15 );
+          // hardly moved: the same points once more. Moved further: found again
+          const col::slice<manifold_history> last =
+            manifold_histories_of( { m.data, m.count }, a, b, arena );
+          for( uint32 moved = 0; moved < 2; ++moved ) {
+            shape c = a;
+            c.position.x += moved ? 0.01 : 1e-5;
+            const vec3                     no( 0, 0, 0 );
+            const col::slice<manifold_res> n =
+              cap ? cap_manifold( c, b, arena, 0.01, no, { last.data, last.count } ) :
+                    manifold( c, b, arena, 0.01, no, { last.data, last.count } );
+            REQUIRE( n.count == 1 );
+            CHECK( n.data[0].count == 4 );
+            CHECK( n.data[0].still_frames == ( moved ? 0u : 1u ) );
+          }
+        }
+      }
+    }
+
+    // A cube of many blocks in the corner of a floor and two walls that are one shape: three
+    // manifolds, and none from where the blocks or the walls meet.
+    TEST_CASE( "combined: a normal for each side that is touched" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      const quat         none     = quat::identity();
+      const shape        sides[3] = {
+        make_box( vec3( 4, -1, 4 ), none, vec3( 5, 1, 5 ) ),
+        make_box( vec3( -1, 4, 4 ), none, vec3( 1, 4, 5 ) ),
+        make_box( vec3( 5, 4, -1 ), none, vec3( 5, 4, 1 ) ),
+      };
+      const shape corner = make_combined( sides, 3, arena, scratch );
+      shape       cells[64];
+      for( uint32 i = 0; i < 64; ++i ) {
+        const vec3 at( i % 4 + 0.5, i / 4 % 4 + 0.5, i / 16 + 0.5 );
+        cells[i] = make_box( at * 0.25 - vec3( 0.001 ), none, vec3( 0.125 ) );
+      }
+      const shape                    cube = make_combined( cells, 64, arena, scratch );
+      const col::slice<manifold_res> m    = manifold( cube, corner, arena );
+      REQUIRE( m.count == 3 );
+      vec3 sum( 0, 0, 0 );
+      for( uint32 i = 0; i < 3; ++i ) {
+        sum = sum + m.data[i].normal;
+        CHECK( m.data[i].count == 4 );
+        CHECK( m.data[i].contact.distance == Approx( -0.001 ) );
+        for( uint32 k = 0; k < i; ++k ) {
+          CHECK( std::fabs( dot( m.data[i].normal, m.data[k].normal ) ) < 1e-9 );
+        }
+      }
+      CHECK( len( sum - vec3( 1, 1, 1 ) ) < 1e-9 );
+    }
+
+    // Told what it found the frame before, it asks only the outer parts, and finds what it does
+    // when it asks them all: how deep the shapes are, and how wide they stand.
+    TEST_CASE( "combined: the outer parts are enough" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 23 );
+      const quat         none = quat::identity();
+      const vec3         no( 0, 0, 0 );
+      shape              cells[125];
+      for( uint32 i = 0; i < 125; ++i ) {
+        const vec3 at( i % 5 - 2.0, i / 5 % 5 - 2.0, i / 25 - 2.0 );
+        cells[i] = make_box( at * 0.2, none, vec3( 0.1 ) );
+      }
+      shape       block = make_combined( cells, 125, arena, scratch );
+      const shape slab  = make_box( vec3( 0, -1, 0 ), none, vec3( 5, 1, 5 ) );
+      const usize mark  = arena.pos();
+      uint32      wrong = 0;
+      for( uint32 pass = 0; pass < 60; ++pass ) {
+        shape under                              = pass % 2 == 0 ? slab : block;
+        under.position.y                         = pass % 2 == 0 ? -1 : -0.5;
+        const vec3 tilt                          = random_point( rng, 0.002 );
+        block.position                           = vec3( 0.3 * tilt.x / 0.002, 0.499, 0.1 );
+        block.rotation                           = norm( quat( tilt.x, tilt.y * 100, tilt.z, 1 ) );
+        const col::slice<manifold_res>     first = manifold( block, under, arena );
+        const col::slice<manifold_history> last =
+          manifold_histories_of( { first.data, first.count }, block, under, arena );
+        block.position                     = block.position + random_point( rng, 0.002 );
+        const col::slice<manifold_res> all = manifold( block, under, arena );
+        const col::slice<manifold_res> outer =
+          manifold( block, under, arena, 0.01, no, { last.data, last.count } );
+        wrong += first.count != 1 || all.count != 1 || outer.count != 1;
+        if( all.count == 1 && outer.count == 1 ) {
+          const manifold_res &m = all.data[0], &n = outer.data[0];
+          fp64                wide[2] = { 0, 0 };
+          for( uint32 k = 0; k < m.count; ++k ) {
+            wide[0] = std::fmax( wide[0], len( m.points[k].point_b - m.points[0].point_b ) );
+          }
+          for( uint32 k = 0; k < n.count; ++k ) {
+            wide[1] = std::fmax( wide[1], len( n.points[k].point_b - n.points[0].point_b ) );
+          }
+          wrong += n.still_frames != 0 || dot( m.normal, n.normal ) < 0.9999;
+          wrong += std::fabs( m.contact.distance - n.contact.distance ) > 0.0003;
+          wrong += wide[1] < 0.85 * wide[0]; // the points it had are favoured
+        }
+        arena.pop( arena.pos() - mark );
+      }
+      CHECK( wrong == 0 );
     }
 
     // What is added to a combined core's radius grows each part by it.
@@ -391,6 +536,7 @@ namespace styx {
       mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 145 );
       uint32 wrong = 0, touched = 0, apart = 0, met = 0, near_by = 0, ahead = 0, several = 0;
+      uint32 merged = 0, shallower = 0;
       for( uint32 pass = 0; pass < 1200; ++pass ) {
         const uint32 count[2] = { counts[pass % 5], counts[pass / 5 % 5] };
         shape        s[2];
@@ -409,12 +555,16 @@ namespace styx {
         const shape_motion   back = make_motion( a, random_point( rng, 1 ), -spin );
         const contact_motion m    = { back.move, move, 0.1, 0.05, 0.3 };
 
-        const distance_res             d  = distance( a, b );
-        const cast_res                 c  = cast( a, back, b, goes );
-        const col::slice<contact_res>  t  = contact( a, b, scratch );
-        const col::slice<contact_res>  l  = contact( a, b, scratch, 0.01, none, &m );
-        const col::slice<manifold_res> f  = manifold( a, b, scratch );
-        const col::slice<manifold_res> h  = cap_manifold( a, b, scratch );
+        const distance_res             d = distance( a, b );
+        const cast_res                 c = cast( a, back, b, goes );
+        const col::slice<contact_res>  t = contact( a, b, scratch );
+        const col::slice<contact_res>  l = contact( a, b, scratch, 0.01, none, &m );
+        const col::slice<manifold_res> f =
+          manifold( a, b, scratch, 0.01, none, {}, each_by_itself() );
+        const col::slice<manifold_res> h =
+          cap_manifold( a, b, scratch, 0.01, none, {}, each_cap_by_itself() );
+        const col::slice<manifold_res> u         = manifold( a, b, scratch );
+        fp64                           deep_each = 1, deep_all = 1; // the deepest point of either
         usize                          nt = 0, nl = 0, nf = 0, nh = 0; // the next of each
         fp64                           closest = 1e30, time = 2;
         bool                           deep = false, within = false, meets = false;
@@ -464,6 +614,22 @@ namespace styx {
             }
           }
         }
+        // put together: fewer, no two along one normal, and each point one of theirs
+        wrong += ( u.count > 0 ) != ( f.count > 0 ) || u.count > f.count;
+        for( usize i = 0; i < f.count; ++i ) {
+          for( uint32 k = 0; k < f.data[i].count; ++k ) {
+            deep_each = std::fmin( deep_each, f.data[i].points[k].distance );
+          }
+        }
+        for( usize i = 0; i < u.count; ++i ) {
+          const manifold_res &r = u.data[i];
+          wrong += r.count == 0 || std::fabs( len( r.normal ) - 1 ) > 1e-9;
+          for( uint32 k = 0; k < r.count; ++k ) {
+            deep_all = std::fmin( deep_all, r.points[k].distance );
+          }
+        }
+        shallower += deep_all > deep_each + 1e-9; // it was held by one along another normal
+        merged += u.count < f.count;
         wrong += ( d.status == gjk_deep ) != deep;
         wrong += !deep && std::fabs( d.distance - closest ) > 1e-9;
         if( !deep ) { // the parts that it names are that far apart
@@ -501,6 +667,8 @@ namespace styx {
         arena.reset();
       }
       CHECK( wrong == 0 );
+      CHECK( merged > 10 );
+      CHECK( shallower < 5 );
       CHECK( several > 50 );
       CHECK( touched > 100 );
       CHECK( apart > 100 );

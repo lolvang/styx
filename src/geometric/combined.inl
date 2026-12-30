@@ -1,5 +1,6 @@
 #pragma once
 #include "helpers/combined_helpers.inl"
+#include "helpers/merge_helpers.inl"
 
 namespace styx {
   namespace geometric {
@@ -171,7 +172,8 @@ namespace styx {
       const contact_motion *motion
     ) {
       return helpers::manifolds_of(
-        a, b, arena, margin, direction, last, &options, nullptr, motion
+        helpers::manifold_question{ &a, &b, margin, direction, last, &options, nullptr, motion },
+        arena
       );
     }
 
@@ -181,7 +183,8 @@ namespace styx {
       const contact_motion *motion
     ) {
       return helpers::manifolds_of(
-        a, b, arena, margin, direction, last, nullptr, &options, motion
+        helpers::manifold_question{ &a, &b, margin, direction, last, nullptr, &options, motion },
+        arena
       );
     }
   } // namespace geometric

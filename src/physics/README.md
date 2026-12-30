@@ -125,22 +125,26 @@ It is one body, with one mass and one place, so nothing holds the parts together
 loose. The body borrows them as it does a hull. `part_count` and `shape_of( b, part )` give its
 shapes where they are, to draw them.
 
-Two bodies have a contact for each two parts that touch, and `contact_key` says which. Bodies slide
-over the seams between a body's parts as they do over [ground in pieces](#ground-in-pieces). The
+Two bodies have one contact for each direction in which they touch, however many of their parts do:
+a table stands on the floor with one, whose points are under its legs. Bodies slide over the seams
+between a body's parts as they do over [ground in pieces](#ground-in-pieces). The
 [searches](#searches) say which part they found.
+
+With `enabled` off in the contact options' `cap.merged` (or `face.merged`) there is a contact for
+each two parts instead, seams and all, and `contact_key` says which. That is slower to solve.
 
 | 160 bodies in a heap | contacts | islands and seams | solver | whole step | worst step |
 |---|---:|---:|---:|---:|---:|
-| soft step, 1 thread | 0.47 | 0.07 | 0.22 | 0.77 | 4.2 |
-| soft step, 8 threads | 0.13 | 0.07 | 0.21 | 0.41 | 1.7 |
-| AVBD, 1 thread | 0.61 | 0.08 | 0.17 | 0.87 | 4.3 |
-| AVBD, 8 threads | 0.18 | 0.08 | 0.13 | 0.40 | 1.6 |
+| soft step, 1 thread | 0.56 | 0.00 | 0.14 | 0.71 | 3.6 |
+| soft step, 8 threads | 0.12 | 0.00 | 0.15 | 0.28 | 1.3 |
+| AVBD, 1 thread | 0.56 | 0.00 | 0.11 | 0.69 | 3.9 |
+| AVBD, 8 threads | 0.12 | 0.00 | 0.09 | 0.22 | 1.0 |
 
 Legend: ms per step of 1/60 s, the mean of 20 s and the worst, lower is better; clang, v4, on one
 half of a Ryzen 9 9950X3D. The bodies have 2,320 parts: tables, corners, bowls of 48 tiles and
 blocks cracked into 48 pieces. They are the scene `furniture` in
-[`scenes`](../../explorations/scenes/README.md). Which parts are close is found on one thread, 0.05
-ms of the contacts' time.
+[`scenes`](../../explorations/scenes/README.md). How the time grows with the parts is in
+[`body_contacts`](../../explorations/body_contacts/README.md).
 
 ## Joints and motors
 

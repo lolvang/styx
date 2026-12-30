@@ -345,8 +345,9 @@ namespace styx {
                 pts, kept, a, b, history, options.warm_reach * margin, scratch
               );
             }
-            picked =
-              helpers::reduce( pts, kept, n, pick, options.far_pick, old, options.pick_keep );
+            picked = helpers::reduce(
+              pts, kept, n, pick, options.far_pick, old, options.pick_keep, 0.02 * margin
+            );
           }
           // The clipped feature missed the deepest point (a curved feature between its vertices):
           // the contact's point goes in instead of the shallowest.

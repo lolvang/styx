@@ -46670,6 +46670,26 @@ namespace styx {
 
     // The face manifold's options. Measured against each other in the manifold matrix; the ones
     // that don't pay will be removed.
+    // What manifold() and cap_manifold() do with the manifolds of combined shapes' parts: one for
+    // each normal along which the shapes touch, instead of one for each two parts that do. Lengths
+    // are in margins.
+    struct merge_options {
+      bool enabled = true; // false: one for each two parts, seams and all
+      // Those whose normals are within this angle (radians) of a first one's go together.
+      fp64 same_normal = 0.0872664625997165; // 5 degrees
+      // Where two parts of a shape meet, one can push from an edge that the other covers. Such a
+      // manifold is left out, unless the edge is higher than seam_step, or its points are further
+      // than seam_reach from the part that covers it.
+      fp64 seam_step  = 0.5;
+      fp64 seam_reach = 1.5;
+      // How much of each shape's radius is there only for the shapes to be found from further away
+      // (a length, not in margins): seams are judged on the surfaces below it.
+      fp64 skin = 0;
+      // When more than four points come together: last frame's are only displaced by points better
+      // by more than 1 / pick_keep, as manifold_options'.
+      fp64 pick_keep = 0.8;
+    };
+
     struct manifold_options {
       // When the reference face's normal is within this angle (radians) of the contact normal,
       // the manifold uses the face normal, so a box resting on a face has an exact normal; 0
@@ -46719,6 +46739,8 @@ namespace styx {
       // counts as done.
       uint32 refine_depth_most   = 6;
       uint32 refine_corners_most = 32;
+      // For manifold() of combined shapes.
+      merge_options merged;
     };
 
     // The manifold of two convex shapes, which touch in one place. A combined one is reported
@@ -46836,6 +46858,8 @@ namespace styx {
       fp64 rough_limit = 0.005;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
+      // For cap_manifold() of combined shapes.
+      merge_options merged;
     };
 
     // margin, direction and motion as convex_contact(); history from last frame, or none. Memory:
@@ -46856,18 +46880,25 @@ namespace styx {
 
     // ---- Shapes of any kind ----
     //
-    // Every place where two shapes touch: convex_manifold() or convex_cap_manifold() of each two of
-    // their parts that do, sorted by A's part, then B's; contact.part_a and contact.part_b say
-    // which. A table on a floor has four, one for each leg. A convex shape is its own only part, so
-    // two of those have one manifold or none.
+    // How two shapes touch: one manifold for each normal along which they do, with up to four
+    // points chosen among those of all their parts. A table on a floor has one, with a point under
+    // each leg; in a corner it has one for the floor and one for each wall. Nothing pushes from
+    // where two parts of a shape meet (merge_options). Two convex shapes have one manifold or none:
+    // convex_manifold()'s or convex_cap_manifold()'s.
     //
-    // `last` is what manifold_histories_of() made of last frame's list, or empty: each two parts go
-    // on from what they had there. With a motion, those that are apart but could come together are
-    // there too, without points.
+    // contact.part_a and contact.part_b name two of the parts that touch there, the first ones; the
+    // points may be others'. The list is sorted by them. merge_options::enabled = false gives the
+    // manifold of each two parts instead.
+    //
+    // `last` is what manifold_histories_of() made of last frame's list, or empty. While the shapes
+    // hardly move to each other its points are used again, without looking at the parts. With a
+    // motion, there are also parts that are apart but could come together, without points, but not
+    // those between the points of a manifold.
     //
     // The list is the arena's last block, for the caller to give back, with the pairs of parts it
-    // looked at before it: 8 bytes for each and up to 24 more, and while it runs
-    // sizeof( manifold_res ) for each and what the query of convex shapes takes.
+    // looked at before it: 8 bytes for each and up to 24 more. While it runs it takes
+    // up to three times sizeof( manifold_res ) for each, 97 bytes for each part, and what the
+    // query of convex shapes does.
     col::slice<manifold_res> manifold(
       const shape &a, const shape &b, mem::arena_ref arena, fp64 margin = 0.01,
       const vec3                        &direction = vec3( 0, 0, 0 ),
@@ -47467,31 +47498,22 @@ namespace styx {
       // distance squared times depth squared, or Box3D's distance squared plus 4 depth squared.
       // With old (per point: last frame's point is here) and keep below 1, each pick is
       // Box3D's pecking order: an old point's score counts as divided by keep, so it is only
-      // displaced by a point better by more than that.
+      // displaced by a point better by more than that. The deepest is another matter, as the solver
+      // hears of no overlap but the points': there an old one is displaced by any that is deeper by
+      // more than `slack`.
       inline uint32 reduce(
         const manifold_point *pts, uint32 count, const vec3 &n, uint32 pick[4],
-        manifold_far_pick far_pick = far_pick_distance, const bool *old = nullptr, fp64 keep = 1
+        manifold_far_pick far_pick = far_pick_distance, const bool *old = nullptr, fp64 keep = 1,
+        fp64 slack = 0
       ) {
         const bool favour = old != nullptr && keep < 1;
         uint32     i0     = 0;
-        if( !favour ) {
-          for( uint32 k = 1; k < count; ++k ) {
-            if( pts[k].distance < pts[i0].distance ) {
-              i0 = k;
-            }
-          }
-        } else {
-          fp64 top = pts[0].distance;
-          for( uint32 k = 1; k < count; ++k ) {
-            top = pts[k].distance > top ? pts[k].distance : top;
-          }
-          fp64 best = -1;
-          for( uint32 k = 0; k < count; ++k ) {
-            const fp64 sc = ( top - pts[k].distance ) / ( old[k] ? keep : 1 );
-            if( sc > best ) {
-              best = sc;
-              i0   = k;
-            }
+        fp64       lowest = 1e300;
+        for( uint32 k = 0; k < count; ++k ) {
+          const fp64 d = pts[k].distance - ( favour && old[k] ? slack : 0 );
+          if( d < lowest ) {
+            lowest = d;
+            i0     = k;
           }
         }
         const vec3 p0       = pts[i0].point_b;
@@ -49692,8 +49714,9 @@ namespace styx {
             pts, np, *wk.sa, *wk.sb, *wk.history, wk.options->warm_reach * wk.margin, scratch
           );
         }
-        uint32 picked =
-          reduce( pts, np, n, pick, wk.options->far_pick, old, wk.options->pick_keep );
+        uint32 picked = reduce(
+          pts, np, n, pick, wk.options->far_pick, old, wk.options->pick_keep, 0.02 * wk.margin
+        );
         if( wk.history->count > 0 && old == nullptr ) {
           picked = warm_pick(
             pts, np, n, f, pick, picked, *wk.sa, *wk.sb, *wk.history,
@@ -50516,8 +50539,9 @@ namespace styx {
                 pts, kept, a, b, history, options.warm_reach * margin, scratch
               );
             }
-            picked =
-              helpers::reduce( pts, kept, n, pick, options.far_pick, old, options.pick_keep );
+            picked = helpers::reduce(
+              pts, kept, n, pick, options.far_pick, old, options.pick_keep, 0.02 * margin
+            );
           }
           // The clipped feature missed the deepest point (a curved feature between its vertices):
           // the contact's point goes in instead of the shallowest.
@@ -50703,7 +50727,8 @@ namespace styx {
     // The queries take it as they do any shape: boxes, rays, casts, distances and contacts, the
     // last three also between two combined ones. They run the convex query on the parts that the
     // tree leaves and say which part an answer is of. Two shapes can touch at many of their parts,
-    // so contact() and manifold() (contact.h, manifold.h) give a list.
+    // so contact() (contact.h) gives a list, and manifold() (manifold.h) one with a manifold for
+    // each normal along which they touch.
     //
     // The core's radius is 0 as it is made. What is added to it grows every part by as much, in the
     // queries but not in the mass.
@@ -51435,33 +51460,884 @@ namespace styx {
         }
         return none;
       }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+#include <cmath>
+#include <new>
 
-      // manifold(), or cap_manifold() when it is `cap` that isn't null.
-      inline col::slice<manifold_res> manifolds_of(
-        const shape &a, const shape &b, mem::arena_ref arena, fp64 margin, const vec3 &direction,
-        col::slice<const manifold_history> last, const manifold_options *face,
-        const cap_manifold_options *cap, const contact_motion *motion
+// Internals of combined.inl (namespace styx::geometric::helpers, not part of the API): one manifold
+// for each normal along which two shapes touch, from those of each two of their parts.
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // ---- Seams ----
+
+      // How two contacts of one body lie to each other: with P along np, and with Q along nq, both
+      // towards the body.
+      struct seam_sides {
+        fp64 along, sine; // nq's part along np, and the sine of the angle between them
+        vec3 up;          // along P's surface, away from Q
+        vec3 into;        // along Q's surface, into P
+      };
+
+      inline seam_sides sides_of( const vec3 &np, const vec3 &nq ) {
+        seam_sides r;
+        r.along           = dot( np, nq );
+        const vec3 across = nq - np * r.along;
+        r.sine            = len( across );
+        const fp64 by     = r.sine > 1e-9 ? 1 / r.sine : 0;
+        r.up              = across * by;
+        r.into            = ( nq * r.along - np ) * by;
+        return r;
+      }
+
+      // Whether a point on P can be covered by Q at all. Normals within 0.8 degrees agree; straight
+      // against each other they squeeze the body.
+      inline bool may_cover( const seam_sides &s ) { return s.along <= 0.9999 && s.sine >= 1e-9; }
+
+      // Lengths, each well below a part's size.
+      struct seam_limits {
+        fp64 step;  // how much higher than Q's surface P may be
+        fp64 reach; // how far from Q the point may be
+        fp64 probe; // how far along a direction the surfaces are looked at
+      };
+
+      // Whether Q covers the point `at` on P's surface: it lies on Q or close to it, Q is the
+      // nearest surface in the direction in which P pushes, and P doesn't rise above Q there. Q is
+      // touched at `touch`, and its box is `box`.
+      inline bool is_covered(
+        const vec3 &at, const vec3 &touch, const vec3 &np, const vec3 &nq, const seam_sides &s,
+        const shape &p, const shape &q, const axis_box &box, const seam_limits &o
       ) {
-        const col::slice<part_pair> pairs = parts_to_ask( a, b, margin, motion, arena );
+        // On Q's surface, taken as the plane where it is touched, or close to it?
+        const fp64 height = dot( at - touch, nq );
+        if( height > o.step || height < -o.reach || !in_box( at, box, o.reach ) ) {
+          return false;
+        }
+        const surface_point on = nearest_surface( at, q );
+        if( on.distance > o.reach ) {
+          return false;
+        }
+        // The rest starts from Q's surface, so that a piece slightly higher or lower, or a point
+        // down P's side, doesn't matter. A step along a normal that Q has there leads as far from Q
+        // as the step is long; along one that leans over Q, less far.
+        const vec3 base = on.at + nq * dot( touch - on.at, nq );
+        if( nearest_surface( base + np * o.probe, q ).distance > ( 1 - 5e-5 ) * o.probe ) {
+          return false;
+        }
+        // Does P rise above Q there?
+        if( nearest_surface( base + s.up * o.probe, p ).distance < 0.25 * s.sine * o.probe ) {
+          return false;
+        }
+        // Is P higher than a step, a little further in? The point may lie down its side.
+        const vec3 in_p = at + s.into * ( 0.5 * o.probe ) + nq * ( o.step - height );
+        return nearest_surface( in_p, p ).distance > 0;
+      }
+
+      // ---- The manifolds of two shapes' parts ----
+
+      // The cosine from which a normal is taken for the same place's as one of last frame's, about
+      // 5 degrees: a body may turn that far in a frame.
+      constexpr fp64 goes_on = 0.996;
+
+      constexpr uint32 no_way  = 0xFFFFFFFFu; // without points
+      constexpr uint32 dropped = 0xFFFFFFFEu;
+
+      // The manifolds that are worked on, and which of the ways that the shapes touch along each
+      // has: those with about the same normal as the first of a way have that way.
+      struct part_manifolds {
+        const shape         *a, *b; // the whole ones
+        fp64                 margin;
+        const merge_options *o;
+        manifold_res        *list; // sorted by their parts
+        usize                count;
+        uint32              *way;   // per manifold
+        uint32              *first; // per way, its first manifold
+        uint32               ways;
+      };
+
+      inline void find_ways( part_manifolds &m ) {
+        const fp64 same = std::cos( m.o->same_normal );
+        m.ways          = 0;
+        for( usize i = 0; i < m.count; ++i ) {
+          if( m.way[i] == dropped ) {
+            continue;
+          }
+          m.way[i] = no_way;
+          for( uint32 k = 0; k < m.ways && m.list[i].count > 0 && m.way[i] == no_way; ++k ) {
+            m.way[i] = dot( m.list[i].normal, m.list[m.first[k]].normal ) > same ? k : no_way;
+          }
+          if( m.list[i].count > 0 && m.way[i] == no_way ) {
+            m.first[m.ways] = uint32( i );
+            m.way[i]        = m.ways++;
+          }
+        }
+      }
+
+      // Lets go of the manifolds of two parts that touch along another way than most do, but lie no
+      // deeper along that one than what holds the shapes apart there: it keeps them apart too.
+      inline void drop_held( part_manifolds &m, mem::arena_ref scratch ) {
+        const usize mark = scratch.pos();
+        uint32     *has  = scratch.push_array_zeroed<uint32>( m.ways ); // points not yet led by
+        uint8      *led  = scratch.push_array_zeroed<uint8>( m.ways );
+        for( usize i = 0; i < m.count; ++i ) {
+          if( m.way[i] < m.ways ) {
+            has[m.way[i]] += m.list[i].count;
+          }
+        }
+        for( uint32 round = 0; round + 1 < m.ways; ++round ) {
+          uint32 lead = no_way;
+          for( uint32 k = 0; k < m.ways; ++k ) {
+            if( !led[k] && has[k] > 0 && ( lead == no_way || has[k] > has[lead] ) ) {
+              lead = k;
+            }
+          }
+          if( lead == no_way ) {
+            break;
+          }
+          led[lead]       = 1;
+          const vec3 n    = m.list[m.first[lead]].normal;
+          fp64       deep = 0;
+          for( usize i = 0; i < m.count; ++i ) {
+            for( uint32 k = 0; m.way[i] == lead && k < m.list[i].count; ++k ) {
+              deep = std::fmin( deep, m.list[i].points[k].distance );
+            }
+          }
+          for( usize i = 0; i < m.count; ++i ) {
+            if( m.way[i] >= m.ways || led[m.way[i]] ) {
+              continue;
+            }
+            const contact_res &c = m.list[i].contact;
+            const shape        a = part_of( *m.a, c.part_a ), b = part_of( *m.b, c.part_b );
+            if( distance_along( a, b, n ) >= deep - 0.05 * m.margin ) {
+              has[m.way[i]] -= m.list[i].count;
+              m.way[i] = dropped;
+            }
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // A manifold as one of the two shapes has it: the other's part, and the normal towards it.
+      struct manifold_side {
+        uint32 part;
+        vec3   normal;
+      };
+
+      inline manifold_side side_of( const manifold_res &m, bool of_a ) {
+        return of_a ? manifold_side{ m.contact.part_b, m.normal } :
+                      manifold_side{ m.contact.part_a, -m.normal };
+      }
+
+      // Point k on the other shape's true surface, which the skin lies around.
+      inline vec3 point_on_other( const manifold_res &m, bool of_a, uint32 k, fp64 skin ) {
+        const vec3 &n = m.normal;
+        return of_a ? m.points[k].point_b - n * skin : m.points[k].point_a + n * skin;
+      }
+
+      // Per manifold, the one whose part covered its last open point, or no_way: seen from one of
+      // the shapes, of the other's parts.
+      inline void find_covers(
+        const part_manifolds &m, bool of_a, uint32 *cover, mem::arena_ref scratch
+      ) {
+        const usize mark  = scratch.pos();
+        shape       other = of_a ? *m.b : *m.a;
+        other.core.radius -= m.o->skin;
+        const fp64        probe = m.margin;
+        const seam_limits limits =
+          { m.o->seam_step * m.margin + 5e-4 * probe, // over the rounding
+            m.o->seam_reach * m.margin, probe };
+        axis_box *boxes = scratch.push_array<axis_box>( m.count );
+        for( usize i = 0; i < m.count; ++i ) {
+          boxes[i] = box_of( part_of( other, side_of( m.list[i], of_a ).part ) );
+        }
+        for( usize i = 0; i < m.count; ++i ) {
+          if( m.way[i] >= m.ways ) {
+            continue;
+          }
+          const manifold_side p    = side_of( m.list[i], of_a );
+          const uint32        all  = ( 1u << m.list[i].count ) - 1;
+          uint32              done = 0;
+          for( usize j = 0; j < m.count && cover[i] == no_way; ++j ) {
+            const manifold_side q = side_of( m.list[j], of_a );
+            if( m.way[j] >= m.ways || m.way[j] == m.way[i] || q.part == p.part ) {
+              continue;
+            }
+            const seam_sides sides = sides_of( p.normal, q.normal );
+            if( !may_cover( sides ) ) {
+              continue;
+            }
+            const vec3 touch = point_on_other( m.list[j], of_a, 0, m.o->skin );
+            for( uint32 k = 0; k < m.list[i].count; ++k ) {
+              if( ( done >> k & 1u ) != 0 ) {
+                continue;
+              }
+              const vec3 at    = point_on_other( m.list[i], of_a, k, m.o->skin );
+              const bool under = is_covered(
+                at, touch, p.normal, q.normal, sides, part_of( other, p.part ),
+                part_of( other, q.part ), boxes[j], limits
+              );
+              done |= under ? 1u << k : 0;
+            }
+            cover[i] = done == all ? uint32( j ) : no_way;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // Gives a manifold another normal; the points on the shape and their distances stay.
+      inline void turn_manifold( manifold_res &m, bool of_a, const vec3 &to_shape ) {
+        m.normal = of_a ? to_shape : -to_shape;
+        for( uint32 k = 0; k < m.count; ++k ) {
+          manifold_point &q = m.points[k];
+          if( of_a ) {
+            q.point_b = q.point_a - to_shape * q.distance;
+          } else {
+            q.point_a = q.point_b - to_shape * q.distance;
+          }
+        }
+      }
+
+      // Lets go of the manifolds with a part of one shape that another part of it covers. Some can
+      // cover each other, in a ring of two or more, as when a ball is right over a seam. Then the
+      // first of the ring is kept, with the normal between all of theirs.
+      inline void drop_covered( part_manifolds &m, bool of_a, mem::arena_ref scratch ) {
+        const usize mark  = scratch.pos();
+        uint32     *cover = scratch.push_array<uint32>( m.count );
+        uint32     *seen  = scratch.push_array_zeroed<uint32>( m.count );
+        for( usize i = 0; i < m.count; ++i ) {
+          cover[i] = no_way;
+        }
+        find_covers( m, of_a, cover, scratch );
+        for( usize i = 0; i < m.count; ++i ) {
+          const uint32 walk = uint32( i ) + 1;
+          uint32       k    = uint32( i );
+          while( cover[k] != no_way && seen[k] == 0 ) {
+            seen[k] = walk;
+            k       = cover[k];
+          }
+          if( cover[k] == no_way || seen[k] != walk ) {
+            continue; // held by one that stays, or seen to on an earlier walk
+          }
+          uint32 first = k;
+          vec3   sum   = side_of( m.list[k], of_a ).normal;
+          for( uint32 j = cover[k]; j != k; j = cover[j] ) {
+            first = j < first ? j : first;
+            sum   = sum + side_of( m.list[j], of_a ).normal;
+          }
+          const fp64 l = len( sum );
+          if( l > 0.1 ) {
+            turn_manifold( m.list[first], of_a, sum / l );
+          }
+          cover[first] = no_way;
+        }
+        for( usize i = 0; i < m.count; ++i ) {
+          m.way[i] = cover[i] != no_way ? dropped : m.way[i];
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // How far something reaches along the four diagonals of a plane's two axes, and what does.
+      struct four_corners {
+        fp64  most[4];
+        usize at[4];
+      };
+
+      inline four_corners no_corners() {
+        four_corners r;
+        for( uint32 k = 0; k < 4; ++k ) {
+          r.most[k] = -1e300;
+          r.at[k]   = 0;
+        }
+        return r;
+      }
+
+      // Adds the box between the lower and the upper corner, item i, where it reaches further.
+      inline void reach_to(
+        four_corners &r, fp64 low_x, fp64 low_y, fp64 high_x, fp64 high_y, usize i
+      ) {
+        const fp64 ends[4] = { high_x + high_y, high_y - low_x, -low_x - low_y, high_x - low_y };
+        for( uint32 k = 0; k < 4; ++k ) {
+          if( ends[k] > r.most[k] ) {
+            r.most[k] = ends[k];
+            r.at[k]   = i;
+          }
+        }
+      }
+
+      // Last frame's manifold along about the same normal, or null.
+      inline const manifold_history *history_along(
+        const part_manifolds &m, col::slice<const manifold_history> last, const vec3 &n
+      ) {
+        const manifold_history *best = nullptr;
+        fp64                    most = goes_on;
+        for( usize i = 0; i < last.count; ++i ) {
+          const manifold_history &h = last.data[i];
+          if( h.count == 0 ) {
+            continue;
+          }
+          const fp64 along = dot( rotate( h.normal_b, part_of( *m.b, h.part_b ).rotation ), n );
+          if( along > most ) {
+            most = along;
+            best = &h;
+          }
+        }
+        return best;
+      }
+
+      // The points again, for the choice of the deepest: of those that are about as deep the ones
+      // further out are given as deeper. It would else be any of the many points of a flat side,
+      // and one amid the others leaves only three for the shape to stand on.
+      inline const manifold_point *outer_deeper(
+        const manifold_point *pts, uint32 count, fp64 slack, mem::arena_ref scratch
+      ) {
+        manifold_point *r = scratch.push_array<manifold_point>( count );
+        vec3            sum( 0, 0, 0 );
+        fp64            lowest = 1e300, most = 0;
+        for( uint32 k = 0; k < count; ++k ) {
+          r[k]   = pts[k];
+          sum    = sum + pts[k].point_b;
+          lowest = std::fmin( lowest, pts[k].distance );
+        }
+        const vec3 middle = sum / count;
+        for( uint32 k = 0; k < count; ++k ) {
+          most = std::fmax( most, len( pts[k].point_b - middle ) );
+        }
+        for( uint32 k = 0; k < count && most > 0; ++k ) {
+          if( pts[k].distance <= lowest + slack ) { // by more than last frame's are favoured
+            r[k].distance = lowest - 2 * slack * ( len( pts[k].point_b - middle ) / most );
+          }
+        }
+        return r;
+      }
+
+      // One manifold of all those that touch along the way: the first's, with at most four of the
+      // points of all of them.
+      inline manifold_res merge_way(
+        const part_manifolds &m, uint32 way, col::slice<const manifold_history> last,
+        mem::arena_ref scratch
+      ) {
+        manifold_res r       = m.list[m.first[way]];
+        usize        members = 0;
+        uint32       count   = 0;
+        vec3         sum( 0, 0, 0 );
+        for( usize i = m.first[way]; i < m.count; ++i ) {
+          if( m.way[i] == way ) {
+            ++members;
+            count += m.list[i].count;
+            sum = sum + m.list[i].normal;
+          }
+        }
+        if( members == 1 ) {
+          return r;
+        }
+        const usize     mark = scratch.pos();
+        manifold_point *pts  = scratch.push_array<manifold_point>( count );
+        r.normal             = norm( sum );
+        count                = 0;
+        for( usize i = m.first[way]; i < m.count; ++i ) {
+          const manifold_res &from = m.list[i];
+          if( m.way[i] != way ) {
+            continue;
+          }
+          for( uint32 k = 0; k < from.count; ++k ) {
+            pts[count++] = from.points[k];
+          }
+          for( uint32 k = 0; k < 2; ++k ) {
+            r.refine_depth[k] =
+              r.refine_depth[k] > from.refine_depth[k] ? r.refine_depth[k] : from.refine_depth[k];
+          }
+          r.refine_rising = r.refine_rising || from.refine_rising;
+        }
+        uint32 pick[4] = { 0, 1, 2, 3 };
+        r.count        = count < 4 ? count : 4;
+        if( count > 4 ) {
+          const manifold_history *h   = history_along( m, last, r.normal );
+          const bool             *old = nullptr;
+          if( h != nullptr ) {
+            old = old_candidates(
+              pts, count, part_of( *m.a, h->part_a ), part_of( *m.b, h->part_b ), *h,
+              0.5 * m.margin, scratch
+            );
+          }
+          const fp64 slack = 0.02 * m.margin;
+          r.count          = reduce(
+            outer_deeper( pts, count, slack, scratch ), count, r.normal, pick, far_pick_distance,
+            old, m.o->pick_keep, slack
+          );
+        }
+        uint32 deepest = 0;
+        for( uint32 k = 0; k < r.count; ++k ) {
+          r.points[k] = pts[pick[k]];
+          deepest     = r.points[k].distance < r.points[deepest].distance ? k : deepest;
+        }
+        r.contact.normal   = r.normal;
+        r.contact.distance = r.points[deepest].distance;
+        r.contact.point_a  = r.points[deepest].point_a;
+        r.contact.point_b  = r.points[deepest].point_b;
+        r.still_frames     = 0;
+        scratch.pop( scratch.pos() - mark );
+        return r;
+      }
+
+      inline part_manifolds to_merge(
+        const shape &a, const shape &b, fp64 margin, const merge_options &o, manifold_res *list,
+        usize count, mem::arena_ref scratch
+      ) {
+        part_manifolds m = { &a, &b, margin, &o, list, count, nullptr, nullptr, 0 };
+        m.way            = scratch.push_array_zeroed<uint32>( count );
+        m.first          = scratch.push_array<uint32>( count );
+        find_ways( m );
+        return m;
+      }
+
+      // Takes out the manifolds of two shapes' parts that aren't needed: those of parts that others
+      // hold apart, and those of seams. Those without points stay: which of them will touch, and
+      // from which side, isn't known yet. How many are left, in the same order.
+      inline usize drop_unneeded(
+        const shape &a, const shape &b, fp64 margin, const merge_options &o, manifold_res *list,
+        usize count, mem::arena_ref scratch
+      ) {
+        if( count < 2 ) {
+          return count;
+        }
+        const usize    mark = scratch.pos();
+        part_manifolds m    = to_merge( a, b, margin, o, list, count, scratch );
+        if( m.ways > 1 ) {
+          drop_held( m, scratch );
+          if( is_combined( b.core ) ) {
+            drop_covered( m, true, scratch );
+          }
+          if( is_combined( a.core ) ) {
+            drop_covered( m, false, scratch );
+          }
+        }
+        usize kept = 0;
+        for( usize i = 0; i < count; ++i ) {
+          if( m.way[i] == dropped ) {
+            continue;
+          }
+          if( kept != i ) {
+            list[kept] = list[i];
+          }
+          ++kept;
+        }
+        scratch.pop( scratch.pos() - mark );
+        return kept;
+      }
+
+      // Makes one manifold for each normal of what drop_unneeded left, in place. How many there are
+      // then, sorted by the parts that each names, with those without points. `last` is what was
+      // made of last frame's.
+      inline usize merge_manifolds(
+        const shape &a, const shape &b, fp64 margin, const merge_options &o, manifold_res *list,
+        usize count, col::slice<const manifold_history> last, mem::arena_ref scratch
+      ) {
+        if( count < 2 ) {
+          return count;
+        }
+        const usize          mark = scratch.pos();
+        const part_manifolds m    = to_merge( a, b, margin, o, list, count, scratch );
+        usize                kept = 0;
+        for( usize i = 0; i < count; ++i ) {
+          if( m.way[i] == no_way ) {
+            if( kept != i ) {
+              list[kept] = list[i];
+            }
+            ++kept;
+          } else if( m.first[m.way[i]] == i ) {
+            // it reads only from i on
+            list[kept++] = merge_way( m, m.way[i], last, scratch );
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return kept;
+      }
+
+      // Last frame's manifolds again, when the shapes have hardly moved in each other's space since
+      // they were found: without looking at a part. Null, and nothing taken, when they have, or
+      // when the motion is enough for parts that don't touch to come together.
+      inline manifold_res *still_manifolds(
+        const shape &a, const shape &b, fp64 margin, col::slice<const manifold_history> last,
+        fp64 move, fp64 angle, uint32 limit, const contact_motion *motion, mem::arena_ref arena
+      ) {
+        const bool meets =
+          motion != nullptr && len( motion->move_a - motion->move_b ) + motion->room > 0;
+        if( last.count == 0 || meets ) {
+          return nullptr;
+        }
+        manifold_res *list = arena.push_array<manifold_res>( last.count );
+        for( usize i = 0; i < last.count; ++i ) {
+          const manifold_history &h  = last.data[i];
+          const shape             pa = part_of( a, h.part_a ), pb = part_of( b, h.part_b );
+          if( !still_points( list[i], pa, pb, margin, h, move, angle, limit ) ) {
+            arena.pop( last.count * sizeof( manifold_res ) );
+            return nullptr;
+          }
+          list[i].contact.part_a = h.part_a;
+          list[i].contact.part_b = h.part_b;
+        }
+        return list;
+      }
+
+      // What the parts' own manifolds go on from when last frame's were merged: how deep split
+      // faces had to grow. The points and the normals are of several parts.
+      inline manifold_history merged_history( col::slice<const manifold_history> last ) {
+        manifold_history h;
+        for( usize i = 0; i < last.count; ++i ) {
+          for( uint32 k = 0; k < 2; ++k ) {
+            const uint8 depth = last.data[i].refine_depth[k];
+            h.refine_depth[k] = depth > h.refine_depth[k] ? depth : h.refine_depth[k];
+          }
+        }
+        return h;
+      }
+
+      // What manifold() was asked, or cap_manifold() when it is `cap` that isn't null.
+      struct manifold_question {
+        const shape                       *a, *b;
+        fp64                               margin;
+        vec3                               direction;
+        col::slice<const manifold_history> last;
+        const manifold_options            *face;
+        const cap_manifold_options        *cap;
+        const contact_motion              *motion;
+      };
+
+      // The manifold of two parts, made where it lies, as it is a kilobyte. Whether it is for the
+      // list.
+      inline bool ask_parts(
+        manifold_res *m, const manifold_question &q, const part_pair &p, const manifold_history &h,
+        mem::arena_ref arena
+      ) {
+        const shape a = part_of( *q.a, p.a ), b = part_of( *q.b, p.b );
+        if( q.cap != nullptr ) {
+          new( m ) manifold_res(
+            convex_cap_manifold( a, b, arena, q.margin, q.direction, h, *q.cap, q.motion )
+          );
+        } else {
+          new( m ) manifold_res(
+            convex_manifold( a, b, arena, q.margin, q.direction, h, *q.face, q.motion )
+          );
+        }
+        m->contact.part_a = uint16( p.a );
+        m->contact.part_b = uint16( p.b );
+        return m->count > 0 || is_told( m->contact, q.motion );
+      }
+
+      // ---- Asking only the outer parts ----
+
+      // How far a part, or where two of them lie over each other, reaches along three axes.
+      struct part_span {
+        fp64 low[3], high[3];
+      };
+
+      inline part_span span_of( const shape &s, const vec3 axis[3] ) {
+        part_span r;
+        for( uint32 k = 0; k < 3; ++k ) {
+          r.low[k]  = dot( support( s, -axis[k] ), axis[k] );
+          r.high[k] = dot( support( s, axis[k] ), axis[k] );
+        }
+        return r;
+      }
+
+      // The four points found so far that reach furthest along the diagonals.
+      struct outer_points {
+        fp64   most[4], x[4], y[4];
+        uint32 count; // that were added
+      };
+
+      inline void add_outer( outer_points &r, fp64 x, fp64 y ) {
+        const fp64 ends[4] = { x + y, y - x, -x - y, x - y };
+        for( uint32 k = 0; k < 4; ++k ) {
+          if( r.count == 0 || ends[k] > r.most[k] ) {
+            r.most[k] = ends[k];
+            r.x[k]    = x;
+            r.y[k]    = y;
+          }
+        }
+        ++r.count;
+      }
+
+      // Whether they have (x, y) between them, or no further out than `room`.
+      inline bool lies_within( const outer_points &r, fp64 x, fp64 y, fp64 room ) {
+        for( uint32 k = 0; k < 4; ++k ) {
+          const uint32 next = ( k + 1 ) & 3;
+          const fp64   ex = r.x[next] - r.x[k], ey = r.y[next] - r.y[k];
+          const fp64   l = std::sqrt( ex * ex + ey * ey );
+          if( l > 1e-9 && ex * ( y - r.y[k] ) - ey * ( x - r.x[k] ) < -room * l ) {
+            return false;
+          }
+        }
+        return r.count > 0;
+      }
+
+      enum pair_state : uint8 {
+        pair_open  = 0,
+        pair_asked = 1,
+        pair_out   = 2, // needn't be
+      };
+
+      // Two shapes that touched along one normal in the last frame, n.
+      struct outer_search {
+        const manifold_question *q;
+        col::slice<part_pair>    pairs;
+        const part_span         *over;  // per pair; along n, how far apart it is and nothing
+        uint8                   *state; // per pair
+        manifold_history         none;
+        vec3                     axis[3]; // the last is n
+        fp64                     same;    // the cosine from which a normal is n
+        manifold_res            *list;
+        uint32                  *of; // per manifold, its pair
+        usize                    count;
+        outer_points             held; // the points along n
+        fp64                     deep; // their deepest
+      };
+
+      inline void ask_pair( outer_search &s, usize i, mem::arena_ref arena ) {
+        s.state[i]      = pair_asked;
+        manifold_res *m = s.list + s.count;
+        if( !ask_parts( m, *s.q, s.pairs.data[i], s.none, arena ) ) {
+          return;
+        }
+        s.of[s.count++] = uint32( i );
+        if( m->count > 0 && dot( m->normal, s.axis[2] ) > s.same ) {
+          for( uint32 k = 0; k < m->count; ++k ) {
+            const vec3 &p = m->points[k].point_b;
+            add_outer( s.held, dot( p, s.axis[0] ), dot( p, s.axis[1] ) );
+            s.deep = std::fmin( s.deep, m->points[k].distance );
+          }
+        }
+      }
+
+      // Whether what was found holds the pair's parts apart too: they lie no deeper along n, and
+      // where they lie over each other is within it.
+      inline bool is_inner( const outer_search &s, const part_span &e ) {
+        if(
+          s.held.count == 0 || e.low[2] < s.deep - 0.05 * s.q->margin || e.low[0] > e.high[0] ||
+          e.low[1] > e.high[1]
+        ) {
+          return false;
+        }
+        const fp64 wide =
+          std::fmax( s.held.most[0] + s.held.most[2], s.held.most[1] + s.held.most[3] );
+        const fp64 room = 0.025 * wide + 0.1 * s.q->margin;
+        return lies_within( s.held, e.low[0], e.low[1], room ) &&
+               lies_within( s.held, e.high[0], e.low[1], room ) &&
+               lies_within( s.held, e.high[0], e.high[1], room ) &&
+               lies_within( s.held, e.low[0], e.high[1], room );
+      }
+
+      // Asks also the pairs beside a point of manifold m, as their parts may cover it.
+      inline void ask_beside( outer_search &s, usize m, mem::arena_ref arena ) {
+        const manifold_res &r    = s.list[m];
+        const fp64          room = 3 * s.q->margin;
+        for( usize i = 0; i < s.pairs.count; ++i ) {
+          const part_span &e = s.over[i];
+          for( uint32 k = 0; k < r.count && s.state[i] == pair_open; ++k ) {
+            const vec3 &p = r.points[k].point_b;
+            const fp64  x = dot( p, s.axis[0] ), y = dot( p, s.axis[1] );
+            if(
+              x > e.low[0] - room && x < e.high[0] + room && y > e.low[1] - room &&
+              y < e.high[1] + room
+            ) {
+              ask_pair( s, i, arena );
+            }
+          }
+        }
+      }
+
+      struct by_own_parts {
+        bool before( const manifold_res &m, const manifold_res &n ) const {
+          const contact_res &c = m.contact, &d = n.contact;
+          return c.part_a != d.part_a ? c.part_a < d.part_a : c.part_b < d.part_b;
+        }
+      };
+
+      // Along how many normals the shapes touched in the last frame, and the first of them.
+      struct last_ways {
+        uint32 count;
+        vec3   normal, along; // and one across it, towards the first manifold's furthest point
+      };
+
+      inline last_ways ways_of_last( const manifold_question &q, const merge_options &o ) {
+        last_ways r    = { 0, vec3( 0, 0, 0 ), vec3( 0, 0, 0 ) };
+        fp64      most = 1e-8;
+        for( usize i = 0; i < q.last.count; ++i ) {
+          const manifold_history &h    = q.last.data[i];
+          const quat              turn = part_of( *q.b, h.part_b ).rotation;
+          const vec3              n    = rotate( h.normal_b, turn );
+          if( r.count > 0 ) {
+            r.count += dot( n, r.normal ) > std::cos( o.same_normal ) ? 0 : 1;
+            continue;
+          }
+          r.count  = 1;
+          r.normal = n;
+          r.along  = epa_perpendicular( n );
+          for( uint32 k = 1; k < h.count; ++k ) {
+            const vec3 to     = rotate( h.point_b[k] - h.point_b[0], turn );
+            const vec3 across = to - n * dot( to, n );
+            const fp64 l      = dot( across, across );
+            if( l > most ) {
+              most    = l;
+              r.along = across / std::sqrt( l );
+            }
+          }
+        }
+        return r;
+      }
+
+      // The manifolds of two shapes' parts that touched along one normal in the last frame, and
+      // most often do still. Of the parts that lie on each other only the outermost are asked, and
+      // those that reach further out or deeper than what is found then. When a normal is another
+      // after all, the parts around it are too.
+      inline usize ask_outer(
+        const manifold_question &q, const last_ways &ways, const merge_options &o,
+        col::slice<part_pair> pairs, manifold_res *list, mem::arena_ref arena
+      ) {
+        outer_search s;
+        s.q                  = &q;
+        s.pairs              = pairs;
+        s.none               = merged_history( q.last );
+        s.axis[0]            = ways.along;
+        s.axis[1]            = cross( ways.normal, ways.along );
+        s.axis[2]            = ways.normal;
+        s.same               = std::cos( o.same_normal );
+        s.list               = list;
+        s.count              = 0;
+        s.held               = {};
+        s.deep               = 0;
+        const uint32 count_a = part_count( q.a->core ), count_b = part_count( q.b->core );
+        part_span   *of_a = arena.push_array<part_span>( count_a );
+        part_span   *of_b = arena.push_array<part_span>( count_b );
+        uint8       *has  = arena.push_array_zeroed<uint8>( usize( count_a ) + count_b );
+        part_span   *over = arena.push_array<part_span>( pairs.count );
+        s.over            = over;
+        s.state           = arena.push_array_zeroed<uint8>( pairs.count );
+        s.of              = arena.push_array<uint32>( pairs.count );
+        fp64 room         = q.margin; // how far apart along n parts may be to be told of
+        if( q.motion != nullptr ) {
+          const contact_motion &m = *q.motion;
+          room +=
+            std::fmax( std::fmax( m.room, m.stop_room ), 0.0 ) +
+            std::fmax(
+              std::fabs( dot( m.move_a - m.move_b, ways.normal ) ),
+              std::fmax(
+                std::fabs( dot( m.move_a, ways.normal ) ), std::fabs( dot( m.move_b, ways.normal ) )
+              )
+            );
+        }
+        four_corners near_by = no_corners();
+        for( uint32 k = 0; k < 4; ++k ) {
+          near_by.at[k] = pairs.count;
+        }
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const part_pair &p = pairs.data[i];
+          if( !has[p.a] ) {
+            has[p.a]  = 1;
+            of_a[p.a] = span_of( part_of( *q.a, p.a ), s.axis );
+          }
+          if( !has[count_a + p.b] ) {
+            has[count_a + p.b] = 1;
+            of_b[p.b]          = span_of( part_of( *q.b, p.b ), s.axis );
+          }
+          const part_span &a = of_a[p.a], &b = of_b[p.b];
+          part_span       &e = over[i];
+          for( uint32 k = 0; k < 2; ++k ) {
+            e.low[k]  = std::fmax( a.low[k], b.low[k] );
+            e.high[k] = std::fmin( a.high[k], b.high[k] );
+          }
+          e.low[2] = e.high[2] = a.low[2] - b.high[2];
+          if( e.low[2] > room ) {
+            s.state[i] = pair_out;
+          } else if( e.low[2] <= q.margin && e.low[0] <= e.high[0] && e.low[1] <= e.high[1] ) {
+            reach_to( near_by, e.low[0], e.low[1], e.high[0], e.high[1], i );
+          }
+        }
+        for( uint32 k = 0; k < 4; ++k ) {
+          const usize i = near_by.at[k];
+          if( i < pairs.count && s.state[i] == pair_open ) {
+            ask_pair( s, i, arena );
+          }
+        }
+        for( usize i = 0; i < pairs.count; ++i ) {
+          if( s.state[i] == pair_open && !is_inner( s, over[i] ) ) {
+            ask_pair( s, i, arena );
+          }
+        }
+        const usize found = s.count;
+        for( usize m = 0; m < found; ++m ) {
+          const bool other = list[m].count > 0 && dot( list[m].normal, ways.normal ) <= s.same;
+          if( other && ( s.held.count == 0 || over[s.of[m]].low[2] < s.deep - 0.05 * q.margin ) ) {
+            ask_beside( s, m, arena );
+          }
+        }
+        algo::quick_sort( list, s.count, by_own_parts() );
+        return s.count;
+      }
+
+      // The manifolds of two shapes' parts before they are put together, or with `merged` already
+      // those that manifold() gives.
+      struct found_manifolds {
+        manifold_res *list;
+        usize         count;
+        bool          merged;
+      };
+
+      // For shapes of which one or both are combined. The list is the arena's last block.
+      inline found_manifolds manifolds_to_merge(
+        const manifold_question &q, const merge_options &o, mem::arena_ref arena
+      ) {
+        manifold_res *same = still_manifolds(
+          *q.a, *q.b, q.margin, q.last, q.cap != nullptr ? q.cap->still_move : q.face->still_move,
+          q.cap != nullptr ? q.cap->still_angle : q.face->still_angle,
+          q.cap != nullptr ? q.cap->still_limit : q.face->still_limit, q.motion, arena
+        );
+        if( same != nullptr ) {
+          return found_manifolds{ same, q.last.count, true };
+        }
+        const col::slice<part_pair> pairs = parts_to_ask( *q.a, *q.b, q.margin, q.motion, arena );
+        manifold_res               *list  = arena.push_array<manifold_res>( pairs.count );
+        const usize                 mark  = arena.pos();
+        const last_ways             ways  = ways_of_last( q, o );
+        usize                       n     = 0;
+        if( ways.count == 1 && pairs.count > 4 ) {
+          n = ask_outer( q, ways, o, pairs, list, arena );
+        } else {
+          const manifold_history none = merged_history( q.last );
+          for( usize i = 0; i < pairs.count; ++i ) {
+            n += ask_parts( list + n, q, pairs.data[i], none, arena ) ? 1 : 0;
+          }
+        }
+        n = drop_unneeded( *q.a, *q.b, q.margin, o, list, n, arena );
+        arena.pop( arena.pos() - mark );
+        arena.resize_last( list, pairs.count * sizeof( manifold_res ), n * sizeof( manifold_res ) );
+        return found_manifolds{ list, n, false };
+      }
+
+      inline col::slice<manifold_res> manifolds_of(
+        const manifold_question &q, mem::arena_ref arena
+      ) {
+        const merge_options &o = q.cap != nullptr ? q.cap->merged : q.face->merged;
+        if( o.enabled && ( is_combined( q.a->core ) || is_combined( q.b->core ) ) ) {
+          const found_manifolds f = manifolds_to_merge( q, o, arena );
+          if( f.merged ) {
+            return col::slice<manifold_res>{ f.list, f.count };
+          }
+          const usize n =
+            merge_manifolds( *q.a, *q.b, q.margin, o, f.list, f.count, q.last, arena );
+          arena.resize_last( f.list, f.count * sizeof( manifold_res ), n * sizeof( manifold_res ) );
+          return col::slice<manifold_res>{ f.list, n };
+        }
+        const col::slice<part_pair> pairs = parts_to_ask( *q.a, *q.b, q.margin, q.motion, arena );
         const manifold_history      none;
         manifold_res               *list = arena.push_array<manifold_res>( pairs.count );
         usize                       n = 0, at = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
-          const part_pair         p  = pairs.data[i];
-          const shape             pa = part_of( a, p.a ), pb = part_of( b, p.b );
-          const manifold_history &h = history_for( last, p, at, none );
-          // made where it lies: it is a kilobyte
-          manifold_res *m =
-            cap != nullptr ?
-              new( list + n ) manifold_res(
-                convex_cap_manifold( pa, pb, arena, margin, direction, h, *cap, motion )
-              ) :
-              new( list + n ) manifold_res(
-                convex_manifold( pa, pb, arena, margin, direction, h, *face, motion )
-              );
-          m->contact.part_a = uint16( p.a );
-          m->contact.part_b = uint16( p.b );
-          n += m->count > 0 || is_told( m->contact, motion ) ? 1 : 0;
+          const part_pair &p = pairs.data[i];
+          n += ask_parts( list + n, q, p, history_for( q.last, p, at, none ), arena ) ? 1 : 0;
         }
         arena.resize_last( list, pairs.count * sizeof( manifold_res ), n * sizeof( manifold_res ) );
         return col::slice<manifold_res>{ list, n };
@@ -51640,7 +52516,8 @@ namespace styx {
       const contact_motion *motion
     ) {
       return helpers::manifolds_of(
-        a, b, arena, margin, direction, last, &options, nullptr, motion
+        helpers::manifold_question{ &a, &b, margin, direction, last, &options, nullptr, motion },
+        arena
       );
     }
 
@@ -51650,7 +52527,8 @@ namespace styx {
       const contact_motion *motion
     ) {
       return helpers::manifolds_of(
-        a, b, arena, margin, direction, last, nullptr, &options, motion
+        helpers::manifold_question{ &a, &b, margin, direction, last, nullptr, &options, motion },
+        arena
       );
     }
   } // namespace geometric
@@ -55554,11 +56432,11 @@ namespace styx {
     // that each part of a step reads only its own.
 
     // Which bodies, and what contact of the search before it continues. Bodies of several parts
-    // have a contact for each two parts that touch.
+    // have a contact for each normal along which they touch (geometric::merge_options).
     struct contact_key {
       uint32 a, b;                       // the bodies' slots, a below b
       uint32 generation_a, generation_b; // and which bodies had them
-      uint16 part_a, part_b;             // which part of each; 0 for a body of one shape
+      uint16 part_a, part_b;             // a part of each that touches there, or 0
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
@@ -65033,8 +65911,9 @@ namespace styx {
     //
     // The pairs are find_pairs', with at least the options' reach, or a caller's own in the same
     // order. Each pair whose shapes are close enough gives one contact (contact_options), or where
-    // a body has several parts one for each two of them that are, sorted by the parts. It says
-    // which contact and which points of last_contacts it continues, and starts with their impulses.
+    // a body has several parts one for each normal along which they are, sorted by a part of each
+    // (geometric::merge_options, in the options' face and cap). It says which contact and which
+    // points of last_contacts it continues, and starts with their impulses.
     //
     // With `ahead` above 0, s, which find_pairs should get too, a pair further apart than the reach
     // that would touch within that time, if it went on as it moves now, gives a contact too: the
@@ -65063,7 +65942,7 @@ namespace styx {
     // sizeof( resting_contact ) per contact set aside from the third. Scratch is given back: 60 KB
     // for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 14 bytes per body,
     // and when an island wakes its pairs and all others once more, 8 bytes each. Of one pair at a
-    // time also a manifold and a contact for each two parts that may touch.
+    // time also up to three manifolds and a contact for each two parts that may touch.
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.
@@ -65662,6 +66541,20 @@ namespace styx {
         );
       }
 
+      // How the contacts of two bodies' parts are put together.
+      inline geometric::merge_options &merging( contact_options &o ) {
+        return o.kind == manifold_kind_face ? o.face.merged : o.cap.merged;
+      }
+      inline const geometric::merge_options &merging( const contact_options &o ) {
+        return o.kind == manifold_kind_face ? o.face.merged : o.cap.merged;
+      }
+
+      // The options for shapes grown to the reach, which seams are not judged by.
+      inline contact_options options_for_grown( contact_options o ) {
+        merging( o ).skin = std::fmax( o.reach - contact_margin, 0.0 ) / 2;
+        return o;
+      }
+
       // A contact of two bodies from a manifold of their grown shapes.
       inline contact_pair contact_from(
         const geometric::manifold_res &m, const grown_pair &g, const body &ba, const body &bb,
@@ -65719,7 +66612,7 @@ namespace styx {
         const body                               &a = w.bodies[p.a], &b = w.bodies[p.b];
         const grown_pair                          g = grown_to( a, b, o.reach );
         const col::slice<geometric::manifold_res> m =
-          manifolds_of( g, { nullptr, 0 }, o, nullptr, scratch );
+          manifolds_of( g, { nullptr, 0 }, options_for_grown( o ), nullptr, scratch );
         contact_pair *to = scratch.push_array<contact_pair>( m.count );
         usize         n  = 0;
         for( usize i = 0; i < m.count; ++i ) {
@@ -66000,6 +66893,159 @@ namespace styx {
         }
       }
 
+      // Takes back the impulse of the points that moved on one of the bodies. With several parts
+      // other ones may touch there now, at a slant to the last. In things that wedge into each
+      // other, such as bowls in a pile, the impulses are large, and would throw them apart.
+      inline void forget_moved( contact_pair &c, const contact_anchors &old ) {
+        for( uint32 k = 0; k < c.key.count; ++k ) {
+          const uint8 from = c.key.from_point[k];
+          if( from == no_point ) {
+            continue;
+          }
+          const fp64 on_a = len( old.local_a[from] - c.anchors.local_a[k] );
+          const fp64 on_b = len( old.local_b[from] - c.anchors.local_b[k] );
+          if( std::fmax( on_a, on_b ) > linear_slop ) {
+            c.impulse.normal[k] = 0;
+          }
+        }
+      }
+
+      // The same for bodies of several parts: each contact continues the old one whose normal, as B
+      // has it, is nearest, as which parts a contact names changes from step to step.
+      inline void continue_merged(
+        const world &w, contact_pair *found, usize count, const old_contacts &old,
+        mem::arena_ref scratch
+      ) {
+        const usize mark  = scratch.pos();
+        uint8      *taken = scratch.push_array_zeroed<uint8>( old.histories.count );
+        for( usize i = 0; i < count; ++i ) {
+          contact_pair &c     = found[i];
+          uint32        place = no_contact;
+          usize         which = 0;
+          fp64          most  = geometric::helpers::goes_on;
+          for( usize k = 0; k < old.histories.count; ++k ) {
+            const uint32 at     = old.resting != nullptr ? old.resting[k] : old.first + uint32( k );
+            const old_contact o = old.resting != nullptr ? old_of( w.resting.items[at].contact ) :
+                                                           old_at( w.last_contacts, at );
+            const fp64        along = dot( o.anchors->normal_b, c.anchors.normal_b );
+            if( !taken[k] && along > most ) {
+              most  = along;
+              place = at;
+              which = k;
+            }
+          }
+          if( place != no_contact ) {
+            const old_contact o = old.resting != nullptr ?
+                                    old_of( w.resting.items[place].contact ) :
+                                    old_at( w.last_contacts, place );
+            taken[which]        = 1;
+            c.key.from          = place;
+            c.key.from_resting  = old.resting != nullptr;
+            match_points( c, o );
+            forget_moved( c, *o.anchors );
+            c.sleep = *o.sleep;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // A contact that comes about in the step, or in case one of its bodies is stopped, of two
+      // parts that don't touch yet; without points when there is none.
+      inline contact_pair ahead_contact(
+        const pair_search &s, const body_pair &p, const grown_pair &g,
+        const geometric::contact_res &from, mem::arena_ref scratch
+      ) {
+        const body      &a = s.w->bodies[p.a], &b = s.w->bodies[p.b];
+        const body_parts parts = { p.a, p.b, from.part_a, from.part_b };
+        contact_pair     c     = coming_contact( a, b, parts, *s.o, s.ahead, from.normal, scratch );
+        if( c.key.count == 0 ) {
+          c = stopping_contact( a, b, parts, g, from, *s.o, s.ahead, scratch );
+        }
+        return c;
+      }
+
+      // The contact as a manifold of the grown shapes.
+      inline void put_grown( geometric::manifold_res &m, const contact_pair &c, fp64 by ) {
+        m.normal         = c.m.normal;
+        m.count          = c.key.count;
+        m.contact.normal = c.m.normal;
+        m.found_offset   = vec3( 0, 0, 0 );
+        m.found_turn     = quat::identity();
+        for( uint32 k = 0; k < m.count; ++k ) {
+          m.points[k]         = c.m.points[k];
+          m.points[k].point_a = m.points[k].point_a - m.normal * ( by / 2 );
+          m.points[k].point_b = m.points[k].point_b + m.normal * ( by / 2 );
+          m.points[k].distance -= by;
+        }
+      }
+
+      // Takes out the points that are further apart than the reach, which contact_from would.
+      inline void drop_apart( geometric::manifold_res &m, fp64 reach ) {
+        uint32 kept = 0;
+        for( uint32 k = 0; k < m.count; ++k ) {
+          if( m.points[k].distance <= reach ) {
+            m.points[kept++] = m.points[k];
+          }
+        }
+        m.count = kept;
+      }
+
+      // The contacts of two bodies of which one or both have several parts: one for each normal
+      // along which any of their parts touch, or are about to.
+      inline col::slice<contact_pair> search_parts(
+        const pair_search &s, const body_pair &p, const grown_pair &g, const old_contacts &old,
+        const geometric::contact_motion *motion, mem::arena_ref scratch
+      ) {
+        const body                                 &a = s.w->bodies[p.a], &b = s.w->bodies[p.b];
+        const contact_options                      &o   = *s.o;
+        const geometric::merge_options             &how = merging( o );
+        const bool                                  cap = o.kind == manifold_kind_cap;
+        const geometric::helpers::manifold_question q =
+          { &g.a,
+            &g.b,
+            contact_margin,
+            vec3( 0, 0, 0 ),
+            old.histories,
+            cap ? nullptr : &o.face,
+            cap ? &o.cap : nullptr,
+            motion };
+        const geometric::helpers::found_manifolds m =
+          geometric::helpers::manifolds_to_merge( q, how, scratch );
+        usize n = 0, coming = 0;
+        for( usize i = 0; i < m.count; ++i ) {
+          geometric::manifold_res &r      = m.list[i];
+          const vec3               normal = r.contact.normal; // 0 when too far apart to meet
+          if( r.count == 0 && dot( normal, normal ) > 0 ) {
+            put_grown( r, ahead_contact( s, p, g, r.contact, scratch ), g.by );
+            coming += r.count > 0 ? 1 : 0;
+          } else {
+            drop_apart( r, o.reach - g.by );
+          }
+          if( r.count > 0 && n != i ) {
+            m.list[n] = r;
+          }
+          n += r.count > 0 ? 1 : 0;
+        }
+        if( coming > 0 ) {
+          n =
+            geometric::helpers::drop_unneeded( g.a, g.b, contact_margin, how, m.list, n, scratch );
+        }
+        if( !m.merged ) {
+          n = geometric::helpers::merge_manifolds(
+            g.a, g.b, contact_margin, how, m.list, n, old.histories, scratch
+          );
+        }
+        contact_pair *found = scratch.push_array<contact_pair>( n );
+        for( usize i = 0; i < n; ++i ) {
+          new( found + i ) contact_pair( contact_from( m.list[i], g, a, b, p, 1e300 ) );
+          if( coming > 0 ) {
+            found[i].h.count = 0; // the next search starts anew
+          }
+        }
+        continue_merged( *s.w, found, n, old, scratch );
+        return col::slice<contact_pair>{ found, n };
+      }
+
       // The contacts of one pair, sorted by their parts. `next` goes along the last contacts: the
       // first that doesn't come before the pair. Scratch's last block, with others before it.
       inline col::slice<contact_pair> search_pair(
@@ -66014,8 +67060,12 @@ namespace styx {
         if( s.ahead > 0 ) {
           motion = motion_of( a, b, g, s.ahead );
         }
+        const geometric::contact_motion *how = s.ahead > 0 ? &motion : nullptr;
+        if( merging( o ).enabled && ( is_combined( a.core ) || is_combined( b.core ) ) ) {
+          return search_parts( s, p, g, old, how, scratch );
+        }
         const col::slice<geometric::manifold_res> m =
-          manifolds_of( g, old.histories, o, s.ahead > 0 ? &motion : nullptr, scratch );
+          manifolds_of( g, old.histories, o, how, scratch );
         contact_pair *found = scratch.push_array<contact_pair>( m.count );
         usize         n = 0, at = 0;
         for( usize i = 0; i < m.count; ++i ) {
@@ -66024,11 +67074,7 @@ namespace styx {
             *new( found + n ) contact_pair( contact_from( m.data[i], g, a, b, p, o.reach ) );
           const vec3 normal = from.normal; // 0 when they are too far apart to meet
           if( c.key.count == 0 && s.ahead > 0 && dot( normal, normal ) > 0 ) {
-            const body_parts parts = { p.a, p.b, from.part_a, from.part_b };
-            c                      = coming_contact( a, b, parts, o, s.ahead, normal, scratch );
-            if( c.key.count == 0 ) {
-              c = stopping_contact( a, b, parts, g, from, o, s.ahead, scratch );
-            }
+            c = ahead_contact( s, p, g, from, scratch );
           }
           if( c.key.count != 0 ) {
             continue_contact( w, c, old, at );
@@ -66334,6 +67380,7 @@ namespace styx {
       w.contacts.hits.clear();
       ++w.searches;
       const usize            mark = scratch.pos();
+      const contact_options  how  = helpers::options_for_grown( o );
       helpers::raised_bodies raised;
       raised.up     = helpers::moving_bodies( w, scratch );
       raised.slots  = scratch.push_array<uint32>( w.body_count );
@@ -66341,8 +67388,8 @@ namespace styx {
       raised.with   = scratch.push_array<fp64>( w.body_count );
       raised.count = raised.done = 0;
       helpers::set_resting_aside( w, raised.up );
-      pairs = helpers::raise_all( w, raised, pairs, o, ahead, scratch );
-      helpers::search_pairs( w, pairs, raised.up, o, ahead, scratch, me );
+      pairs = helpers::raise_all( w, raised, pairs, how, ahead, scratch );
+      helpers::search_pairs( w, pairs, raised.up, how, ahead, scratch, me );
       helpers::release_resting( w, raised, scratch );
       for( uint32 i = 0; i < raised.count; ++i ) {
         const fp64 time = w.bodies[raised.slots[i]].sleep_time;
@@ -68685,8 +69732,8 @@ namespace styx {
   namespace physics {
     // Ground is often made of several static bodies side by side, and a body that slides over it
     // must not catch where two of them meet. Contacts are found for two bodies at a time, so one
-    // with the next piece may push back from an edge that the piece before it covers. The same goes
-    // for the parts of one body, whether it moves or not.
+    // with the next piece may push back from an edge that the piece before it covers. The parts of
+    // one body have seams too, which are seen to as its contacts are found (contact_options).
 
     struct seam_options {
       bool enabled = true;
@@ -68704,9 +69751,6 @@ namespace styx {
     // static body it is with doesn't rise above the other there, as a wall on a floor does. The
     // contact goes when all of its points are covered, by one body or several. A body keeps at
     // least one contact of those that cover each other, with a normal between theirs.
-    //
-    // Of two bodies that both move, it takes out in the same way the contacts with a part of one
-    // that another part of it covers.
     //
     // For between find_contacts and the solver, after wake_islands, whose islands stay valid.
     // Sleeping bodies are not looked at again: a contact that comes back while its body sleeps
@@ -68730,16 +69774,15 @@ namespace styx {
       // m: how far along a direction the pieces are looked at. Well below a piece's size.
       constexpr fp64 seam_probe = 2 * linear_slop;
 
-      // A contact as body m has it: the other body and which of its shapes, and the normal towards
-      // m.
+      // A contact as body m has it: the other body, and the normal towards m.
       struct contact_side {
-        uint32 other, part;
+        uint32 other;
         vec3   normal;
       };
       inline contact_side side_of( const contact_set &s, uint32 i, uint32 m ) {
         const contact_key &c = s.keys[i];
         const vec3        &n = s.manifolds[i].normal;
-        return c.a == m ? contact_side{ c.b, c.part_b, n } : contact_side{ c.a, c.part_a, -n };
+        return c.a == m ? contact_side{ c.b, n } : contact_side{ c.a, -n };
       }
 
       // Point k of body m's contact i, on the other body's surface.
@@ -68755,59 +69798,30 @@ namespace styx {
         const seam_options &o
       ) {
         const contact_side p = side_of( w.contacts, i, m ), q = side_of( w.contacts, j, m );
-        if( p.other == q.other && p.part == q.part ) {
-          return 0; // m touches it with several of its own shapes
+        if( p.other == q.other ) {
+          return 0; // the seams between one body's parts are seen to as its contacts are found
         }
-        const fp64 along  = dot( p.normal, q.normal );
-        const vec3 across = q.normal - p.normal * along;
-        const fp64 sine   = len( across );
-        // Normals within 0.8 degrees agree; straight against each other they squeeze the body.
-        if( along > 0.9999 || sine < 1e-9 ) {
+        const geometric::helpers::seam_sides sides =
+          geometric::helpers::sides_of( p.normal, q.normal );
+        if( !geometric::helpers::may_cover( sides ) ) {
           return 0;
         }
-        const fp64                step    = o.step + linear_slop * 1e-3; // above the rounding
-        const vec3                up      = across / sine;
-        const vec3                into    = ( q.normal * along - p.normal ) / sine; // along Q, to P
-        const vec3                touch   = point_on_other( w.contacts, j, m, 0 );
-        const geometric::shape    sp      = shape_of( w.bodies[p.other], p.part );
-        const geometric::shape    sq      = shape_of( w.bodies[q.other], q.part );
-        const geometric::axis_box box     = is_combined( w.bodies[q.other].core ) ?
-                                              box_of( sq ) :
-                                              box_at( boxes, q.other, w.bodies[q.other], 0 );
-        uint32                    covered = 0;
+        const geometric::helpers::seam_limits limits =
+          { o.step + linear_slop * 1e-3, o.reach, seam_probe }; // above the rounding
+        const vec3                 touch   = point_on_other( w.contacts, j, m, 0 );
+        const geometric::shape     sp      = whole_shape( w.bodies[p.other] );
+        const geometric::shape     sq      = whole_shape( w.bodies[q.other] );
+        const geometric::axis_box &box     = box_at( boxes, q.other, w.bodies[q.other], 0 );
+        uint32                     covered = 0;
         for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
           if( ( open >> k & 1u ) == 0 ) {
             continue;
           }
-          // On Q's surface, taken as the plane where m touches it, or close to it?
-          const vec3 at     = point_on_other( w.contacts, i, m, k );
-          const fp64 height = dot( at - touch, q.normal );
-          if( height > step || height < -o.reach || !in_box( at, box, o.reach ) ) {
-            continue;
-          }
-          const geometric::surface_point on = nearest_surface( at, sq );
-          if( on.distance > o.reach ) {
-            continue;
-          }
-          // The rest starts from Q's surface, so that a piece slightly higher or lower, or a point
-          // down P's side, doesn't matter. A step along a normal that Q has there leads as far
-          // from Q as the step is long; along one that leans over Q, less far.
-          const vec3 base = on.at + q.normal * dot( touch - on.at, q.normal );
-          if(
-            nearest_surface( base + p.normal * seam_probe, sq ).distance > ( 1 - 5e-5 ) * seam_probe
-          ) {
-            continue;
-          }
-          // Does P rise above Q there?
-          if( nearest_surface( base + up * seam_probe, sp ).distance < 0.25 * sine * seam_probe ) {
-            continue;
-          }
-          // Is P higher than a step, a little further in? The point may lie down its side.
-          const vec3 in_p = at + into * linear_slop + q.normal * ( step - height );
-          if( nearest_surface( in_p, sp ).distance <= 0 ) {
-            continue;
-          }
-          covered |= 1u << k;
+          const vec3 at    = point_on_other( w.contacts, i, m, k );
+          const bool under = geometric::helpers::is_covered(
+            at, touch, p.normal, q.normal, sides, sp, sq, box, limits
+          );
+          covered |= under ? 1u << k : 0;
         }
         return covered;
       }
@@ -68883,30 +69897,6 @@ namespace styx {
           cover[first] = not_covered;
         }
       }
-
-      // The same for the contacts from i to `end`, those of body m with one other that moves too:
-      // of what that one is made of, a part may cover another. Those covered already stay so.
-      inline void cover_parts(
-        world &w, uint32 m, uint32 i, uint32 end, search_boxes &boxes, const seam_options &o,
-        uint32 *cover, uint32 *seen, mem::arena_ref scratch
-      ) {
-        if( !is_combined( w.bodies[side_of( w.contacts, i, m ).other].core ) ) {
-          return;
-        }
-        const usize mark = scratch.pos();
-        uint32     *own  = scratch.push_array<uint32>( end - i );
-        usize       held = 0;
-        for( ; i < end; ++i ) {
-          if( cover[i] == not_covered ) {
-            seen[i]     = 0;
-            own[held++] = i;
-          }
-        }
-        const col::slice<const uint32> list{ own, held };
-        find_covers( w, m, list, boxes, o, cover );
-        open_rings( w, m, list, cover, seen );
-        scratch.pop( scratch.pos() - mark );
-      }
     } // namespace helpers
   } // namespace physics
 } // namespace styx
@@ -68946,19 +69936,6 @@ namespace styx {
         const col::slice<const uint32> own{ by_body.index.data + first, held };
         helpers::find_covers( w, m, own, boxes, o, cover );
         helpers::open_rings( w, m, own, cover, seen );
-      }
-      // several contacts of two bodies are of the parts of one or both
-      for( uint32 i = 0; i < count; ) {
-        const contact_key &c   = w.contacts.keys[i];
-        uint32             end = i + 1;
-        while( end < count && w.contacts.keys[end].a == c.a && w.contacts.keys[end].b == c.b ) {
-          ++end;
-        }
-        if( end - i > 1 && !is_static( w.bodies[c.a] ) && !is_static( w.bodies[c.b] ) ) {
-          helpers::cover_parts( w, c.a, i, end, boxes, o, cover, seen, scratch );
-          helpers::cover_parts( w, c.b, i, end, boxes, o, cover, seen, scratch );
-        }
-        i = end;
       }
       uint32 kept = 0;
       for( uint32 i = 0; i < count; ++i ) {

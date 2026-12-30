@@ -48,14 +48,15 @@ namespace styx {
     }
 
     // Against a world with each part as a body of its own, whose own contacts with each other are
-    // left out: the same contacts and the same answers to every search.
+    // left out: the same contacts, asked for part by part, and the same answers to every search.
     TEST_CASE( "physics_combined_as_its_parts" ) {
       split_mix::Rng64 rng( 5 );
       uint32           contacts = 0, wrong = 0, rays = 0, casts = 0, close = 0, near_by = 0;
       for( uint32 pass = 0; pass < 60; ++pass ) {
         step_scene s( 8 ), apart( 200 );
         for( step_scene *of : { &s, &apart } ) {
-          of->w.gravity = vec3( 0, 0, 0 );
+          of->w.gravity                     = vec3( 0, 0, 0 );
+          of->o.contacts.cap.merged.enabled = false;
         }
         uint32 body_of[200], part_in[200];
         for( uint32 i = 0; i < 6; ++i ) {
@@ -189,7 +190,7 @@ namespace styx {
         CHECK( rotate( vec3( 0, 1, 0 ), a.rotation ).y > 0.9999 );
         CHECK( a.asleep );
         CHECK( b.asleep );
-        CHECK( s.w.resting.held == 5 ); // four legs, and the box
+        CHECK( s.w.resting.held == 2 ); // on the ground with all legs, and the box
         const body_id ball =
           add_body( s.w, geo::make_sphere( vec3( -3, 0.9, 0 ), 0.2 ), 3000, s.scratch );
         find_body( s.w, ball )->velocity = vec3( 15, 2, 0 );
@@ -197,6 +198,41 @@ namespace styx {
           step( s.w, &s.state, s.dt, s.o, s.scratch );
         }
         CHECK( len( find_body( s.w, table )->position - t.position ) > 0.3 );
+      }
+    }
+
+    // Blocks in 64 pieces stand on each other askew with one contact each, of four points, and fall
+    // asleep where they are.
+    TEST_CASE( "physics_combined_one_contact_a_side" ) {
+      for( uint32 k = 0; k < 2; ++k ) {
+        CAPTURE( k );
+        avbd_scene s( 8 );
+        s.o.solver        = k == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled = true;
+        s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
+        geo::shape c = make_blocks( vec3( 0, 0, 0 ), vec3( 0.5 ), 4, s.memory, s.scratch );
+        body_id    id[4];
+        for( uint32 i = 0; i < 4; ++i ) {
+          c.position = vec3( 0, 0.5 + i, 0 );
+          c.rotation = quat::rotation_y( 0.3 * i );
+          id[i]      = add_body( s.w, c, 1000, s.scratch );
+        }
+        uint32 wrong = 0;
+        for( uint32 i = 0; i < 120; ++i ) {
+          step( s.w, &s.state, s.dt, s.o, s.scratch );
+          if( i > 5 && i < 25 ) { // before they sleep
+            wrong += s.w.contacts.count != 4;
+            for( uint32 j = 0; j < s.w.contacts.count; ++j ) {
+              wrong += s.w.contacts.keys[j].count != 4;
+            }
+          }
+        }
+        CHECK( wrong == 0 );
+        for( uint32 i = 0; i < 4; ++i ) {
+          const body &b = *find_body( s.w, id[i] );
+          CHECK( len( b.position - vec3( 0, 0.5 + i, 0 ) ) < 0.01 );
+          CHECK( b.asleep );
+        }
       }
     }
 
@@ -223,6 +259,39 @@ namespace styx {
           furthest = std::fmax( furthest, support( shape_of( b, i ), vec3( 1, 0, 0 ) ).x );
         }
         CHECK( furthest < 0.05 );
+      }
+    }
+
+    // A crate slides fast over the floor of a room and is stopped by its wall, which is a part of
+    // the same shape: what is about to touch counts also where the bodies touch already.
+    TEST_CASE( "physics_combined_slides_into_a_wall" ) {
+      for( uint32 k = 0; k < 8; ++k ) {
+        CAPTURE( k );
+        avbd_scene s( 4 );
+        s.o.solver          = k % 2 == 0 ? solver_soft : solver_avbd;
+        const quat  none    = quat::identity();
+        const shape room[2] = {
+          geo::make_box( vec3( 0, -0.5, 0 ), none, vec3( 10, 0.5, 5 ) ),
+          geo::make_box( vec3( 8.05, 2, 0 ), none, vec3( 0.05, 2, 5 ) ),
+        };
+        const body_id ground =
+          add_body( s.w, geo::make_combined( room, 2, s.memory, s.scratch ), 0, s.scratch );
+        const uint32  n = k / 2 % 2 == 0 ? 1 : 3;
+        const vec3    at( k / 4 * 0.3, 0.4, 0 );
+        const body_id id =
+          add_body( s.w, make_blocks( at, vec3( 0.4 ), n, s.memory, s.scratch ), 1000, s.scratch );
+        s.w.bodies[ground.slot].friction = 0;
+        for( uint32 i = 0; i < 30; ++i ) { // it comes to rest first
+          step( s.w, &s.state, s.dt, s.o, s.scratch );
+        }
+        find_body( s.w, id )->velocity = vec3( 60, 0, 0 );
+        fp64 furthest                  = 0;
+        for( uint32 i = 0; i < 30; ++i ) {
+          step( s.w, &s.state, s.dt, s.o, s.scratch );
+          furthest = std::fmax( furthest, find_body( s.w, id )->position.x );
+        }
+        CHECK( furthest > 7.5 );
+        CHECK( furthest < 7.65 );
       }
     }
 
@@ -307,7 +376,7 @@ namespace styx {
         CAPTURE( solver );
         CHECK( different == 0 );
         CHECK( faults == 0 );
-        CHECK( alone.w.contacts.count > 60 );
+        CHECK( alone.w.contacts.count > 20 );
       }
     }
 
@@ -329,7 +398,8 @@ namespace styx {
       geo::shape block = geo::make_combined( cells, 512, memory, scratch );
       avbd_scene alone( 16 ), shared( 16 );
       for( avbd_scene *s : { &alone, &shared } ) {
-        s->o.solver = solver_soft;
+        s->o.solver                      = solver_soft;
+        s->o.contacts.cap.merged.enabled = false;
         add_body( s->w, geo::make_box( vec3( 0, -1, 0 ), none, vec3( 9, 1, 9 ) ), 0, s->scratch );
         for( uint32 i = 0; i < 8; ++i ) { // askew, so that each cell meets four
           block.position = vec3( 0.1 * ( i % 2 ), 0.999 + 1.999 * i, 0.1 * ( i % 2 ) );

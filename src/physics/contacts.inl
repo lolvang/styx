@@ -92,6 +92,159 @@ namespace styx {
         }
       }
 
+      // Takes back the impulse of the points that moved on one of the bodies. With several parts
+      // other ones may touch there now, at a slant to the last. In things that wedge into each
+      // other, such as bowls in a pile, the impulses are large, and would throw them apart.
+      inline void forget_moved( contact_pair &c, const contact_anchors &old ) {
+        for( uint32 k = 0; k < c.key.count; ++k ) {
+          const uint8 from = c.key.from_point[k];
+          if( from == no_point ) {
+            continue;
+          }
+          const fp64 on_a = len( old.local_a[from] - c.anchors.local_a[k] );
+          const fp64 on_b = len( old.local_b[from] - c.anchors.local_b[k] );
+          if( std::fmax( on_a, on_b ) > linear_slop ) {
+            c.impulse.normal[k] = 0;
+          }
+        }
+      }
+
+      // The same for bodies of several parts: each contact continues the old one whose normal, as B
+      // has it, is nearest, as which parts a contact names changes from step to step.
+      inline void continue_merged(
+        const world &w, contact_pair *found, usize count, const old_contacts &old,
+        mem::arena_ref scratch
+      ) {
+        const usize mark  = scratch.pos();
+        uint8      *taken = scratch.push_array_zeroed<uint8>( old.histories.count );
+        for( usize i = 0; i < count; ++i ) {
+          contact_pair &c     = found[i];
+          uint32        place = no_contact;
+          usize         which = 0;
+          fp64          most  = geometric::helpers::goes_on;
+          for( usize k = 0; k < old.histories.count; ++k ) {
+            const uint32 at     = old.resting != nullptr ? old.resting[k] : old.first + uint32( k );
+            const old_contact o = old.resting != nullptr ? old_of( w.resting.items[at].contact ) :
+                                                           old_at( w.last_contacts, at );
+            const fp64        along = dot( o.anchors->normal_b, c.anchors.normal_b );
+            if( !taken[k] && along > most ) {
+              most  = along;
+              place = at;
+              which = k;
+            }
+          }
+          if( place != no_contact ) {
+            const old_contact o = old.resting != nullptr ?
+                                    old_of( w.resting.items[place].contact ) :
+                                    old_at( w.last_contacts, place );
+            taken[which]        = 1;
+            c.key.from          = place;
+            c.key.from_resting  = old.resting != nullptr;
+            match_points( c, o );
+            forget_moved( c, *o.anchors );
+            c.sleep = *o.sleep;
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+      }
+
+      // A contact that comes about in the step, or in case one of its bodies is stopped, of two
+      // parts that don't touch yet; without points when there is none.
+      inline contact_pair ahead_contact(
+        const pair_search &s, const body_pair &p, const grown_pair &g,
+        const geometric::contact_res &from, mem::arena_ref scratch
+      ) {
+        const body      &a = s.w->bodies[p.a], &b = s.w->bodies[p.b];
+        const body_parts parts = { p.a, p.b, from.part_a, from.part_b };
+        contact_pair     c     = coming_contact( a, b, parts, *s.o, s.ahead, from.normal, scratch );
+        if( c.key.count == 0 ) {
+          c = stopping_contact( a, b, parts, g, from, *s.o, s.ahead, scratch );
+        }
+        return c;
+      }
+
+      // The contact as a manifold of the grown shapes.
+      inline void put_grown( geometric::manifold_res &m, const contact_pair &c, fp64 by ) {
+        m.normal         = c.m.normal;
+        m.count          = c.key.count;
+        m.contact.normal = c.m.normal;
+        m.found_offset   = vec3( 0, 0, 0 );
+        m.found_turn     = quat::identity();
+        for( uint32 k = 0; k < m.count; ++k ) {
+          m.points[k]         = c.m.points[k];
+          m.points[k].point_a = m.points[k].point_a - m.normal * ( by / 2 );
+          m.points[k].point_b = m.points[k].point_b + m.normal * ( by / 2 );
+          m.points[k].distance -= by;
+        }
+      }
+
+      // Takes out the points that are further apart than the reach, which contact_from would.
+      inline void drop_apart( geometric::manifold_res &m, fp64 reach ) {
+        uint32 kept = 0;
+        for( uint32 k = 0; k < m.count; ++k ) {
+          if( m.points[k].distance <= reach ) {
+            m.points[kept++] = m.points[k];
+          }
+        }
+        m.count = kept;
+      }
+
+      // The contacts of two bodies of which one or both have several parts: one for each normal
+      // along which any of their parts touch, or are about to.
+      inline col::slice<contact_pair> search_parts(
+        const pair_search &s, const body_pair &p, const grown_pair &g, const old_contacts &old,
+        const geometric::contact_motion *motion, mem::arena_ref scratch
+      ) {
+        const body                                 &a = s.w->bodies[p.a], &b = s.w->bodies[p.b];
+        const contact_options                      &o   = *s.o;
+        const geometric::merge_options             &how = merging( o );
+        const bool                                  cap = o.kind == manifold_kind_cap;
+        const geometric::helpers::manifold_question q =
+          { &g.a,
+            &g.b,
+            contact_margin,
+            vec3( 0, 0, 0 ),
+            old.histories,
+            cap ? nullptr : &o.face,
+            cap ? &o.cap : nullptr,
+            motion };
+        const geometric::helpers::found_manifolds m =
+          geometric::helpers::manifolds_to_merge( q, how, scratch );
+        usize n = 0, coming = 0;
+        for( usize i = 0; i < m.count; ++i ) {
+          geometric::manifold_res &r      = m.list[i];
+          const vec3               normal = r.contact.normal; // 0 when too far apart to meet
+          if( r.count == 0 && dot( normal, normal ) > 0 ) {
+            put_grown( r, ahead_contact( s, p, g, r.contact, scratch ), g.by );
+            coming += r.count > 0 ? 1 : 0;
+          } else {
+            drop_apart( r, o.reach - g.by );
+          }
+          if( r.count > 0 && n != i ) {
+            m.list[n] = r;
+          }
+          n += r.count > 0 ? 1 : 0;
+        }
+        if( coming > 0 ) {
+          n =
+            geometric::helpers::drop_unneeded( g.a, g.b, contact_margin, how, m.list, n, scratch );
+        }
+        if( !m.merged ) {
+          n = geometric::helpers::merge_manifolds(
+            g.a, g.b, contact_margin, how, m.list, n, old.histories, scratch
+          );
+        }
+        contact_pair *found = scratch.push_array<contact_pair>( n );
+        for( usize i = 0; i < n; ++i ) {
+          new( found + i ) contact_pair( contact_from( m.list[i], g, a, b, p, 1e300 ) );
+          if( coming > 0 ) {
+            found[i].h.count = 0; // the next search starts anew
+          }
+        }
+        continue_merged( *s.w, found, n, old, scratch );
+        return col::slice<contact_pair>{ found, n };
+      }
+
       // The contacts of one pair, sorted by their parts. `next` goes along the last contacts: the
       // first that doesn't come before the pair. Scratch's last block, with others before it.
       inline col::slice<contact_pair> search_pair(
@@ -106,8 +259,12 @@ namespace styx {
         if( s.ahead > 0 ) {
           motion = motion_of( a, b, g, s.ahead );
         }
+        const geometric::contact_motion *how = s.ahead > 0 ? &motion : nullptr;
+        if( merging( o ).enabled && ( is_combined( a.core ) || is_combined( b.core ) ) ) {
+          return search_parts( s, p, g, old, how, scratch );
+        }
         const col::slice<geometric::manifold_res> m =
-          manifolds_of( g, old.histories, o, s.ahead > 0 ? &motion : nullptr, scratch );
+          manifolds_of( g, old.histories, o, how, scratch );
         contact_pair *found = scratch.push_array<contact_pair>( m.count );
         usize         n = 0, at = 0;
         for( usize i = 0; i < m.count; ++i ) {
@@ -116,11 +273,7 @@ namespace styx {
             *new( found + n ) contact_pair( contact_from( m.data[i], g, a, b, p, o.reach ) );
           const vec3 normal = from.normal; // 0 when they are too far apart to meet
           if( c.key.count == 0 && s.ahead > 0 && dot( normal, normal ) > 0 ) {
-            const body_parts parts = { p.a, p.b, from.part_a, from.part_b };
-            c                      = coming_contact( a, b, parts, o, s.ahead, normal, scratch );
-            if( c.key.count == 0 ) {
-              c = stopping_contact( a, b, parts, g, from, o, s.ahead, scratch );
-            }
+            c = ahead_contact( s, p, g, from, scratch );
           }
           if( c.key.count != 0 ) {
             continue_contact( w, c, old, at );
@@ -426,6 +579,7 @@ namespace styx {
       w.contacts.hits.clear();
       ++w.searches;
       const usize            mark = scratch.pos();
+      const contact_options  how  = helpers::options_for_grown( o );
       helpers::raised_bodies raised;
       raised.up     = helpers::moving_bodies( w, scratch );
       raised.slots  = scratch.push_array<uint32>( w.body_count );
@@ -433,8 +587,8 @@ namespace styx {
       raised.with   = scratch.push_array<fp64>( w.body_count );
       raised.count = raised.done = 0;
       helpers::set_resting_aside( w, raised.up );
-      pairs = helpers::raise_all( w, raised, pairs, o, ahead, scratch );
-      helpers::search_pairs( w, pairs, raised.up, o, ahead, scratch, me );
+      pairs = helpers::raise_all( w, raised, pairs, how, ahead, scratch );
+      helpers::search_pairs( w, pairs, raised.up, how, ahead, scratch, me );
       helpers::release_resting( w, raised, scratch );
       for( uint32 i = 0; i < raised.count; ++i ) {
         const fp64 time = w.bodies[raised.slots[i]].sleep_time;

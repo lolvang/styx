@@ -1,10 +1,10 @@
 // How many contacts blocks in pieces get, by how many pieces they are in and how they lie, and what
-// those cost a step. What one contact for the body as a whole could save.
+// those cost a step: one for each normal, or one for each two parts.
 //
 //   grow     blocks cracked into 1 to 512 cells: flat, on another, on an edge, in a heap
 //   threads  the heap again, on 8 threads
 //
-// Without a name it does both.
+// Without a name it does both. With "parts" after the name there is a contact for each two parts.
 
 #include <algorithm>
 #include <cmath>
@@ -128,16 +128,19 @@ namespace {
     return t[n / 2];
   }
 
+  bool merged = true; // one contact for each normal, or one for each two parts
+
   counts run(
     how h, const geometric::shape &block, physics::solver_kind solver, thr::worker *threads
   ) {
     stage s( 80 );
     fill( s, h, block );
     physics::step_options o;
-    o.solver           = solver;
-    const uint32 above = h == on_another ? 1 : 0;
-    const uint32 many  = h == on_edge ? 1 : steps; // it would fall over
-    counts       sum   = {};
+    o.solver                      = solver;
+    o.contacts.cap.merged.enabled = merged;
+    const uint32 above            = h == on_another ? 1 : 0;
+    const uint32 many             = h == on_edge ? 1 : steps; // it would fall over
+    counts       sum              = {};
     fp64         t[4][counted];
     uint32       n = 0;
     for( uint32 i = 0; i < many; ++i ) {
@@ -256,7 +259,8 @@ namespace {
 } // namespace
 
 int main( int argc, char **argv ) {
-  const char  *which = argc > 1 ? argv[1] : "";
+  const char *which = argc > 1 ? argv[1] : "";
+  merged            = argc < 3 || std::strcmp( argv[2], "parts" ) != 0;
   const blocks b;
   if( which[0] == 0 || std::strcmp( which, "grow" ) == 0 ) {
     grow( b );

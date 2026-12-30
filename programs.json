@@ -621,7 +621,7 @@
     },
     {
       "step": "body-contacts",
-      "description": "How many contacts blocks cracked into 1 to 512 pieces get, lying flat, on each other, on an edge and in a heap, how many different normals those have, and what they cost a step, in explorations/body_contacts",
+      "description": "How many contacts blocks cracked into 1 to 512 pieces get, lying flat, on each other, on an edge and in a heap, how many different normals those have, and what they cost a step with one contact for each normal or one for each two parts, in explorations/body_contacts",
       "source": "explorations/body_contacts/main.cpp",
       "levels": ["v4", "v3", "v1", "neon"],
       "cpu": "oldest"

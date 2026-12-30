@@ -657,37 +657,6 @@ namespace styx {
         }
         return none;
       }
-
-      // manifold(), or cap_manifold() when it is `cap` that isn't null.
-      inline col::slice<manifold_res> manifolds_of(
-        const shape &a, const shape &b, mem::arena_ref arena, fp64 margin, const vec3 &direction,
-        col::slice<const manifold_history> last, const manifold_options *face,
-        const cap_manifold_options *cap, const contact_motion *motion
-      ) {
-        const col::slice<part_pair> pairs = parts_to_ask( a, b, margin, motion, arena );
-        const manifold_history      none;
-        manifold_res               *list = arena.push_array<manifold_res>( pairs.count );
-        usize                       n = 0, at = 0;
-        for( usize i = 0; i < pairs.count; ++i ) {
-          const part_pair         p  = pairs.data[i];
-          const shape             pa = part_of( a, p.a ), pb = part_of( b, p.b );
-          const manifold_history &h = history_for( last, p, at, none );
-          // made where it lies: it is a kilobyte
-          manifold_res *m =
-            cap != nullptr ?
-              new( list + n ) manifold_res(
-                convex_cap_manifold( pa, pb, arena, margin, direction, h, *cap, motion )
-              ) :
-              new( list + n ) manifold_res(
-                convex_manifold( pa, pb, arena, margin, direction, h, *face, motion )
-              );
-          m->contact.part_a = uint16( p.a );
-          m->contact.part_b = uint16( p.b );
-          n += m->count > 0 || is_told( m->contact, motion ) ? 1 : 0;
-        }
-        arena.resize_last( list, pairs.count * sizeof( manifold_res ), n * sizeof( manifold_res ) );
-        return col::slice<manifold_res>{ list, n };
-      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx

@@ -325,7 +325,8 @@ These take it as they do any shape, and two combined ones too:
 | `support` | the furthest point of any part, after a look at each |
 | `cast_ray`, `cast` | the first part that is met |
 | `distance`, `distance_within` | the closest part, or one whose core overlaps |
-| `contact`, `manifold`, `cap_manifold` | one for each two parts that touch |
+| `contact` | one for each two parts that touch |
+| `manifold`, `cap_manifold` | one for each direction in which they touch |
 | `intersect`, `gjk_intersect`, `gjk_within` | whether any part does |
 
 The results say which part it was: `part_a` and `part_b`, or `part` for a ray, which are 0 for
@@ -334,22 +335,27 @@ its own only one.
 
 The check is one branch at the start of each query, and convex shapes take as long as before.
 
-A table on a floor touches it with four legs, so `contact` and `manifold` give a list, sorted by the
-parts, for shapes of any kind:
+A table on a floor touches it with four legs, and one in a corner also touches the walls. So
+`contact` and `manifold` give a list, sorted by the parts, for shapes of any kind:
 
 ```cpp
 const col::slice<geometric::manifold_res> m = geometric::manifold( table, floor, arena );
 for( usize i = 0; i < m.count; ++i ) {
-  // m.data[i].contact.part_a is the leg, m.data[i].points where it stands
+  // m.data[i].normal is the way they touch, m.data[i].points up to four places under the legs
 }
 
-// next frame: each leg goes on from its own points
+// next frame: it goes on from the same points
 const col::slice<geometric::manifold_history> last =
   geometric::manifold_histories_of( { m.data, m.count }, table, floor, arena );
 const col::slice<geometric::manifold_res> n = geometric::manifold(
   table, floor, arena, 0.01, vec3( 0, 0, 0 ), { last.data, last.count }
 );
 ```
+
+`manifold` puts the parts that touch along about the same normal together, chooses at most four of
+their points, and leaves out what pushes from the seam between two parts. A block in 64 pieces then
+has one manifold on a floor where its pieces have 17. `merge_options` sets how, and with `enabled`
+off there is one for each two parts.
 
 Two convex shapes touch in one place, so their list has one or none. `convex_contact` and
 `convex_manifold` give that one without a list or an arena to give back. Those, `gjk_epa_contact`,

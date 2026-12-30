@@ -6,8 +6,8 @@ namespace styx {
   namespace physics {
     // Ground is often made of several static bodies side by side, and a body that slides over it
     // must not catch where two of them meet. Contacts are found for two bodies at a time, so one
-    // with the next piece may push back from an edge that the piece before it covers. The same goes
-    // for the parts of one body, whether it moves or not.
+    // with the next piece may push back from an edge that the piece before it covers. The parts of
+    // one body have seams too, which are seen to as its contacts are found (contact_options).
 
     struct seam_options {
       bool enabled = true;
@@ -25,9 +25,6 @@ namespace styx {
     // static body it is with doesn't rise above the other there, as a wall on a floor does. The
     // contact goes when all of its points are covered, by one body or several. A body keeps at
     // least one contact of those that cover each other, with a normal between theirs.
-    //
-    // Of two bodies that both move, it takes out in the same way the contacts with a part of one
-    // that another part of it covers.
     //
     // For between find_contacts and the solver, after wake_islands, whose islands stay valid.
     // Sleeping bodies are not looked at again: a contact that comes back while its body sleeps

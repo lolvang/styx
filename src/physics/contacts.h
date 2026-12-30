@@ -63,8 +63,9 @@ namespace styx {
     //
     // The pairs are find_pairs', with at least the options' reach, or a caller's own in the same
     // order. Each pair whose shapes are close enough gives one contact (contact_options), or where
-    // a body has several parts one for each two of them that are, sorted by the parts. It says
-    // which contact and which points of last_contacts it continues, and starts with their impulses.
+    // a body has several parts one for each normal along which they are, sorted by a part of each
+    // (geometric::merge_options, in the options' face and cap). It says which contact and which
+    // points of last_contacts it continues, and starts with their impulses.
     //
     // With `ahead` above 0, s, which find_pairs should get too, a pair further apart than the reach
     // that would touch within that time, if it went on as it moves now, gives a contact too: the
@@ -93,7 +94,7 @@ namespace styx {
     // sizeof( resting_contact ) per contact set aside from the third. Scratch is given back: 60 KB
     // for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 14 bytes per body,
     // and when an island wakes its pairs and all others once more, 8 bytes each. Of one pair at a
-    // time also a manifold and a contact for each two parts that may touch.
+    // time also up to three manifolds and a contact for each two parts that may touch.
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.

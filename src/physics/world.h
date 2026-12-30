@@ -146,11 +146,11 @@ namespace styx {
     // that each part of a step reads only its own.
 
     // Which bodies, and what contact of the search before it continues. Bodies of several parts
-    // have a contact for each two parts that touch.
+    // have a contact for each normal along which they touch (geometric::merge_options).
     struct contact_key {
       uint32 a, b;                       // the bodies' slots, a below b
       uint32 generation_a, generation_b; // and which bodies had them
-      uint16 part_a, part_b;             // which part of each; 0 for a body of one shape
+      uint16 part_a, part_b;             // a part of each that touches there, or 0
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;

@@ -93,6 +93,26 @@ namespace styx {
 
     // The face manifold's options. Measured against each other in the manifold matrix; the ones
     // that don't pay will be removed.
+    // What manifold() and cap_manifold() do with the manifolds of combined shapes' parts: one for
+    // each normal along which the shapes touch, instead of one for each two parts that do. Lengths
+    // are in margins.
+    struct merge_options {
+      bool enabled = true; // false: one for each two parts, seams and all
+      // Those whose normals are within this angle (radians) of a first one's go together.
+      fp64 same_normal = 0.0872664625997165; // 5 degrees
+      // Where two parts of a shape meet, one can push from an edge that the other covers. Such a
+      // manifold is left out, unless the edge is higher than seam_step, or its points are further
+      // than seam_reach from the part that covers it.
+      fp64 seam_step  = 0.5;
+      fp64 seam_reach = 1.5;
+      // How much of each shape's radius is there only for the shapes to be found from further away
+      // (a length, not in margins): seams are judged on the surfaces below it.
+      fp64 skin = 0;
+      // When more than four points come together: last frame's are only displaced by points better
+      // by more than 1 / pick_keep, as manifold_options'.
+      fp64 pick_keep = 0.8;
+    };
+
     struct manifold_options {
       // When the reference face's normal is within this angle (radians) of the contact normal,
       // the manifold uses the face normal, so a box resting on a face has an exact normal; 0
@@ -142,6 +162,8 @@ namespace styx {
       // counts as done.
       uint32 refine_depth_most   = 6;
       uint32 refine_corners_most = 32;
+      // For manifold() of combined shapes.
+      merge_options merged;
     };
 
     // The manifold of two convex shapes, which touch in one place. A combined one is reported
@@ -259,6 +281,8 @@ namespace styx {
       fp64 rough_limit = 0.005;
       // Where to add the counts; none when null.
       cap_manifold_counts *counts = nullptr;
+      // For cap_manifold() of combined shapes.
+      merge_options merged;
     };
 
     // margin, direction and motion as convex_contact(); history from last frame, or none. Memory:
@@ -279,18 +303,25 @@ namespace styx {
 
     // ---- Shapes of any kind ----
     //
-    // Every place where two shapes touch: convex_manifold() or convex_cap_manifold() of each two of
-    // their parts that do, sorted by A's part, then B's; contact.part_a and contact.part_b say
-    // which. A table on a floor has four, one for each leg. A convex shape is its own only part, so
-    // two of those have one manifold or none.
+    // How two shapes touch: one manifold for each normal along which they do, with up to four
+    // points chosen among those of all their parts. A table on a floor has one, with a point under
+    // each leg; in a corner it has one for the floor and one for each wall. Nothing pushes from
+    // where two parts of a shape meet (merge_options). Two convex shapes have one manifold or none:
+    // convex_manifold()'s or convex_cap_manifold()'s.
     //
-    // `last` is what manifold_histories_of() made of last frame's list, or empty: each two parts go
-    // on from what they had there. With a motion, those that are apart but could come together are
-    // there too, without points.
+    // contact.part_a and contact.part_b name two of the parts that touch there, the first ones; the
+    // points may be others'. The list is sorted by them. merge_options::enabled = false gives the
+    // manifold of each two parts instead.
+    //
+    // `last` is what manifold_histories_of() made of last frame's list, or empty. While the shapes
+    // hardly move to each other its points are used again, without looking at the parts. With a
+    // motion, there are also parts that are apart but could come together, without points, but not
+    // those between the points of a manifold.
     //
     // The list is the arena's last block, for the caller to give back, with the pairs of parts it
-    // looked at before it: 8 bytes for each and up to 24 more, and while it runs
-    // sizeof( manifold_res ) for each and what the query of convex shapes takes.
+    // looked at before it: 8 bytes for each and up to 24 more. While it runs it takes
+    // up to three times sizeof( manifold_res ) for each, 97 bytes for each part, and what the
+    // query of convex shapes does.
     col::slice<manifold_res> manifold(
       const shape &a, const shape &b, mem::arena_ref arena, fp64 margin = 0.01,
       const vec3                        &direction = vec3( 0, 0, 0 ),

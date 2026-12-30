@@ -582,6 +582,20 @@ namespace styx {
         );
       }
 
+      // How the contacts of two bodies' parts are put together.
+      inline geometric::merge_options &merging( contact_options &o ) {
+        return o.kind == manifold_kind_face ? o.face.merged : o.cap.merged;
+      }
+      inline const geometric::merge_options &merging( const contact_options &o ) {
+        return o.kind == manifold_kind_face ? o.face.merged : o.cap.merged;
+      }
+
+      // The options for shapes grown to the reach, which seams are not judged by.
+      inline contact_options options_for_grown( contact_options o ) {
+        merging( o ).skin = std::fmax( o.reach - contact_margin, 0.0 ) / 2;
+        return o;
+      }
+
       // A contact of two bodies from a manifold of their grown shapes.
       inline contact_pair contact_from(
         const geometric::manifold_res &m, const grown_pair &g, const body &ba, const body &bb,
@@ -639,7 +653,7 @@ namespace styx {
         const body                               &a = w.bodies[p.a], &b = w.bodies[p.b];
         const grown_pair                          g = grown_to( a, b, o.reach );
         const col::slice<geometric::manifold_res> m =
-          manifolds_of( g, { nullptr, 0 }, o, nullptr, scratch );
+          manifolds_of( g, { nullptr, 0 }, options_for_grown( o ), nullptr, scratch );
         contact_pair *to = scratch.push_array<contact_pair>( m.count );
         usize         n  = 0;
         for( usize i = 0; i < m.count; ++i ) {

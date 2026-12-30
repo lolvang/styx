@@ -31,7 +31,8 @@ namespace styx {
     // The queries take it as they do any shape: boxes, rays, casts, distances and contacts, the
     // last three also between two combined ones. They run the convex query on the parts that the
     // tree leaves and say which part an answer is of. Two shapes can touch at many of their parts,
-    // so contact() and manifold() (contact.h, manifold.h) give a list.
+    // so contact() (contact.h) gives a list, and manifold() (manifold.h) one with a manifold for
+    // each normal along which they touch.
     //
     // The core's radius is 0 as it is made. What is added to it grows every part by as much, in the
     // queries but not in the mass.

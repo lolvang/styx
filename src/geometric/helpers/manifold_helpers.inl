@@ -584,31 +584,22 @@ namespace styx {
       // distance squared times depth squared, or Box3D's distance squared plus 4 depth squared.
       // With old (per point: last frame's point is here) and keep below 1, each pick is
       // Box3D's pecking order: an old point's score counts as divided by keep, so it is only
-      // displaced by a point better by more than that.
+      // displaced by a point better by more than that. The deepest is another matter, as the solver
+      // hears of no overlap but the points': there an old one is displaced by any that is deeper by
+      // more than `slack`.
       inline uint32 reduce(
         const manifold_point *pts, uint32 count, const vec3 &n, uint32 pick[4],
-        manifold_far_pick far_pick = far_pick_distance, const bool *old = nullptr, fp64 keep = 1
+        manifold_far_pick far_pick = far_pick_distance, const bool *old = nullptr, fp64 keep = 1,
+        fp64 slack = 0
       ) {
         const bool favour = old != nullptr && keep < 1;
         uint32     i0     = 0;
-        if( !favour ) {
-          for( uint32 k = 1; k < count; ++k ) {
-            if( pts[k].distance < pts[i0].distance ) {
-              i0 = k;
-            }
-          }
-        } else {
-          fp64 top = pts[0].distance;
-          for( uint32 k = 1; k < count; ++k ) {
-            top = pts[k].distance > top ? pts[k].distance : top;
-          }
-          fp64 best = -1;
-          for( uint32 k = 0; k < count; ++k ) {
-            const fp64 sc = ( top - pts[k].distance ) / ( old[k] ? keep : 1 );
-            if( sc > best ) {
-              best = sc;
-              i0   = k;
-            }
+        fp64       lowest = 1e300;
+        for( uint32 k = 0; k < count; ++k ) {
+          const fp64 d = pts[k].distance - ( favour && old[k] ? slack : 0 );
+          if( d < lowest ) {
+            lowest = d;
+            i0     = k;
           }
         }
         const vec3 p0       = pts[i0].point_b;
