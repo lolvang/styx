@@ -350,6 +350,42 @@ namespace styx {
       CHECK( len( x.below.hull.centroid - y.below.placed.position ) == 0 );
     }
 
+    // Hulls with no more faces than the other kinds have parts: a box and a tetrahedron.
+    TEST_CASE( "shape_cut: hulls of few faces" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), work( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 17 );
+      shape_cut_options  options;
+      options.face_sources  = true;
+      const vec3 corners[8] = { vec3( -1, -1, -1 ), vec3( 1, -1, -1 ), vec3( -1, 1, -1 ),
+                                vec3( 1, 1, -1 ),   vec3( -1, -1, 1 ), vec3( 1, -1, 1 ),
+                                vec3( -1, 1, 1 ),   vec3( 1, 1, 1 ) };
+      const vec3 four[4] =
+        { vec3( 1, 1, 1 ), vec3( -1, -1, 1 ), vec3( -1, 1, -1 ), vec3( 1, -1, -1 ) };
+      for( int i = 0; i < 100; ++i ) {
+        const bool         box = i % 2 == 0;
+        const vec3         p( 4, 5, 6 );
+        const hull_data   *h     = box ? make_hull_data( corners, 8, a, work ).hull :
+                                         make_hull_data( four, 4, a, work ).hull;
+        const shape        s     = make_hull( p, a_turn( rng ), h );
+        const vec3         n     = norm( in_ball( rng ) );
+        const hull_plane   plane = { n, dot( n, p ) + rng.drand( -0.2, 0.2 ) };
+        const shape_halves r     = split_shape( s, plane, a, work, options );
+        REQUIRE( r.cut );
+        CHECK( sound( *r.below.placed.core.params.hull.data, a ) );
+        CHECK( sound( *r.above.placed.core.params.hull.data, a ) );
+        CHECK(
+          fabs(
+            shape_volume( r.below.placed ) + shape_volume( r.above.placed ) - shape_volume( s )
+          ) < 1e-5
+        );
+        uint32 made = 0;
+        for( uint32 f = 0; f < shape_parts( r.below.placed.core ); ++f ) {
+          made += r.below.face_source[f] == shape_parts( s.core ) ? 1 : 0;
+        }
+        CHECK( made > 0 );
+      }
+    }
+
     // The crater of hull_cut's test, in any shape: outside plane i and inside the ones before it,
     // then the bowl itself in quarters.
     TEST_CASE( "shape_cut: a crater in any shape" ) {

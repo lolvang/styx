@@ -53673,11 +53673,10 @@ namespace styx {
             cut_straight( c, axis, p, c.parts + i, r );
           }
         }
-        for( uint32 i = 1; i < shape_part_count; ++i ) {
+        const bool a_hull = c.local.core.type >= shape_hull; // whose parts are its faces instead
+        for( uint32 i = 1; i < shape_part_count && !a_hull; ++i ) {
           shorter = shorter || r.parts[i] >= c.parts;
         }
-        const shape_type type   = c.local.core.type;
-        const bool       a_hull = type >= shape_hull;
         for( uint32 i = 0; i < count && r.left; ++i ) {
           const hull_plane p = plane_of_core( c, planes[i] );
           if( straight_axis( c, p.normal ) < 3 ) {
