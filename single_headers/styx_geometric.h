@@ -38243,6 +38243,7 @@ namespace styx {
         static constexpr uint32 fm_forced_room = 16;
         uint32                  forced[fm_forced_room];
         uint32                  forced_count = 0;
+        bool level = false; // whether an eye was within rounding (64 eps) of a face's plane
         uint32                  search; // the current search's mark
         uint32                  born;   // faces made so far
         fp64                    eps;    // a point further than this above a face sees it
@@ -38433,7 +38434,9 @@ namespace styx {
             if( faces[g].mark == search ) {
               continue;
             }
-            if( distance( g, eye ) > eps || ( forced_count > 0 && is_forced( g ) ) ) {
+            const fp64 d = distance( g, eye );
+            level |= fabs( d ) < 64 * eps;
+            if( d > eps || ( forced_count > 0 && is_forced( g ) ) ) {
               faces[g].mark = search;
               visible.push( g );
               stack.push( fm_frame{ g, ( edge_to( g, f ) + 1 ) % 3, 0, 2 } );
@@ -38593,6 +38596,8 @@ namespace styx {
         vec3          centroid;
       };
 
+      constexpr fp64 qh_most_margin = 4096; // quickhull_closed's last try
+
       // Where a build writes: the arena, and which hull it writes there. The full hull
       // (convex_hull, make_convex_hull) keeps the face lists and their planes; the lean one
       // (hull_data, make_hull_data) keeps only what a shape reads, simplified within
@@ -38605,6 +38610,7 @@ namespace styx {
         uint32         face_limit    = 0; // in triangles of the build
         bool           form_only     = false; // stop at the shared form, in scratch (hull_form)
         bool           coplanar_list = false; // quickhull_options::coplanar_list
+        fp64           margin        = 1;     // times the rounding that the build allows for
       };
 
       // A build's result: the hull it was asked for, the other one null.
@@ -38613,6 +38619,7 @@ namespace styx {
         const hull_data   *lean;
         bool               budget_reached = false; // the count budget ended the build
         hull_form          form           = {};    // the shared form, in scratch
+        bool             unclosed       = false; // the faces didn't close, and nothing is written
       };
 
       // ---- The shared form and its converters -------------------------------------------------
@@ -40784,7 +40791,7 @@ namespace styx {
           mz    = box.most.z;
           range = box.high - box.low;
         }
-        fp64       eps  = 3 * ( mx + my + mz ) * DBL_EPSILON;
+        fp64       eps  = 3 * ( mx + my + mz ) * DBL_EPSILON * out.margin;
         const fp64 size = 0.5 * len( range ); // half the bounding box's diagonal
 
         // The first simplex: the two furthest apart of the candidates (the distinct extremes, or
@@ -41553,6 +41560,90 @@ namespace styx {
         return polys;
       }
 
+      // Whether the polygons close: round every vertex the faces follow one another across its
+      // edges and make one ring, so that each edge has two faces, once each way. Rounding can leave
+      // them otherwise where points are in one plane but for it: a face too thin to keep is dropped
+      // while its neighbours count on it, or two faces meet along an edge that two others have too.
+      // A walk round a vertex of such a hull may never end. A vertex of two faces alone counts too:
+      // one lies against the other, and where that is split (hull_split_form) the cut can fall on
+      // an edge that is there already. The scratch is given back.
+      inline bool qh_closed( const qh_polys &polys, usize n, mem::arena_ref scratch ) {
+        const uint32  total = uint32( polys.verts.count );
+        const uint32 *verts = polys.verts.data;
+        if( n <= 64 ) {
+          // By vertex the ones it has edges to, and those with edges to it, as bits: no edge twice
+          // the same way, and each both ways. Then only a vertex that two rings meet in is left,
+          // and V + F = E + 2 tells.
+          uint64 to[64], from[64];
+          bool   wrong = false;
+          for( usize v = 0; v < n; ++v ) {
+            to[v]   = 0;
+            from[v] = 0;
+          }
+          for( usize f = 0; f < polys.count(); ++f ) {
+            const uint32 e    = polys.first[f + 1];
+            uint32       last = verts[e - 1];
+            for( uint32 k = polys.first[f]; k < e; ++k ) {
+              const uint32 v   = verts[k];
+              const uint64 bit = uint64( 1 ) << v;
+              wrong |= ( to[last] & bit ) != 0;
+              to[last] |= bit;
+              from[v] |= uint64( 1 ) << last;
+              last = v;
+            }
+          }
+          uint32 used = 0;
+          for( usize v = 0; v < n; ++v ) {
+            const uint64 all  = to[v];
+            const uint64 less = all & ( all - 1 ); // but one; none left without two is too few
+            used += all != 0 ? 1 : 0;
+            wrong |= all != from[v] || ( all != 0 && ( less & ( less - 1 ) ) == 0 );
+          }
+          return !wrong && 2 * ( used + polys.count() ) == total + 4;
+        }
+        const usize   mark  = scratch.pos();
+        uint32       *first = scratch.push_array_zeroed<uint32>( n + 2 ); // by vertex: its corners
+        for( uint32 k = 0; k < total; ++k ) {
+          first[verts[k] + 2] += 1;
+        }
+        uint32 used = 0;
+        for( usize v = 0; v < n; ++v ) {
+          used += first[v + 2] != 0 ? 1 : 0;
+          first[v + 2] += first[v + 1];
+        }
+        uint32 *before = scratch.push_array<uint32>( total ); // by corner: the ones beside it in
+        uint32 *after  = scratch.push_array<uint32>( total ); // its face
+        for( usize f = 0; f < polys.count(); ++f ) {
+          const uint32 b = polys.first[f], e = polys.first[f + 1];
+          uint32       last = verts[e - 1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 v  = verts[k];
+            const uint32 at = first[v + 1]++;
+            before[at]      = last;
+            after[at]       = verts[k + 1 < e ? k + 1 : b];
+            last            = v;
+          }
+        }
+        uint32 *next   = scratch.push_array<uint32>( n );        // from one neighbour to the next
+        uint32 *of     = scratch.push_array_zeroed<uint32>( n ); // round the vertex of[] - 1
+        bool    closed = 2 * ( used + polys.count() ) == total + 4; // V + F = E + 2
+        for( uint32 v = 0; v < n && closed; ++v ) {
+          const uint32 b = first[v], e = first[v + 1];
+          for( uint32 k = b; k < e; ++k ) {
+            next[before[k]] = after[k];
+            of[before[k]]   = v + 1;
+          }
+          uint32 at = b < e ? before[b] : 0;
+          for( uint32 k = b; k < e && closed; ++k ) {
+            closed = of[at] == v + 1 && ( k == b || at != before[b] );
+            at     = next[at];
+          }
+          closed = closed && ( b == e || ( at == before[b] && e - b >= 3 ) );
+        }
+        scratch.pop( scratch.pos() - mark );
+        return closed;
+      }
+
       // Volume and centroid: tetrahedra from a reference corner to each face's fan.
       struct qh_mass {
         fp64 volume;
@@ -41653,7 +41744,12 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
         const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
-        const qh_mass   mass  = qh_mass_of( points, polys );
+        if( m.level && out.margin < qh_most_margin && !qh_closed( polys, n, scratch ) ) {
+          qh_result again;
+          again.unclosed = true;
+          return again;
+        }
+        const qh_mass mass = qh_mass_of( points, polys );
         STYX_HOOK_QUICKHULL_PHASE( 5 );
         qh_result r =
           qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
@@ -42599,6 +42695,7 @@ namespace styx {
         const vec3    *p;
         fp64           eps; // the rounding: an eye this far above a face sees it
         fp64           tol; // a point this far above every face is inside
+        bool           level; // whether an eye was within rounding (64 eps) of a face's plane
         qh_plain_face *faces;
         qh_plain_rim  *rim;
         uint32        *spare, *next, *work, *stack, *seen, *opened, *loose, *fresh;
@@ -42633,8 +42730,26 @@ namespace styx {
         }
       }
 
-      // Adds each queued face's highest point until no face has points above it.
-      inline void qh_plain_expand( qh_plain_state &b ) {
+      // Whether the new face over a horizon edge, to the eye, would fold over the face beyond the
+      // edge, or has no plane of its own: fm_mesh::folds, for the plain build. Only where the eye
+      // is within rounding of that face's plane.
+      inline bool qh_plain_folds( const qh_plain_state &b, const qh_plain_rim &r, uint32 eye ) {
+        const qh_plain_face &g = b.faces[r.g];
+        if( qh_plain_height( g, b.p[eye] ) <= -64 * b.eps ) {
+          return false;
+        }
+        const vec3 a = b.p[r.a];
+        const vec3 n = cross( b.p[r.b] - a, b.p[eye] - a );
+        return !( dot( n, g.n ) >= 0 ) ||
+               !( dot( n, b.p[g.v[( r.ge + 2 ) % 3]] - a ) <= 64 * b.eps * len( n ) );
+      }
+
+      // Adds each queued face's highest point until no face has points above it. False when the
+      // rounding leaves a horizon that new faces can't be put on: with points in one plane, the eye
+      // may see one of two faces there and not the other. The new face then folds over, or the
+      // horizon passes a vertex twice, and what is built on it is broken. The lean build mends
+      // both (find_horizon).
+      inline bool qh_plain_expand( qh_plain_state &b ) {
         while( b.works > 0 ) {
           const uint32 f0    = b.work[--b.works];
           b.faces[f0].queued = false;
@@ -42654,6 +42769,7 @@ namespace styx {
           // a face it stands more than the rounding above, so a neighbour in one plane stays.
           const uint32 s    = ++b.search;
           uint32       tops = 0, seens = 0, rims = 0;
+          bool         level = false; // qh_plain_state::level, for this eye
           b.faces[f0].mark = 2 * s;
           b.stack[tops++]  = f0;
           while( tops > 0 ) {
@@ -42664,18 +42780,28 @@ namespace styx {
               if( b.faces[g].mark == 2 * s ) {
                 continue;
               }
-              if( b.faces[g].mark != 2 * s + 1 && qh_plain_height( b.faces[g], b.p[eye] ) > b.eps ) {
-                b.faces[g].mark = 2 * s;
-                b.stack[tops++] = g;
-                continue;
+              if( b.faces[g].mark != 2 * s + 1 ) {
+                const fp64 h = qh_plain_height( b.faces[g], b.p[eye] );
+                level |= fabs( h ) < 64 * b.eps;
+                if( h > b.eps ) {
+                  b.faces[g].mark = 2 * s;
+                  b.stack[tops++] = g;
+                  continue;
+                }
+                b.faces[g].mark = 2 * s + 1;
               }
-              b.faces[g].mark = 2 * s + 1;
               const uint32 u = b.faces[f].v[x], w = b.faces[f].v[( x + 1 ) % 3];
               uint32       ge = 0;
               while( !( b.faces[g].v[ge] == w && b.faces[g].v[( ge + 1 ) % 3] == u ) ) {
                 ++ge;
               }
               b.rim[rims++] = qh_plain_rim{ u, w, g, ge };
+            }
+          }
+          b.level |= level;
+          for( uint32 k = 0; k < rims && level; ++k ) {
+            if( qh_plain_folds( b, b.rim[k], eye ) ) {
+              return false;
             }
           }
           // The seen faces' points, but the eye, wait to be placed again; the faces die.
@@ -42703,6 +42829,7 @@ namespace styx {
             f.v[1]   = b.rim[k].b;
             f.v[2]   = eye;
             f.adj[0] = b.rim[k].g;
+            f.adj[2] = qh_none;
             f.head   = qh_none;
             f.mark   = 0;
             f.alive  = true;
@@ -42714,6 +42841,9 @@ namespace styx {
           for( uint32 k = 0; k < rims; ++k ) {
             const uint32 f    = b.fresh[k];
             const uint32 g    = b.opened[b.rim[k].b];
+            if( b.faces[g].adj[2] != qh_none ) {
+              return false; // two edges of the horizon end in one vertex
+            }
             b.faces[f].adj[1] = g; // b -> eye, against g's eye -> b
             b.faces[g].adj[2] = f;
           }
@@ -42721,6 +42851,7 @@ namespace styx {
             qh_plain_assign( b, b.loose[k], b.fresh, rims );
           }
         }
+        return true;
       }
 
       // The first tetrahedron's corners, and whether the third stands more than 32 tolerances off
@@ -42787,7 +42918,8 @@ namespace styx {
       }
 
       // The plain build's result: `built` false when the points are thin for the tolerance
-      // (qh_plain_first; the lean build then runs), the scratch given back.
+      // (qh_plain_first) or the rounding got in the way (qh_plain_expand). The lean build then
+      // runs, the scratch given back.
       struct qh_plain_result {
         qh_result hull;
         bool      built;
@@ -42827,6 +42959,7 @@ namespace styx {
         b.used                 = 0;
         b.works                = 0;
         b.search               = 1;
+        b.level                = false;
 
         // The tetrahedron, its faces turned outward against the fourth corner.
         const uint32 tv[4][3] =
@@ -42869,11 +43002,17 @@ namespace styx {
             qh_plain_assign( b, i, tet, 4 );
           }
         }
-        qh_plain_expand( b );
+        if( !qh_plain_expand( b ) ) {
+          scratch.pop( scratch.pos() - mark );
+          return r;
+        }
 
         // The polygons: faces within `flat` of one plane joined by a search across edges, each
         // group's outline walked from the edges whose neighbour isn't in it, corners on a
-        // straight edge dropped. A group's normal is its triangles' area-weighted sum.
+        // straight edge dropped. A group's normal is its triangles' area-weighted sum. What is near
+        // one plane by rounding can make an outline that isn't one loop, and a corner that is
+        // straight in one group and not in the next, which would leave edges with one face: then
+        // the lean build runs instead.
         uint32 alive = 0;
         for( uint32 f = 0; f < b.used; ++f ) {
           alive += b.faces[f].alive ? 1 : 0;
@@ -42916,21 +43055,31 @@ namespace styx {
             }
           }
           uint32 start = qh_none;
+          uint32 edges = 0;
           for( uint32 k = 0; k < members; ++k ) {
             const qh_plain_face &f = b.faces[b.seen[k]];
             for( uint32 e = 0; e < 3; ++e ) {
               if( group[f.adj[e]] != f0 ) {
                 after[f.v[e]] = f.v[( e + 1 ) % 3];
                 start         = f.v[e];
+                ++edges;
               }
             }
+          }
+          if( edges < 3 || edges > n ) {
+            scratch.pop( scratch.pos() - mark );
+            return r;
           }
           uint32 corners = 0;
           uint32 c       = start;
           do {
             loop[corners++] = c;
             c               = after[c];
-          } while( c != start && corners <= n );
+          } while( c != start && corners < edges );
+          if( c != start || corners != edges ) {
+            scratch.pop( scratch.pos() - mark );
+            return r;
+          }
           for( uint32 k = 0; k < corners; ++k ) {
             const vec3 u = p[loop[k]] - p[loop[k == 0 ? corners - 1 : k - 1]];
             const vec3 w = p[loop[k + 1 == corners ? 0 : k + 1]] - p[loop[k]];
@@ -42938,7 +43087,15 @@ namespace styx {
               polys.verts.push( loop[k] );
             }
           }
+          if( polys.verts.count - polys.first[polys.count()] < 3 ) {
+            scratch.pop( scratch.pos() - mark );
+            return r;
+          }
           polys.close( sum / len( sum ) );
+        }
+        if( ( b.level || polys.count() < alive ) && !qh_closed( polys, n, scratch ) ) {
+          scratch.pop( scratch.pos() - mark );
+          return r;
         }
         const qh_mass mass = qh_mass_of( p, polys );
         r.hull  = qh_write( p, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
@@ -42947,6 +43104,26 @@ namespace styx {
           scratch.pop( scratch.pos() - mark );
         }
         return r;
+      }
+
+      // quickhull_sized, and again with a margin 16 times larger while the faces don't close
+      // (qh_closed): what was near one plane is then well within the margin of it, and where the
+      // rounding fell no longer decides. The largest margin is 4096, about 1e-11 of the points'
+      // largest coordinates.
+      inline qh_result quickhull_closed(
+        const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
+        usize broad_points
+      ) {
+        for( ;; ) {
+          const usize     mark = scratch.pos();
+          const qh_result r =
+            quickhull_sized<4096, 1024, fm_flat>( points, n, out, scratch, prune, broad_points );
+          if( !r.unclosed ) {
+            return r;
+          }
+          scratch.pop( scratch.pos() - mark );
+          out.margin *= 16;
+        }
       }
 
       // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
@@ -42990,9 +43167,8 @@ namespace styx {
           const uint32      left =
             qh_filter( points, uint32( n ), kept, options.filter_levels, limits, scratch );
           if( left < n ) {
-            qh_result r = quickhull_sized<4096, 1024, fm_flat>(
-              kept, left, target, scratch, true, options.broad_points
-            );
+            qh_result r =
+              quickhull_closed( kept, left, target, scratch, true, options.broad_points );
             if( form_only ) {
               uint32     *input = const_cast<uint32 *>( r.form.input ); // the form's, in scratch
               usize i     = 0;                                    // in points
@@ -43016,9 +43192,8 @@ namespace styx {
           }
           scratch.pop( scratch.pos() - mark ); // nothing dropped: the copy isn't needed
         }
-        const qh_result r = quickhull_sized<4096, 1024, fm_flat>(
-          points, n, target, scratch, prune, options.broad_points
-        );
+        const qh_result r =
+          quickhull_closed( points, n, target, scratch, prune, options.broad_points );
         return qh_build{ r, n };
       }
 

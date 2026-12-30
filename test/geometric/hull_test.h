@@ -898,6 +898,127 @@ namespace styx {
       }
     }
 
+    // Whether each edge of a solid goes from one vertex to another once, and once back, and every
+    // vertex has three or more.
+    inline bool hull_closed( const hull_data &h ) {
+      bool closed = 2 * ( h.vertex_count + h.face_count ) == h.vertex_first[h.vertex_count] + 4;
+      for( uint32 v = 0; v < h.vertex_count; ++v ) {
+        closed = closed && h.vertex_first[v + 1] - h.vertex_first[v] >= 3;
+        for( uint32 k = h.vertex_first[v]; k < h.vertex_first[v + 1]; ++k ) {
+          const uint32 to    = h.vertex_neighbours[k];
+          uint32       there = 0, back = 0;
+          for( uint32 i = h.vertex_first[v]; i < h.vertex_first[v + 1]; ++i ) {
+            there += h.vertex_neighbours[i] == to ? 1 : 0;
+          }
+          for( uint32 i = h.vertex_first[to]; i < h.vertex_first[to + 1]; ++i ) {
+            back += h.vertex_neighbours[i] == v ? 1 : 0;
+          }
+          closed = closed && there == 1 && back == 1;
+        }
+      }
+      return closed;
+    }
+
+    // Builds the lean hull in both ways, and checks that it closes and holds the points.
+    inline void check_closed( const vec3 *p, usize n, mem::arena_ref a ) {
+      for( int way = 0; way < 2; ++way ) {
+        geometric::quickhull_options o;
+        o.tolerance = 1e-9;
+        if( way == 1 ) {
+          o.plain_points = 0;
+        }
+        const hull_data_placed h = make_hull_data( p, n, a, a, o );
+        CAPTURE( way );
+        CAPTURE( n );
+        REQUIRE( h.hull->dimension == 3 );
+        CHECK( hull_closed( *h.hull ) );
+        fp64 above = 0;
+        for( uint32 f = 0; f < h.hull->face_count; ++f ) {
+          const uint32 k = h.hull->face_edges[2 * f];
+          const vec3   on( h.hull->x[k], h.hull->y[k], h.hull->z[k] );
+          for( usize i = 0; i < n; ++i ) {
+            above = std::fmax( above, dot( h.hull->normals[f], p[i] - h.centroid - on ) );
+          }
+        }
+        CHECK( above < 1e-7 );
+      }
+    }
+
+    TEST_CASE( "hull: points in one plane but for rounding give a closed hull" ) {
+      // Which side of a face's plane such a point is on is rounding, and may differ between two
+      // faces of one plane. These broke the plain build (the first) and the lean one: edges without
+      // a way back, or two of them between the same vertices.
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      const vec3         plane[] = {
+        vec3( 5.346235752346102, 1.3895665024023245, -1.1910395533027656 ),
+        vec3( 5.09590361615967, 1.1021284948499661, -1.1963454899421544 ),
+        vec3( 5.155259953878625, 2.010859398127592, -1.2 ),
+        vec3( 5.341678592887765, 1.980756848046376, -1.2 ),
+        vec3( 5.186103010293854, 1.982643688284547, -0.7999999999999999 ),
+        vec3( 5.487402377956411, 1.7026427377409352, -1.2 ),
+        vec3( 5.4821169221735655, 1.799951227938391, -0.9280821355733532 ),
+        vec3( 5.346235752346103, 1.943115708151916, -0.8 ),
+        vec3( 5.425373302797763, 1.8255864988232946, -0.8 ),
+        vec3( 5.346235752346103, 1.9582010984460398, -0.8243657670330361 ),
+        vec3( 5.346235752346103, 1.978800259046544, -1.1789852373934369 ),
+        vec3( 5.397108820529616, 1.9569582132490433, -0.9443905384987533 ),
+      };
+      const vec3 folded[] = {
+        vec3( 0.11130414936004923, 0.26310062644349275, 0.09363427244755296 ),
+        vec3( 0.6759431848849236, 0.401518135345287, 0.40276496148443214 ),
+        vec3( -0.7284003776089488, -0.9226524126822795, -0.8045856443857491 ),
+        vec3( 1.0293401688102626, -0.6037811645197417, 0.43661697013027273 ),
+        vec3( -0.2111470418627479, -0.1922351109286532, -0.2512871527213658 ),
+        vec3( 1.014811537456237, -0.5900620884687118, 0.4311890031770527 ),
+        vec3( 0.024071703536901357, -0.3573939511459161, -0.8714143650703322 ),
+        vec3( -0.19521172968867068, -0.2196859815537595, -0.43079589965137066 ),
+      };
+      const vec3 flap[] = {
+        vec3( 5.748792049387263, 15.397109831602076, -8.683162710015562 ),
+        vec3( 6.5372878418776486, 15.543896126197838, -9.107533977257589 ),
+        vec3( 5.712459209869875, 15.450404427425516, -8.72032996000474 ),
+        vec3( 7.426536133622458, 15.773900893070055, -9.647011726969875 ),
+        vec3( 5.244806152483012, 15.204327573962948, -9.596100150667436 ),
+        vec3( 5.739375942381246, 15.443270199616583, -8.723346328053873 ),
+        vec3( 5.702369348868259, 15.781097486181675, -9.21635321820404 ),
+      };
+      check_closed( plane, 12, a );
+      check_closed( folded, sizeof( folded ) / sizeof( vec3 ), a );
+      check_closed( flap, sizeof( flap ) / sizeof( vec3 ), a );
+
+      // Random points on a turned box's sides and edges, and the same two or three times, each off
+      // by rounding.
+      xor_shift::Rng32 rng( 11 );
+      vec3             p[80];
+      for( int set = 0; set < 4000; ++set ) {
+        const quat q = norm(
+          quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( 0.1, 1 ) )
+        );
+        const vec3  at( rng.drand( -9, 9 ), rng.drand( -9, 9 ), rng.drand( -9, 9 ) );
+        const usize one    = 8 + usize( set % 17 );
+        const usize copies = 1 + usize( set % 3 );
+        for( usize i = 0; i < one; ++i ) {
+          vec3 c( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          if( i < 8 ) {
+            c = vec3( i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1 ); // the corners
+          } else if( i % 3 == 0 ) {
+            c.x = c.x < 0 ? -1 : 1;
+          } else if( i % 3 == 1 ) {
+            c.y = 1;
+            c.z = c.z < 0 ? -1 : 1;
+          } else {
+            c.z = 1;
+          }
+          for( usize k = 0; k < copies; ++k ) {
+            const vec3 off( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+            p[i * copies + k] = at + rotate( c, q ) + off * ( k == 0 ? 0.0 : 1e-15 );
+          }
+        }
+        check_closed( p, one * copies, a );
+        a.reset();
+      }
+    }
+
     inline fp64 hull_area( const convex_hull &h ) {
       fp64 area = 0;
       for( uint32 f = 0; f < h.face_count; ++f ) {
