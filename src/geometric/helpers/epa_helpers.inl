@@ -101,14 +101,19 @@ namespace styx {
         return l > 1e-9 * len( want ) && l > 0 ? p / l : epa_perpendicular( t );
       }
 
-      // Adds face a, b, c turned so that it faces away from `inside`.
-      inline void epa_face( epa_mesh &m, uint32 a, uint32 b, uint32 c, const vec3 &inside ) {
-        const vec3 n = cross( m.points[b] - m.points[a], m.points[c] - m.points[a] );
-        if( dot( n, inside - m.points[a] ) > 0 ) {
-          m.add_face( a, c, b );
-        } else {
-          m.add_face( a, b, c );
-        }
+      // The faces of the tetrahedron on points 0 to 3, all turned outward by the side of the first
+      // three that the fourth is on. That is one choice for the whole of it, so each edge is always
+      // shared by two faces that run along it opposite ways, as the horizon search needs. GJK may
+      // end with a flat tetrahedron, whose sides rounding decides: chosen face by face they came to
+      // disagree. Flat, it is still a closed surface, two sides of a polygon, and EPA goes on from
+      // there.
+      inline void epa_tetrahedron( epa_mesh &m ) {
+        const vec3 &p  = m.points[0];
+        const bool  up = dot( cross( m.points[1] - p, m.points[2] - p ), m.points[3] - p ) > 0;
+        m.add_face( 0, up ? 2 : 1, up ? 1 : 2 );
+        m.add_face( 0, up ? 1 : 3, up ? 3 : 1 );
+        m.add_face( 0, up ? 3 : 2, up ? 2 : 3 );
+        m.add_face( 1, up ? 2 : 3, up ? 3 : 2 );
       }
 
       // Links each face's edges to the face across them (the starting polytope is small).
@@ -279,6 +284,26 @@ namespace styx {
             return epa_flat( p[0], h, h );
           }
         }
+        // A triangle without width, which GJK may end with too, is the longest of its sides: the
+        // origin is on that one.
+        if( count == 3 ) {
+          uint32 a_end  = 0;
+          fp64   length = 0;
+          for( uint32 k = 0; k < 3; ++k ) {
+            const fp64 l = len( p[( k + 1 ) % 3].w - p[k].w );
+            if( l > length ) {
+              length = l;
+              a_end  = k;
+            }
+          }
+          const fp64 area = len( cross( p[1].w - p[0].w, p[2].w - p[0].w ) );
+          if( length > eps && area <= eps * length ) {
+            const gjk_vertex v = p[a_end], w = p[( a_end + 1 ) % 3];
+            p[0]  = v;
+            p[1]  = w;
+            count = 2;
+          }
+        }
         // A segment to a triangle.
         if( count == 2 ) {
           const vec3 t     = ( p[1].w - p[0].w ) / len( p[1].w - p[0].w );
@@ -319,16 +344,10 @@ namespace styx {
         {
           epa_polytope poly( scratch );
           poly.mesh.eps = eps;
-          vec3 inside( 0, 0, 0 );
           for( uint32 k = 0; k < 4; ++k ) {
             poly.add_point( p[k] );
-            inside += p[k].w;
           }
-          inside = inside * 0.25;
-          epa_face( poly.mesh, 0, 1, 2, inside );
-          epa_face( poly.mesh, 0, 1, 3, inside );
-          epa_face( poly.mesh, 0, 2, 3, inside );
-          epa_face( poly.mesh, 1, 2, 3, inside );
+          epa_tetrahedron( poly.mesh );
           epa_link( poly.mesh );
 
           // The closest face's offset is a lower bound on the depth and never falls; the support

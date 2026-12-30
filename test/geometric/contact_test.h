@@ -696,5 +696,49 @@ namespace styx {
       }
       CHECK( scratch.pos() == 0 );
     }
+
+    // GJK may end with a flat tetrahedron or a triangle without width round the origin, as pieces
+    // cut by the same planes and lying against each other often make it do. Rounding then decides
+    // which side of it a face is on. Two boxes of half 1 in the same place: A - B is one of half 2,
+    // and its corners are the simplex.
+    TEST_CASE( "contact: EPA from a flat simplex" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      xor_shift::Rng32   rng( 23 );
+      const vec3         o( 0, 0, 0 );
+      // corners of half 1, whose fours lie in a plane through the middle, and the middle
+      const vec3 flat[4] =
+        { vec3( 1, 1, 1 ), vec3( -1, -1, -1 ), vec3( 1, 1, -1 ), vec3( -1, -1, 1 ) };
+      const vec3 thin[3] = { vec3( 1, 1, 1 ), vec3( -1, -1, -1 ), o };
+      bool       ends = true, deep = true, straight = true, points = true;
+      for( uint32 i = 0; i < 2000; ++i ) {
+        const quat q =
+          i == 0 ? quat::identity() :
+                   norm( quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), 0.5 ) );
+        const vec3  at  = i == 0 ? o : vec3( rng.drand( -5, 5 ), rng.drand( -5, 5 ), 3 );
+        const shape box = make_box( at, q, vec3( 1, 1, 1 ) );
+        const geometric::helpers::gjk_shape g   = geometric::helpers::gjk_prepare( box );
+        geometric::helpers::gjk_run         run = {};
+        run.count                               = i % 2 == 0 ? 4 : 3;
+        for( uint32 k = 0; k < run.count; ++k ) {
+          const uint32 from = ( k + i / 2 ) % run.count;
+          const vec3   c    = rotate( run.count == 4 ? flat[from] : thin[from], q );
+          run.simplex[k].a  = at + c;
+          run.simplex[k].b  = at - c;
+          run.simplex[k].w  = run.simplex[k].a - run.simplex[k].b;
+        }
+        const geometric::helpers::epa_res r = geometric::helpers::epa( g, g, run, o, scratch );
+        const vec3                        n = rotate( r.normal, conj( q ) );
+        const fp64 most                     = fmax( fabs( n.x ), fmax( fabs( n.y ), fabs( n.z ) ) );
+        ends                                = ends && r.volume && r.converged;
+        deep                                = deep && fabs( r.depth - 2 ) < 1e-12;
+        straight                            = straight && most > 1 - 1e-12;
+        points = points && len( r.point_a - r.point_b + r.normal * r.depth ) < 1e-12;
+      }
+      CHECK( ends );
+      CHECK( deep );
+      CHECK( straight );
+      CHECK( points );
+      CHECK( scratch.pos() == 0 );
+    }
   } // namespace contact_test
 } // namespace styx
