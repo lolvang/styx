@@ -165,6 +165,7 @@ namespace styx {
         const avbd_contact_memory *memory;      // per contact
         const uint32              *first_joint; // per body, where its joints begin, or null
         body_loads                 loads;
+        const fp64                *part; // per pair, one over how many its two bodies have together
         const wide_spares         *spares; // what empty lanes read
         uint8                     *marks;  // per pair, set as its rows are built
       };
@@ -181,20 +182,24 @@ namespace styx {
       }
 
       // The share of its stiffness that `self` gives its pair with `other`: by its weight, or in a
-      // hit by how many it touches. A body that can't move takes the other's stiffness instead.
+      // hit by how many it touches. Bodies of several parts can have many pairs together, which
+      // split it: with the whole of it each they would be far too stiff for the iterations to
+      // converge, and throw the bodies apart. A body that can't move takes the other's stiffness
+      // instead.
       struct pair_share {
         fp64 calm, hit;
       };
 
-      inline pair_share share_of( const row_source &from, uint32 self, uint32 other ) {
+      inline pair_share share_of( const row_source &from, uint32 self, uint32 other, uint32 pair ) {
         const uint32 touching = from.loads.touching[self];
         if( touching == 0 ) {
           return pair_share{ 1, 1 };
         }
         const body *bodies = from.w->bodies;
         return pair_share{
-          neighbour_weight( bodies[self], bodies[other] ) / from.loads.weights[self],
-          1 / fp64( touching )
+          neighbour_weight( bodies[self], bodies[other] ) / from.loads.weights[self] *
+            from.part[pair],
+          from.part[pair] / fp64( touching )
         };
       }
 
@@ -1147,8 +1152,8 @@ namespace styx {
               of.points[i]           = points_of( w.contacts, from.points, at );
               of.memory[i]           = &from.memory[at];
               of.count[i]            = w.contacts.keys[at].count;
-              mine                   = share_of( from, self, other );
-              theirs                 = share_of( from, other, self );
+              mine                   = share_of( from, self, other, pair );
+              theirs                 = share_of( from, other, self, pair );
               step                   = step_of( from, self, other );
               p.count                = of.count[i] > p.count ? of.count[i] : p.count;
               // both bodies have a copy when both are in lanes; A's is the one stored

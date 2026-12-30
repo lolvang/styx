@@ -15,7 +15,9 @@ namespace styx {
     //
     // Every row of a contact has a stiffness of its own, which grows while the row is off, and the
     // force found so far, which carries over to the next step. Masses are the bodies' own as the
-    // row sees them, over the step squared, shared out over the body's contacts.
+    // row sees them, over the step squared, shared out over the bodies that the body touches, and
+    // evenly over the contacts with each: two of many parts are as stiff against each other as two
+    // of one part.
     struct avbd_tuning {
       // The shares of an overlap, and of how far a contact has slid, that a step leaves for later
       // ones. Correcting more at once keeps leaning piles swaying. For a step of 1/60 s; a shorter

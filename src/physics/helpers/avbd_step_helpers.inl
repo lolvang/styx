@@ -222,11 +222,28 @@ namespace styx {
         return body_loads{ weights, touching };
       }
 
+      // Per pair, one over how many its two bodies have together. Those lie next to each other.
+      inline const fp64 *parts_of( const algo::edge *ends, uint32 count, mem::arena_ref scratch ) {
+        fp64 *part = scratch.push_array<fp64>( count );
+        for( uint32 i = 0; i < count; ) {
+          uint32 end = i + 1;
+          while( end < count && ends[end].a == ends[i].a && ends[end].b == ends[i].b ) {
+            ++end;
+          }
+          const fp64 each = 1 / fp64( end - i );
+          for( ; i < end; ++i ) {
+            part[i] = each;
+          }
+        }
+        return part;
+      }
+
       inline void share_stiffness( avbd_contact &c, const row_source &from, uint32 pair ) {
         const avbd_options &o  = *from.o;
         const body         &ba = from.w->bodies[c.a], &bb = from.w->bodies[c.b];
-        const bool          hit = hits( c, o.tuning.impact_speed, from.h );
-        const pair_share    a = share_of( from, c.a, c.b ), b = share_of( from, c.b, c.a );
+        const bool          hit      = hits( c, o.tuning.impact_speed, from.h );
+        const pair_share    a        = share_of( from, c.a, c.b, pair );
+        const pair_share    b        = share_of( from, c.b, c.a, pair );
         const fp64          share[2] = { hit ? a.hit : a.calm, hit ? b.hit : b.calm };
         set_pair_stiffness( c, ba, bb, o, step_of( from, c.a, c.b ), share );
         if( hit ) {
@@ -987,6 +1004,7 @@ namespace styx {
         s.source.loads       = add_loads(
           w, touched, ends, by_pair, joints, contact, state.contacts.items, o.tuning, scratch
         );
+        s.source.part   = parts_of( ends, s.pair_count, scratch );
         s.source.spares = make_spares( scratch );
         s.source.marks  = scratch.push_array<uint8>( s.pair_count );
         if( joints != nullptr ) {

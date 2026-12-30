@@ -197,6 +197,49 @@ namespace styx {
       }
     }
 
+    // The contacts of the same two bodies share what one of them alone would have.
+    TEST_CASE( "physics_avbd_contacts_share_stiffness" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 20 );
+      const algo::edge   ends[6] = { { 0, 1 }, { 0, 2 }, { 0, 2 }, { 0, 2 }, { 1, 2 }, { 1, 2 } };
+      const fp64         want[6] = { 1, 1.0 / 3, 1.0 / 3, 1.0 / 3, 0.5, 0.5 };
+      const fp64        *part    = physics::helpers::parts_of( ends, 6, scratch );
+      for( uint32 i = 0; i < 6; ++i ) {
+        CHECK( part[i] == want[i] );
+      }
+    }
+
+    // Blocks of many parts touch with many contacts. Each with the stiffness of a whole pair threw
+    // such a stack apart.
+    TEST_CASE( "physics_avbd_stack_of_many_parts" ) {
+      for( uint32 lanes = 4; lanes <= 8; lanes += 4 ) {
+        avbd_scene s( 12 );
+        s.o.avbd.lanes = lanes;
+        s.add( geo::make_box( vec3( 0, -1, 0 ), quat::identity(), vec3( 20, 1, 20 ) ), 0 );
+        geo::shape parts[64];
+        for( uint32 i = 0; i < 64; ++i ) {
+          const vec3 at( i % 4 * 0.25 - 0.375, i / 4 % 4 * 0.25 - 0.375, i / 16 * 0.25 - 0.375 );
+          parts[i] = geo::make_box( at, quat::identity(), vec3( 0.125 ) );
+        }
+        geo::shape block = geo::make_combined( parts, 64, s.memory, s.scratch );
+        for( uint32 i = 0; i < 10; ++i ) {
+          block.position = vec3( 0, 0.5 + 1.02 * i, 0 );
+          s.add( block, 1000 );
+        }
+        fp64 most = 0, last = 0;
+        for( uint32 i = 0; i < 150; ++i ) {
+          s.run( 1 );
+          last = 0;
+          for( uint32 k = 1; k < s.w.body_count; ++k ) {
+            last = std::fmax( last, len( s.w.bodies[k].velocity ) );
+          }
+          most = std::fmax( most, last );
+        }
+        CHECK( most < 2.5 );
+        CHECK( last < 0.01 );
+        CHECK( std::fabs( s.w.bodies[10].position.y - 9.5 ) < 0.01 );
+      }
+    }
+
     // Boxes that touch only each other can't change what they have together: a small one pressed on
     // a floating slab, off its middle, and two that hit a third in the air. The slab, 281 times
     // heavier, used to be pushed away with 200 times the momentum that the small one gave it, and
@@ -982,6 +1025,7 @@ namespace styx {
           w, help::touched_slots( w, room ), ends, by_body, nullptr, self, from.memory, o.tuning,
           room
         );
+        from.part   = help::parts_of( ends, count, room );
         from.spares = help::make_spares( room );
         from.marks  = room.push_array<uint8>( count + 1 );
         for( uint32 first = 0; first + F::width <= count; ++first ) {
@@ -998,8 +1042,8 @@ namespace styx {
             const uint32           side   = ( first + i ) % 2;
             const uint32           own    = side == 0 ? c.a : c.b;
             const uint32           other  = side == 0 ? c.b : c.a;
-            const help::pair_share mine   = help::share_of( from, own, other );
-            const help::pair_share theirs = help::share_of( from, other, own );
+            const help::pair_share mine   = help::share_of( from, own, other, first + i );
+            const help::pair_share theirs = help::share_of( from, other, own, first + i );
             of.normal[i]                  = &w.contacts.manifolds[first + i].normal;
             of.points[i]                  = w.contacts.manifolds[first + i].points;
             of.memory[i]                  = &from.memory[first + i];
