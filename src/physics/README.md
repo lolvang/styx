@@ -15,6 +15,7 @@ compile with `-pthread`.
 - [Bodies](#bodies)
 - [Joints and motors](#joints-and-motors)
 - [Stepping](#stepping)
+- [Drawing](#drawing)
 - [Several threads](#several-threads)
 - [Sleeping](#sleeping)
 - [Big worlds](#big-worlds)
@@ -221,6 +222,47 @@ Static bodies laid side by side act as one surface: a body slides over the
 seams between them without catching. It also slides over gaps of a centimetre and edges up to 5 mm
 high. `o.seams.step` sets that height, and `o.seams.enabled = false` turns it off. Higher edges and
 walls stop a body as they should.
+
+## Drawing
+
+Steps are of a fixed length, and frames come whenever the screen wants one, so a frame falls between
+two steps. Copy the poses out of the world after each step, and draw each body on its way from the
+last copy but one to the last:
+
+```cpp
+physics::body_poses before = physics::make_poses( 1000, arena ); // as many as the world's
+physics::body_poses latest = physics::make_poses( 1000, arena );
+
+// each step
+util::swap( before, latest );
+physics::step( w, nullptr, 1.0 / 60, o, scratch );
+physics::copy_poses( w, latest );
+
+// each frame, with `along` from 0 to 1 between the two
+for( uint32 i = 0; i < latest.count; ++i ) {
+  const physics::body_pose &b = latest.bodies[i];
+  if( b.generation != 0 ) { // not a free slot
+    const physics::pose at = physics::pose_between( before, latest, i, along );
+    // draw what b.lasting_id stands for at at.position, turned by at.rotation
+  }
+}
+```
+
+A body that is new is drawn where it is. When the origin has moved between the two, as a
+[grid](#a-grid-of-cells) does, the way is told from the new one, so use the camera's place there.
+
+The copies have nothing to do with the world any more, so the next step can run while a frame is
+drawn. That takes a third copy, for that step to fill. How many there are, and on which threads what
+runs, is up to you.
+
+| Bodies | `copy_poses` | `pose_between`, all move | all lie still |
+|---|---|---|---|
+| 1,000 | 6 | 4 | 1 |
+| 10,000 | 43 | 27 | 10 |
+| 50,000 | 280 | 190 | 60 |
+
+Legend: µs for all bodies on one thread, lower is better; clang, v4, on one half of a Ryzen 9
+9950X3D.
 
 ## Several threads
 
@@ -625,6 +667,7 @@ its shapes, so one in a `mem::region` can be dumped and restored if the hulls ar
 | `joints.h` | ball joints, hinges and springs, and their angles |
 | `step.h` | `step`, which moves the world, and its options |
 | `contacts.h` | `find_pairs` and `find_contacts` |
+| `poses.h` | the bodies' poses copied out, and blended between two steps to be drawn |
 | `hits.h` | `find_hits`: what hit what in a step, and how hard |
 | `seams.h` | keeps bodies from catching on seams in the ground |
 | `soft_step.h` | the soft step solver |

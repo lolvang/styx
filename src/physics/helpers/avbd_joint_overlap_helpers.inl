@@ -207,11 +207,6 @@ namespace styx {
         return m;
       }
 
-      struct pose {
-        vec3 position;
-        quat rotation;
-      };
-
       // What the joints and contacts are to reach, and room for solving one machine.
       struct machine_work {
         const vec3   *gap, *skew; // per joint

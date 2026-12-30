@@ -82,6 +82,10 @@ namespace styx {
   // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
   // a scaled rotation.
   vec3f rotate_fast( const vec3f &v, const quatf &r );
+  // `along` the way from a to b, 0 to 1, the shorter way about: a blend of the numbers, brought
+  // back to length 1. Both must have length 1. The turn keeps its axis but not quite its speed: up
+  // to 0.03 degrees off an even one when a and b are 30 degrees apart, 0.9 at 90 and 8 at 180.
+  quatf nlerp( const quatf &a, const quatf &b, fp32 along );
   quatf sgn( const quatf &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 } // namespace styx

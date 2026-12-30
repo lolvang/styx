@@ -58,8 +58,20 @@ namespace styx {
       physics::hit_options  which;
       which.speed = 3; // m/s
 
+      physics::body_poses before = physics::make_poses( w.body_capacity, arena );
+      physics::body_poses latest = physics::make_poses( w.body_capacity, arena );
+
       for( uint32 frame = 0; frame < 60; ++frame ) {
+        util::swap( before, latest );
         physics::step( w, nullptr, 1.0 / 60, o, scratch ); // nullptr: see the solvers
+        physics::copy_poses( w, latest );
+        for( uint32 i = 0; i < latest.count; ++i ) {
+          const physics::body_pose &place = latest.bodies[i];
+          if( place.generation != 0 ) { // not a free slot
+            const physics::pose at = physics::pose_between( before, latest, i, 0.5 );
+            CHECK( len( at.position - place.at.position ) < 1 );
+          }
+        }
 
         const usize                    mark = scratch.pos();
         const col::slice<physics::hit> hits = physics::find_hits( w, which, scratch );

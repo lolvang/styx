@@ -233,6 +233,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, broad );
       STYX_LAYOUT_FIELD( h, world, loaded );
       STYX_LAYOUT_FIELD( h, world, frozen );
+      STYX_LAYOUT_FIELD( h, world, shifted );
       STYX_LAYOUT_TYPE( h, avbd_point_memory );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, lambda_n );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, push );

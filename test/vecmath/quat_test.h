@@ -234,6 +234,40 @@ namespace styx {
       CHECK( len( rotation_step( q, vec3( 0, 0, 0 ), 1 ) - q ) < 1e-15 );
     }
 
+    // Against an even turn about the axis from a to b, which half way it meets.
+    TEST_CASE( "quat_nlerp" ) {
+      xor_shift::Rng32 rng( 7 );
+      const fp64       degree   = 3.14159265358979324 / 180;
+      const fp64       apart[3] = { 30 * degree, 90 * degree, 180 * degree };
+      const fp64       most[3]  = { 0.034, 0.95, 8.3 };
+      fp64             worst = 0, off[3] = {}, offf = 0;
+      for( uint32 i = 0; i < 6000; ++i ) {
+        const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -1, 1 ), z = rng.drand( -1, 1 );
+        const vec3 axis  = norm( vec3( x, y, z ) );
+        const fp64 angle = apart[i % 3] * 0.999999, along = rng.drand( 0, 1 );
+        const quat a    = quat::rotation( norm( vec3( y, z, x ) ), rng.drand( -3, 3 ) );
+        const quat b    = quat::rotation( axis, angle ) * a;
+        const quat got  = nlerp( a, i % 2 == 0 ? b : -b, along );
+        const vec3 turn = rotation_delta( got, a );
+        worst           = std::fmax( worst, std::fabs( len( got ) - 1 ) );
+        worst           = std::fmax( worst, len( cross( turn, axis ) ) );
+        worst           = std::fmax( worst, len( nlerp( a, b, 0 ) - a ) );
+        worst           = std::fmax( worst, len( nlerp( a, b, 1 ) - b ) );
+        const quat half = quat::rotation( axis, angle / 2 ) * a;
+        worst           = std::fmax( worst, len( nlerp( a, b, 0.5 ) - half ) );
+        off[i % 3]      = std::fmax( off[i % 3], std::fabs( dot( turn, axis ) - angle * along ) );
+        const quatf f   = nlerp( quatf( a ), quatf( b ), fp32( along ) );
+        offf            = std::fmax( offf, len( quat( f ) - nlerp( a, b, along ) ) );
+      }
+      CHECK( worst < 1e-9 );
+      CHECK( offf < 1e-5 );
+      for( uint32 i = 0; i < 3; ++i ) {
+        CAPTURE( i, off[i] / degree );
+        CHECK( off[i] < most[i] * degree );
+        CHECK( off[i] > most[i] * degree * 0.8 );
+      }
+    }
+
     TEST_CASE( "quat_rotate_between" ) {
       xor_shift::Rng32 rng( 6 );
       fp64             worst = 0;

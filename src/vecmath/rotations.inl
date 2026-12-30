@@ -1,6 +1,7 @@
 #pragma once
 
-// Operations on vec3 and quat that are the same at every level, written with the level's own.
+// Operations on vec3, quat and quatf that are the same at every level, written with the level's
+// own.
 
 namespace styx {
   inline bool is_finite( const vec3 &v ) {
@@ -16,6 +17,16 @@ namespace styx {
     const vec3 both = from + to;
     const fp64 d    = 1 + dot( from, to );
     return d > 1e-9 ? v - both * ( dot( v, to ) / d ) : v;
+  }
+
+  inline quat nlerp( const quat &a, const quat &b, fp64 along ) {
+    const fp64 side = dot( a, b ) < 0 ? -1 : 1; // -b is the same turn as b
+    return norm( a * ( 1 - along ) + b * ( side * along ) );
+  }
+
+  inline quatf nlerp( const quatf &a, const quatf &b, fp32 along ) {
+    const fp32 side = dot( a, b ) < 0 ? -1.0f : 1.0f;
+    return norm( a * ( 1 - along ) + b * ( side * along ) );
   }
 
   inline vec3 rotation_delta( const quat &r, const quat &r0 ) {

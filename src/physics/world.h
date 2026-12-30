@@ -25,6 +25,12 @@ namespace styx {
       uint32 slot, generation;
     };
 
+    // Where a body is.
+    struct pose {
+      vec3 position; // of the centre of mass
+      quat rotation; // of length 1
+    };
+
     // A rigid body: a shape with a mass. Its position is its shape's, and so its centre of mass.
     //
     // The fields are for the caller to read and write between steps: move a body, set its
@@ -306,6 +312,9 @@ namespace styx {
       // frozen (borders.h). From -unbounded to unbounded at first, which freezes nothing.
       geometric::axis_box loaded;
       frozen_slots        frozen; // kept by freeze_outside
+      // all that move_origin has added to the positions since make_world: a position less this is
+      // the same place whenever it was read
+      vec3 shifted;
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena

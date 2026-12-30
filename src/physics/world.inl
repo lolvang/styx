@@ -49,7 +49,8 @@ namespace styx {
         geometric::axis_box{
           { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded }
         },
-        frozen_slots{ frozen, 0 }
+        frozen_slots{ frozen, 0 },
+        vec3( 0, 0, 0 )
       };
     }
 
@@ -160,6 +161,7 @@ namespace styx {
       for( uint32 i = 0; i < w.body_count; ++i ) {
         w.bodies[i].position += by;
       }
+      w.shifted += by;
       geometric::shift_box( w.loaded, by );
       if( w.broad.options.enabled ) {
         helpers::shift_boxes( w.broad, w.body_count, by );

@@ -2139,6 +2139,10 @@ namespace styx {
   // q turned by the angular velocity w over the time h: by the angle |w| h about w. q must have
   // length 1, and so has the result.
   quat rotation_step( const quat &q, const vec3 &w, fp64 h );
+  // `along` the way from a to b, 0 to 1, the shorter way about: a blend of the numbers, brought
+  // back to length 1. Both must have length 1. The turn keeps its axis but not quite its speed: up
+  // to 0.03 degrees off an even one when a and b are 30 degrees apart, 0.9 at 90 and 8 at 180.
+  quat nlerp( const quat &a, const quat &b, fp64 along );
   quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 
@@ -2226,6 +2230,10 @@ namespace styx {
   // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
   // a scaled rotation.
   vec3f rotate_fast( const vec3f &v, const quatf &r );
+  // `along` the way from a to b, 0 to 1, the shorter way about: a blend of the numbers, brought
+  // back to length 1. Both must have length 1. The turn keeps its axis but not quite its speed: up
+  // to 0.03 degrees off an even one when a and b are 30 degrees apart, 0.9 at 90 and 8 at 180.
+  quatf nlerp( const quatf &a, const quatf &b, fp32 along );
   quatf sgn( const quatf &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 } // namespace styx
@@ -19068,7 +19076,8 @@ namespace styx {
 
 } // namespace styx
 
-// Operations on vec3 and quat that are the same at every level, written with the level's own.
+// Operations on vec3, quat and quatf that are the same at every level, written with the level's
+// own.
 
 namespace styx {
   inline bool is_finite( const vec3 &v ) {
@@ -19084,6 +19093,16 @@ namespace styx {
     const vec3 both = from + to;
     const fp64 d    = 1 + dot( from, to );
     return d > 1e-9 ? v - both * ( dot( v, to ) / d ) : v;
+  }
+
+  inline quat nlerp( const quat &a, const quat &b, fp64 along ) {
+    const fp64 side = dot( a, b ) < 0 ? -1 : 1; // -b is the same turn as b
+    return norm( a * ( 1 - along ) + b * ( side * along ) );
+  }
+
+  inline quatf nlerp( const quatf &a, const quatf &b, fp32 along ) {
+    const fp32 side = dot( a, b ) < 0 ? -1.0f : 1.0f;
+    return norm( a * ( 1 - along ) + b * ( side * along ) );
   }
 
   inline vec3 rotation_delta( const quat &r, const quat &r0 ) {

@@ -61,7 +61,8 @@ int main() {
 - **Quaternions:** `identity`, `rotation( unit_axis, radians )`, `rotation_x/y/z`, the quaternion
   product `a * b`, `+`, `-`, scaling by a scalar, `conj`, `rotate( vec3, quat )` and the faster,
   less accurate `rotate_fast( vec3, quat )` (both need a unit quaternion), plus `dot`, `len`,
-  `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`, `sgn`. For `quat` also turns as vectors, an
+  `len_sqr`, `norm`, `close`, `clamp`, `emin`, `emax`, `sgn`, and `nlerp( a, b, along )`, which
+  blends two rotations the shorter way. For `quat` also turns as vectors, an
   axis times an angle: `rotation_delta( r, r0 )` between two rotations and
   `rotation_step( q, w, h )` by an angular velocity; and `rotate_between( v, from, to )`, which
   turns a vector as one direction turns to another.
@@ -321,7 +322,7 @@ FMA (6-7% faster without).
 | `level.h` | the CPU level selection and the `VECMATH_HAS_...` instruction sets |
 | `vec2.h` ... `mat4f.h` | the types' declarations, one header per type |
 | `conversions.inl` | the explicit conversions every level shares (from the float storage, between the matrix precisions, and from quaternions to matrices) |
-| `rotations.inl` | operations on `vec3` and `quat` that every level shares, such as `rotation_step` |
+| `rotations.inl` | operations on `vec3`, `quat` and `quatf` that every level shares, such as `rotation_step` |
 | `sincos.inl` | `sin_cos`, shared by every level |
 | `atan2.inl` | `atan2`, shared by every level |
 | `scalar/` | the code with no SIMD, used only with `VECMATH_SCALAR`; one file per type and precision (`vec4_double.inl`, `vec4_float.inl`, ...) |

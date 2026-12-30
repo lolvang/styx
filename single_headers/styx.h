@@ -11097,6 +11097,10 @@ namespace styx {
   // q turned by the angular velocity w over the time h: by the angle |w| h about w. q must have
   // length 1, and so has the result.
   quat rotation_step( const quat &q, const vec3 &w, fp64 h );
+  // `along` the way from a to b, 0 to 1, the shorter way about: a blend of the numbers, brought
+  // back to length 1. Both must have length 1. The turn keeps its axis but not quite its speed: up
+  // to 0.03 degrees off an even one when a and b are 30 degrees apart, 0.9 at 90 and 8 at 180.
+  quat nlerp( const quat &a, const quat &b, fp64 along );
   quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 
@@ -11184,6 +11188,10 @@ namespace styx {
   // |r|^2 = 1 + d the result is R v + d ( R v - v ), a blend of v and the turned v R v instead of
   // a scaled rotation.
   vec3f rotate_fast( const vec3f &v, const quatf &r );
+  // `along` the way from a to b, 0 to 1, the shorter way about: a blend of the numbers, brought
+  // back to length 1. Both must have length 1. The turn keeps its axis but not quite its speed: up
+  // to 0.03 degrees off an even one when a and b are 30 degrees apart, 0.9 at 90 and 8 at 180.
+  quatf nlerp( const quatf &a, const quatf &b, fp32 along );
   quatf sgn( const quatf &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 } // namespace styx
@@ -28026,7 +28034,8 @@ namespace styx {
 
 } // namespace styx
 
-// Operations on vec3 and quat that are the same at every level, written with the level's own.
+// Operations on vec3, quat and quatf that are the same at every level, written with the level's
+// own.
 
 namespace styx {
   inline bool is_finite( const vec3 &v ) {
@@ -28042,6 +28051,16 @@ namespace styx {
     const vec3 both = from + to;
     const fp64 d    = 1 + dot( from, to );
     return d > 1e-9 ? v - both * ( dot( v, to ) / d ) : v;
+  }
+
+  inline quat nlerp( const quat &a, const quat &b, fp64 along ) {
+    const fp64 side = dot( a, b ) < 0 ? -1 : 1; // -b is the same turn as b
+    return norm( a * ( 1 - along ) + b * ( side * along ) );
+  }
+
+  inline quatf nlerp( const quatf &a, const quatf &b, fp32 along ) {
+    const fp32 side = dot( a, b ) < 0 ? -1.0f : 1.0f;
+    return norm( a * ( 1 - along ) + b * ( side * along ) );
   }
 
   inline vec3 rotation_delta( const quat &r, const quat &r0 ) {
@@ -52526,8 +52545,9 @@ namespace styx {
 // from catching on seams in the ground (seams.h), the two solvers (soft_step.h, avbd.h), waking and
 // sleeping (sleep.h), and what happens at the borders of a world of which only a part is loaded
 // (borders.h), storing the rest (storing.h) and swapping parts of it round a focus (grid.h).
-// Searches from one body or shape are in queries.h, and what hit what in a step in hits.h. Which
-// bodies are close enough to look at is kept in each world by its broad phase (broad_phase.h).
+// Searches from one body or shape are in queries.h, what hit what in a step in hits.h, and the
+// bodies' poses copied out to be drawn in poses.h. Which bodies are close enough to look at is kept
+// in each world by its broad phase (broad_phase.h).
 
 // No implicit fusion here either, as in vecmath and geometric (see the pragma in geometric.h): a
 // simulation must not change by the compiler's choice of what to fuse.
@@ -52637,6 +52657,12 @@ namespace styx {
     };
     struct joint_id {
       uint32 slot, generation;
+    };
+
+    // Where a body is.
+    struct pose {
+      vec3 position; // of the centre of mass
+      quat rotation; // of length 1
     };
 
     // A rigid body: a shape with a mass. Its position is its shape's, and so its centre of mass.
@@ -52920,6 +52946,9 @@ namespace styx {
       // frozen (borders.h). From -unbounded to unbounded at first, which freezes nothing.
       geometric::axis_box loaded;
       frozen_slots        frozen; // kept by freeze_outside
+      // all that move_origin has added to the positions since make_world: a position less this is
+      // the same place whenever it was read
+      vec3 shifted;
     };
 
     // An empty world with room for `bodies` bodies and `joints` joints. Takes from the arena
@@ -54464,7 +54493,8 @@ namespace styx {
         geometric::axis_box{
           { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded }
         },
-        frozen_slots{ frozen, 0 }
+        frozen_slots{ frozen, 0 },
+        vec3( 0, 0, 0 )
       };
     }
 
@@ -54575,6 +54605,7 @@ namespace styx {
       for( uint32 i = 0; i < w.body_count; ++i ) {
         w.bodies[i].position += by;
       }
+      w.shifted += by;
       geometric::shift_box( w.loaded, by );
       if( w.broad.options.enabled ) {
         helpers::shift_boxes( w.broad, w.body_count, by );
@@ -57577,11 +57608,6 @@ namespace styx {
         m.machine = machine;
         return m;
       }
-
-      struct pose {
-        vec3 position;
-        quat rotation;
-      };
 
       // What the joints and contacts are to reach, and room for solving one machine.
       struct machine_work {
@@ -65166,6 +65192,118 @@ namespace styx {
 
 namespace styx {
   namespace physics {
+    // Where the bodies were after a step, copied out of the world for what draws them. A step can
+    // then be under way while the last ones are drawn: the world must be left alone meanwhile, but
+    // the copies needn't.
+    //
+    //   body_poses a = make_poses( capacity, memory ), b = make_poses( capacity, memory );
+    //   // for each step:
+    //   swap a and b;
+    //   step( w, state, dt, o, scratch );
+    //   copy_poses( w, b );
+    //   // for each frame, `along` the way from the step before the latest to the latest, 0 to 1:
+    //   for( uint32 i = 0; i < b.count; ++i ) {
+    //     if( b.bodies[i].generation != 0 ) {
+    //       draw( b.bodies[i].lasting_id, pose_between( a, b, i, along ) );
+    //     }
+    //   }
+    //
+    // How many copies there are, when they are taken and on which thread is up to the caller. To
+    // draw while a step runs takes three: the two that are drawn between, and one for the step to
+    // be copied to.
+
+    // A body as it was when copied.
+    struct body_pose {
+      pose   at;
+      uint64 lasting_id; // the caller's own number for it (body)
+      uint32 generation; // the id's, with the slot as its place in the copy; 0 in a free slot
+      bool   asleep;
+      bool   moves; // neither asleep nor static
+    };
+
+    struct body_poses {
+      body_pose *bodies; // by slot
+      uint32     count;  // slots, free ones included
+      uint32     capacity;
+      vec3       shifted; // the world's own, which pose_between goes by
+    };
+
+    // Room for a world of so many bodies, 96 bytes for each, and none in it yet.
+    body_poses make_poses( uint32 bodies, mem::arena_ref memory );
+
+    // Copies all bodies' poses: 0.04 ms for 10,000. The room must be for as many as the world's:
+    // less is reported through STYX_MEM_FAIL, then abort.
+    void copy_poses( const world &w, body_poses &to );
+
+    // Where the body in a slot of `to` is `along` the way there from `from`, 0 to 1. One that
+    // wasn't there then, perhaps as another had the slot, is where it is in `to`.
+    //
+    // When the origin moved in between (move_origin), as it does in a grid, the way starts where
+    // that put it: all is relative to the origin that `to` has, and so must the camera be. A body
+    // that the caller moved by hand slides there; to have it jump, write its new pose into `from`
+    // too.
+    pose pose_between( const body_poses &from, const body_poses &to, uint32 slot, fp64 along );
+
+    // The same for two poses. The turn goes the shorter way, about its axis (nlerp), so a body that
+    // turns by more than half a round in a step seems to turn the other way.
+    pose pose_between( const pose &from, const pose &to, fp64 along );
+  } // namespace physics
+} // namespace styx
+
+
+
+namespace styx {
+  namespace physics {
+    inline body_poses make_poses( uint32 bodies, mem::arena_ref memory ) {
+      return body_poses{ memory.push_array<body_pose>( bodies ), 0, bodies, vec3( 0, 0, 0 ) };
+    }
+
+    inline void copy_poses( const world &w, body_poses &to ) {
+      if( to.capacity < w.body_count ) {
+        helpers::world_full( "poses", to.capacity );
+      }
+      to.count   = w.body_count;
+      to.shifted = w.shifted;
+      for( uint32 i = 0; i < to.count; ++i ) {
+        const body &b = w.bodies[i];
+        body_pose  &p = to.bodies[i];
+        p.at          = pose{ b.position, b.rotation };
+        p.lasting_id  = b.lasting_id;
+        p.generation  = b.used ? b.generation : 0;
+        p.asleep      = b.asleep;
+        p.moves       = b.inverse_mass != 0;
+      }
+    }
+
+    inline pose pose_between( const pose &from, const pose &to, fp64 along ) {
+      if( from.position == to.position && from.rotation == to.rotation ) {
+        return to; // to the bit, so that what lies still does so on the screen
+      }
+      return pose{
+        from.position + ( to.position - from.position ) * along,
+        nlerp( from.rotation, to.rotation, along )
+      };
+    }
+
+    inline pose pose_between(
+      const body_poses &from, const body_poses &to, uint32 slot, fp64 along
+    ) {
+      const body_pose &b = to.bodies[slot];
+      if( slot >= from.count || from.bodies[slot].generation != b.generation ) {
+        return b.at;
+      }
+      pose a = from.bodies[slot].at;
+      if( !( from.shifted == to.shifted ) ) {
+        a.position += to.shifted - from.shifted;
+      }
+      return pose_between( a, b.at, along );
+    }
+  } // namespace physics
+} // namespace styx
+
+
+namespace styx {
+  namespace physics {
     // Ground is often made of several static bodies side by side, and a body that slides over it
     // must not catch where two of them meet. Contacts are found for two bodies at a time, so one
     // with the next piece may push back from an edge that the piece before it covers.
@@ -67607,6 +67745,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, world, broad );
       STYX_LAYOUT_FIELD( h, world, loaded );
       STYX_LAYOUT_FIELD( h, world, frozen );
+      STYX_LAYOUT_FIELD( h, world, shifted );
       STYX_LAYOUT_TYPE( h, avbd_point_memory );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, lambda_n );
       STYX_LAYOUT_FIELD( h, avbd_point_memory, push );

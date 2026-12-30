@@ -97,6 +97,10 @@ namespace styx {
   // q turned by the angular velocity w over the time h: by the angle |w| h about w. q must have
   // length 1, and so has the result.
   quat rotation_step( const quat &q, const vec3 &w, fp64 h );
+  // `along` the way from a to b, 0 to 1, the shorter way about: a blend of the numbers, brought
+  // back to length 1. Both must have length 1. The turn keeps its axis but not quite its speed: up
+  // to 0.03 degrees off an even one when a and b are 30 degrees apart, 0.9 at 90 and 8 at 180.
+  quat nlerp( const quat &a, const quat &b, fp64 along );
   quat sgn( const quat &a ); // for n in range(4) ret(n) == 1 iff a(n)>=0 else -1
 
 
