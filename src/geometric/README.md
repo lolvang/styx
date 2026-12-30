@@ -42,7 +42,7 @@ int main() {
   const geo::shape box =
     geo::make_box( vec3( 0, 0.499, 0 ), quat::identity(), vec3( 0.5, 0.5, 0.5 ) );
 
-  const geo::manifold_res m = geo::manifold( box, ground, scratch );
+  const geo::manifold_res m = geo::convex_manifold( box, ground, scratch );
   for( uint32 i = 0; i < m.count; ++i ) {
     const geo::manifold_point &p = m.points[i];
     std::printf( "%g %g %g  distance %g\n", p.point_a.x, p.point_a.y, p.point_a.z, p.distance );
@@ -51,7 +51,8 @@ int main() {
 
   // next frame: hand the result back as a history
   const geo::manifold_history h = geo::manifold_history_of( m, box, ground );
-  const geo::manifold_res     n = geo::manifold( box, ground, scratch, 0.01, vec3( 0, 0, 0 ), h );
+  const geo::manifold_res     n =
+    geo::convex_manifold( box, ground, scratch, 0.01, vec3( 0, 0, 0 ), h );
   std::printf( "count %u, frames reused %u\n", n.count, n.still_frames );
 }
 ```
@@ -176,8 +177,8 @@ faces, so the base must outlive it.
 
 ## Which query to use
 
-All of them take any two shapes, of any kinds. [contact.md](contact.md) has their results, costs
-and accuracy.
+All of them take convex shapes of any kind, and most take [combined ones](#combined-shapes) too.
+[contact.md](contact.md) has their results, costs and accuracy.
 
 | You want to know | Call |
 |---|---|
@@ -189,11 +190,11 @@ and accuracy.
 | the point of a shape nearest to a point | `nearest_surface` |
 | when and where moving shapes first touch | `cast` |
 | where a ray enters a shape | `cast_ray` |
-| depth, normal and points of an overlap | `contact`, the default |
+| depth, normal and points of an overlap | `contact`, the default; `convex_contact` for just one |
 | the same, and the distance when apart | `gjk_epa_contact` |
 | a rough depth, with no memory | `mpr_penetration` |
-| up to four points or a few more, to rest one on the other | `manifold` |
-| the same, for round or noisy hull sides | `cap_manifold` |
+| up to four points or a few more, to rest one on the other | `manifold`, `convex_manifold` |
+| the same, for round or noisy hull sides | `cap_manifold`, `convex_cap_manifold` |
 
 ## Casts
 
@@ -305,30 +306,60 @@ A table, a bowl or a block with a crater in it isn't convex. `combined.h` holds 
 that such a thing is made of together as one:
 
 ```cpp
-const geometric::shape table[5] = { top, leg_1, leg_2, leg_3, leg_4 }; // in any one space
-const geometric::combined_placed t = geometric::make_combined( table, 5, arena, scratch );
+const geometric::shape parts[5] = { top, leg_1, leg_2, leg_3, leg_4 }; // in any one space
+const geometric::shape table    = geometric::make_combined( parts, 5, arena, scratch );
 ```
+
+What comes out is a shape like any other, of the kind `shape_combined`. It borrows its parts as a
+hull shape does its hull, so many shapes can share them.
 
 A core is centred on its centre of mass. Here that holds for the whole: each part is a shape placed
 in the combined shape's own space, whose origin is the parts' common centre of mass. The result says
-where that is, so `t` lies where the parts did. Many can share one `combined_shape`, each with a
-place of its own.
+where that is, so `table` lies where the parts did.
 
-The queries above take convex shapes only. Two combined shapes can touch in many places, so you ask
-which parts are close and then query those pairs:
+These take it as they do any shape, and two combined ones too:
+
+| Query | What it gives for a combined shape |
+|---|---|
+| `box_of`, `bound_of`, the volume and mass | those of all the parts together |
+| `support` | the furthest point of any part, after a look at each |
+| `cast_ray`, `cast` | the first part that is met |
+| `distance`, `distance_within` | the closest part, or one whose core overlaps |
+| `contact`, `manifold`, `cap_manifold` | one for each two parts that touch |
+| `intersect`, `gjk_intersect`, `gjk_within` | whether any part does |
+
+The results say which part it was: `part_a` and `part_b`, or `part` for a ray, which are 0 for
+convex shapes. `part_count( core )` and `part_of( shape, i )` give the parts, and a convex shape is
+its own only one.
+
+The check is one branch at the start of each query, and convex shapes take as long as before.
+
+A table on a floor touches it with four legs, so `contact` and `manifold` give a list, sorted by the
+parts, for shapes of any kind:
 
 ```cpp
-geometric::parts_reach r;
-r.reach = 0.02;
-const col::slice<geometric::part_pair> close = geometric::find_part_pairs( t, u, r, arena );
-for( usize i = 0; i < close.count; ++i ) {
-  // manifold( part_of( t, close.data[i].a ), part_of( u, close.data[i].b ), scratch )
+const col::slice<geometric::manifold_res> m = geometric::manifold( table, floor, arena );
+for( usize i = 0; i < m.count; ++i ) {
+  // m.data[i].contact.part_a is the leg, m.data[i].points where it stands
 }
+
+// next frame: each leg goes on from its own points
+const col::slice<geometric::manifold_history> last =
+  geometric::manifold_histories_of( { m.data, m.count }, table, floor, arena );
+const col::slice<geometric::manifold_res> n = geometric::manifold(
+  table, floor, arena, 0.01, vec3( 0, 0, 0 ), { last.data, last.count }
+);
 ```
 
-`find_parts` does the same against one convex shape. `cast_ray`, `cast` and `distance_within` give
-the first or closest part themselves. All of them walk a tree of the parts' boxes, so 512 parts of
-rubble cost less than twice what 32 do. Making one takes about 0.1 us per part.
+Two convex shapes touch in one place, so their list has one or none. `convex_contact` and
+`convex_manifold` give that one without a list or an arena to give back. Those, `gjk_epa_contact`,
+the two MPR queries, debug meshes and scene files stop through `STYX_MEM_FAIL` when they are given a
+combined shape, and the cuts leave it as it is: do those a part at a time.
+
+`find_parts` finds the parts that are close to one convex shape. The searches walk a tree of the
+parts' boxes, so 512 parts of rubble cost less than twice what 32 do. Casts and distances between
+two combined shapes search the second one's tree for each part of the first, so give the one with
+fewer parts first. Making one takes about 0.1 us per part.
 
 Where two parts overlap, the mass counts twice, so let them touch or overlap little.
 [`combined_shapes`](../../explorations/combined_shapes/README.md) has the measurements behind this.
@@ -436,7 +467,6 @@ their numbers.
 struct named_hull {
   uint64     name; // the caller's own, always the same for this hull
   shape_core core; // of any shape that uses the hull; its radius isn't read
-  const combined_shape *combined = nullptr; // what the name stands for, if not a hull
 };
 hulls_by_data sort_by_data( col::slice<const named_hull> hulls, mem::arena_ref arena );
 hulls_by_name sort_by_name( col::slice<const named_hull> hulls, mem::arena_ref arena );
@@ -446,7 +476,8 @@ bool          write_core( mem::byte_stream &s, const shape_core &core,
 read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls );
 ```
 
-A combined shape is stored as a number too, by `write_combined`, and `read_core` reads both.
+A combined shape is stored as a number too, and stands in the same table. Its parts' hulls need no
+numbers.
 
 `write_core` returns false when the core's hull is not in the table, and writes a point instead.
 `read_core` returns a status (`read_core_ok`, `read_core_damaged` or `read_core_unknown`) and the
@@ -470,8 +501,8 @@ layer's `layout_fingerprint()`.
 | `cast.h` | when moving shapes first touch, and rays |
 | `combined.h` | several convex shapes as one ([above](#combined-shapes)) |
 | `gjk.h` | distance and intersection with GJK |
-| `contact.h` | `contact` and `gjk_epa_contact` |
-| `manifold.h` | `manifold`, `cap_manifold` and their histories |
+| `contact.h` | `contact`, `convex_contact` and `gjk_epa_contact` |
+| `manifold.h` | `manifold`, `cap_manifold`, those of convex shapes and their histories |
 | `mpr.h` | MPR and `intersect` |
 | `debug_mesh.h` | triangle meshes of shapes, for drawing ([drawing.md](drawing.md)) |
 | `scene_file.h` | scenes as text, for a renderer ([drawing.md](drawing.md)) |

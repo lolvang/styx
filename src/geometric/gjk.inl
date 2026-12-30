@@ -4,7 +4,15 @@
 namespace styx {
   namespace geometric {
 
+    namespace helpers { // combined_helpers.inl
+      distance_res parts_distance( const shape &a, const shape &b, fp64 reach );
+      bool         parts_within( const shape &a, const shape &b, fp64 reach );
+    } // namespace helpers
+
     inline distance_res distance( const shape &a, const shape &b, const vec3 &direction ) {
+      if( is_combined( a.core ) || is_combined( b.core ) ) {
+        return helpers::parts_distance( a, b, 1e300 );
+      }
       const helpers::gjk_shape sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
       return helpers::distance_of( a, b, sa, sb, helpers::gjk( sa, sb, direction, -1.0 ) );
@@ -13,6 +21,9 @@ namespace styx {
     inline distance_res distance_within(
       const shape &a, const shape &b, fp64 reach, const vec3 &direction
     ) {
+      if( is_combined( a.core ) || is_combined( b.core ) ) {
+        return helpers::parts_distance( a, b, reach );
+      }
       const helpers::gjk_shape sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
       const vec3               none( 0, 0, 0 );
@@ -20,7 +31,7 @@ namespace styx {
       const contact_motion     m{ none, none, a.core.radius + b.core.radius + reach + slack, 0, 0 };
       const helpers::gjk_run   run = helpers::gjk( sa, sb, direction, -1.0, &m );
       if( run.apart ) {
-        return distance_res{ gjk_beyond, true, run.iterations, reach, none, none, none };
+        return distance_res{ gjk_beyond, true, run.iterations, 0, 0, reach, none, none, none };
       }
       return helpers::distance_of( a, b, sa, sb, run );
     }
@@ -34,6 +45,9 @@ namespace styx {
     }
 
     inline bool gjk_within( const shape &a, const shape &b, fp64 reach, const vec3 &direction ) {
+      if( is_combined( a.core ) || is_combined( b.core ) ) {
+        return helpers::parts_within( a, b, reach );
+      }
       const helpers::gjk_shape sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape sb = helpers::gjk_prepare( b );
       const fp64               r  = a.core.radius + b.core.radius + reach;

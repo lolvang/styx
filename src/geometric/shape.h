@@ -7,10 +7,11 @@
 namespace styx {
   namespace geometric {
 
-    // The kinds of convex shape. Each is a core in its own local space, with its centre of mass
-    // at the origin and its axis along y; a shape's radius rounds the core (the shape is the core
-    // plus a sphere of that radius). The values are fixed, so a debugger's number maps to a name.
-    // The names carry a shape_ prefix since a plain enum's names live in namespace geometric.
+    // The kinds of shape, all convex but the last. Each is a core in its own local space, with its
+    // centre of mass at the origin and its axis along y; a shape's radius rounds the core (the
+    // shape is the core plus a sphere of that radius). The values are fixed, so a debugger's number
+    // maps to a name. The names carry a shape_ prefix since a plain enum's names live in namespace
+    // geometric.
     enum shape_type : uint32 {
       shape_point         = 0, // a single point; with a radius, a sphere
       shape_segment       = 1, // a segment along y; with a radius, a capsule
@@ -25,7 +26,10 @@ namespace styx {
       shape_polygon_hull  = 10, // a convex hull as polygons and planes (polygon_hull); rounded too
       shape_hullf         = 11, // shape_hull with its hull stored in fp32 (hull_dataf)
       shape_polygon_hullf = 12, // shape_polygon_hull stored in fp32 (polygon_hullf)
+      shape_combined      = 13, // several convex shapes as one (combined_shape, combined.h);
+                                // no radius of its own: the parts have theirs
     };
+    struct combined_shape; // combined.h
 
     // From this many vertices a solid hull's support climbs rather than scans. Timed in contact
     // queries (gjk_epa_contact) between distinct hulls, each support waiting on the last, the
@@ -293,6 +297,9 @@ namespace styx {
         // qualified: the member below takes the type's name
         const geometric::polygon_hullf *data; // borrowed: it must outlive the shape
       } polygon_hullf;
+      struct {
+        const combined_shape *data; // borrowed: it must outlive the shape
+      } combined;
     };
 
     // A shape in its own local space: what kind it is, its parameters (read the member type
@@ -368,13 +375,17 @@ namespace styx {
 
     // The point of the shape furthest in direction d (support mapping): a point p of the shape
     // with dot( p, d ) as large as possible. d need not have length 1; for d = 0 the result is
-    // some point of the core. The core version works in the core's local space.
+    // some point of the core. The core version works in the core's local space. For a combined
+    // shape it looks at every part.
     vec3 support( const shape_core &core, const vec3 &d );
     vec3 support( const shape &s, const vec3 &d );
 
     // A radius about the core's origin that holds the whole shape, with a little to spare for
     // rounding, here and in the supports it is compared with.
     fp64 bound_of( const shape_core &core );
+    // Whether it is of several convex shapes. The queries take those too, and say which part they
+    // found; what only makes sense for a convex shape says so.
+    bool is_combined( const shape_core &core );
     // Whether a turn about its y axis leaves the shape as it is.
     bool is_round( shape_type type );
 

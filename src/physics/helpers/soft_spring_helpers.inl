@@ -32,9 +32,6 @@ namespace styx {
       // that rolls the lowest point stays the lowest: turned with a wheel, it would be up its side
       // by the step's end, and the wheel in the ground.
       inline quat surface_turn( const body &b, const quat &start, const quat &turned ) {
-        if( b.combined != nullptr ) {
-          return turned;
-        }
         if( b.core.type == geometric::shape_point ) {
           return quat::identity();
         }

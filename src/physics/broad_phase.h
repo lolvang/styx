@@ -50,10 +50,9 @@ namespace styx {
 
     // Where the body in a slot was when the broad phase last looked at it.
     struct broad_body {
-      vec3                             position;
-      quat                             rotation;
-      geometric::shape_core            core;
-      const geometric::combined_shape *combined;
+      vec3                  position;
+      quat                  rotation;
+      geometric::shape_core core;
     };
 
     struct broad_phase {

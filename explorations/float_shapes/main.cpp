@@ -249,8 +249,8 @@ static void contact_part( const hulls &h, mem::arena_ref scratch ) {
           fa.rotation = turned( fa.rotation );
         }
         const shape       fb = stored( b, storage( how ), float_of( b, h ) );
-        const contact_res r  = contact( a, b, scratch );
-        const contact_res f  = contact( fa, fb, scratch );
+        const contact_res r  = convex_contact( a, b, scratch );
+        const contact_res f  = convex_contact( fa, fb, scratch );
         ++e.n;
         e.ref_unconverged += !r.converged;
         e.unconverged += !f.converged;
@@ -355,10 +355,11 @@ static void manifold_part( const hulls &h, mem::arena_ref scratch ) {
           }
           const shape fg = stored( ground, storage( how ), nullptr );
           compare_manifold(
-            manifold( a, ground, scratch ), manifold( fa, fg, scratch ), o, kind, mf
+            convex_manifold( a, ground, scratch ), convex_manifold( fa, fg, scratch ), o, kind, mf
           );
           compare_manifold(
-            cap_manifold( a, ground, scratch ), cap_manifold( fa, fg, scratch ), o, kind, mc
+            convex_cap_manifold( a, ground, scratch ), convex_cap_manifold( fa, fg, scratch ), o,
+            kind, mc
           );
         }
       }
@@ -547,7 +548,7 @@ static void hull_part( mem::arena_ref arena, mem::arena_ref scratch ) {
 NOINL fp64 contacts_double( const shape *a, const shape *b, int n, mem::arena_ref scratch ) {
   fp64 acc = 0;
   for( int i = 0; i < n; ++i ) {
-    acc += contact( a[i], b[i], scratch ).distance;
+    acc += convex_contact( a[i], b[i], scratch ).distance;
   }
   return acc;
 }

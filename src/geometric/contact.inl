@@ -8,6 +8,7 @@ namespace styx {
     inline contact_res gjk_epa_contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction
     ) {
+      helpers::need_convex( a, b, "styx::geometric::gjk_epa_contact takes convex shapes only" );
       const shape              ma  = helpers::contact_shape( a, margin );
       const shape              mb  = helpers::contact_shape( b, margin );
       const helpers::gjk_shape sa  = helpers::gjk_prepare( ma );
@@ -17,14 +18,15 @@ namespace styx {
       const fp64               rb  = mb.core.radius;
 
       contact_res res;
-      res.converged      = run.converged;
-      res.chosen_normal  = false;
-      res.mpr_iterations = 0;
-      res.gjk_iterations = run.iterations;
-      res.epa_iterations = 0;
-      fp64 core          = 0; // the cores' distance, minus their depth when they overlap
-      vec3 pa            = run.point_a;
-      vec3 pb            = run.point_b;
+      res.part_a = res.part_b = 0;
+      res.converged           = run.converged;
+      res.chosen_normal       = false;
+      res.mpr_iterations      = 0;
+      res.gjk_iterations      = run.iterations;
+      res.epa_iterations      = 0;
+      fp64 core               = 0; // the cores' distance, minus their depth when they overlap
+      vec3 pa                 = run.point_a;
+      vec3 pb                 = run.point_b;
       if( !run.deep ) {
         core       = len( run.v );
         res.normal = run.v / core;
@@ -52,10 +54,11 @@ namespace styx {
       return res;
     }
 
-    inline contact_res contact(
+    inline contact_res convex_contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
       const contact_motion *motion
     ) {
+      helpers::need_convex( a, b, "styx::geometric::convex_contact takes convex shapes only" );
       const shape              ma = helpers::contact_shape( a, margin );
       const shape              mb = helpers::contact_shape( b, margin );
       const helpers::gjk_shape sa = helpers::gjk_prepare( ma );
@@ -64,15 +67,16 @@ namespace styx {
       const fp64               rb = mb.core.radius;
 
       contact_res res;
-      res.status         = contact_separated;
-      res.converged      = true;
-      res.chosen_normal  = false;
-      res.gjk_iterations = 0;
-      res.epa_iterations = 0;
-      res.distance       = 0;
-      res.point_a        = vec3( 0, 0, 0 );
-      res.point_b        = vec3( 0, 0, 0 );
-      res.normal         = vec3( 0, 0, 0 );
+      res.part_a = res.part_b = 0;
+      res.status              = contact_separated;
+      res.converged           = true;
+      res.chosen_normal       = false;
+      res.gjk_iterations      = 0;
+      res.epa_iterations      = 0;
+      res.distance            = 0;
+      res.point_a             = vec3( 0, 0, 0 );
+      res.point_b             = vec3( 0, 0, 0 );
+      res.normal              = vec3( 0, 0, 0 );
 
       const helpers::mpr_core_run m = helpers::mpr_core( sa, sb, ra + rb, motion );
       res.mpr_iterations            = m.iterations;

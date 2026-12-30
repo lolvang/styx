@@ -15,15 +15,15 @@ namespace styx {
         const cap_manifold_options &options
       );
 
-      // The contact query: contact(), or, given last frame's normal (not zero), GJK started from
-      // it and EPA when deep (gjk_epa_contact()), so a resting pair skips MPR's walk in from the
-      // shapes' centres.
+      // The contact query: convex_contact(), or, given last frame's normal (not zero), GJK started
+      // from it and EPA when deep (gjk_epa_contact()), so a resting pair skips MPR's walk in from
+      // the shapes' centres.
       inline contact_res manifold_query(
         const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
         const vec3 &warm_normal, const contact_motion *motion
       ) {
         if( warm_normal.x == 0 && warm_normal.y == 0 && warm_normal.z == 0 ) {
-          return contact( a, b, scratch, margin, direction, motion );
+          return convex_contact( a, b, scratch, margin, direction, motion );
         }
         return gjk_epa_contact( a, b, scratch, margin, warm_normal );
       }
@@ -116,7 +116,7 @@ namespace styx {
       }
     } // namespace helpers
 
-    inline manifold_res manifold(
+    inline manifold_res convex_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
       const manifold_history &history, const manifold_options &options, const contact_motion *motion
     ) {
@@ -128,6 +128,7 @@ namespace styx {
       ) {
         return res;
       }
+      helpers::need_convex( a, b, "styx::geometric::convex_manifold takes convex shapes only" );
       const vec3        warm = helpers::warm_normal_of( b, history, options.warm_query );
       const contact_res found =
         helpers::manifold_query( a, b, scratch, margin, direction, warm, motion );
@@ -374,11 +375,17 @@ namespace styx {
 
     } // namespace helpers
 
+    shape part_of( const shape &s, uint32 part ); // combined.h
+
     inline manifold_history manifold_history_of(
-      const manifold_res &m, const shape &a, const shape &b
+      const manifold_res &m, const shape &whole_a, const shape &whole_b
     ) {
+      const shape      a = part_of( whole_a, m.contact.part_a );
+      const shape      b = part_of( whole_b, m.contact.part_b );
       manifold_history h;
-      h.count = m.count;
+      h.part_a = m.contact.part_a;
+      h.part_b = m.contact.part_b;
+      h.count  = m.count;
       for( uint32 k = 0; k < m.count; ++k ) {
         h.point_a[k] = rotate( m.points[k].point_a - a.position, conj( a.rotation ) );
         h.point_b[k] = rotate( m.points[k].point_b - b.position, conj( b.rotation ) );
@@ -395,7 +402,17 @@ namespace styx {
       return h;
     }
 
-    inline manifold_res cap_manifold(
+    inline col::slice<manifold_history> manifold_histories_of(
+      col::slice<const manifold_res> m, const shape &a, const shape &b, mem::arena_ref arena
+    ) {
+      manifold_history *h = arena.push_array<manifold_history>( m.count );
+      for( usize i = 0; i < m.count; ++i ) {
+        h[i] = manifold_history_of( m.data[i], a, b );
+      }
+      return col::slice<manifold_history>{ h, m.count };
+    }
+
+    inline manifold_res convex_cap_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
       const manifold_history &history, const cap_manifold_options &options,
       const contact_motion *motion
@@ -408,6 +425,7 @@ namespace styx {
       ) {
         return res;
       }
+      helpers::need_convex( a, b, "styx::geometric::convex_cap_manifold takes convex shapes only" );
       const vec3        warm = helpers::warm_normal_of( b, history, options.warm_query );
       const contact_res found =
         helpers::manifold_query( a, b, scratch, margin, direction, warm, motion );

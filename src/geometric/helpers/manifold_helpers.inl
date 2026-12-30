@@ -75,7 +75,8 @@ namespace styx {
           case shape_hull:
           case shape_polygon_hull:
           case shape_hullf:
-          case shape_polygon_hullf: {
+          case shape_polygon_hullf:
+          case shape_combined: { // never here: its parts are
           } break;
           case shape_segment: {
             if( fabs( d.y ) <= feature_sin ) {
@@ -206,7 +207,7 @@ namespace styx {
         // A solid hull's face whose normal is closest to l; a flat hull's side when within 25
         // degrees, else the support point. The pieces of a split face share its normal and tie,
         // and the lowest index wins a tie: the face's first piece (helpers::hull_split_form),
-        // which manifold() grows where the other feature reaches (refine_feature).
+        // which convex_manifold() grows where the other feature reaches (refine_feature).
         const uint32 best = batch::furthest_along( h.normals, h.face_count, l );
         if(
           hull_has_faces( h ) &&

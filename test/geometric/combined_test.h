@@ -8,7 +8,7 @@ namespace styx {
     using gjk_test::random_shape;
 
     // Parts of every kind, thrown together in a ball.
-    inline combined_placed random_combined(
+    inline shape random_combined(
       xor_shift::Rng32 &rng, uint32 count, fp64 spread, mem::arena_ref out, mem::arena_ref scratch
     ) {
       shape *parts = out.push_array<shape>( count );
@@ -16,9 +16,9 @@ namespace styx {
         parts[i] =
           random_shape( rng, rng.next() % ( shape_polygon_hull + 1 ), i % 3 == 0, spread, out );
       }
-      combined_placed c = make_combined( parts, count, out, scratch );
-      c.position        = random_point( rng, spread );
-      c.rotation        = random_rotation( rng );
+      shape c    = make_combined( parts, count, out, scratch );
+      c.position = random_point( rng, spread );
+      c.rotation = random_rotation( rng );
       return c;
     }
 
@@ -35,20 +35,24 @@ namespace styx {
         parts[i] = make_box( middle + rotate( at, turn ), turn, vec3( 0.5 ) );
         dense[i] = 3;
       }
-      const combined_placed one = make_combined( parts, 64, arena, scratch );
-      const combined_placed c   = make_combined( parts, 64, arena, scratch, dense );
+      const shape one = make_combined( parts, 64, arena, scratch );
+      const shape c   = make_combined( parts, 64, arena, scratch, dense );
       CHECK( scratch.pos() == 0 );
       CHECK( len( one.position - middle ) < 1e-13 );
-      CHECK( one.combined->mass.volume == Approx( 64 ).epsilon( 1e-13 ) );
-      CHECK( c.combined->mass.volume == Approx( 192 ).epsilon( 1e-13 ) );
+      CHECK( combined_of( one.core ).mass.volume == Approx( 64 ).epsilon( 1e-13 ) );
+      CHECK( combined_of( c.core ).mass.volume == Approx( 192 ).epsilon( 1e-13 ) );
       const mass_properties whole =
         shape_mass_properties( make_box( middle, turn, vec3( 2 ) ).core, scratch );
       for( uint32 r = 0; r < 3; ++r ) {
         for( uint32 k = 0; k < 3; ++k ) {
           // a cube's is the same however it is turned
-          CHECK( std::fabs( one.combined->mass.inertia( r, k ) - whole.inertia( r, k ) ) < 1e-10 );
           CHECK(
-            std::fabs( c.combined->mass.inertia( r, k ) - 3 * whole.inertia( r, k ) ) < 1e-10
+            std::fabs( combined_of( one.core ).mass.inertia( r, k ) - whole.inertia( r, k ) ) <
+            1e-10
+          );
+          CHECK(
+            std::fabs( combined_of( c.core ).mass.inertia( r, k ) - 3 * whole.inertia( r, k ) ) <
+            1e-10
           );
         }
       }
@@ -63,8 +67,8 @@ namespace styx {
       CHECK( len( make_combined( two, 2, arena, scratch, heavy ).position ) < 1e-15 );
       // nothing to weigh: the middle of the boxes
       const shape dots[2] = { make_point( vec3( 1, 0, 0 ) ), make_point( vec3( 5, 0, 0 ) ) };
-      const combined_placed light = make_combined( dots, 2, arena, scratch );
-      CHECK( light.combined->mass.volume == 0 );
+      const shape light   = make_combined( dots, 2, arena, scratch );
+      CHECK( combined_of( light.core ).mass.volume == 0 );
       CHECK( len( light.position - vec3( 3, 0, 0 ) ) < 1e-15 );
     }
 
@@ -74,8 +78,8 @@ namespace styx {
       uint32             wrong = 0;
       for( const uint32 count : counts ) {
         for( uint32 pass = 0; pass < 5; ++pass ) {
-          const combined_placed c    = random_combined( rng, count, 4, arena, scratch );
-          const combined_shape &s    = *c.combined;
+          const shape           c    = random_combined( rng, count, 4, arena, scratch );
+          const combined_shape &s    = combined_of( c.core );
           uint32               *seen = scratch.push_array<uint32>( count );
           std::memset( seen, 0, count * sizeof( uint32 ) );
           for( uint32 n = 0; n < s.node_count; ++n ) {
@@ -116,10 +120,10 @@ namespace styx {
           continue; // every pair of them takes too long
         }
         for( uint32 pass = 0; pass < 40; ++pass ) {
-          const fp64            spread = std::cbrt( fp64( count ) ) * 1.5;
-          const combined_placed a      = random_combined( rng, count, spread, arena, scratch );
-          const combined_placed b      = random_combined( rng, 12, 3, arena, scratch );
-          const shape           s =
+          const fp64  spread = std::cbrt( fp64( count ) ) * 1.5;
+          const shape a      = random_combined( rng, count, spread, arena, scratch );
+          const shape b      = random_combined( rng, 12, 3, arena, scratch );
+          const shape s =
             random_shape( rng, pass % ( shape_polygon_hull + 1 ), pass % 2 == 0, spread, arena );
           parts_reach r;
           r.reach = pass % 3 == 0 ? 0 : rng.drand( 0, 0.5 );
@@ -151,7 +155,7 @@ namespace styx {
                 gjk_within( p, s, r.reach * 0.999 ) || cast( p, ma, s, mb ).status != cast_missed;
               close += near_s;
               missed += near_s && !here;
-              for( uint32 j = 0; j < b.combined->count; ++j ) {
+              for( uint32 j = 0; j < part_count( b.core ); ++j ) {
                 const bool there =
                   on < of_two.count && of_two.data[on].a == i && of_two.data[on].b == j;
                 on += there;
@@ -186,9 +190,9 @@ namespace styx {
         const vec3 at( fp64( i % 8 ), fp64( i / 8 % 8 ), fp64( i / 64 ) );
         parts[i] = make_box( at, quat::identity(), vec3( 0.5 ) );
       }
-      combined_placed c = make_combined( parts, 512, arena, scratch );
-      c.rotation        = norm( quat( 0.35, 0.1, 0.25, 1 ) );
-      const fp64 low    = [&] {
+      shape c        = make_combined( parts, 512, arena, scratch );
+      c.rotation     = norm( quat( 0.35, 0.1, 0.25, 1 ) );
+      const fp64 low = [&] {
         fp64 y = 0;
         for( uint32 i = 0; i < 512; ++i ) {
           y = std::fmin( y, support( part_of( c, i ), vec3( 0, -1, 0 ) ).y - c.position.y );
@@ -208,23 +212,24 @@ namespace styx {
       uint32             wrong = 0, rays = 0, casts = 0, distances = 0;
       for( const uint32 count : counts ) {
         for( uint32 pass = 0; pass < 60; ++pass ) {
-          const fp64            spread = std::cbrt( fp64( count ) ) * 1.5;
-          const combined_placed c      = random_combined( rng, count, spread, arena, scratch );
-          const vec3            from   = random_point( rng, 3 * spread );
-          const vec3            move   = ( c.position + random_point( rng, spread ) - from ) * 1.5;
-          const shape           given =
+          const fp64  spread = std::cbrt( fp64( count ) ) * 1.5;
+          const shape c      = random_combined( rng, count, spread, arena, scratch );
+          const vec3  from   = random_point( rng, 3 * spread );
+          const vec3  move   = ( c.position + random_point( rng, spread ) - from ) * 1.5;
+          const shape given =
             random_shape( rng, pass % ( shape_polygon_hull + 1 ), true, 1, arena );
-          const shape         s     = { from, given.rotation, given.core };
-          const vec3          spin  = pass % 2 == 0 ? vec3( 0, 0, 0 ) : random_point( rng, 1 );
-          const fp64          reach = rng.drand( 0, 4 );
-          const vec3          none( 0, 0, 0 );
-          const shape_motion  goes = make_motion( s, move, spin ), still = { none, none, 0 };
-          const part_ray      r        = cast_ray( from, move, c );
-          const part_cast     k        = cast( s, goes, c );
-          const part_distance d        = distance_within( s, c, reach );
-          uint32              ray_part = no_part, cast_part = no_part;
-          fp64                ray_time = 1, cast_time = 1, nearest = reach;
-          bool                deep = false;
+          const shape        s     = { from, given.rotation, given.core };
+          const vec3         spin  = pass % 2 == 0 ? vec3( 0, 0, 0 ) : random_point( rng, 1 );
+          const fp64         reach = rng.drand( 0, 4 );
+          const vec3         none( 0, 0, 0 );
+          const shape_motion goes = make_motion( s, move, spin ), still = { none, none, 0 };
+          const ray_res      r        = cast_ray( from, move, c );
+          const cast_res     k        = cast( s, goes, c, still );
+          const distance_res d        = distance_within( s, c, reach );
+          const bool         found    = d.status != gjk_beyond;
+          uint32             ray_part = no_part, cast_part = no_part;
+          fp64               ray_time = 1, cast_time = 1, nearest = reach;
+          bool               deep = false;
           for( uint32 i = 0; i < count; ++i ) {
             const shape    p = part_of( c, i );
             const ray_res  a = cast_ray( from, move, p );
@@ -243,12 +248,15 @@ namespace styx {
           }
           rays += ray_part != no_part;
           casts += cast_part != no_part;
-          distances += d.part != no_part;
-          wrong += r.part != ray_part || r.hit.time != ray_time;
-          wrong += k.part != cast_part || k.hit.time != cast_time;
-          wrong += ( d.d.status == gjk_deep ) != deep;
-          wrong += !deep && ( d.part != no_part ) != ( nearest < reach );
-          wrong += !deep && d.part != no_part && std::fabs( d.d.distance - nearest ) > 1e-9;
+          distances += found;
+          wrong += ( r.status == cast_missed ) != ( ray_part == no_part ) || r.time != ray_time;
+          wrong += r.status != cast_missed && r.part != ray_part;
+          wrong += ( k.status == cast_missed ) != ( cast_part == no_part ) || k.time != cast_time;
+          wrong += k.status != cast_missed && ( k.part_a != 0 || k.part_b != cast_part );
+          wrong += ( d.status == gjk_deep ) != deep;
+          wrong += !deep && found != ( nearest < reach );
+          wrong += !deep && found && std::fabs( d.distance - nearest ) > 1e-9;
+          wrong += gjk_within( s, c, reach ) != ( deep || nearest < reach );
           CHECK( scratch.pos() == 0 );
           arena.reset();
         }
@@ -257,6 +265,306 @@ namespace styx {
       CHECK( rays > 100 );
       CHECK( casts > 100 );
       CHECK( distances > 50 );
+    }
+
+    // What a query gives for whole shapes against the same query for every two of their parts.
+    inline bool same_contact( const contact_res &c, const contact_res &d, uint32 a, uint32 b ) {
+      return c.part_a == a && c.part_b == b && c.status == d.status && c.distance == d.distance &&
+             len( c.normal - d.normal ) == 0 && len( c.point_a - d.point_a ) == 0 &&
+             len( c.point_b - d.point_b ) == 0;
+    }
+
+    inline bool same_manifold( const manifold_res &m, const manifold_res &n, uint32 a, uint32 b ) {
+      bool same = m.count == n.count && m.still_frames == n.still_frames &&
+                  same_contact( m.contact, n.contact, a, b );
+      for( uint32 k = 0; same && k < n.count; ++k ) {
+        same = len( m.points[k].point_a - n.points[k].point_a ) == 0 &&
+               len( m.points[k].point_b - n.points[k].point_b ) == 0;
+      }
+      return same;
+    }
+
+    // A table on a floor stands on four legs, and each goes on from its own points.
+    TEST_CASE( "combined: a table has a contact at each leg" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      const quat         none = quat::identity();
+      const vec3         leg( 0.05, 0.4, 0.05 );
+      const shape        parts[5] = {
+        make_box( vec3( 0, 0.85, 0 ), none, vec3( 1, 0.05, 0.6 ) ),
+        make_box( vec3( -0.9, 0.4, -0.5 ), none, leg ),
+        make_box( vec3( 0.9, 0.4, -0.5 ), none, leg ),
+        make_box( vec3( -0.9, 0.4, 0.5 ), none, leg ),
+        make_box( vec3( 0.9, 0.4, 0.5 ), none, leg ),
+      };
+      shape       table               = make_combined( parts, 5, arena, scratch );
+      const shape floor               = make_box( vec3( 0, -0.499, 0 ), none, vec3( 5, 0.5, 5 ) );
+      const col::slice<contact_res> c = contact( table, floor, arena );
+      REQUIRE( c.count == 4 );
+      const col::slice<manifold_res> m = manifold( table, floor, arena );
+      const col::slice<manifold_res> o = cap_manifold( floor, table, arena );
+      REQUIRE( m.count == 4 );
+      REQUIRE( o.count == 4 );
+      for( uint32 i = 0; i < 4; ++i ) {
+        CHECK( c.data[i].part_a == i + 1 );
+        CHECK( c.data[i].part_b == 0 );
+        CHECK( c.data[i].distance == Approx( -0.001 ) );
+        CHECK( m.data[i].contact.part_a == i + 1 );
+        CHECK( m.data[i].count == 4 );
+        CHECK( o.data[i].contact.part_a == 0 );
+        CHECK( o.data[i].contact.part_b == i + 1 );
+      }
+      const col::slice<manifold_history> last =
+        manifold_histories_of( { m.data, m.count }, table, floor, arena );
+      // hardly moved: each leg goes on with its own points, where there are any
+      table.rotation = norm( quat( 0, 0, 1e-6, 1 ) );
+      const vec3                     guess( 0, 0, 0 );
+      const col::slice<manifold_res> n =
+        manifold( table, floor, arena, 0.01, guess, { last.data, last.count } );
+      REQUIRE( n.count == 4 );
+      for( uint32 i = 0; i < 4; ++i ) {
+        CHECK( n.data[i].still_frames == 1 );
+      }
+      const col::slice<manifold_res> some =
+        manifold( table, floor, arena, 0.01, guess, { last.data + 2, 2 } );
+      REQUIRE( some.count == 4 );
+      for( uint32 i = 0; i < 4; ++i ) {
+        CHECK( some.data[i].still_frames == ( i < 2 ? 0u : 1u ) );
+      }
+      // two convex shapes have one
+      CHECK( contact( parts[1], floor, arena ).count == 1 );
+      CHECK( manifold( parts[1], floor, arena ).count == 1 );
+      CHECK( contact( parts[0], floor, arena ).count == 0 );
+      CHECK( manifold( parts[0], floor, arena ).count == 0 );
+    }
+
+    // What is added to a combined core's radius grows each part by it.
+    TEST_CASE( "combined: a radius around all the parts" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 147 );
+      uint32             wrong = 0, met = 0, touched = 0;
+      for( uint32 pass = 0; pass < 200; ++pass ) {
+        shape a    = random_combined( rng, 20, 3, arena, scratch );
+        shape b    = pass % 2 == 0 ? random_combined( rng, 9, 2, arena, scratch ) :
+                                     random_shape( rng, pass % shape_combined, true, 1, arena );
+        b.position = a.position + random_point( rng, 7 );
+        a.core.radius += 0.3;
+        b.core.radius += 0.2;
+        const vec3                    from = a.position + random_point( rng, 9 );
+        const vec3                    move = ( a.position - from ) * 2;
+        const ray_res                 r    = cast_ray( from, move, a );
+        const col::slice<contact_res> t    = contact( a, b, scratch );
+        const axis_box                box  = grown( box_of( a ), 1e-9 );
+        fp64                          time = 2, closest = 1e30;
+        bool                          deep = false;
+        usize                         n    = 0;
+        for( uint32 i = 0; i < 20; ++i ) {
+          const shape   p    = part_of( a, i );
+          const ray_res h    = cast_ray( from, move, p );
+          time               = h.status != cast_missed ? std::fmin( time, h.time ) : time;
+          const axis_box own = box_of( p );
+          wrong += !all_at_most( box.lower, own.lower ) || !all_at_most( own.upper, box.upper );
+          for( uint32 j = 0; j < part_count( b.core ); ++j ) {
+            const shape        q = part_of( b, j );
+            const distance_res d = distance( p, q );
+            deep                 = deep || d.status == gjk_deep;
+            closest              = std::fmin( closest, d.distance );
+            n += convex_contact( p, q, scratch ).status != contact_separated;
+          }
+        }
+        const distance_res d = distance( a, b );
+        wrong += ( d.status == gjk_deep ) != deep;
+        wrong += !deep && std::fabs( d.distance - closest ) > 1e-9;
+        wrong += n != t.count;
+        wrong += ( r.status != cast_missed ) != ( time < 2 );
+        wrong += r.status != cast_missed && r.time != time;
+        met += time < 2;
+        touched += n > 0;
+        scratch.pop( scratch.pos() );
+        arena.reset();
+      }
+      CHECK( wrong == 0 );
+      CHECK( met > 50 );
+      CHECK( touched > 50 );
+    }
+
+    TEST_CASE( "combined: two shapes against each pair of their parts" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 145 );
+      uint32 wrong = 0, touched = 0, apart = 0, met = 0, near_by = 0, ahead = 0, several = 0;
+      for( uint32 pass = 0; pass < 1200; ++pass ) {
+        const uint32 count[2] = { counts[pass % 5], counts[pass / 5 % 5] };
+        shape        s[2];
+        fp64         size[2];
+        for( uint32 k = 0; k < 2; ++k ) {
+          size[k] = std::cbrt( fp64( count[k] ) ) * 1.2;
+          s[k] = pass % 3 == k ?
+                   random_shape( rng, pass % ( shape_polygon_hull + 1 ), pass % 2 == 0, 1, arena ) :
+                   random_combined( rng, count[k], size[k], arena, scratch );
+        }
+        const shape &a = s[0], &b = s[1];
+        s[1].position = s[0].position + random_point( rng, 1 ) * ( size[0] + size[1] + 1 );
+        const vec3 none( 0, 0, 0 );
+        const vec3 move = ( a.position - b.position ) * 0.7, spin = random_point( rng, 0.5 );
+        const shape_motion   goes = make_motion( b, move, spin );
+        const shape_motion   back = make_motion( a, random_point( rng, 1 ), -spin );
+        const contact_motion m    = { back.move, move, 0.1, 0.05, 0.3 };
+
+        const distance_res             d  = distance( a, b );
+        const cast_res                 c  = cast( a, back, b, goes );
+        const col::slice<contact_res>  t  = contact( a, b, scratch );
+        const col::slice<contact_res>  l  = contact( a, b, scratch, 0.01, none, &m );
+        const col::slice<manifold_res> f  = manifold( a, b, scratch );
+        const col::slice<manifold_res> h  = cap_manifold( a, b, scratch );
+        usize                          nt = 0, nl = 0, nf = 0, nh = 0; // the next of each
+        fp64                           closest = 1e30, time = 2;
+        bool                           deep = false, within = false, meets = false;
+        const uint32                   na = part_count( a.core ), nb = part_count( b.core );
+        for( uint32 i = 0; i < na; ++i ) {
+          const shape  p  = part_of( a, i );
+          shape_motion mp = back;
+          mp.about        = a.position - p.position;
+          for( uint32 j = 0; j < nb; ++j ) {
+            const shape  q        = part_of( b, j );
+            shape_motion mq       = goes;
+            mq.about              = b.position - q.position;
+            const distance_res dp = distance( p, q );
+            deep                  = deep || dp.status == gjk_deep;
+            closest               = std::fmin( closest, dp.distance );
+            within                = within || gjk_within( p, q, 0.5 );
+            meets                 = meets || gjk_intersect( p, q );
+            const cast_res cp     = cast( p, mp, q, mq );
+            time                  = cp.status != cast_missed ? std::fmin( time, cp.time ) : time;
+            // the lists have the same, in this order
+            const contact_res tp = convex_contact( p, q, scratch );
+            if( tp.status != contact_separated ) {
+              wrong += nt >= t.count || !same_contact( t.data[nt], tp, i, j );
+              ++nt;
+            }
+            const contact_res lp   = convex_contact( p, q, scratch, 0.01, none, &m );
+            const bool        told = nl < l.count && same_contact( l.data[nl], lp, i, j );
+            nl += told;
+            if( lp.status != contact_separated ) {
+              wrong += !told;
+            } else if( len( lp.normal ) > 0 ) {
+              // by its normal alone; those that pass beside each other needn't be found
+              const shape_motion ga = { back.move, none, 0 }, gb = { move, none, 0 };
+              const bool         sure = cast( p, ga, q, gb ).status != cast_missed;
+              wrong += sure && !told;
+              ahead += sure;
+            }
+            const manifold_res fp = convex_manifold( p, q, scratch );
+            if( fp.count > 0 ) {
+              wrong += nf >= f.count || !same_manifold( f.data[nf], fp, i, j );
+              ++nf;
+            }
+            const manifold_res hp = convex_cap_manifold( p, q, scratch );
+            if( hp.count > 0 ) {
+              wrong += nh >= h.count || !same_manifold( h.data[nh], hp, i, j );
+              ++nh;
+            }
+          }
+        }
+        wrong += ( d.status == gjk_deep ) != deep;
+        wrong += !deep && std::fabs( d.distance - closest ) > 1e-9;
+        if( !deep ) { // the parts that it names are that far apart
+          wrong += std::fabs(
+                     distance( part_of( a, d.part_a ), part_of( b, d.part_b ) ).distance - closest
+                   ) > 1e-9;
+          wrong += len( d.point_a - d.point_b - d.normal * d.distance ) > 1e-9;
+          near_by += closest < 0.5;
+        }
+        wrong += gjk_within( a, b, 0.5 ) != within;
+        wrong += gjk_intersect( a, b ) != meets || intersect( a, b ) != meets;
+        wrong += ( c.status != cast_missed ) != ( time < 2 );
+        if( c.status == cast_touches ) {
+          const shape at = shape_at( a, back, c.time ), to = shape_at( b, goes, c.time );
+          wrong += distance( at, to ).distance > 1.1e-4;
+        }
+        if( c.status != cast_missed ) {
+          // the parts it names are the first; where in the touch it stops depends on the last
+          // digits
+          const shape  p = part_of( a, c.part_a ), q = part_of( b, c.part_b );
+          shape_motion mp = back, mq = goes;
+          mp.about = a.position - p.position;
+          mq.about = b.position - q.position;
+          wrong += cast( p, mp, q, mq ).time > time + 1e-9;
+        }
+        met += c.status == cast_touches;
+        wrong += nt != t.count || nl != l.count || nf != f.count || nh != h.count;
+        touched += t.count > 0;
+        several += t.count > 1;
+        apart += t.count == 0;
+        // the other way round
+        const distance_res o = distance( b, a );
+        wrong += !deep && std::fabs( o.distance - d.distance ) > 1e-9;
+        scratch.pop( scratch.pos() );
+        arena.reset();
+      }
+      CHECK( wrong == 0 );
+      CHECK( several > 50 );
+      CHECK( touched > 100 );
+      CHECK( apart > 100 );
+      CHECK( met > 50 );
+      CHECK( near_by > 20 );
+      CHECK( ahead > 50 );
+    }
+
+    TEST_CASE( "combined: a shape like any other" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 146 );
+      const shape        c = random_combined( rng, 40, 3, arena, scratch );
+      const shape        b = make_box( vec3( 1, 2, 3 ), quat::identity(), vec3( 1 ) );
+      CHECK( is_combined( c.core ) );
+      CHECK( !is_combined( b.core ) );
+      CHECK( part_count( c.core ) == 40 );
+      CHECK( part_count( b.core ) == 1 );
+      CHECK( part_of( b, 0 ).position == b.position );
+      const combined_shape &of = combined_of( c.core );
+      CHECK( bound_of( c.core ) == of.bound );
+      CHECK( shape_volume( c ) == of.mass.volume );
+      CHECK( shape_mass_properties( c, scratch ).volume == of.mass.volume );
+      CHECK( shape_mass_estimate( c, scratch ).inertia( 1, 1 ) == of.mass.inertia( 1, 1 ) );
+      uint32 wrong = 0;
+      for( uint32 k = 0; k < 200; ++k ) {
+        const vec3 d    = random_point( rng, 1 );
+        fp64       most = -1e30;
+        for( uint32 i = 0; i < 40; ++i ) {
+          most = std::fmax( most, dot( support( part_of( c, i ), d ), d ) );
+        }
+        wrong += std::fabs( dot( support( c, d ), d ) - most ) > 1e-12;
+        wrong += len( support( c, d ) - c.position ) > of.bound;
+        const vec3          at      = c.position + random_point( rng, 6 );
+        const surface_point p       = nearest_surface( at, c );
+        fp64                closest = 1e30;
+        for( uint32 i = 0; i < 40; ++i ) {
+          closest = std::fmin( closest, nearest_surface( at, part_of( c, i ) ).distance );
+        }
+        wrong += std::fabs( p.distance - closest ) > 1e-9;
+      }
+      CHECK( wrong == 0 );
+      // what takes convex shapes stops
+      CHECK_THROWS_AS( convex_contact( b, c, scratch ), styx_test_mem_fail );
+      CHECK_THROWS_AS( gjk_epa_contact( c, b, scratch ), styx_test_mem_fail );
+      CHECK_THROWS_AS( convex_manifold( b, c, scratch ), styx_test_mem_fail );
+      CHECK_THROWS_AS( convex_cap_manifold( c, b, scratch ), styx_test_mem_fail );
+      CHECK_THROWS_AS( mpr_intersect( c, b ), styx_test_mem_fail );
+      CHECK_THROWS_AS( mpr_penetration( b, c ), styx_test_mem_fail );
+      CHECK_THROWS_AS( make_debug_mesh( c.core, 0.1, arena, scratch ), styx_test_mem_fail );
+      CHECK_THROWS_AS( make_combined( &c, 1, arena, scratch ), styx_test_mem_fail );
+      const shape_halves h =
+        split_shape( c, hull_plane{ vec3( 0, 1, 0 ), c.position.y }, arena, scratch );
+      CHECK( !h.cut );
+      // as bytes: a number for what it is of
+      const named_hull    known{ 9, c.core };
+      const hulls_by_data by_data = sort_by_data( { &known, 1 }, arena );
+      const hulls_by_name by_name = sort_by_name( { &known, 1 }, arena );
+      uint8               bytes[52];
+      mem::byte_stream    s = mem::write_stream( bytes, sizeof bytes );
+      CHECK( write_core( s, c.core, by_data ) );
+      s                     = mem::read_stream( bytes, s.at );
+      const read_core_res r = read_core( s, by_name );
+      CHECK( r.status == read_core_ok );
+      CHECK( &combined_of( r.core ) == &of );
     }
 
     // A part goes the way that it goes with the whole one.

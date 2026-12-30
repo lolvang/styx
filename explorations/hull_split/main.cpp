@@ -409,12 +409,12 @@ namespace {
   ) {
     const manifold_options o = settle_options();
     h                        = manifold_history();
-    manifold_res m           = manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), h, o );
+    manifold_res m           = convex_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), h, o );
     scratch.reset();
     frames = 1;
     while( m.refine_rising && frames < 16 ) {
       h = manifold_history_of( m, a, b );
-      m = manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), h, o );
+      m = convex_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), h, o );
       scratch.reset();
       ++frames;
     }
@@ -439,7 +439,8 @@ namespace {
       uint32 frames = 0;
       out.m[i]      = settled_manifold( a, b, scratch, out.h[i], frames );
       out.frames    = frames > out.frames ? frames : out.frames;
-      out.cap[i] = cap_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), four );
+      out.cap[i] =
+        convex_cap_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), four );
       scratch.reset();
     }
   }
@@ -537,7 +538,7 @@ namespace {
     for( uint32 i = 0; i < nq; ++i ) {
       const shape a{ vec3( 0, 0, 0 ), qs[i].ra, cores[qs[i].a] };
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
-      acc += fp64( manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), hs[i], o ).count );
+      acc += fp64( convex_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), hs[i], o ).count );
       scratch.reset();
     }
     return acc;
@@ -1487,9 +1488,9 @@ namespace {
           const shape box =
             make_box( vec3( u.x * d, 0.5 + hb - 0.01, u.z * d ), box_turn, vec3( hb, hb, hb ) );
           const fp64         foot = 4 * hb * hb;
-          const manifold_res m0   = manifold( p0, box, scratch );
+          const manifold_res m0   = convex_manifold( p0, box, scratch );
           scratch.reset();
-          const manifold_res m1 = manifold( p1, box, scratch );
+          const manifold_res m1 = convex_manifold( p1, box, scratch );
           scratch.reset();
           manifold_history   h;
           uint32             f2 = 0, f3 = 0;

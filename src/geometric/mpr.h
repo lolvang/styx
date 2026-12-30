@@ -34,7 +34,8 @@ namespace styx {
     // and up to 16% faster where many pairs come within the radii (156 against 181 ns); with
     // large radii intersect() is about twice as fast for shapes mostly apart (58 against 114
     // ns) and up to three times near contact (66 against 200), though mpr_intersect won one
-    // row of overlapping shapes by 22%. Prefer it for shapes with small or no radii.
+    // row of overlapping shapes by 22%. Prefer it for shapes with small or no radii. Neither of
+    // these two takes combined shapes, which are reported through STYX_MEM_FAIL, then abort.
     bool            mpr_intersect( const shape &a, const shape &b );
     penetration_res mpr_penetration( const shape &a, const shape &b );
 
@@ -45,7 +46,7 @@ namespace styx {
     // from MPR's support points. Faster than gjk_intersect() in most cases and than
     // mpr_intersect() for shapes with large radii (the numbers are at mpr_intersect);
     // gjk_intersect() wins for overlapping shapes with large radii, where it stops as soon as
-    // the cores come within the radii.
+    // the cores come within the radii. Of combined shapes: whether any of their parts do.
     bool intersect( const shape &a, const shape &b );
   } // namespace geometric
 } // namespace styx

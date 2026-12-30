@@ -208,8 +208,8 @@ namespace styx {
         const vec3 leg( i & 1 ? 0.7 : -0.7, 0.45, i & 2 ? 0.4 : -0.4 );
         parts[1 + i] = geometric::make_box( leg, quat::identity(), vec3( 0.05, 0.45, 0.05 ) );
       }
-      geometric::combined_placed table = geometric::make_combined( parts, 5, arena, scratch );
-      physics::body_id           d     = physics::add_body( w, table, 600, scratch );
+      geometric::shape table = geometric::make_combined( parts, 5, arena, scratch );
+      physics::body_id d     = physics::add_body( w, table, 600, scratch );
 
       table.position = table.position + vec3( 3, 0, 0 );
       physics::add_body( w, table, 600, scratch ); // another one, of the same parts

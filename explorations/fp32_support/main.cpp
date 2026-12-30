@@ -135,9 +135,9 @@ namespace {
     if( fn == fn_gjk_epa ) {
       c = gjk_epa_contact( a, b, scratch );
     } else if( fn == fn_contact ) {
-      c = contact( a, b, scratch );
+      c = convex_contact( a, b, scratch );
     } else {
-      const manifold_res r = manifold( a, b, scratch );
+      const manifold_res r = convex_manifold( a, b, scratch );
       c                    = r.contact;
       if( m != nullptr ) {
         *m = r;

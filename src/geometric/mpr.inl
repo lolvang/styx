@@ -5,10 +5,14 @@ namespace styx {
   namespace geometric {
 
     inline bool mpr_intersect( const shape &a, const shape &b ) {
+      helpers::need_convex( a, b, "styx::geometric::mpr_intersect takes convex shapes only" );
       return helpers::mpr_intersect( helpers::mpr_prepare( a ), helpers::mpr_prepare( b ) );
     }
 
     inline bool intersect( const shape &a, const shape &b ) {
+      if( is_combined( a.core ) || is_combined( b.core ) ) {
+        return helpers::parts_within( a, b, 0 );
+      }
       const helpers::gjk_shape    sa = helpers::gjk_prepare( a );
       const helpers::gjk_shape    sb = helpers::gjk_prepare( b );
       const fp64                  r  = a.core.radius + b.core.radius;
@@ -20,6 +24,7 @@ namespace styx {
     }
 
     inline penetration_res mpr_penetration( const shape &a, const shape &b ) {
+      helpers::need_convex( a, b, "styx::geometric::mpr_penetration takes convex shapes only" );
       const helpers::mpr_run r =
         helpers::mpr_penetration( helpers::mpr_prepare( a ), helpers::mpr_prepare( b ) );
       penetration_res p;

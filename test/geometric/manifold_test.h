@@ -89,9 +89,9 @@ namespace styx {
           const quat         turn = quat::rotation( vec3( 0, 1, 0 ), 0.2 * t );
           const quat         tilt = quat::rotation( vec3( 1, 0, 0 ), 0.003 * t );
           const shape        top  = make_box( at[k], tilt * turn, vec3( 0.5, 0.5, 0.5 ) );
-          const manifold_res m    = manifold( top, ground, scratch, 0.01 );
+          const manifold_res m    = convex_manifold( top, ground, scratch, 0.01 );
           const manifold_res w =
-            manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), iv );
+            convex_manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), iv );
           CHECK( w.count == m.count );
           for( uint32 j = 0; j < m.count; ++j ) {
             fp64 nearest = 1e300;
@@ -113,7 +113,7 @@ namespace styx {
 
       for( int k = 0; k < 2; ++k ) {
         const fp64         margin = k == 0 ? 0.0 : 0.01;
-        const manifold_res m      = manifold( top, ground, scratch, margin );
+        const manifold_res m      = convex_manifold( top, ground, scratch, margin );
         CHECK( m.count == 4 );
         CHECK( len( m.normal - vec3( 0, 1, 0 ) ) < 1e-9 );
         CHECK( most_y_off( m, -0.002, 0 ) < 1e-9 );
@@ -128,7 +128,7 @@ namespace styx {
       // Apart: nothing.
       shape high      = top;
       high.position.y = 0.6;
-      CHECK( manifold( high, ground, scratch ).count == 0 );
+      CHECK( convex_manifold( high, ground, scratch ).count == 0 );
       CHECK( scratch.pos() == 0 );
     }
 
@@ -167,11 +167,11 @@ namespace styx {
               const shape     &sa = w == 0 ? prisms[h] : box;
               const shape     &sb = w == 0 ? box : prisms[h];
               manifold_history hist;
-              manifold_res     m      = manifold( sa, sb, scratch, 0 );
+              manifold_res     m      = convex_manifold( sa, sb, scratch, 0 );
               uint32           frames = 1;
               while( m.refine_rising && frames < 16 ) {
                 hist = manifold_history_of( m, sa, sb );
-                m    = manifold( sa, sb, scratch, 0, vec3( 0, 0, 0 ), hist );
+                m    = convex_manifold( sa, sb, scratch, 0, vec3( 0, 0, 0 ), hist );
                 ++frames;
               }
               most_frames = frames > most_frames ? frames : most_frames;
@@ -207,7 +207,7 @@ namespace styx {
         const fp64   t   = 2e-3 * step / 100; // tilt about x, up to 2e-3
         const quat   q   = turn( vec3( 1, 0, 0 ), t ) * turn( vec3( 0, 1, 0 ), 0.3 * step / 100 );
         const shape  top = make_box( vec3( 0, 0.498, 0 ), q, vec3( 0.5, 0.5, 0.5 ) );
-        manifold_res m   = manifold( top, ground, scratch );
+        manifold_res m   = convex_manifold( top, ground, scratch );
         fewest           = m.count < fewest ? m.count : fewest;
         fp64 ne          = len( m.normal - vec3( 0, 1, 0 ) );
         most_normal      = ne > most_normal ? ne : most_normal;
@@ -237,12 +237,12 @@ namespace styx {
       manifold_options snap;
       snap.snap_angle = 0.02;
       const manifold_res s =
-        manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), snap );
+        convex_manifold( top, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), snap );
       CHECK( s.count == 4 );
       // the reference is the box's face (A's, on a near tie), so the normal is that face's
       CHECK( len( s.normal - rotate( vec3( 0, 1, 0 ), top.rotation ) ) < 1e-12 );
       CHECK( len( s.normal - s.contact.normal ) > 1e-4 );
-      CHECK( len( manifold( top, ground, scratch ).normal - s.contact.normal ) == 0 );
+      CHECK( len( convex_manifold( top, ground, scratch ).normal - s.contact.normal ) == 0 );
       CHECK( scratch.pos() == 0 );
     }
 
@@ -259,7 +259,7 @@ namespace styx {
           vec3( 0, 0.5 * std::sqrt( 2.0 ) - 0.002, 0 ), turn( vec3( 0, 0, 1 ), pi / 4 ),
           vec3( 0.5, 0.5, 0.5 )
         );
-        const manifold_res m = manifold( top, ground, scratch, 0.0 );
+        const manifold_res m = convex_manifold( top, ground, scratch, 0.0 );
         CHECK( m.count == 2 );
         for( uint32 k = 0; k < m.count; ++k ) {
           CHECK( fabs( fabs( m.points[k].point_b.z ) - 0.5 ) < 1e-9 );
@@ -270,7 +270,7 @@ namespace styx {
       // A cylinder on its cap: four points of the rim; on its side: the two ends of a line.
       {
         const shape  stand = make_cylinder( vec3( 0, 0.498, 0 ), id, 0.5, 0.3 );
-        manifold_res m     = manifold( stand, ground, scratch, 0.0 );
+        manifold_res m     = convex_manifold( stand, ground, scratch, 0.0 );
         CHECK( m.count == 4 );
         for( uint32 k = 0; k < m.count; ++k ) {
           const vec3 p = m.points[k].point_b;
@@ -280,7 +280,7 @@ namespace styx {
         CHECK( point_error( stand, ground, m, 0, 1 ) < 1e-9 );
         const shape lie =
           make_cylinder( vec3( 0, 0.298, 0 ), turn( vec3( 0, 0, 1 ), pi / 2 ), 0.5, 0.3 );
-        m = manifold( lie, ground, scratch, 0.0 );
+        m = convex_manifold( lie, ground, scratch, 0.0 );
         CHECK( m.count == 2 );
         for( uint32 k = 0; k < m.count; ++k ) {
           CHECK( fabs( fabs( m.points[k].point_b.x ) - 0.5 ) < 1e-9 );
@@ -291,23 +291,23 @@ namespace styx {
       {
         const quat   flat = turn( vec3( 0, 0, 1 ), pi / 2 );
         const shape  cap  = make_segment( vec3( 0, 0.198, 0 ), flat, 0.6, 0.2 );
-        manifold_res m    = manifold( cap, ground, scratch );
+        manifold_res m    = convex_manifold( cap, ground, scratch );
         CHECK( m.count == 2 );
         CHECK( point_error( cap, ground, m, 0.01, 1 ) < 1e-9 );
         const shape tilt = make_segment(
           vec3( 0, 0.198 + 0.6 * std::sin( pi / 6 ), 0 ), turn( vec3( 0, 0, 1 ), pi / 3 ), 0.6, 0.2
         );
-        m = manifold( tilt, ground, scratch );
+        m = convex_manifold( tilt, ground, scratch );
         CHECK( m.count == 1 );
         const shape below = make_segment( vec3( 0.1, -0.2, 0 ), flat, 0.6, 0.2 );
-        m                 = manifold( cap, below, scratch );
+        m                 = convex_manifold( cap, below, scratch );
         CHECK( m.count == 2 );
         CHECK( point_error( cap, below, m, 0.01, 1 ) < 1e-9 );
       }
       // A sphere: one point, the contact's.
       {
         const shape        ball = make_sphere( vec3( 0, 0.298, 0 ), 0.3 );
-        const manifold_res m    = manifold( ball, ground, scratch );
+        const manifold_res m    = convex_manifold( ball, ground, scratch );
         CHECK( m.count == 1 );
         CHECK( len( m.points[0].point_a - m.contact.point_a ) == 0 );
       }
@@ -320,7 +320,7 @@ namespace styx {
         const shape cube = make_hull(
           vec3( 0, 0.398, 0 ), turn( vec3( 0, 1, 0 ), 0.4 ), make_hull_data( pts, 8, a, a ).hull
         );
-        const manifold_res m = manifold( cube, ground, scratch );
+        const manifold_res m = convex_manifold( cube, ground, scratch );
         CHECK( m.count == 4 );
         CHECK( point_error( cube, ground, m, 0.01, 1 ) < 1e-9 );
       }
@@ -331,7 +331,7 @@ namespace styx {
           vec3( 0, 0.4 * std::cos( pi / 90 ) + 0.4 * std::sin( pi / 90 ) - 0.002, 0 ),
           turn( vec3( 0, 0, 1 ), pi / 90 ), vec3( 0.4, 0.4, 0.4 )
         );
-        const manifold_res m = manifold( tilted, ground, scratch );
+        const manifold_res m = convex_manifold( tilted, ground, scratch );
         CHECK( m.count == 4 );
         uint32 cut = 0;
         for( uint32 k = 0; k < m.count; ++k ) {
@@ -365,7 +365,7 @@ namespace styx {
         }
         const hull_data   *h     = make_hull_data( pts, n, a, a ).hull;
         const shape        lying = make_hull( vec3( 0, 0.6 - 0.002, 0 ), id, h );
-        const manifold_res m     = manifold( lying, ground, scratch );
+        const manifold_res m     = convex_manifold( lying, ground, scratch );
         CHECK( h->vertex_count == 8 );
         CHECK( m.count == 4 );
         for( uint32 k = 0; k < m.count; ++k ) {
@@ -393,7 +393,7 @@ namespace styx {
             const shape        x      = random_shape( rng, ka, i % 4 == 1, 0.6, a );
             const shape        y      = random_shape( rng, kb, i % 8 == 3, 0.6, a );
             const fp64         margin = i % 2 == 0 ? 0.0 : 0.05;
-            const manifold_res m      = manifold( x, y, scratch, margin );
+            const manifold_res m      = convex_manifold( x, y, scratch, margin );
             CHECK( m.count <= 4 );
             CHECK( ( m.count == 0 ) == ( m.contact.status == contact_separated ) );
             ++counts[m.count];
@@ -458,7 +458,7 @@ namespace styx {
 
       for( int k = 0; k < 2; ++k ) {
         const fp64         margin = k == 0 ? 0.0 : 0.01;
-        const manifold_res m      = cap_manifold( top, ground, scratch, margin );
+        const manifold_res m      = convex_cap_manifold( top, ground, scratch, margin );
         CHECK( m.count == 4 );
         CHECK( len( m.normal - vec3( 0, 1, 0 ) ) < 1e-9 );
         CHECK( most_y_off( m, -0.002, 0 ) < 1e-9 );
@@ -474,7 +474,7 @@ namespace styx {
         cap_manifold_options seeded; // the warm seeding, without the pose shortcut
         seeded.still_move = 0;
         const manifold_res w =
-          cap_manifold( top, ground, scratch, margin, vec3( 0, 0, 0 ), h, seeded );
+          convex_cap_manifold( top, ground, scratch, margin, vec3( 0, 0, 0 ), h, seeded );
         CHECK( w.count == 4 );
         for( uint32 j = 0; j < w.count; ++j ) {
           bool found = false;
@@ -487,7 +487,7 @@ namespace styx {
       // Apart: nothing.
       shape high      = top;
       high.position.y = 0.6;
-      CHECK( cap_manifold( high, ground, scratch ).count == 0 );
+      CHECK( convex_cap_manifold( high, ground, scratch ).count == 0 );
       CHECK( scratch.pos() == 0 );
     }
 
@@ -510,8 +510,9 @@ namespace styx {
       for( int which = 0; which < 2; ++which ) {
         const vec3   at = vec3( 0, 0, 0 );
         manifold_res m =
-          which == 0 ? manifold( top, ground, scratch, margin, at, manifold_history(), face ) :
-                       cap_manifold( top, ground, scratch, margin, at, manifold_history(), cap );
+          which == 0 ?
+            convex_manifold( top, ground, scratch, margin, at, manifold_history(), face ) :
+            convex_cap_manifold( top, ground, scratch, margin, at, manifold_history(), cap );
         CHECK( m.count == 4 );
         CHECK( m.contact.mpr_iterations + m.contact.gjk_iterations > 0 );
         const manifold_history h = manifold_history_of( m, top, ground );
@@ -521,8 +522,9 @@ namespace styx {
         shape nudged    = top;
         nudged.position = top.position + vec3( 0.0003, -0.0004, 0 );
         nudged.rotation = quat::rotation( vec3( 0, 0, 1 ), 0.0017 ) * top.rotation;
-        manifold_res r  = which == 0 ? manifold( nudged, ground, scratch, margin, at, h, face ) :
-                                       cap_manifold( nudged, ground, scratch, margin, at, h, cap );
+        manifold_res r  = which == 0 ?
+                            convex_manifold( nudged, ground, scratch, margin, at, h, face ) :
+                            convex_cap_manifold( nudged, ground, scratch, margin, at, h, cap );
         CHECK( r.count == m.count );
         CHECK(
           r.contact.mpr_iterations + r.contact.gjk_iterations + r.contact.epa_iterations == 0
@@ -540,8 +542,8 @@ namespace styx {
         CHECK( r.still_frames == 1 );
         const manifold_history h2 = manifold_history_of( r, nudged, ground );
         CHECK( h2.still_frames == 1 );
-        r = which == 0 ? manifold( top, ground, scratch, margin, at, h2, face ) :
-                         cap_manifold( top, ground, scratch, margin, at, h2, cap );
+        r = which == 0 ? convex_manifold( top, ground, scratch, margin, at, h2, face ) :
+                         convex_cap_manifold( top, ground, scratch, margin, at, h2, cap );
         CHECK( r.still_frames == 2 );
 
         // With a limit of 2 frames in a row, the third is found anew.
@@ -551,9 +553,9 @@ namespace styx {
           lf.still_limit            = 2;
           lc.still_limit            = 2;
           const manifold_history h3 = manifold_history_of( r, top, ground );
-          const manifold_res     n  = which == 0 ?
-                                        manifold( top, ground, scratch, margin, at, h3, lf ) :
-                                        cap_manifold( top, ground, scratch, margin, at, h3, lc );
+          const manifold_res n = which == 0 ?
+                                   convex_manifold( top, ground, scratch, margin, at, h3, lf ) :
+                                   convex_cap_manifold( top, ground, scratch, margin, at, h3, lc );
           CHECK( n.still_frames == 0 );
           CHECK( n.contact.mpr_iterations + n.contact.gjk_iterations > 0 );
         }
@@ -564,8 +566,8 @@ namespace styx {
         // Moved by 2 mm: a new query.
         shape moved    = top;
         moved.position = top.position + vec3( 0.002, 0, 0 );
-        r              = which == 0 ? manifold( moved, ground, scratch, margin, at, h2, face ) :
-                                      cap_manifold( moved, ground, scratch, margin, at, h2, cap );
+        r = which == 0 ? convex_manifold( moved, ground, scratch, margin, at, h2, face ) :
+                         convex_cap_manifold( moved, ground, scratch, margin, at, h2, cap );
         CHECK( r.contact.mpr_iterations + r.contact.gjk_iterations > 0 );
         CHECK( r.count == 4 );
 
@@ -574,9 +576,9 @@ namespace styx {
         cap_manifold_options wc = cap;
         wf.warm_query           = true;
         wc.warm_query           = true;
-        const manifold_res w    = which == 0 ?
-                                    manifold( moved, ground, scratch, margin, at, h2, wf ) :
-                                    cap_manifold( moved, ground, scratch, margin, at, h2, wc );
+        const manifold_res w = which == 0 ?
+                                 convex_manifold( moved, ground, scratch, margin, at, h2, wf ) :
+                                 convex_cap_manifold( moved, ground, scratch, margin, at, h2, wc );
         CHECK( w.contact.mpr_iterations == 0 );
         CHECK( w.contact.gjk_iterations > 0 );
         CHECK( w.count == r.count );
@@ -610,8 +612,8 @@ namespace styx {
       }
       const hull_data   *h    = make_hull_data( pts, n, a, a ).hull;
       const shape        ball = make_hull( vec3( 0, -lowest - 0.001, 0 ), id, h );
-      const manifold_res face = manifold( ball, ground, scratch );
-      const manifold_res cap  = cap_manifold( ball, ground, scratch );
+      const manifold_res face = convex_manifold( ball, ground, scratch );
+      const manifold_res cap  = convex_cap_manifold( ball, ground, scratch );
       CHECK( cap.count >= 4 );
       CHECK( point_error( ball, ground, cap, 0.01, 1 ) < 1e-8 );
       manifold_res wide = cap; // the 4 chosen to span
@@ -687,7 +689,7 @@ namespace styx {
         static manifold_res pair( const hull_data *hull, uint32 k, mem::arena_ref scratch ) {
           const shape x = make_hull( vec3( 0.01 * k, 0.59, 0 ), quat::rotation_y( 0.1 * k ), hull );
           const shape y = make_hull( vec3( 0, 0, 0 ), quat::identity(), hull );
-          return cap_manifold( x, y, scratch );
+          return convex_cap_manifold( x, y, scratch );
         }
         static void run( job *j, uint32 thread ) {
           mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
@@ -741,23 +743,25 @@ namespace styx {
             const fp64           margin = i % 2 == 0 ? 0.0 : 0.05;
             cap_manifold_options seeded; // the warm seeding, without the pose shortcut
             seeded.still_move    = 0;
-            const manifold_res m = cap_manifold( x, y, scratch, margin );
+            const manifold_res m = convex_cap_manifold( x, y, scratch, margin );
             CHECK( m.count <= manifold_point_room );
             CHECK( ( m.count == 0 ) == ( m.contact.status == contact_separated ) );
             ++counts[m.count];
-            const manifold_res w = cap_manifold(
+            const manifold_res w = convex_cap_manifold(
               x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history_of( m, x, y ), seeded
             );
             CHECK( ( w.count == 0 ) == ( m.count == 0 ) );
             // The outlines intersected by interval clipping: the same points but for rounding,
             // which may tip a reduction now and then.
             cap_manifold_options interval;
-            interval.point_limit = 4; // those after follow from the first 4, tipped or not
-            const manifold_res plain =
-              cap_manifold( x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history(), interval );
+            interval.point_limit     = 4; // those after follow from the first 4, tipped or not
+            const manifold_res plain = convex_cap_manifold(
+              x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history(), interval
+            );
             interval.interval_outlines = true;
-            const manifold_res iv =
-              cap_manifold( x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history(), interval );
+            const manifold_res iv      = convex_cap_manifold(
+              x, y, scratch, margin, vec3( 0, 0, 0 ), manifold_history(), interval
+            );
             CHECK( iv.count == plain.count );
             bool same = iv.count == plain.count;
             for( uint32 j = 0; same && j < plain.count; ++j ) {
@@ -783,7 +787,7 @@ namespace styx {
               variants[4].rough_limit = 0; // always the cap
               variants[4].still_move  = 0;
               for( uint32 v = 0; v < 5; ++v ) {
-                const manifold_res o = cap_manifold(
+                const manifold_res o = convex_cap_manifold(
                   x, y, scratch, margin, vec3( 0, 0, 0 ), v < 4 ? h : manifold_history(),
                   variants[v]
                 );
@@ -796,7 +800,7 @@ namespace styx {
                 }
               }
               // The same options on the face manifold, interval clipping against plane by plane.
-              const manifold_res f0 = manifold( x, y, scratch, margin );
+              const manifold_res f0 = convex_manifold( x, y, scratch, margin );
               manifold_options   fv[5];
               fv[0].far_pick            = far_pick_box3d;
               fv[1].far_pick            = far_pick_jolt;
@@ -806,7 +810,7 @@ namespace styx {
               fv[4].still_move          = 0;
               const manifold_history hf = manifold_history_of( f0, x, y );
               for( uint32 v = 0; v < 5; ++v ) {
-                const manifold_res f = manifold(
+                const manifold_res f = convex_manifold(
                   x, y, scratch, margin, vec3( 0, 0, 0 ), v == 4 ? hf : manifold_history(), fv[v]
                 );
                 CHECK( ( f.count == 0 ) == ( f0.count == 0 ) );
@@ -968,7 +972,7 @@ namespace styx {
         shape ga = a, gb = b;
         ga.core.radius += 0.01 * grown;
         gb.core.radius += 0.01 * grown;
-        const manifold_res m = cap_manifold( ga, gb, scratch );
+        const manifold_res m = convex_cap_manifold( ga, gb, scratch );
         INFO( "grown " << grown );
         REQUIRE( m.count == 4 );
         for( uint32 k = 0; k < 4; ++k ) {
@@ -986,7 +990,7 @@ namespace styx {
           vec3( rng.drand( -1e-4, 1e-4 ), 1.5 - rng.drand( 1e-4, 1e-3 ), rng.drand( -1e-4, 1e-4 ) ),
           norm( qb ), half
         );
-        const manifold_res m = cap_manifold( lo, hi, scratch );
+        const manifold_res m = convex_cap_manifold( lo, hi, scratch );
         shallow += m.count == 4 ? 0 : 1;
         for( uint32 k = 0; k < m.count; ++k ) {
           shallow += m.points[k].distance < 0 ? 0 : 1;
@@ -1024,7 +1028,7 @@ namespace styx {
           const shape s =
             make_hull( vec3( 0, i % 2 ? 0.47 : 0.42, 0 ), turn( axis, 0.02 * f ) * from, h );
           const manifold_res m =
-            cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), last, options );
+            convex_cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), last, options );
           fp64 deep = 1e300;
           for( uint32 k = 0; k < m.count; ++k ) {
             deep = std::fmin( deep, m.points[k].distance );
@@ -1074,9 +1078,10 @@ namespace styx {
         const shape s = make_hull( vec3( 0, height - 1e-4, 0 ), q, h );
         for( int r = 0; r < 3; ++r ) { // the cap, and its face when smooth or always
           cap_manifold_options options;
-          options.rough_limit = r == 0 ? 0 : r == 1 ? 0.005 : 1e-12;
-          const manifold_res m =
-            cap_manifold( ground, s, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+          options.rough_limit  = r == 0 ? 0 : r == 1 ? 0.005 : 1e-12;
+          const manifold_res m = convex_cap_manifold(
+            ground, s, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+          );
           for( int d = 0; d < 32; ++d ) {
             const vec3 way( std::cos( d * 0.19634954 ), 0, std::sin( d * 0.19634954 ) );
             fp64       most = -1;
@@ -1147,10 +1152,11 @@ namespace styx {
         }
         cap_manifold_counts  counts;
         cap_manifold_options options;
-        options.rough_limit = i % 2 == 0 ? 0.005 : 1e-12;
-        options.counts      = &counts;
-        const manifold_res m =
-          cap_manifold( s[0], s[1], scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        options.rough_limit  = i % 2 == 0 ? 0.005 : 1e-12;
+        options.counts       = &counts;
+        const manifold_res m = convex_cap_manifold(
+          s[0], s[1], scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+        );
         if( m.count > 0 && m.contact.converged ) {
           worst = std::fmax( worst, point_error( s[0], s[1], m, 0.01, 2 ) );
           faces += counts.planes_a == 1 ? 1 : 0;
@@ -1195,19 +1201,23 @@ namespace styx {
         const shape          s = make_hull( vec3( 0, -low - 0.001, 0 ), quat::identity(), &h );
         cap_manifold_counts  counts;
         cap_manifold_options options;
-        options.rough_limit = kind == 2 ? 1e-12 : 0.005;
-        const manifold_res m =
-          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        options.rough_limit  = kind == 2 ? 1e-12 : 0.005;
+        const manifold_res m = convex_cap_manifold(
+          s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+        );
         CHECK( m.count > 0 );
         cap_manifold_options cap_only;
-        cap_only.rough_limit = 0;
-        const manifold_res cap =
-          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), cap_only );
+        cap_only.rough_limit   = 0;
+        const manifold_res cap = convex_cap_manifold(
+          s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), cap_only
+        );
         CHECK( same_manifold( m, cap ) );
         if( kind == 0 ) { // and the limit is what decides
           options.rough_limit = 1e-12;
           options.counts      = &counts;
-          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+          convex_cap_manifold(
+            s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+          );
           CHECK( counts.planes_a == 1 );
         }
       }
@@ -1237,10 +1247,12 @@ namespace styx {
         cap_manifold_options options, cap_only;
         options.counts       = &counts;
         cap_only.rough_limit = 0;
-        const manifold_res m =
-          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
-        const manifold_res cap =
-          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), cap_only );
+        const manifold_res m = convex_cap_manifold(
+          s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+        );
+        const manifold_res cap = convex_cap_manifold(
+          s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), cap_only
+        );
         CHECK( m.count >= ( tilt == 0 ? 4u : 2u ) );
         if( tilt < 0.2 && !thin ) {
           CHECK( counts.planes_a == 1 );
@@ -1351,22 +1363,25 @@ namespace styx {
         }
         const shape s = make_hull( vec3( 0, -low - 0.0005, 0 ), quat::identity(), made.hull );
         cap_manifold_options options;
-        options.point_limit = 4;
-        const manifold_res four =
-          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+        options.point_limit     = 4;
+        const manifold_res four = convex_cap_manifold(
+          s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+        );
         CHECK( four.count > 0 );
         CHECK( four.count <= 4 );
         options.point_limit = manifold_point_room;
         options.carry_sink  = -1;
         CHECK( same_manifold(
-          four,
-          cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options )
+          four, convex_cap_manifold(
+                  s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+                )
         ) );
         options.carry_sink = cap_manifold_options().carry_sink;
         for( uint32 limit = 5; limit <= manifold_point_room; ++limit ) {
-          options.point_limit = limit;
-          const manifold_res m =
-            cap_manifold( s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options );
+          options.point_limit  = limit;
+          const manifold_res m = convex_cap_manifold(
+            s, ground, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), options
+          );
           CHECK( m.count >= four.count );
           CHECK( m.count <= limit );
           more += m.count > four.count ? 1 : 0;

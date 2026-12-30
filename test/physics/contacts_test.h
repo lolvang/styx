@@ -212,7 +212,7 @@ namespace styx {
         for( uint32 k = 1; k <= 8; ++k ) {
           const shape            sa = shape_of( ph::body_after( b[0], ahead * k / 8 ) );
           const shape            sb = shape_of( ph::body_after( b[1], ahead * k / 8 ) );
-          const geo::contact_res at = geo::contact( sa, sb, scratch, 0 );
+          const geo::contact_res at = geo::convex_contact( sa, sb, scratch, 0 );
           deepest                   = std::fmax( deepest, -at.distance );
         }
       }
@@ -474,14 +474,12 @@ namespace styx {
             if( is_static( w.bodies[a] ) && is_static( w.bodies[b] ) ) {
               continue;
             }
-            const ph::body_parts         p    = { a, b, 0, 0 };
-            const geo::manifold_history *from = nullptr;
-            for( uint32 j = 0; j < old.count; ++j ) {
-              if( old.keys[j].a == a && old.keys[j].b == b ) {
-                from = &old.histories[j];
-              }
-            }
-            if( ph::contact_of( w, p, from, o, scratch ).key.count > 0 ) {
+            const ph::pair_search s      = { &w, nullptr, &o, 0 };
+            const uint32          from   = ph::first_not_before( old, 0, { a, b, 0, 0 } );
+            const usize           before = scratch.pos();
+            const usize           have   = ph::search_pair( s, { a, b }, from, scratch ).count;
+            scratch.pop( scratch.pos() - before );
+            if( have > 0 ) {
               wrong += next >= cs.count || cs.keys[next].a != a || cs.keys[next].b != b ? 1 : 0;
               ++next;
             }

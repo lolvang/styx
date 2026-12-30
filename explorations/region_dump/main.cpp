@@ -81,7 +81,7 @@ namespace {
     for( uint32 p = 0; p < s.pair_count; ++p ) {
       const uint32     *a = s.index->find( s.pairs[2 * p] );
       const uint32     *b = s.index->find( s.pairs[2 * p + 1] );
-      const contact_res c = contact( s.shapes[*a], s.shapes[*b], scratch );
+      const contact_res c = convex_contact( s.shapes[*a], s.shapes[*b], scratch );
       h                   = mix( h, c.status );
       if( c.status != contact_separated ) {
         h = mix(

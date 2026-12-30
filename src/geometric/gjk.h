@@ -35,11 +35,12 @@ namespace styx {
       gjk_status status;
       bool       converged;  // false: stopped at the iteration limit; distance is an upper bound
       uint32     iterations; // support calls on each shape
-      fp64       distance;   // between the shapes, radii included; minus the depth when shallow
-      vec3       point_a;    // the closest point on A's surface (radius included), world space
-      vec3       point_b;    // the closest point on B's surface
-      vec3       normal;     // length 1, from B towards A: moving A by -distance * normal along
-                             // it makes the shapes touch
+      uint16     part_a, part_b; // of combined shapes, the closest parts; else 0
+      fp64       distance;       // between the shapes, radii included; minus the depth when shallow
+      vec3       point_a;        // the closest point on A's surface (radius included), world space
+      vec3       point_b;        // the closest point on B's surface
+      vec3       normal;         // length 1, from B towards A: moving A by -distance * normal along
+                                 // it makes the shapes touch
     };
 
     // The distance between two shapes, their closest points and the normal. `direction` is a
@@ -51,6 +52,10 @@ namespace styx {
     // The same for shapes no further than `reach` apart, to the bit. Of others it only finds that
     // they are (gjk_beyond), which takes fewer steps. For the closest of many shapes, with the
     // distance of the closest so far.
+    //
+    // Of combined shapes it is the distance of the closest two parts, or of the first two found
+    // whose cores overlap, and part_a and part_b say which. `direction` isn't read for those. With
+    // two combined ones, each part of A goes through the tree of B.
     distance_res distance_within(
       const shape &a, const shape &b, fp64 reach, const vec3 &direction = vec3( 0, 0, 0 )
     );

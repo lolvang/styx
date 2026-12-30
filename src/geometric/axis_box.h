@@ -12,7 +12,8 @@ namespace styx {
       vec3f lower, upper;
     };
 
-    // The smallest box that holds the shape.
+    // The smallest box that holds the shape. For a combined one it is the box round the eight boxes
+    // at the top of its tree, which can be a little larger.
     axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core );
     axis_box box_of( const shape &s );
 

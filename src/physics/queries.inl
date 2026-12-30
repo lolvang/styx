@@ -18,7 +18,7 @@ namespace styx {
       usize                    count = 0;
       for( usize i = 0; i < close.count; ++i ) {
         const uint32 slot = close.data[i];
-        if( helpers::is_within( s, w.bodies[slot], std::fmax( reach, 0.0 ), arena ) ) {
+        if( helpers::is_within( s, w.bodies[slot], std::fmax( reach, 0.0 ) ) ) {
           close.data[count++] = slot;
         }
       }
@@ -57,7 +57,7 @@ namespace styx {
       ray_body best;
       best.slot = no_body;
       best.part = 0;
-      best.hit  = geometric::ray_res{ geometric::cast_missed, 1, from + move, vec3( 0, 0, 0 ) };
+      best.hit  = geometric::ray_res{ geometric::cast_missed, 0, 1, from + move, vec3( 0, 0, 0 ) };
       if( w.broad.options.enabled ) {
         const geometric::box_trees &trees = w.broad.trees;
         // more than a hit is found early by
@@ -141,18 +141,18 @@ namespace styx {
       const world &w, body_id id, const contact_options &o, mem::arena_ref memory,
       mem::arena_ref scratch
     ) {
-      const usize                           mark  = scratch.pos();
-      const col::slice<body_pair>           pairs = find_pairs_of( w, id, o.reach, scratch );
-      col::slice<contact_pair>              found{ nullptr, 0 };
-      const col::slice<const body_pair>     of{ pairs.data, pairs.count };
-      const col::slice<helpers::body_parts> shapes =
-        helpers::shapes_of_pairs( w, of, o.reach, 0, scratch );
-      for( usize i = 0; i < shapes.count; ++i ) {
-        const contact_pair c = helpers::contact_of( w, shapes.data[i], nullptr, o, scratch );
-        if( c.key.count > 0 ) {
-          contact_pair *added = memory.push( c );
+      const usize                 mark  = scratch.pos();
+      const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
+      col::slice<contact_pair>    found{ nullptr, 0 };
+      for( usize i = 0; i < pairs.count; ++i ) {
+        const usize                    before = scratch.pos();
+        const col::slice<contact_pair> of_pair =
+          helpers::contacts_between( w, pairs.data[i], o, scratch );
+        for( usize k = 0; k < of_pair.count; ++k ) {
+          contact_pair *added = memory.push( of_pair.data[k] );
           found.data          = found.count++ == 0 ? added : found.data;
         }
+        scratch.pop( scratch.pos() - before );
       }
       scratch.pop( scratch.pos() - mark );
       return found;

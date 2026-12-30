@@ -178,7 +178,8 @@ namespace styx {
 
     // Building a scene. Each adds to the last frame; next_frame starts a new one. add_object
     // returns the object's index in its frame, for add_contact. A hull shape's data is borrowed:
-    // it must outlive the writing.
+    // it must outlive the writing. A combined shape is added a part at a time (part_of), and
+    // stops through STYX_MEM_FAIL as a whole.
     uint32 add_object(
       scene_file &f, const shape &body, const vec3 &colour = vec3( 0.7, 0.7, 0.7 ),
       bool casts_shadow = true, scene_style style = scene_solid

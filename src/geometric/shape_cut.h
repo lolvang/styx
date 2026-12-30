@@ -21,7 +21,7 @@ namespace styx {
     // capsule, lozenge or wheel) is made into flat faces with the rest, and the pieces have none.
     //
     // Shapes without a volume are not cut: points, segments and flat shapes without a radius, and
-    // flat hulls with or without one.
+    // flat hulls with or without one. Nor are combined shapes: cut each of their parts.
 
     // The parts of a shape's surface, for face_source. A hull's are its faces.
     enum shape_part : uint32 {

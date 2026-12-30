@@ -673,9 +673,10 @@ namespace {
       out.c[i] = gjk_epa_contact( a, b, scratch );
       out.early += epa_exit != 0 && epa_exit != 5 ? 1 : 0;
       scratch.reset();
-      out.m[i] = manifold( a, b, scratch );
+      out.m[i] = convex_manifold( a, b, scratch );
       scratch.reset();
-      out.cap[i] = cap_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), four );
+      out.cap[i] =
+        convex_cap_manifold( a, b, scratch, 0.01, vec3( 0, 0, 0 ), manifold_history(), four );
       scratch.reset();
     }
   }

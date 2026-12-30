@@ -399,7 +399,7 @@ int main( int argc, char **argv ) {
           }
           // to 1% deep along the last normal, untraced
           shape             a   = make_hull( pos, rot, ha );
-          const contact_res pre = contact( a, b, scratch, 0.01, normal );
+          const contact_res pre = convex_contact( a, b, scratch, 0.01, normal );
           if( pre.distance != 0 || pre.status != contact_separated ) {
             pos = pos - pre.normal * ( pre.distance + 0.01 );
           } else {
@@ -408,7 +408,7 @@ int main( int argc, char **argv ) {
           a                   = make_hull( pos, rot, ha );
           trace::frame        = f;
           trace::active       = true;
-          const contact_res c = contact( a, b, scratch, 0.01, normal );
+          const contact_res c = convex_contact( a, b, scratch, 0.01, normal );
           trace::active       = false;
           if( c.status != contact_separated ) {
             normal = c.normal;

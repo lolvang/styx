@@ -190,7 +190,7 @@ namespace {
     const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, face_mode mode
   ) {
     manifold_res res;
-    res.contact = contact( a, b, scratch, margin, vec3( 0, 0, 0 ) );
+    res.contact = convex_contact( a, b, scratch, margin, vec3( 0, 0, 0 ) );
     res.normal  = res.contact.normal;
     res.count   = 0;
     if( res.contact.status == contact_separated ) {

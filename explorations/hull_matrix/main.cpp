@@ -739,7 +739,7 @@ namespace {
     const usize mark   = scratch.pos();
     uint32      points = 0;
     for( int f = 0; f < frames; ++f ) {
-      points += manifold( poses[f], below, scratch ).count;
+      points += convex_manifold( poses[f], below, scratch ).count;
       scratch.pop( scratch.pos() - mark );
     }
     fp64 best = 1e300;
@@ -747,7 +747,7 @@ namespace {
       const int64 t0 = os::ticks();
       for( int f = 0; f < frames; ++f ) {
         for( int c = 0; c < calls; ++c ) {
-          keep_value( manifold( poses[f], below, scratch ).count );
+          keep_value( convex_manifold( poses[f], below, scratch ).count );
           scratch.pop( scratch.pos() - mark );
         }
       }

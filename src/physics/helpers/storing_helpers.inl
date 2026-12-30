@@ -13,7 +13,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
-      constexpr uint32 stored_version = 3;                     // raise it with any change here
+      constexpr uint32 stored_version = 4;                     // raise it with any change here
       constexpr usize  header_size    = 64;
       constexpr usize  record_room    = 1024; // more than any one record takes
 
@@ -311,8 +311,7 @@ namespace styx {
         uint8            room[record_room];
         mem::byte_stream s = mem::write_stream( room, sizeof room );
         pass_body( s, r );
-        const bool  named = r.b.combined != nullptr ? write_combined( s, r.b.combined, hulls ) :
-                                                      write_core( s, r.b.core, hulls );
+        const bool  named = write_core( s, r.b.core, hulls );
         uint8      *start = static_cast<uint8 *>( memory.push_bytes( s.at, 1 ) );
         const usize size  = s.at;
         std::memcpy( start, room, size );
@@ -438,7 +437,7 @@ namespace styx {
         body          b  = r.b;
         b.generation     = id.generation;
         b.used           = true;
-        set_shape( b, r.b.core, r.b.combined );
+        set_shape( b, r.b.core );
         b.inverse_inertia             = world_inverse_inertia( b );
         b.awake_inverse_mass          = b.inverse_mass;
         b.awake_inverse_inertia_local = b.inverse_inertia_local;
@@ -515,35 +514,35 @@ namespace styx {
         world &w, body_id id, const stored_contact *theirs, uint32 count, const body_id *ids,
         const contact_options &o, mem::arena_ref scratch
       ) {
-        const usize                       mark  = scratch.pos();
-        const col::slice<body_pair>       found = find_pairs_of( w, id, o.reach, scratch );
-        const col::slice<const body_pair> of{ found.data, found.count };
-        const col::slice<body_parts>      pairs = shapes_of_pairs( w, of, o.reach, 0, scratch );
+        const usize                 mark  = scratch.pos();
+        const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
         for( usize i = 0; i < pairs.count; ++i ) {
-          const body_parts &p          = pairs.data[i];
-          const uint32      other      = p.a == id.slot ? p.b : p.a;
-          const uint32      part       = p.a == id.slot ? p.part_a : p.part_b;
-          const uint32      other_part = p.a == id.slot ? p.part_b : p.part_a;
-          const body       &b          = w.bodies[other];
+          const body_pair &p     = pairs.data[i];
+          const uint32     other = p.a == id.slot ? p.b : p.a;
+          const body      &b     = w.bodies[other];
           if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
             continue;
           }
-          contact_pair c = contact_of( w, p, nullptr, o, scratch );
-          if( c.key.count == 0 ) {
-            continue;
-          }
-          c.sleep.middle = c.sleep.under = vec3f( 0, 0, 0 );
-          for( uint32 k = 0; k < count; ++k ) {
-            const stored_contact &r = theirs[k];
-            const bool            same =
-              r.among ? ids[r.other].slot == other && ids[r.other].generation == b.generation :
-                        r.other == b.lasting_id;
-            if( same && r.part == part && r.other_part == other_part ) {
-              give_stored( c, id.slot, r );
-              break;
+          const usize                    before = scratch.pos();
+          const col::slice<contact_pair> found  = contacts_between( w, p, o, scratch );
+          for( usize j = 0; j < found.count; ++j ) {
+            contact_pair &c          = found.data[j];
+            const uint32  part       = p.a == id.slot ? c.key.part_a : c.key.part_b;
+            const uint32  other_part = p.a == id.slot ? c.key.part_b : c.key.part_a;
+            c.sleep.middle = c.sleep.under = vec3f( 0, 0, 0 );
+            for( uint32 k = 0; k < count; ++k ) {
+              const stored_contact &r = theirs[k];
+              const bool            same =
+                r.among ? ids[r.other].slot == other && ids[r.other].generation == b.generation :
+                          r.other == b.lasting_id;
+              if( same && r.part == part && r.other_part == other_part ) {
+                give_stored( c, id.slot, r );
+                break;
+              }
             }
+            hold_contact( w, c );
           }
-          hold_contact( w, c );
+          scratch.pop( scratch.pos() - before );
         }
         scratch.pop( scratch.pos() - mark );
       }

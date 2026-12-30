@@ -216,14 +216,14 @@ static void record_scene( recorder &r, const stage &s, const scene &which ) {
         r.file, "fixed %u %g %g %g %g %g %g %g ", s.colour[i], p.x, p.y, p.z, q.x, q.y, q.z, q.w
       );
     }
-    if( b.combined == nullptr ) {
+    if( !is_combined( b.core ) ) {
       write_shape( r.file, b.core );
       std::fprintf( r.file, "\n" );
       continue;
     }
     std::fprintf( r.file, "combined\n" );
-    for( uint32 k = 0; k < b.combined->count; ++k ) { // where each is in the body
-      const shape &part = b.combined->parts[k];
+    for( uint32 k = 0; k < geometric::part_count( b.core ); ++k ) { // where each is in the body
+      const shape &part = combined_of( b.core ).parts[k];
       const vec3   at   = part.position;
       const quat   turn = part.rotation;
       std::fprintf(

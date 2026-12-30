@@ -155,7 +155,7 @@ namespace {
   }
 
   bool parts_touch( const shape &a, const shape &b, mem::arena_ref scratch ) {
-    return contact( a, b, scratch ).status != contact_separated;
+    return convex_contact( a, b, scratch ).status != contact_separated;
   }
 
   bool one_touches( const combined_shape &c, const shape &s, const lists &l, mem::arena_ref x ) {

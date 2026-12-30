@@ -4,12 +4,12 @@
 namespace styx {
   namespace geometric {
     // A contact manifold: a few points that together hold two shapes resting on each other,
-    // where contact() gives one. It starts from contact()'s normal, takes the feature of each core
-    // that faces the other (a point, an edge, or a polygon: a box face, a cap, a hull face), clips
-    // one feature against the other on the contact plane, and keeps the clipped points that are
-    // within the margin of touching, reduced to four that keep the deepest and span the largest
-    // area; the cap manifold adds those that carry the weight. Round features (spheres, ellipsoids,
-    // a tilted cylinder's rim) give one point, the contact's.
+    // where contact() gives one. It starts from convex_contact()'s normal, takes the feature of
+    // each core that faces the other (a point, an edge, or a polygon: a box face, a cap, a hull
+    // face), clips one feature against the other on the contact plane, and keeps the clipped points
+    // that are within the margin of touching, reduced to four that keep the deepest and span the
+    // largest area; the cap manifold adds those that carry the weight. Round features (spheres,
+    // ellipsoids, a tilted cylinder's rim) give one point, the contact's.
     //
     // The reference feature, the one clipped against, is the polygon whose normal is closest to
     // the contact normal, A's unless B's is clearly closer, so equal faces don't swap between
@@ -73,9 +73,18 @@ namespace styx {
       // it: then the pose shortcut doesn't hold, so the deeper face is found.
       uint8 refine_depth[2] = { 0, 0 };
       bool  refine_rising   = false;
+      // Which of A's and B's parts it is between, in whose spaces the points are then.
+      uint16 part_a = 0, part_b = 0;
     };
 
+    // The shapes are those the manifold was asked of, whole when they are combined.
     manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
+
+    // One for each of a list, in the same order: what manifold() takes next frame. The arena's last
+    // block.
+    col::slice<manifold_history> manifold_histories_of(
+      col::slice<const manifold_res> m, const shape &a, const shape &b, mem::arena_ref arena
+    );
 
     // How the reduction to four points makes its second pick, the point furthest from the
     // deepest: by distance alone, or weighted by depth below zero distance as Jolt does (distance
@@ -104,7 +113,7 @@ namespace styx {
       fp64   still_angle = 0.0017453292519943296; // 0.1 degrees
       uint32 still_limit = 0;
       // With a history, when the pose shortcut doesn't hold: the contact query is GJK started
-      // from last frame's normal (gjk_epa_contact()) instead of contact()'s MPR from the
+      // from last frame's normal (gjk_epa_contact()) instead of convex_contact()'s MPR from the
       // shapes' centres. The old normal then also replaces the direction argument.
       bool warm_query = true;
       // The reduction's second pick.
@@ -135,12 +144,15 @@ namespace styx {
       uint32 refine_corners_most = 32;
     };
 
-    // margin, direction and motion as contact(), so the contact in the result tells how far apart
-    // shapes without points are; history from last frame, or none, for the pose shortcut. Points
-    // that are more than the margin apart are dropped. Memory: scratch as contact(), plus a few
-    // hundred bytes for the features (a hull's face 4 bytes per hull vertex more), all given back
-    // before returning.
-    manifold_res manifold(
+    // The manifold of two convex shapes, which touch in one place. A combined one is reported
+    // through STYX_MEM_FAIL, then abort; manifold() below takes any.
+    //
+    // margin, direction and motion as convex_contact(), so the contact in the result tells how far
+    // apart shapes without points are; history from last frame, or none, for the pose shortcut.
+    // Points that are more than the margin apart are dropped. Memory: scratch as convex_contact(),
+    // plus a few hundred bytes for the features (a hull's face 4 bytes per hull vertex more), all
+    // given back before returning.
+    manifold_res convex_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
       const manifold_options &options = manifold_options(), const contact_motion *motion = nullptr
@@ -162,7 +174,7 @@ namespace styx {
     // corners, the caps' points in it and the crossings of their edges) are reduced to four. No
     // face is picked and no shape is the reference, so a contact over several faces of a hull
     // (a curved hull lying flat, a noisy box side) keeps all of it. Round cores (a point, an
-    // ellipsoid) have no cap; with one, the result is manifold()'s.
+    // ellipsoid) have no cap; with one, the result is convex_manifold()'s.
 
     // Which candidates the cap manifold reduces.
     enum cap_candidates {
@@ -249,9 +261,10 @@ namespace styx {
       cap_manifold_counts *counts = nullptr;
     };
 
-    // margin, direction and motion as contact(); history from last frame, or none. Memory: scratch
-    // as contact(), plus the caps: 1 to 3 KB per hull vertex, all given back before returning.
-    manifold_res cap_manifold(
+    // margin, direction and motion as convex_contact(); history from last frame, or none. Memory:
+    // scratch as convex_contact(), plus the caps: 1 to 3 KB per hull vertex, all given back before
+    // returning.
+    manifold_res convex_cap_manifold(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
       const vec3 &direction = vec3( 0, 0, 0 ), const manifold_history &history = manifold_history(),
       const cap_manifold_options &options = cap_manifold_options(),
@@ -262,6 +275,34 @@ namespace styx {
     manifold_res cap_manifold_at(
       const shape &a, const shape &b, mem::arena_ref scratch, const contact_res &found,
       fp64 margin = 0.01, const cap_manifold_options &options = cap_manifold_options()
+    );
+
+    // ---- Shapes of any kind ----
+    //
+    // Every place where two shapes touch: convex_manifold() or convex_cap_manifold() of each two of
+    // their parts that do, sorted by A's part, then B's; contact.part_a and contact.part_b say
+    // which. A table on a floor has four, one for each leg. A convex shape is its own only part, so
+    // two of those have one manifold or none.
+    //
+    // `last` is what manifold_histories_of() made of last frame's list, or empty: each two parts go
+    // on from what they had there. With a motion, those that are apart but could come together are
+    // there too, without points.
+    //
+    // The list is the arena's last block, for the caller to give back, with the pairs of parts it
+    // looked at before it: 8 bytes for each and up to 24 more, and while it runs
+    // sizeof( manifold_res ) for each and what the query of convex shapes takes.
+    col::slice<manifold_res> manifold(
+      const shape &a, const shape &b, mem::arena_ref arena, fp64 margin = 0.01,
+      const vec3                        &direction = vec3( 0, 0, 0 ),
+      col::slice<const manifold_history> last = col::slice<const manifold_history>{ nullptr, 0 },
+      const manifold_options &options = manifold_options(), const contact_motion *motion = nullptr
+    );
+    col::slice<manifold_res> cap_manifold(
+      const shape &a, const shape &b, mem::arena_ref arena, fp64 margin = 0.01,
+      const vec3                        &direction = vec3( 0, 0, 0 ),
+      col::slice<const manifold_history> last    = col::slice<const manifold_history>{ nullptr, 0 },
+      const cap_manifold_options        &options = cap_manifold_options(),
+      const contact_motion              *motion  = nullptr
     );
   } // namespace geometric
 } // namespace styx

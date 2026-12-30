@@ -2,6 +2,8 @@
 
 #include "box_tree.h"
 #include "cast.h"
+#include "contact.h"
+#include "manifold.h"
 
 #if defined( _MSC_VER )
 // MSVC warns of the padding that the alignment of mat3 and quat gives.
@@ -14,8 +16,11 @@ namespace styx {
     // Several convex shapes that hold together as one, for what isn't convex: a table, a bowl, a
     // block with a crater in it.
     //
-    //   const shape table[5] = { top, leg, leg, leg, leg }; // where they are in any one space
-    //   const combined_placed t = make_combined( table, 5, arena, scratch );
+    //   const shape parts[5] = { top, leg, leg, leg, leg }; // where they are in any one space
+    //   const shape table    = make_combined( parts, 5, arena, scratch );
+    //
+    // It is one more kind of shape (shape_combined), which borrows this as a hull shape does its
+    // hull: it must outlive the shapes of it, and many can share it.
     //
     // A core is centred on its centre of mass, and a shape says where that is. Here it is the same
     // twice over: each part is a shape, placed in the combined shape's own space, whose origin is
@@ -23,9 +28,13 @@ namespace styx {
     //
     // Parts should touch or overlap little: where two overlap, the mass counts twice.
     //
-    // The queries on shapes take convex ones only. Two combined shapes touch where their parts do,
-    // which can be in many places, so a caller asks which parts are close (find_part_pairs) and
-    // then contact() or manifold() for each pair of them.
+    // The queries take it as they do any shape: boxes, rays, casts, distances and contacts, the
+    // last three also between two combined ones. They run the convex query on the parts that the
+    // tree leaves and say which part an answer is of. Two shapes can touch at many of their parts,
+    // so contact() and manifold() (contact.h, manifold.h) give a list.
+    //
+    // The core's radius is 0 as it is made. What is added to it grows every part by as much, in the
+    // queries but not in the mass.
     struct combined_shape {
       const shape    *parts;
       const fp64     *bounds; // per part: none of its points is further from the origin
@@ -37,13 +46,12 @@ namespace styx {
       mass_properties mass;  // of all the parts, per unit density; the centre is 0
     };
 
-    // One placed in the world, as a shape is a placed core. It borrows the parts, which must
-    // outlive it: many can share them.
-    struct combined_placed {
-      vec3                  position; // where its origin, its centre of mass, is
-      quat                  rotation; // of length 1
-      const combined_shape *combined;
-    };
+    // What a combined core is of.
+    const combined_shape &combined_of( const shape_core &core );
+    // How many convex shapes a core is of: 1 unless it is combined.
+    uint32 part_count( const shape_core &core );
+    // One of them, where it is in the world. A convex shape is its own part 0.
+    shape part_of( const shape &s, uint32 part );
 
     // The most parts that one can have.
     constexpr uint32 most_parts = 65535;
@@ -54,22 +62,16 @@ namespace styx {
     // the parts did.
     //
     // densities, one for each part, tells how heavy they are to each other; nullptr for all the
-    // same. The mass of a rounded hull is shape_mass_estimate's. Parts without any volume count by
-    // where their boxes are, and the whole then has none.
+    // same. The parts must be convex. The mass of a rounded hull is shape_mass_estimate's. Parts
+    // without any volume count by where their boxes are, and the whole then has none.
     //
     // The hulls stay the caller's: only the parts are copied. Takes sizeof( shape ) + 8 bytes per
     // part from `out`, at most 224 more for each, and sizeof( combined_shape ). Scratch holds up
     // to 260 bytes per part and is given back. About 0.1 us per part.
-    combined_placed make_combined(
+    shape make_combined(
       const shape *parts, uint32 count, mem::arena_ref out, mem::arena_ref scratch,
       const fp64 *densities = nullptr
     );
-
-    // A part where it is in the world.
-    shape part_of( const combined_placed &c, uint32 part );
-
-    // A box that holds it: the eight boxes of the root turned, not the smallest one.
-    axis_box box_of( const combined_placed &c );
 
     // How near parts are looked for: within `reach` of each other now, or on the way if A goes by
     // move_a and B by move_b, or only one of them does.
@@ -79,49 +81,25 @@ namespace styx {
       vec3 move_b = vec3( 0, 0, 0 );
     };
 
-    // The parts of A that may be so near to a convex shape B, by their boxes: rising, and none is
-    // missed. The boxes are compared both along A's axes and along B's own, so that a floor that A
-    // stands askew on isn't near to all of it.
+    // The parts of A, a combined shape, that may be so near to a convex shape B, by their boxes:
+    // rising, and none is missed. The boxes are compared both along A's axes and along B's own, so
+    // that a floor that A stands askew on isn't near to all of it.
     //
     // The list is the arena's last block, for the caller to give back: 4 bytes for each, and up to
     // twice that and 256 more while it is made.
     col::slice<uint32> find_parts(
-      const combined_placed &a, const shape &b, const parts_reach &r, mem::arena_ref arena
+      const shape &a, const shape &b, const parts_reach &r, mem::arena_ref arena
     );
 
-    // The same for two combined ones: pairs of their parts, sorted by A's, then B's. The arena's
-    // last block, with a list of some of B's parts before it.
+    // The same for any two shapes: pairs of their parts, sorted by A's, then B's. Two convex ones
+    // are a pair wherever they are. The arena's last block, with a list of parts before it.
     struct part_pair {
       uint32 a, b;
     };
     col::slice<part_pair> find_part_pairs(
-      const combined_placed &a, const combined_placed &b, const parts_reach &r, mem::arena_ref arena
+      const shape &a, const shape &b, const parts_reach &r, mem::arena_ref arena
     );
 
-    // The part that a ray or a moving shape meets first, the lowest of those met at once, and how
-    // (cast_ray, cast). The combined shape stands still. no_part, and missed, when it meets none.
-    struct part_ray {
-      uint32  part;
-      ray_res hit;
-    };
-    struct part_cast {
-      uint32   part;
-      cast_res hit;
-    };
-    part_ray  cast_ray( const vec3 &from, const vec3 &move, const combined_placed &c );
-    part_cast cast(
-      const shape &a, const shape_motion &move_a, const combined_placed &b,
-      const cast_options &o = cast_options()
-    );
-
-    // The part closest to a shape of those within `reach` of it, and distance( s, part ). Any part
-    // whose core overlaps the shape's is closer than one that doesn't. The status is gjk_beyond,
-    // and there is no part, when none is within the reach.
-    struct part_distance {
-      uint32       part;
-      distance_res d;
-    };
-    part_distance distance_within( const shape &s, const combined_placed &c, fp64 reach );
   } // namespace geometric
 } // namespace styx
 

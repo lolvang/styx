@@ -366,7 +366,7 @@ namespace {
       const shape b{ qs[i].offset, qs[i].rb, cores[qs[i].b] };
       epa_exit = 0;
       if( with_manifold ) {
-        out.m[i] = manifold( a, b, scratch );
+        out.m[i] = convex_manifold( a, b, scratch );
         out.c[i] = out.m[i].contact;
       } else {
         out.c[i] = gjk_epa_contact( a, b, scratch );

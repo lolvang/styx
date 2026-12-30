@@ -6,7 +6,7 @@
 
 namespace styx {
   namespace physics_test {
-    inline geo::combined_placed make_table( mem::arena_ref arena, mem::arena_ref scratch ) {
+    inline geo::shape make_table( mem::arena_ref arena, mem::arena_ref scratch ) {
       shape parts[5];
       parts[0] = geo::make_box( vec3( 0, 0.95, 0 ), quat::identity(), vec3( 0.8, 0.05, 0.5 ) );
       for( uint32 i = 0; i < 4; ++i ) {
@@ -17,7 +17,7 @@ namespace styx {
     }
 
     // A box in n x n x n blocks.
-    inline geo::combined_placed make_blocks(
+    inline geo::shape make_blocks(
       const vec3 &at, const vec3 &half, uint32 n, mem::arena_ref arena, mem::arena_ref scratch
     ) {
       shape *parts = scratch.push_array<shape>( n * n * n );
@@ -28,7 +28,7 @@ namespace styx {
         );
         parts[i] = geo::make_box( at + where, quat::identity(), half / fp64( n ) );
       }
-      const geo::combined_placed c = geo::make_combined( parts, n * n * n, arena, scratch );
+      const geo::shape c = geo::make_combined( parts, n * n * n, arena, scratch );
       scratch.pop( n * n * n * sizeof( shape ) );
       return c;
     }
@@ -59,8 +59,8 @@ namespace styx {
         }
         uint32 body_of[200], part_in[200];
         for( uint32 i = 0; i < 6; ++i ) {
-          const uint32         n = i % 2 == 0 ? 2 : 3;
-          geo::combined_placed c =
+          const uint32 n = i % 2 == 0 ? 2 : 3;
+          geo::shape   c =
             i == 5 ? make_table( s.memory, s.scratch ) :
                      make_blocks( vec3( 0, 0, 0 ), vec3( 0.6, 0.4, 0.5 ), n, s.memory, s.scratch );
           const vec3 at( rng.drand( -1.2, 1.2 ), rng.drand( -1.2, 1.2 ), rng.drand( -1.2, 1.2 ) );
@@ -92,7 +92,8 @@ namespace styx {
             { body_of[b.key.a], body_of[b.key.b], uint16( part_in[b.key.a] ),
               uint16( part_in[b.key.b] ) };
           const uint32 at = ph::first_not_before( have, 0, p );
-          wrong += at == have.count || !ph::continues( s.w, have.keys[at], p ) ||
+          wrong += at == have.count || !ph::continues( s.w, have.keys[at], { p.a, p.b } ) ||
+                   have.keys[at].part_a != p.part_a || have.keys[at].part_b != p.part_b ||
                    !same_points( contact_at( have, at ), b );
         }
         for( uint32 i = 0; i < s.w.body_count; ++i ) { // one body's
@@ -164,14 +165,15 @@ namespace styx {
         s.o.solver        = k == 0 ? solver_soft : solver_avbd;
         s.o.sleep.enabled = true;
         s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
-        geo::combined_placed t = make_table( s.memory, s.scratch );
-        const fp64           y = t.position.y; // with its feet at 0
+        geo::shape t = make_table( s.memory, s.scratch );
+        const fp64 y = t.position.y; // with its feet at 0
         t.position.y += 0.3;
         const body_id table = add_body( s.w, t, 700, s.scratch );
         const shape crate = geo::make_box( vec3( 0.2, 1.6, 0.1 ), quat::identity(), vec3( 0.25 ) );
         const body_id box = add_body( s.w, crate, 500, s.scratch );
         CHECK(
-          find_body( s.w, table )->inverse_mass * 700 * t.combined->mass.volume == Approx( 1 )
+          find_body( s.w, table )->inverse_mass * 700 * combined_of( t.core ).mass.volume ==
+          Approx( 1 )
         );
         uint32 lost = 0;
         for( uint32 i = 0; i < 300; ++i ) {
@@ -207,12 +209,12 @@ namespace styx {
         s.o.solver  = k % 2 == 0 ? solver_soft : solver_avbd;
         s.w.gravity = vec3( 0, 0, 0 );
         s.add( geo::make_box( vec3( 0, 0, 0 ), quat::identity(), vec3( 0.02, 6, 6 ) ), 0 );
-        geo::combined_placed c = make_table( s.memory, s.scratch );
-        c.position             = vec3( -1.5 - ( k / 2 ) * 0.09, 0, 0 );
-        const body_id id       = add_body( s.w, c, 700, s.scratch );
-        body         &b        = *find_body( s.w, id );
-        b.velocity             = vec3( 50, 0, 0 );
-        b.angular_velocity     = k / 2 % 2 == 0 ? vec3( 0, 0, 0 ) : vec3( 0, 3, 20 );
+        geo::shape c       = make_table( s.memory, s.scratch );
+        c.position         = vec3( -1.5 - ( k / 2 ) * 0.09, 0, 0 );
+        const body_id id   = add_body( s.w, c, 700, s.scratch );
+        body         &b    = *find_body( s.w, id );
+        b.velocity         = vec3( 50, 0, 0 );
+        b.angular_velocity = k / 2 % 2 == 0 ? vec3( 0, 0, 0 ) : vec3( 0, 3, 20 );
         for( uint32 i = 0; i < 20; ++i ) {
           step( s.w, &s.state, s.dt, s.o, s.scratch );
         }
@@ -261,14 +263,14 @@ namespace styx {
 
     inline void add_combined_heap( avbd_scene &s, uint32 count ) {
       s.add( geo::make_box( vec3( 0, -0.5, 0 ), quat::identity(), vec3( 20, 0.5, 20 ) ), 0 );
-      const geo::combined_placed table = make_table( s.memory, s.scratch );
-      const geo::combined_placed block =
+      const geo::shape table = make_table( s.memory, s.scratch );
+      const geo::shape block =
         make_blocks( vec3( 0, 0, 0 ), vec3( 0.5, 0.3, 0.4 ), 3, s.memory, s.scratch );
       split_mix::Rng64 rng( 9 );
       for( uint32 i = 0; i < count; ++i ) {
-        geo::combined_placed c = i % 2 == 0 ? table : block;
-        c.position             = vec3( i % 3 * 1.8 - 1.8, 0.8 + 1.1 * ( i / 9 ), i / 3 % 3 * 1.3 );
-        c.rotation             = quat::rotation_y( rng.drand( -0.4, 0.4 ) );
+        geo::shape c = i % 2 == 0 ? table : block;
+        c.position   = vec3( i % 3 * 1.8 - 1.8, 0.8 + 1.1 * ( i / 9 ), i / 3 % 3 * 1.3 );
+        c.rotation   = quat::rotation_y( rng.drand( -0.4, 0.4 ) );
         if( i % 5 == 4 ) {
           s.add( geo::make_sphere( c.position, 0.3 ), 1000 );
         } else {
@@ -309,6 +311,105 @@ namespace styx {
       }
     }
 
+    // Searches from a shape of several parts against one search for each of them.
+    // Few pairs with many contacts each: more than the first search on threads makes room for, so
+    // that some of it is done again.
+    TEST_CASE( "physics_combined_heavy_ones_on_threads" ) {
+      mem::growing_arena memory( 1 << 20, 1 << 20, 1 << 28 ), scratch( 1 << 20, 1 << 20, 1 << 28 );
+      thr::pool_options  how;
+      how.threads = 4;
+      thr::pool      pool( memory, how );
+      const quat     none = quat::identity();
+      geo::shape     cells[512];
+      constexpr fp64 half = 1.0 / 8;
+      for( uint32 i = 0; i < 512; ++i ) {
+        const vec3 at( i % 8, i / 8 % 8, i / 64 );
+        cells[i] = geo::make_box( at * ( 2 * half ), none, vec3( half ) );
+      }
+      geo::shape block = geo::make_combined( cells, 512, memory, scratch );
+      avbd_scene alone( 16 ), shared( 16 );
+      for( avbd_scene *s : { &alone, &shared } ) {
+        s->o.solver = solver_soft;
+        add_body( s->w, geo::make_box( vec3( 0, -1, 0 ), none, vec3( 9, 1, 9 ) ), 0, s->scratch );
+        for( uint32 i = 0; i < 8; ++i ) { // askew, so that each cell meets four
+          block.position = vec3( 0.1 * ( i % 2 ), 0.999 + 1.999 * i, 0.1 * ( i % 2 ) );
+          add_body( s->w, block, 1000, s->scratch );
+        }
+      }
+      uint32 different = 0;
+      for( uint32 i = 0; i < 4; ++i ) {
+        step( alone.w, nullptr, alone.dt, alone.o, alone.scratch );
+        step( shared.w, nullptr, shared.dt, shared.o, shared.scratch, &pool.outside );
+        different += differences( alone.w, shared.w ) != 0 ? 1 : 0;
+        CHECK( alone.w.contacts.count > 1000 );
+      }
+      CHECK( different == 0 );
+    }
+
+    TEST_CASE( "physics_combined_searches" ) {
+      avbd_scene s( 64 );
+      add_combined_heap( s, 24 );
+      for( uint32 i = 0; i < 60; ++i ) {
+        step( s.w, &s.state, s.dt, s.o, s.scratch );
+      }
+      update_boxes( s.w, s.scratch );
+      geo::shape        c     = make_table( s.memory, s.scratch );
+      const uint32      count = part_count( c.core );
+      uint32            wrong = 0, touched = 0, hits = 0, close = 0;
+      const body_filter all;
+      for( uint32 k = 0; k < 150; ++k ) {
+        const vec3 way( fp64( k % 7 ) - 3, fp64( k % 4 ) * 0.8 + 0.3, fp64( k % 11 ) * 0.5 - 2.5 );
+        c.position = way;
+        c.rotation = norm( quat( 0.1 * ( k % 5 ), 0.3, 0.1 * ( k % 3 ), 1 ) );
+        const vec3               move( -way.x, -0.5, -way.z );
+        const geo::shape_motion  goes    = make_motion( c, move );
+        const closest_body       near_by = find_closest( s.w, c, 0.4, all );
+        const cast_body          hit     = cast_shape( s.w, c, goes, all );
+        const col::slice<uint32> found   = find_within( s.w, c, 0.1, all, s.scratch );
+        fp64                     closest = 1e30, time = 2;
+        bool                     deep     = false;
+        bool                     seen[64] = {};
+        for( uint32 i = 0; i < count; ++i ) {
+          const geo::shape         p  = part_of( c, i );
+          const closest_body       pn = find_closest( s.w, p, 0.4, all );
+          const cast_body          ph = cast_shape( s.w, p, goes, all );
+          const col::slice<uint32> pf = find_within( s.w, p, 0.1, all, s.scratch );
+          if( pn.slot != no_body ) {
+            deep    = deep || pn.d.status == geo::gjk_deep;
+            closest = std::fmin( closest, pn.d.distance );
+          }
+          time = ph.slot != no_body ? std::fmin( time, ph.hit.time ) : time;
+          for( usize j = 0; j < pf.count; ++j ) {
+            seen[pf.data[j]] = true;
+          }
+        }
+        uint32 bodies = 0;
+        for( const bool b : seen ) {
+          bodies += b;
+        }
+        wrong += found.count != bodies;
+        for( usize j = 0; j < found.count; ++j ) {
+          wrong += !seen[found.data[j]];
+        }
+        wrong += ( near_by.slot != no_body ) != ( closest < 1e29 );
+        if( near_by.slot != no_body ) {
+          wrong += ( near_by.d.status == geo::gjk_deep ) != deep;
+          wrong += !deep && std::fabs( near_by.d.distance - closest ) > 1e-9;
+          close += !deep;
+        }
+        wrong += ( hit.slot != no_body ) != ( time < 2 );
+        // where in the touch a cast stops depends on the last digits
+        wrong += hit.slot != no_body && std::fabs( hit.hit.time - time ) * len( move ) > 1e-3;
+        touched += bodies;
+        hits += hit.slot != no_body && time > 0;
+        s.scratch.pop( s.scratch.pos() );
+      }
+      CHECK( wrong == 0 );
+      CHECK( touched > 100 );
+      CHECK( hits > 20 );
+      CHECK( close > 5 );
+    }
+
     // A heap that sleeps, out as bytes and back in: it sleeps on, with the same contacts.
     TEST_CASE( "physics_combined_stored" ) {
       for( uint32 k = 0; k < 2; ++k ) {
@@ -328,8 +429,8 @@ namespace styx {
           ids[i] = id_of_body( s.w, i );
         }
         for( uint32 i = 0; i < 2; ++i ) {
-          names[i].name     = 5 + i;
-          names[i].combined = s.w.bodies[1 + i].combined;
+          names[i].name = 5 + i;
+          names[i].core = s.w.bodies[1 + i].core;
         }
         CHECK( asleep == 18 );
         const col::slice<const geo::named_hull> table{ names, 2 }, less{ names, 1 };
@@ -348,8 +449,10 @@ namespace styx {
         fp64   force = 0, before = 0;
         for( uint32 i = 0; i < count; ++i ) {
           const body &a = s.w.bodies[i], &b = to.w.bodies[l.ids[i].slot];
-          wrong += a.combined != b.combined || a.bound != b.bound || a.core.type != b.core.type ||
-                   len( a.position - b.position ) > 0;
+          const bool  same =
+            a.core.type == b.core.type &&
+            ( !is_combined( a.core ) || &combined_of( a.core ) == &combined_of( b.core ) );
+          wrong += !same || a.bound != b.bound || len( a.position - b.position ) > 0;
         }
         for( uint32 i = 0; i < to.w.resting.count; ++i ) {
           force += len( vec3( to.w.resting.items[i].contact.impulse.normal[0], 0, 0 ) );

@@ -352,7 +352,7 @@ int main( int argc, char **argv ) {
         for( int p = 0; p < pairs; ++p ) {
           const shape       a = make_hull( as[p].position, as[p].rotation, hs[h] );
           const shape       b = make_hull( bs[p].position, bs[p].rotation, hs[h] );
-          const contact_res c = contact( a, b, scratch );
+          const contact_res c = convex_contact( a, b, scratch );
           scratch.reset();
           if( h == 0 ) {
             ref[p] = c.distance;

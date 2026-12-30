@@ -8,7 +8,7 @@ namespace styx {
     namespace helpers {
       inline bool has_hull( shape_type type ) {
         return type == shape_hull || type == shape_polygon_hull || type == shape_hullf ||
-               type == shape_polygon_hullf;
+               type == shape_polygon_hullf || type == shape_combined;
       }
 
       // Where a hull core's data lies: every kind of hull is one pointer.
@@ -18,15 +18,7 @@ namespace styx {
         return uint64( reinterpret_cast<std::uintptr_t>( data ) );
       }
 
-      // What stands in the bytes for the type of a core, of a combined shape.
-      constexpr uint32 combined_type = 0xFFFFFFFFu;
-
-      inline uint64 address_of( const combined_shape *c ) {
-        return uint64( reinterpret_cast<std::uintptr_t>( c ) );
-      }
-      inline uint64 address_of( const named_hull &h ) {
-        return h.combined != nullptr ? address_of( h.combined ) : hull_address( h.core );
-      }
+      inline uint64 address_of( const named_hull &h ) { return hull_address( h.core ); }
 
       struct by_hull_data {
         bool before( const named_hull &a, const named_hull &b ) const {
@@ -114,39 +106,13 @@ namespace styx {
       return true;
     }
 
-    inline bool write_combined(
-      mem::byte_stream &s, const combined_shape *combined, const hulls_by_data &hulls
-    ) {
-      const named_hull *at = helpers::find_data( hulls, helpers::address_of( combined ) );
-      if( at == nullptr ) {
-        write_core( s, make_point( vec3( 0, 0, 0 ) ).core, hulls );
-        return false;
-      }
-      uint32 type = helpers::combined_type;
-      uint64 name = at->name;
-      mem::pass( s, type );
-      mem::pass( s, name );
-      return true;
-    }
-
     inline read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls ) {
       read_core_res r{ read_core_damaged, make_point( vec3( 0, 0, 0 ) ).core };
       uint32        type   = 0;
       fp64          radius = 0;
       mem::pass( s, type );
-      if( type == helpers::combined_type ) {
-        uint64 name = 0;
-        mem::pass( s, name );
-        if( !s.ended ) {
-          const named_hull *at    = helpers::find_name( hulls, name );
-          const bool        known = at != nullptr && at->combined != nullptr;
-          r.status                = known ? read_core_ok : read_core_unknown;
-          r.combined              = known ? at->combined : nullptr;
-        }
-        return r;
-      }
       mem::pass( s, radius );
-      if( s.ended || type > shape_polygon_hullf || !std::isfinite( radius ) || radius < 0 ) {
+      if( s.ended || type > shape_combined || !std::isfinite( radius ) || radius < 0 ) {
         return r;
       }
       shape_core core;
@@ -171,7 +137,7 @@ namespace styx {
       }
       r.status                = read_core_unknown;
       const named_hull *known = helpers::find_name( hulls, name );
-      if( known != nullptr && known->combined == nullptr && known->core.type == core.type ) {
+      if( known != nullptr && known->core.type == core.type ) {
         core.params = known->core.params;
         r           = read_core_res{ read_core_ok, core };
       }

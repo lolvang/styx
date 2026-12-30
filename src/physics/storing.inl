@@ -100,7 +100,6 @@ namespace styx {
         helpers::stored_body           r    = helpers::read_body( s, l.loaded );
         const geometric::read_core_res of   = geometric::read_core( s, l.hulls );
         r.b.core                            = of.core;
-        r.b.combined                        = of.combined;
         r.b.position += l.origin.at;
         const body_id id = helpers::put_body( w, r, scratch );
         l.ids[l.loaded]  = id;

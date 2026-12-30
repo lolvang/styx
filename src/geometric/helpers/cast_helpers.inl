@@ -52,14 +52,15 @@ namespace styx {
         const cast_options &o, fp64 aim, const vec3 &direction
       ) {
         cast_res res;
-        res.status     = cast_missed;
-        res.time       = 1;
-        res.distance   = 0;
-        res.point_a    = vec3( 0, 0, 0 );
-        res.point_b    = vec3( 0, 0, 0 );
-        res.normal     = vec3( 0, 0, 0 );
-        res.rounds     = 0;
-        res.iterations = 0;
+        res.part_a = res.part_b = 0;
+        res.status              = cast_missed;
+        res.time                = 1;
+        res.distance            = 0;
+        res.point_a             = vec3( 0, 0, 0 );
+        res.point_b             = vec3( 0, 0, 0 );
+        res.normal              = vec3( 0, 0, 0 );
+        res.rounds              = 0;
+        res.iterations          = 0;
 
         const fp64 ra = a.core.radius, rb = b.core.radius;
         const fp64 turned_a = most_turned( a, ma ), turned_b = most_turned( b, mb );
@@ -142,7 +143,7 @@ namespace styx {
       }
 
       inline ray_res ray_result( cast_status status, fp64 time, const vec3 &at, const vec3 &n ) {
-        return ray_res{ status, time, at, n };
+        return ray_res{ status, 0, time, at, n };
       }
 
       inline ray_res ray_to_sphere(

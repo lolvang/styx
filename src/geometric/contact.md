@@ -74,7 +74,9 @@ shapes gives the same bits, and every level of one FMA family gives the same res
 ## Contact
 
 The contact queries answer what a physics step needs: whether two shapes overlap, how deep, the
-normal and the points. `contact` is the default; `gjk_epa_contact` is for when the distance of
+normal and the points. This page is about two convex shapes, which touch in one place; `contact`
+and `manifold` give a list, for [combined ones](README.md#combined-shapes) too, and run these for
+each two parts. `convex_contact` is the default; `gjk_epa_contact` is for when the distance of
 shapes that are apart matters too (speculative contacts, time of impact).
 
 ```cpp
@@ -84,33 +86,33 @@ struct contact_res {
   contact_status status;
   bool           converged;      // false: GJK or EPA stopped before its tolerance
   bool           chosen_normal;  // deep cores with no volume between them: the normal was chosen
-  uint32         mpr_iterations; // contact only
+  uint32         mpr_iterations; // convex_contact only
   uint32         gjk_iterations;
   uint32         epa_iterations;
   fp64           distance;       // radii and margin included; minus the depth when they overlap
   vec3           point_a;        // A's surface point: the closest, or the deepest inside B
   vec3           point_b;
   vec3           normal;         // from B towards A: point_a - point_b == normal * distance
-                                 // (all 0 when contact finds the shapes apart)
+                                 // (all 0 when convex_contact finds the shapes apart)
 };
 
-contact_res contact( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
-                     const vec3 &direction = vec3( 0, 0, 0 ) );
+contact_res convex_contact( const shape &a, const shape &b, mem::arena_ref scratch,
+                            fp64 margin = 0.01, const vec3 &direction = vec3( 0, 0, 0 ) );
 contact_res gjk_epa_contact( const shape &a, const shape &b, mem::arena_ref scratch,
                              fp64 margin = 0.01, const vec3 &direction = vec3( 0, 0, 0 ) );
 ```
 
-`contact` starts with MPR on the cores. Each time MPR finds the origin outside the cores, it is
-through a support point, and when that point lies further below than the two radii the shapes are
+`convex_contact` starts with MPR on the cores. Each time MPR finds the origin outside the cores, it
+is through a support point, and when that point lies further below than the two radii the shapes are
 apart and the query ends there: such a result has status separated and nothing else (distance,
 points and normal are 0). When MPR finds the origin inside the cores, its tetrahedron is all EPA
 needs to start. When the cores are apart but maybe within the radii, or MPR can't decide (flat
 cores, coinciding centres), GJK starts from MPR's support points, first only asking whether the
 shapes intersect and then, if they do, measuring the cores' distance for the shallow depth. On the
-thesis's benchmark shapes (`explorations/collision`, hybrid.cpp) it takes about 50 ns for pairs
-that are apart against `gjk_epa_contact`'s 900, is 25% faster for resting shallow contacts, and
-within 2% for deep ones, where EPA takes nearly all the time. For shapes that overlap the results
-are `gjk_epa_contact`'s, within EPA's tolerance.
+thesis's benchmark shapes (`explorations/collision`, hybrid.cpp) it takes about 50 ns for pairs that
+are apart against `gjk_epa_contact`'s 900, is 25% faster for resting shallow contacts, and within 2%
+for deep ones, where EPA takes nearly all the time. For shapes that overlap the results are
+`gjk_epa_contact`'s, within EPA's tolerance.
 
 `gjk_epa_contact` runs GJK for the cores' distance first: the radii are added exactly, so separated
 and shallow contacts are what `distance` returns. Only when the cores overlap does EPA (the
@@ -137,8 +139,8 @@ radii, along the direction given or a chosen one. Every level of one FMA family 
 
 ## Contact manifolds
 
-A resting box needs more than one point to stay flat. `manifold` grows `contact`'s one point into up
-to four that hold the shapes together, from the same normal.
+A resting box needs more than one point to stay flat. `convex_manifold` grows `convex_contact`'s one
+point into up to four that hold the shapes together, from the same normal.
 
 ```cpp
 constexpr uint32 manifold_point_room = 7; // the most points a manifold holds
@@ -170,6 +172,7 @@ struct manifold_history { // last frame's points, each in its own shape's space
   uint32 still_frames = 0;
   uint8  refine_depth[2] = { 0, 0 };
   bool   refine_rising   = false;
+  uint16 part_a = 0, part_b = 0;   // of combined shapes
 };
 manifold_history manifold_history_of( const manifold_res &m, const shape &a, const shape &b );
 
@@ -191,10 +194,10 @@ struct manifold_options {
   uint32 refine_corners_most = 32;    // the most corners of a grown face
 };
 
-manifold_res manifold( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin = 0.01,
-                       const vec3 &direction = vec3( 0, 0, 0 ),
-                       const manifold_history &history = manifold_history(),
-                       const manifold_options &options = manifold_options() );
+manifold_res convex_manifold( const shape &a, const shape &b, mem::arena_ref scratch,
+                              fp64 margin = 0.01, const vec3 &direction = vec3( 0, 0, 0 ),
+                              const manifold_history &history = manifold_history(),
+                              const manifold_options &options = manifold_options() );
 ```
 
 Each core gives the feature that faces the other along the normal: a box face, a cap, a hull face, a
@@ -230,24 +233,24 @@ With the snap angle above 0, a reference face within that angle of the normal gi
 exact for a resting box. In the tests the points stay put under small tilts and turns of a resting
 box, and the deepest point matches the contact's depth within 1e-8.
 
-It costs about 90 to 300 ns more than `contact`: 570 against 420 ns for a box resting on a box (four
-points), 1,360 against 1,060 for a cylinder on its cap, 390 against 300 for a capsule lying on a box
-(clang at v3, the fastest of five passes).
+It costs about 90 to 300 ns more than `convex_contact`: 570 against 420 ns for a box resting on a
+box (four points), 1,360 against 1,060 for a cylinder on its cap, 390 against 300 for a capsule
+lying on a box (clang at v3, the fastest of five passes).
 
 The options are there to be measured against each other, with the cap manifold's below; the ones
 that don't pay will be removed.
 
 ## The cap manifold
 
-`cap_manifold` gives the same result from each core's cap instead of one feature each: the core's
-part within a slab under its support plane, as deep as the margin less the cores' distance. The two
-caps' outlines are intersected on the contact plane, the region is cut where the gap between the
-caps' surfaces exceeds the margin, and the candidates (the region's corners, the caps' points in it
-and the crossings of their edges) are reduced to four as above, with up to three more that carry the
-weight (below). No face is picked and neither shape
-is the reference, so a contact spread over several faces of a hull, such as a round hull lying flat
-or a box side with noise on it, keeps all of it. Points, spheres, ellipsoids and flat hulls have
-no cap; with one of them the result is `manifold`'s.
+`convex_cap_manifold` gives the same result from each core's cap instead of one feature each: the
+core's part within a slab under its support plane, as deep as the margin less the cores' distance.
+The two caps' outlines are intersected on the contact plane, the region is cut where the gap between
+the caps' surfaces exceeds the margin, and the candidates (the region's corners, the caps' points in
+it and the crossings of their edges) are reduced to four as above, with up to three more that carry
+the weight (below). No face is picked and neither shape is the reference, so a contact spread over
+several faces of a hull, such as a round hull lying flat or a box side with noise on it, keeps all
+of it. Points, spheres, ellipsoids and flat hulls have no cap; with one of them the result is
+`convex_manifold`'s.
 
 A cap of a hull of many corners costs several times a face, and most of the time the face alone
 would do. So a hull gives its face along the contact normal in place of its cap, unless the face is
@@ -297,10 +300,10 @@ struct cap_manifold_options {
   cap_manifold_counts *counts        = nullptr; // sums of the caps' sizes, for measuring
 };
 
-manifold_res cap_manifold( const shape &a, const shape &b, mem::arena_ref scratch,
-                           fp64 margin = 0.01, const vec3 &direction = vec3( 0, 0, 0 ),
-                           const manifold_history &history = manifold_history(),
-                           const cap_manifold_options &options = cap_manifold_options() );
+manifold_res convex_cap_manifold( const shape &a, const shape &b, mem::arena_ref scratch,
+                                  fp64 margin = 0.01, const vec3 &direction = vec3( 0, 0, 0 ),
+                                  const manifold_history &history = manifold_history(),
+                                  const cap_manifold_options &options = cap_manifold_options() );
 ```
 
 The history makes the points stable from frame to frame: the caller keeps last frame's result as a
@@ -310,7 +313,7 @@ choice without it. A point fixed on A stays put in A's space while it slides ove
 way round.
 
 Its points lie within the margin up to 1e-7 of the size, its depths are exact from the caps'
-planes, and it costs 1.1 to 1.9 times `manifold` on the cores and 2 to 4 times on hulls
+planes, and it costs 1.1 to 1.9 times `convex_manifold` on the cores and 2 to 4 times on hulls
 (explorations/manifold_cap). With a history the seeded choice can leave out the deepest point.
 The options are measured against each other in the manifold matrix and will be pruned.
 
@@ -335,12 +338,12 @@ pose; a caller can also read the count and decide, say to refresh every n-th fra
 something else about the pair changed.
 
 When the shortcut doesn't hold, the warm query starts the contact query from last frame's normal:
-GJK, then EPA when deep, as `gjk_epa_contact`, instead of `contact`'s MPR from the shapes'
-centres; the old normal then also replaces the direction argument. Sliding and wobbling it saves
-60 to 300 ns a manifold with the same points. On the frame a pair comes apart it loses MPR's early
-exit and finds the full distance instead: about the same cost for most shapes, up to 200 ns more
-for a curved side lying down, and 40 to 300 ns more when the pair jumped far apart. That result
-has no points, so the next frame's history is empty and the query is `contact` again. It is on by
+GJK, then EPA when deep, as `gjk_epa_contact`, instead of `convex_contact`'s MPR from the shapes'
+centres; the old normal then also replaces the direction argument. Sliding and wobbling it saves 60
+to 300 ns a manifold with the same points. On the frame a pair comes apart it loses MPR's early exit
+and finds the full distance instead: about the same cost for most shapes, up to 200 ns more for a
+curved side lying down, and 40 to 300 ns more when the pair jumped far apart. That result has no
+points, so the next frame's history is empty and the query is `convex_contact` again. It is on by
 default; without a history nothing changes.
 
 ## MPR

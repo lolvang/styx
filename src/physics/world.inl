@@ -67,15 +67,6 @@ namespace styx {
       return add_body( w, new_body{ s, density, &m }, scratch );
     }
 
-    inline body_id add_body(
-      world &w, const geometric::combined_placed &c, fp64 density, mem::arena_ref scratch
-    ) {
-      new_body n{ geometric::make_point( c.position ), density };
-      n.shape.rotation = c.rotation;
-      n.combined       = c.combined;
-      return add_body( w, n, scratch );
-    }
-
     inline body_id add_body( world &w, const new_body &n, mem::arena_ref scratch ) {
       const body_id id = helpers::take_body_slot( w );
       helpers::fill_body( w, id, n, scratch );
@@ -194,15 +185,10 @@ namespace styx {
       }
     }
 
-    inline uint32 part_count( const body &b ) {
-      return b.combined != nullptr ? b.combined->count : 1;
-    }
+    inline uint32 part_count( const body &b ) { return part_count( b.core ); }
 
     inline geometric::shape shape_of( const body &b, uint32 part ) {
-      if( b.combined != nullptr ) {
-        return part_of( helpers::placed_parts( b ), part );
-      }
-      return geometric::shape{ b.position, b.rotation, b.core };
+      return part_of( helpers::whole_shape( b ), part );
     }
 
     inline bool is_static( const body &b ) { return b.inverse_mass == 0 && !b.asleep; }

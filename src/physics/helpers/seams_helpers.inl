@@ -54,7 +54,7 @@ namespace styx {
         const vec3                touch   = point_on_other( w.contacts, j, m, 0 );
         const geometric::shape    sp      = shape_of( w.bodies[p.other], p.part );
         const geometric::shape    sq      = shape_of( w.bodies[q.other], q.part );
-        const geometric::axis_box box     = w.bodies[q.other].combined != nullptr ?
+        const geometric::axis_box box     = is_combined( w.bodies[q.other].core ) ?
                                               box_of( sq ) :
                                               box_at( boxes, q.other, w.bodies[q.other], 0 );
         uint32                    covered = 0;
@@ -173,7 +173,7 @@ namespace styx {
         world &w, uint32 m, uint32 i, uint32 end, search_boxes &boxes, const seam_options &o,
         uint32 *cover, uint32 *seen, mem::arena_ref scratch
       ) {
-        if( w.bodies[side_of( w.contacts, i, m ).other].combined == nullptr ) {
+        if( !is_combined( w.bodies[side_of( w.contacts, i, m ).other].core ) ) {
           return;
         }
         const usize mark = scratch.pos();

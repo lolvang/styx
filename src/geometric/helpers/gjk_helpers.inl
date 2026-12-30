@@ -491,16 +491,25 @@ namespace styx {
       }
 
       // What distance() gives after a run to the distance.
+      // For the queries that have no answer for combined shapes: reported through STYX_MEM_FAIL,
+      // then abort.
+      inline void need_convex( const shape &a, const shape &b, const char *what ) {
+        if( is_combined( a.core ) || is_combined( b.core ) ) {
+          mem::helpers::fail( what );
+        }
+      }
+
       inline distance_res distance_of(
         const shape &a, const shape &b, const gjk_shape &sa, const gjk_shape &sb, const gjk_run &run
       ) {
         distance_res res;
-        res.converged  = run.converged;
-        res.iterations = run.iterations;
-        res.distance   = 0;
-        res.point_a    = vec3( 0, 0, 0 );
-        res.point_b    = vec3( 0, 0, 0 );
-        res.normal     = vec3( 0, 0, 0 );
+        res.part_a = res.part_b = 0;
+        res.converged           = run.converged;
+        res.iterations          = run.iterations;
+        res.distance            = 0;
+        res.point_a             = vec3( 0, 0, 0 );
+        res.point_b             = vec3( 0, 0, 0 );
+        res.normal              = vec3( 0, 0, 0 );
         if( run.deep ) {
           res.status = gjk_deep;
           return res;

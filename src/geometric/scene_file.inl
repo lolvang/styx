@@ -266,10 +266,10 @@ namespace styx {
       inline read_hull_res read_hull(
         line_reader &r, bool polygon, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        read_hull_res     res    = { nullptr, nullptr };
-        const uint32      count  = r.count();
-        const usize before = scratch.pos();
-        vec3             *points = scratch.push_array<vec3>( count );
+        read_hull_res res    = { nullptr, nullptr };
+        const uint32  count  = r.count();
+        const usize   before = scratch.pos();
+        vec3         *points = scratch.push_array<vec3>( count );
         for( uint32 i = 0; i < count; ++i ) {
           points[i] = r.vector();
         }
@@ -308,8 +308,7 @@ namespace styx {
         scene_file_helpers::initial_items, scene_file_helpers::step_items,
         scene_file_helpers::item_cap
       ),
-      hulls( 1 << 16, 1 << 20, usize( 1 ) << 32 ),
-      texts( 1 << 12, 1 << 16, usize( 1 ) << 30 ) {
+      hulls( 1 << 16, 1 << 20, usize( 1 ) << 32 ), texts( 1 << 12, 1 << 16, usize( 1 ) << 30 ) {
       frames.push( scene_frame{ 0, 0, 0 } );
     }
 
@@ -340,6 +339,9 @@ namespace styx {
     inline uint32 add_object(
       scene_file &f, const shape &body, const vec3 &colour, bool casts_shadow, scene_style style
     ) {
+      if( is_combined( body.core ) ) {
+        mem::helpers::fail( "styx: add_object takes one part of a combined shape at a time" );
+      }
       scene_object o;
       o.body         = body;
       o.colour       = colour;
@@ -425,7 +427,7 @@ namespace styx {
       const scene_file &f, mem::arena_ref a, mem::arena_ref scratch
     ) {
       using namespace scene_file_helpers;
-      const usize                   before = scratch.pos();
+      const usize                         before = scratch.pos();
       col::hash_map<const void *, uint32> ids( scratch );
       col::string_builder                 b( a );
       b.append( "styx-scene 1\n" );
@@ -487,7 +489,7 @@ namespace styx {
       using namespace scene_file_helpers;
       scene_file_read_res                  res;
       scene_file                          &f      = res.file;
-      const usize                    before = scratch.pos();
+      const usize                          before = scratch.pos();
       col::hash_map<uint32, read_hull_res> hulls( scratch ); // by id
       bool                                 versioned = false;
       bool                                 in_frames = false; // a frame line has been read

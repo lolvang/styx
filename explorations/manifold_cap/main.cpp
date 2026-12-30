@@ -111,7 +111,7 @@ namespace {
 
   manifold_res cap_run( const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin ) {
     cap_options.counts = &cap_counts;
-    return cap_manifold( a, b, scratch, margin, vec3( 0, 0, 0 ), warm, cap_options );
+    return convex_cap_manifold( a, b, scratch, margin, vec3( 0, 0, 0 ), warm, cap_options );
   }
 
   // ---- Exact gaps, for the checks ----
@@ -244,7 +244,7 @@ namespace {
   // The manifold by method: 0 the library's, 1 the cap's.
   manifold_res manifold_by( int m, const shape &a, const shape &b, mem::arena_ref s, fp64 margin ) {
     cap_options.candidates = cap_candidates( m > 0 ? m - 1 : 0 );
-    return m == 0 ? manifold( a, b, s, margin ) : cap_run( a, b, s, margin );
+    return m == 0 ? convex_manifold( a, b, s, margin ) : cap_run( a, b, s, margin );
   }
 
   // Two random hulls of random kinds in random poses, 2 mm into each other, as the pairs scene
@@ -663,7 +663,8 @@ namespace {
       "mean count; area = the points' area on the contact plane over the library's, mean over the\n"
       "pairs whose library area is above 1e-3; less / more = percent of those under half / over\n"
       "twice; out, off and side as above; err = mean and largest distance of a point's core point\n"
-      "from its core (lower is better); swap = percent of pairs where manifold( b, a ) gives\n"
+      "from its core (lower is better); swap = percent of pairs where convex_manifold( b, a ) "
+      "gives\n"
       "other points (lower is better).\n\n",
       pairs
     );
@@ -983,9 +984,11 @@ namespace {
     const manifold_history &h
   ) {
     if( !o.cap ) {
-      return manifold( a, b, s, margin, vec3( 0, 0, 0 ), o.warm ? h : manifold_history(), o.face );
+      return convex_manifold(
+        a, b, s, margin, vec3( 0, 0, 0 ), o.warm ? h : manifold_history(), o.face
+      );
     }
-    return cap_manifold(
+    return convex_cap_manifold(
       a, b, s, margin, vec3( 0, 0, 0 ), o.warm ? h : manifold_history(), o.capo
     );
   }
@@ -1504,7 +1507,7 @@ namespace {
         const shape s = rest_on_ground(
           row_shape( rows[r], p, q ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), 0.001
         );
-        const manifold_res m = cap_manifold( s, ground, scratch, margin );
+        const manifold_res m = convex_cap_manifold( s, ground, scratch, margin );
         scratch.reset();
         hist[p] = manifold_history_of( m, s, ground );
         for( int g = 0; g < gap_count; ++g ) {
@@ -1521,9 +1524,10 @@ namespace {
           for( int rep = 0; rep < reps; ++rep ) {
             const int64 t0 = os::ticks();
             for( uint32 p = 0; p < poses; ++p ) {
-              sink +=
-                cap_manifold( lifted[g][p], ground, scratch, margin, vec3( 0, 0, 0 ), hist[p], o )
-                  .count;
+              sink += convex_cap_manifold(
+                        lifted[g][p], ground, scratch, margin, vec3( 0, 0, 0 ), hist[p], o
+              )
+                        .count;
               scratch.reset();
             }
             best = std::fmin( best, seconds_since( t0 ) * 1e9 / poses );
@@ -2154,8 +2158,9 @@ int main( int argc, char **argv ) {
     "over the pairs whose library area is above 1e-3; less / more = percent of those under half /\n"
     "over twice the library's; out = percent of points whose exact gap is more than 1e-6 beyond\n"
     "the margin (they are not in contact; lower is better); depth = mean and largest |distance -\n"
-    "exact gap| over the points (lower is better); swap = percent of pairs where manifold( b, a )\n"
-    "gives other points than manifold( a, b ) (lower is better).\n\n",
+    "exact gap| over the points (lower is better); swap = percent of pairs where convex_manifold( "
+    "b, a )\n"
+    "gives other points than convex_manifold( a, b ) (lower is better).\n\n",
     trials * 3
   );
   {
@@ -2221,7 +2226,7 @@ int main( int argc, char **argv ) {
       if( pair_debug && area[0] > 1e-3 && area[1] < 0.5 * area[0] ) {
         const manifold_res r1 = cap_run( a, b, scratch, margin );
         scratch.reset();
-        const manifold_res r0 = manifold( a, b, scratch, margin );
+        const manifold_res r0 = convex_manifold( a, b, scratch, margin );
         scratch.reset();
         std::printf(
           "kinds %d %d, areas %g %g, normal %g %g %g / %g %g %g\n", ka, kb, area[0], area[1],

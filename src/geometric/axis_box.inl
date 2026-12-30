@@ -5,7 +5,15 @@
 
 namespace styx {
   namespace geometric {
+    namespace helpers {
+      // combined_helpers.inl
+      axis_box combined_box( const vec3 &position, const quat &rotation, const shape_core &core );
+    } // namespace helpers
+
     inline axis_box box_of( const vec3 &position, const quat &rotation, const shape_core &core ) {
+      if( is_combined( core ) ) {
+        return helpers::combined_box( position, rotation, core );
+      }
       const batch::extents_res e = helpers::extents_of( rotation, core );
       return axis_box{
         position + e.least - vec3( core.radius ), position + e.most + vec3( core.radius )

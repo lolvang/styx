@@ -123,6 +123,8 @@ namespace styx {
       return shape{ position, rotation, { shape_polygon_hullf, radius, p } };
     }
 
+    inline bool is_combined( const shape_core &core ) { return core.type == shape_combined; }
+
     inline vec3 support( const shape_core &core, const vec3 &d ) {
       const shape_params &p = core.params;
       vec3                res( 0, 0, 0 );
@@ -184,6 +186,9 @@ namespace styx {
           const uint32 v = batch::furthest_along( h.x, h.y, h.z, h.padded_count, d, h.bound );
           res            = vec3( h.x[v], h.y[v], h.z[v] );
         } break;
+        case shape_combined: {
+          return helpers::combined_support( core, d );
+        } break;
       }
       fp64 r = core.radius;
       if( r != 0 ) {
@@ -218,6 +223,9 @@ namespace styx {
     }
 
     inline mass_properties shape_mass_properties( const shape_core &core, mem::arena_ref scratch ) {
+      if( is_combined( core ) ) {
+        return helpers::combined_mass( core );
+      }
       return helpers::mass_of( helpers::core_moments( core, core.radius, scratch ) );
     }
     inline mass_properties shape_mass_properties( const shape &s, mem::arena_ref scratch ) {
@@ -226,6 +234,9 @@ namespace styx {
     inline mass_properties shape_mass_properties_unrounded(
       const shape_core &core, mem::arena_ref scratch
     ) {
+      if( is_combined( core ) ) {
+        return helpers::combined_mass( core );
+      }
       return helpers::mass_of( helpers::core_moments( core, 0, scratch ) );
     }
     inline mass_properties shape_mass_properties_unrounded(
@@ -235,6 +246,9 @@ namespace styx {
     }
 
     inline mass_properties shape_mass_estimate( const shape_core &core, mem::arena_ref scratch ) {
+      if( is_combined( core ) ) {
+        return helpers::combined_mass( core );
+      }
       const helpers::hull_solid h = helpers::hull_solid_of( core );
       if( h.solid.xx + h.solid.yy + h.solid.zz <= 0 ) { // no solid hull, or one filled by hand
         return shape_mass_properties( core, scratch );
@@ -246,6 +260,9 @@ namespace styx {
     }
 
     inline fp64 bound_of( const shape_core &core ) {
+      if( is_combined( core ) ) {
+        return helpers::combined_bound( core );
+      }
       return ( helpers::core_reach( core ) + core.radius ) * ( 1 + 1e-12 );
     }
 

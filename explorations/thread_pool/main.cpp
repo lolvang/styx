@@ -424,7 +424,7 @@ namespace {
     const geometric::shape *a, *b;
   };
   geometric::manifold_res find_contact( const contact_args &a, trial::worker &me ) {
-    return geometric::manifold( *a.a, *a.b, me.scratch );
+    return geometric::convex_manifold( *a.a, *a.b, me.scratch );
   }
 
   fp64 drawn( uint64 &seed, fp64 from, fp64 to ) {

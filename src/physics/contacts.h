@@ -62,7 +62,8 @@ namespace styx {
     // were there become w.last_contacts, and the ones before them are gone.
     //
     // The pairs are find_pairs', with at least the options' reach, or a caller's own in the same
-    // order. Each pair whose shapes are close enough gives one contact (contact_options). It says
+    // order. Each pair whose shapes are close enough gives one contact (contact_options), or where
+    // a body has several parts one for each two of them that are, sorted by the parts. It says
     // which contact and which points of last_contacts it continues, and starts with their impulses.
     //
     // With `ahead` above 0, s, which find_pairs should get too, a pair further apart than the reach
@@ -87,20 +88,21 @@ namespace styx {
     // island's contacts where they are now, and they continue those that were set aside
     // (contact_key::from_resting). It wakes those bodies (sleep.h).
     //
-    // Takes sizeof( contact_pair ) per pair from the world's contact arenas, which it uses by
-    // turns, a quarter more when it needs more than before, and sizeof( resting_contact ) per
-    // contact set aside from the third. Scratch is given back: 60 KB for one pair's manifold at a
-    // time, or 90 KB with hulls of 128 vertices, 14 bytes per body, and when an island wakes its
-    // pairs and all others once more, 8 bytes each. A pair of parts takes 12 bytes, and where a
-    // body has several up to 24 more.
+    // Takes sizeof( contact_pair ) per pair or contact, whichever are more, from the world's
+    // contact arenas, which it uses by turns, a quarter more when it needs more than before, and
+    // sizeof( resting_contact ) per contact set aside from the third. Scratch is given back: 60 KB
+    // for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 14 bytes per body,
+    // and when an island wakes its pairs and all others once more, 8 bytes each. Of one pair at a
+    // time also a manifold and a contact for each two parts that may touch.
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.
     //
     // With `threads`, the calling thread's worker in a pool (thr::pool::outside, or what a job was
-    // given), the pool's threads share the work. The contacts are the same to the bit. The manifold
-    // of a pair is then made in each thread's own scratch, and `scratch` holds up to 2048 contacts
-    // more.
+    // given), the pool's threads share the work. The contacts are the same to the bit.
+    // The manifolds of a pair are then made in one thread's own scratch, and `scratch` holds more:
+    // 512 contacts, and as many as there are pairs or twice those the last search found, but no
+    // more than for 2048 of its pairs.
     void find_contacts(
       world &w, col::slice<body_pair> pairs, const contact_options &o, fp64 ahead,
       mem::arena_ref scratch, thr::worker *threads = nullptr

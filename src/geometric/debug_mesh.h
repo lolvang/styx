@@ -28,6 +28,8 @@ namespace styx {
     // of its own, weighted by their angles: a box's faces keep their own normals, and the side
     // of a cylinder or cone, between two sharp rims, is smooth round the axis.
     //
+    // A combined core has no mesh of its own (it stops through STYX_MEM_FAIL): draw its parts.
+    //
     // max_error is in the shape's units and must be above 0. max_triangles caps the sphere mesh,
     // so the mesh may stay coarser than max_error. The mesh goes to `out`; the work memory to
     // `scratch`, which must be another arena (the same one fails through STYX_MEM_FAIL) and

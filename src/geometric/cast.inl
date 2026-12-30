@@ -16,14 +16,28 @@ namespace styx {
       return r;
     }
 
+    namespace helpers { // combined_helpers.inl
+      cast_res parts_cast(
+        const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
+        const cast_options &o
+      );
+      ray_res parts_ray( const vec3 &from, const vec3 &move, const shape &c );
+    } // namespace helpers
+
     inline cast_res cast(
       const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
       const cast_options &o, const vec3 &direction
     ) {
+      if( is_combined( a.core ) || is_combined( b.core ) ) {
+        return helpers::parts_cast( a, move_a, b, move_b, o );
+      }
       return helpers::advance( a, move_a, b, move_b, o, 0.5 * o.touch, direction );
     }
 
     inline ray_res cast_ray( const vec3 &from, const vec3 &move, const shape &s ) {
+      if( is_combined( s.core ) ) {
+        return helpers::parts_ray( from, move, s );
+      }
       if( s.core.type == shape_point ) {
         return helpers::ray_to_sphere( from, move, s.position, s.core.radius );
       }
@@ -42,7 +56,7 @@ namespace styx {
       if( c.status == cast_touches ) { // the rest of the way, to the plane where it stopped
         time = std::fmin( time + c.distance / -dot( move, c.normal ), 1.0 );
       }
-      return ray_res{ c.status, time, from + move * time, c.normal };
+      return ray_res{ c.status, 0, time, from + move * time, c.normal };
     }
   } // namespace geometric
 } // namespace styx

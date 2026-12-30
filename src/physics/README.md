@@ -104,8 +104,8 @@ physics::remove_bodies( w, ids, count, scratch );
 
 ### Bodies of several parts
 
-A body has one convex shape, or several that hold together as a
-[combined shape](../geometric/README.md#combined-shapes):
+A body has one shape. It can be a
+[combined one](../geometric/README.md#combined-shapes), of several convex parts that hold together:
 
 ```cpp
 geometric::shape parts[5];
@@ -114,8 +114,8 @@ for( uint32 i = 0; i < 4; ++i ) {
   const vec3 leg( i & 1 ? 0.7 : -0.7, 0.45, i & 2 ? 0.4 : -0.4 );
   parts[1 + i] = geometric::make_box( leg, quat::identity(), vec3( 0.05, 0.45, 0.05 ) );
 }
-geometric::combined_placed table = geometric::make_combined( parts, 5, arena, scratch );
-physics::body_id           d     = physics::add_body( w, table, 600, scratch );
+geometric::shape table = geometric::make_combined( parts, 5, arena, scratch );
+physics::body_id d     = physics::add_body( w, table, 600, scratch );
 
 table.position = table.position + vec3( 3, 0, 0 );
 physics::add_body( w, table, 600, scratch ); // another one, of the same parts
@@ -600,8 +600,8 @@ was stopped. The rows of a pile that falls don't close on each other, so none of
 they move now. But when the lowest lands, the next falls on into it, and the one after that, and the
 solver then throws the top of the pile out again. The contact does nothing while neither is stopped.
 
-Both take one query: `find_contacts` tells `contact()` how the two bodies move, and gets back how
-far apart they are, unless they are too far apart to meet either way.
+Both take one query: `find_contacts` tells `manifold` how the two bodies move, and gets back how far
+apart they are, unless they are too far apart to meet either way.
 
 With 0, or `look_ahead` in the contact options off, only bodies that are within reach of each other
 now get contacts.

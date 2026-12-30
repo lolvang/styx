@@ -1622,7 +1622,7 @@ namespace styx {
         size = 1 + len( res.contact.point_a );
         tol  = 1e-9 * size;
         // The slab's depth from the cores' own supports along n: the bound needs the distance to be
-        // their difference, which contact()'s (MPR's) only approaches.
+        // their difference, which convex_contact()'s (MPR's) only approaches.
         const fp64 core_gap = dot( core_support_world( ma, -n ) - core_support_world( mb, n ), n );
         w                   = margin + ra + rb - core_gap + tol;
         start               = scratch.pos();

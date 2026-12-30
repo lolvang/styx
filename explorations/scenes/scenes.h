@@ -114,11 +114,11 @@ namespace scenes {
       return add( geometric::make_box( p, q, half ), density, paint );
     }
     physics::body_id add(
-      const geometric::combined_placed &c, const vec3 &p, const quat &q, fp64 density, uint32 paint
+      const geometric::shape &c, const vec3 &p, const quat &q, fp64 density, uint32 paint
     ) {
-      const geometric::combined_placed at = { p, q, c.combined };
-      const physics::body_id           id = physics::add_body( w, at, density, scratch );
-      colour[id.slot]                     = uint8( paint );
+      const geometric::shape at = { p, q, c.core };
+      const physics::body_id id = physics::add_body( w, at, density, scratch );
+      colour[id.slot]           = uint8( paint );
       return id;
     }
     void ground() { box( vec3( 0, -1, 0 ), vec3( 150, 1, 150 ), 0 ); }
@@ -1248,11 +1248,11 @@ namespace scenes {
   // charge goes off under them.
   inline void furniture( stage &s ) {
     s.ground();
-    const geometric::combined_placed table = make_table( s.arena, s.scratch );
-    const geometric::combined_placed ell   = make_ell( s.arena, s.scratch );
-    const geometric::combined_placed bowl  = make_bowl( 0.8, 48, s.arena, s.scratch );
-    geometric::combined_placed       block[4];
-    for( geometric::combined_placed &b : block ) {
+    const geometric::shape table = make_table( s.arena, s.scratch );
+    const geometric::shape ell   = make_ell( s.arena, s.scratch );
+    const geometric::shape bowl  = make_bowl( 0.8, 48, s.arena, s.scratch );
+    geometric::shape       block[4];
+    for( geometric::shape &b : block ) {
       b = make_cracked( 0.55, 48, s.rng, s.arena, s.scratch );
     }
     for( uint32 i = 0; i < 160; ++i ) {

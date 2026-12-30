@@ -11,6 +11,8 @@ namespace styx {
     // They ask the broad phase which bodies are close, so call update_boxes (world.h) first if you
     // moved any since the last step. In a world without one they look at every body there is, and
     // the time grows with their number.
+    //
+    // The shape can be a combined one too: part_a in the results says which of its parts it was.
 
 
     enum body_kinds : uint32 {
@@ -36,8 +38,7 @@ namespace styx {
     );
 
     // The bodies that are within `reach` of the shape, by the distance between the shapes; at 0
-    // those that touch or overlap it: is there room for it here? Their slots as find_near's, and a
-    // little more while it looks at a body of several parts.
+    // those that touch or overlap it: is there room for it here? Their slots as find_near's.
     col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena

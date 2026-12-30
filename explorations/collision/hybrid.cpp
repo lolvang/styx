@@ -525,7 +525,7 @@ static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
     const depth_res   warm = hybrid( xs[i], ys[i], scratch, margin, true );
     const depth_res   spl  = hybrid( xs[i], ys[i], scratch, margin, true, on_split );
     const depth_res   full = hybrid( xs[i], ys[i], scratch, margin, true, on_rounded );
-    const contact_res lib  = contact( xs[i], ys[i], scratch, margin );
+    const contact_res lib  = convex_contact( xs[i], ys[i], scratch, margin );
     lib_off += ( lib.status != contact_separated ) != warm.intersect ||
                ( warm.intersect && std::fabs( lib.distance + warm.depth ) > 1e-9 );
     const bool g = c.distance <= 0;
@@ -583,7 +583,7 @@ static void run_row( const char *label, fp64 margin, mem::arena_ref scratch ) {
             acc += hybrid( xs[i], ys[i], scratch, margin, true, on_rounded ).depth;
           } break;
           case 7: {
-            acc += contact( xs[i], ys[i], scratch, margin ).distance;
+            acc += convex_contact( xs[i], ys[i], scratch, margin ).distance;
           } break;
         }
       }

@@ -375,7 +375,7 @@ namespace styx {
     inline void hybrid_pair(
       hybrid_stats &h, const shape &x, const shape &y, fp64 margin, mem::arena_ref scratch
     ) {
-      const contact_res c = contact( x, y, scratch, margin );
+      const contact_res c = convex_contact( x, y, scratch, margin );
       const contact_res g = gjk_epa_contact( x, y, scratch, margin );
       ++h.pairs;
       h.most_mpr       = c.mpr_iterations > h.most_mpr ? c.mpr_iterations : h.most_mpr;
@@ -477,10 +477,10 @@ namespace styx {
             m.stop_reach = i % 3 == 0 ? 0 : 0.8;
 
             const vec3        none( 0, 0, 0 );
-            const contact_res c = contact( x, y, scratch, margin, none, &m );
+            const contact_res c = convex_contact( x, y, scratch, margin, none, &m );
             const contact_res g = gjk_epa_contact( x, y, scratch, margin );
             if( g.status != contact_separated ) {
-              const contact_res p = contact( x, y, scratch, margin );
+              const contact_res p = convex_contact( x, y, scratch, margin );
               ++same;
               wrong += c.status != p.status || c.distance != p.distance || c.normal != p.normal;
             } else if( c.normal != none ) {
@@ -580,15 +580,15 @@ namespace styx {
 
       // Boxes face to face, 0.5 apart; touching; overlapping by 0.002 (shallow with the margin).
       const shape b = make_box( vec3( 2.5, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
-      CHECK( contact( a, b, scratch ).status == contact_separated );
+      CHECK( convex_contact( a, b, scratch ).status == contact_separated );
       CHECK( !intersect( a, b ) );
       const shape t = make_box( vec3( 2, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
       CHECK( intersect( a, t ) );
-      contact_res ct = contact( a, t, scratch, 0.0 );
+      contact_res ct = convex_contact( a, t, scratch, 0.0 );
       CHECK( ct.status != contact_separated );
       CHECK( fabs( ct.distance ) < 1e-12 );
       const shape o  = make_box( vec3( 1.998, 0.3, -0.2 ), id, vec3( 1, 1, 1 ) );
-      contact_res co = contact( a, o, scratch );
+      contact_res co = convex_contact( a, o, scratch );
       CHECK( co.status == contact_shallow );
       CHECK( fabs( co.distance + 0.002 ) < 1e-12 );
       CHECK( len( co.normal - vec3( -1, 0, 0 ) ) < 1e-12 );
@@ -597,48 +597,48 @@ namespace styx {
       const shape d1 = make_disc( vec3( 0, 0, 0 ), id, 1 );
       const shape d2 = make_disc( vec3( 3, 0, 0 ), id, 1.5 );
       CHECK( !intersect( d1, d2 ) );
-      CHECK( contact( d1, d2, scratch ).status == contact_separated );
+      CHECK( convex_contact( d1, d2, scratch ).status == contact_separated );
       const shape d3 = make_disc( vec3( 2, 0, 0 ), id, 1.5 );
       CHECK( intersect( d1, d3 ) );
-      contact_res cd = contact( d1, d3, scratch );
+      contact_res cd = convex_contact( d1, d3, scratch );
       CHECK( cd.status == contact_deep );
       CHECK( cd.chosen_normal );
       CHECK( cd.distance == gjk_epa_contact( d1, d3, scratch ).distance );
       const shape d4 = make_disc( vec3( 0, 0, 0 ), id, 0.5 );
       CHECK( intersect( d1, d4 ) );
-      CHECK( contact( d1, d4, scratch ).status == contact_deep );
+      CHECK( convex_contact( d1, d4, scratch ).status == contact_deep );
 
       // Flat rectangles with one centre, and crossing segments.
       const shape r1 = make_rectangle( vec3( 1, 2, 3 ), id, 1, 0.5 );
       const shape r2 = make_rectangle( vec3( 1, 2, 3 ), id, 0.3, 2 );
       CHECK( intersect( r1, r2 ) );
-      CHECK( contact( r1, r2, scratch ).status == contact_deep );
+      CHECK( convex_contact( r1, r2, scratch ).status == contact_deep );
       const shape s1 = make_segment( vec3( 0, 0, 0 ), id, 1 );
       const shape s2 =
         make_segment( vec3( 0, 0, 0 ), quat( 0, 0, 0.7071067811865476, 0.7071067811865476 ), 1 );
       CHECK( intersect( s1, s2 ) );
-      contact_res cs = contact( s1, s2, scratch );
+      contact_res cs = convex_contact( s1, s2, scratch );
       CHECK( cs.status == contact_deep );
       CHECK( cs.chosen_normal );
       const shape s3 = make_segment( vec3( 0, 3, 0 ), id, 1 );
       CHECK( !intersect( s1, s3 ) );
-      CHECK( contact( s1, s3, scratch ).status == contact_separated );
+      CHECK( convex_contact( s1, s3, scratch ).status == contact_separated );
 
       // Spheres with one centre, and touching spheres.
       const shape p1 = make_sphere( vec3( 1, 1, 1 ), 0.5 );
       const shape p2 = make_point( vec3( 1, 1, 1 ) );
-      contact_res cp = contact( p1, p2, scratch );
+      contact_res cp = convex_contact( p1, p2, scratch );
       CHECK( cp.status == contact_deep );
       CHECK( fabs( cp.distance + 0.5 ) < 1e-15 );
       const shape p3 = make_sphere( vec3( 2, 1, 1 ), 0.5 );
       CHECK( intersect( p1, p3 ) );
-      CHECK( fabs( contact( p1, p3, scratch ).distance ) < 1e-15 );
+      CHECK( fabs( convex_contact( p1, p3, scratch ).distance ) < 1e-15 );
 
       // A point on a box's face and just off it.
       CHECK( intersect( make_point( vec3( 1, 0.2, 0.3 ) ), a ) );
       CHECK( !intersect( make_point( vec3( 1 + 1e-6, 0.2, 0.3 ) ), a ) );
       CHECK(
-        contact( make_point( vec3( 1 + 1e-6, 0.2, 0.3 ) ), a, scratch, 0.0 ).status ==
+        convex_contact( make_point( vec3( 1 + 1e-6, 0.2, 0.3 ) ), a, scratch, 0.0 ).status ==
         contact_separated
       );
       CHECK( scratch.pos() == 0 );
@@ -672,7 +672,7 @@ namespace styx {
           for( shape b : above ) {
             b.position.y += gap;
             INFO( "base " << y << " gap " << gap << " type " << b.core.type );
-            const contact_res c = contact( b, below, scratch );
+            const contact_res c = convex_contact( b, below, scratch );
             const contact_res g = gjk_epa_contact( b, below, scratch );
             if( gap == 0 ) {
               CHECK( c.status != contact_separated );
@@ -681,15 +681,15 @@ namespace styx {
               CHECK( dot( c.normal, vec3( 0, 1, 0 ) ) > 0.999 );
               CHECK( intersect( b, below ) );
               CHECK( gjk_intersect( b, below ) );
-              CHECK( manifold( b, below, scratch ).count > 0 );
-              CHECK( cap_manifold( b, below, scratch ).count > 0 );
+              CHECK( convex_manifold( b, below, scratch ).count > 0 );
+              CHECK( convex_cap_manifold( b, below, scratch ).count > 0 );
             } else {
               CHECK( c.status == contact_separated );
               CHECK( g.status == contact_separated );
               CHECK( !intersect( b, below ) );
               CHECK( !gjk_intersect( b, below ) );
-              CHECK( manifold( b, below, scratch ).count == 0 );
-              CHECK( cap_manifold( b, below, scratch ).count == 0 );
+              CHECK( convex_manifold( b, below, scratch ).count == 0 );
+              CHECK( convex_cap_manifold( b, below, scratch ).count == 0 );
             }
           }
         }

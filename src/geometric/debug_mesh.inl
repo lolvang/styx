@@ -13,6 +13,9 @@ namespace styx {
       if( out.same_arena( scratch ) ) {
         mem::helpers::fail( "styx: make_debug_mesh needs a scratch arena apart from out" );
       }
+      if( is_combined( core ) ) {
+        mem::helpers::fail( "styx: make_debug_mesh takes one part of a combined shape at a time" );
+      }
       if(
         core.type == shape_hull && core.radius == 0 &&
         helpers::hull_has_faces( *core.params.hull.data )

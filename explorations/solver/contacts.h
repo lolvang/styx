@@ -150,9 +150,9 @@ namespace solver {
         }
         manifold_res m;
         if( o.kind == manifold_kind_cap ) {
-          m = cap_manifold( sa, sb, scratch, mm, vec3( 0, 0, 0 ), h, o.cap );
+          m = convex_cap_manifold( sa, sb, scratch, mm, vec3( 0, 0, 0 ), h, o.cap );
         } else {
-          m = manifold( sa, sb, scratch, mm, vec3( 0, 0, 0 ), h, o.face );
+          m = convex_manifold( sa, sb, scratch, mm, vec3( 0, 0, 0 ), h, o.face );
         }
         const manifold_history next = manifold_history_of( m, sa, sb );
         uint32                 kept = 0;

@@ -178,7 +178,7 @@ namespace styx {
       const shape cube =
         make_box( vec3( 0, 0.24, 0 ), quat( 0, 0, 0, 1 ), vec3( 0.25, 0.25, 0.25 ) );
       scene_file f;
-      add_manifold( f, manifold( cube, ground, scratch ) );
+      add_manifold( f, convex_manifold( cube, ground, scratch ) );
       CHECK( f.marks.count() == 8 ); // 4 points, each an arrow and a dot
     }
 

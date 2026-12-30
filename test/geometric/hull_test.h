@@ -2117,8 +2117,8 @@ namespace styx {
         }
         CHECK( same );
         const shape ground = make_box( vec3( 0.5, -0.6, 0 ), quat( 0, 0, 0, 1 ), vec3( 3, 1, 3 ) );
-        const manifold_res ml = manifold( sl, ground, s );
-        const manifold_res mg = manifold( sg, ground, s );
+        const manifold_res ml = convex_manifold( sl, ground, s );
+        const manifold_res mg = convex_manifold( sg, ground, s );
         CHECK( ml.count == mg.count );
         bool points_same = true;
         for( uint32 k = 0; k < ml.count && k < mg.count; ++k ) {
@@ -2531,7 +2531,7 @@ namespace styx {
           bf = make_hull( at, qb, pf[j], 0.01 );
           bw = make_hull( at, qb, pw[j], 0.01 );
         }
-        ok[0] = ok[0] && same( contact( af, bf, m ), contact( aw, bw, m ) );
+        ok[0] = ok[0] && same( convex_contact( af, bf, m ), convex_contact( aw, bw, m ) );
         ok[1] = ok[1] && same( gjk_epa_contact( af, bf, m ), gjk_epa_contact( aw, bw, m ) );
         const distance_res df = distance( af, bf ), dw = distance( aw, bw );
         ok[2] = ok[2] && df.status == dw.status && df.iterations == dw.iterations &&
@@ -2540,8 +2540,8 @@ namespace styx {
         const penetration_res mf = mpr_penetration( af, bf ), mw = mpr_penetration( aw, bw );
         ok[4] = ok[4] && mf.intersect == mw.intersect && mf.iterations == mw.iterations &&
                 mf.distance == mw.distance && mf.normal == mw.normal;
-        ok[5] = ok[5] && same( manifold( af, bf, m ), manifold( aw, bw, m ) );
-        ok[6] = ok[6] && same( cap_manifold( af, bf, m ), cap_manifold( aw, bw, m ) );
+        ok[5] = ok[5] && same( convex_manifold( af, bf, m ), convex_manifold( aw, bw, m ) );
+        ok[6] = ok[6] && same( convex_cap_manifold( af, bf, m ), convex_cap_manifold( aw, bw, m ) );
       }
       for( int k = 0; k < 3; ++k ) {
         mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );

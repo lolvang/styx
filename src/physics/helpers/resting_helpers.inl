@@ -103,19 +103,43 @@ namespace styx {
         return c.next[c.contact.key.a == slot ? 0 : 1];
       }
 
-      // Where the contact lies that two shapes had when it was set aside, or no_contact.
-      inline uint32 resting_contact_of( const world &w, const body_parts &p ) {
-        for( uint32 side = 0; side < 2; ++side ) {
+      // Whether the old contact is between the pair, and not bodies since removed.
+      inline bool continues( const world &w, const contact_key &old, const body_pair &p ) {
+        return old.a == p.a && old.b == p.b && old.generation_a == w.bodies[p.a].generation &&
+               old.generation_b == w.bodies[p.b].generation;
+      }
+
+      // Whether the contact at `at` comes before the one at `than`, by their parts.
+      inline bool parts_before( const world &w, uint32 at, uint32 than ) {
+        const contact_key &c = w.resting.items[at].contact.key;
+        const contact_key &d = w.resting.items[than].contact.key;
+        return c.part_a != d.part_a ? c.part_a < d.part_a : c.part_b < d.part_b;
+      }
+
+      // Where the contacts lie that two bodies had when those were set aside, sorted by their
+      // parts. Scratch's last block: 4 bytes for each.
+      inline col::slice<uint32> resting_contacts_of(
+        const world &w, const body_pair &p, mem::arena_ref scratch
+      ) {
+        uint32 *found = nullptr;
+        usize   count = 0;
+        for( uint32 side = 0; side < 2 && count == 0; ++side ) { // both ends' lists have them
           const uint32 slot = side == 0 ? p.a : p.b;
           for( uint32 at = w.resting.first[slot]; at != no_contact;
                at        = next_resting( w, at, slot ) ) {
-            const contact_key &c = w.resting.items[at].contact.key;
-            if( c.a == p.a && c.b == p.b && c.part_a == p.part_a && c.part_b == p.part_b ) {
-              return at;
+            if( !continues( w, w.resting.items[at].contact.key, p ) ) {
+              continue;
             }
+            uint32 *added = scratch.push_array<uint32>( 1 );
+            found         = count == 0 ? added : found;
+            usize i       = count++;
+            for( ; i > 0 && parts_before( w, at, found[i - 1] ); --i ) {
+              found[i] = found[i - 1];
+            }
+            found[i] = at;
           }
         }
-        return no_contact;
+        return col::slice<uint32>{ found, count };
       }
 
       // The bodies that a search finds to wake, those from `done` on not searched for yet.

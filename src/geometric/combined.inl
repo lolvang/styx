@@ -3,7 +3,25 @@
 
 namespace styx {
   namespace geometric {
-    inline combined_placed make_combined(
+    inline const combined_shape &combined_of( const shape_core &core ) {
+      return *core.params.combined.data;
+    }
+
+    inline uint32 part_count( const shape_core &core ) {
+      return is_combined( core ) ? combined_of( core ).count : 1;
+    }
+
+    inline shape part_of( const shape &s, uint32 part ) {
+      if( !is_combined( s.core ) ) {
+        return s;
+      }
+      const shape &p = combined_of( s.core ).parts[part];
+      shape r = { s.position + rotate( p.position, s.rotation ), s.rotation * p.rotation, p.core };
+      r.core.radius += s.core.radius;
+      return r;
+    }
+
+    inline shape make_combined(
       const shape *given, uint32 count, mem::arena_ref out, mem::arena_ref scratch,
       const fp64 *densities
     ) {
@@ -22,6 +40,9 @@ namespace styx {
       c.mass  = helpers::mass_of_parts( given, densities, count, scratch );
       c.bound = 0;
       for( uint32 i = 0; i < count; ++i ) {
+        if( is_combined( given[i].core ) ) {
+          mem::helpers::fail( "styx::geometric::make_combined: a part is itself combined" );
+        }
         own[i] = given[i];
         own[i].position -= c.mass.centre;
         boxes[i]   = box_of( own[i] );
@@ -35,47 +56,26 @@ namespace styx {
       t.nodes           = out.push_array<box_node>( room );
       helpers::make_part_node( t, 0, count );
       out.pop( ( room - t.count ) * sizeof( box_node ) );
-      c.parts                 = own;
-      c.bounds                = far_out;
-      c.nodes                 = t.nodes;
-      c.count                 = count;
-      c.node_count            = t.count;
-      const combined_placed r = { c.mass.centre, quat::identity(), &c };
-      c.mass.centre           = vec3( 0, 0, 0 );
+      c.parts        = own;
+      c.bounds       = far_out;
+      c.nodes        = t.nodes;
+      c.count        = count;
+      c.node_count   = t.count;
+      shape_params p = {};
+      p.combined     = { &c };
+      const shape r  = { c.mass.centre, quat::identity(), { shape_combined, 0, p } };
+      c.mass.centre  = vec3( 0, 0, 0 );
       scratch.pop( scratch.pos() - mark );
       return r;
     }
 
-    inline shape part_of( const combined_placed &c, uint32 part ) {
-      const shape &p = c.combined->parts[part];
-      return shape{
-        c.position + rotate( p.position, c.rotation ), c.rotation * p.rotation, p.core
-      };
-    }
-
-    inline axis_box box_of( const combined_placed &c ) {
-      const mat3 turn = mat3( c.rotation );
-      const mat3 size(
-        emax( turn( 0 ), -turn( 0 ) ), emax( turn( 1 ), -turn( 1 ) ), emax( turn( 2 ), -turn( 2 ) )
-      );
-      const box_node &n = c.combined->nodes[0];
-      axis_box        b;
-      for( uint32 j = 0; j < 8 && n.child[j] != no_box; ++j ) {
-        const axis_box own =
-          { vec3( n.lower[0][j], n.lower[1][j], n.lower[2][j] ),
-            vec3( n.upper[0][j], n.upper[1][j], n.upper[2][j] ) };
-        const axis_box there = helpers::turned_box( turn, size, c.position, own );
-        b                    = j == 0 ? there : joined( b, there );
-      }
-      return b;
-    }
-
     inline col::slice<uint32> find_parts(
-      const combined_placed &a, const shape &b, const parts_reach &r, mem::arena_ref arena
+      const shape &a, const shape &b, const parts_reach &r, mem::arena_ref arena
     ) {
       slot_list found = no_slots( arena );
       helpers::find_near_shape(
-        *a.combined, helpers::seen_from( a, b ), helpers::ways_of( r, a.rotation ), r.reach, found
+        combined_of( a.core ), helpers::seen_from( a, b ), helpers::ways_of( r, a.rotation ),
+        r.reach + a.core.radius, found
       );
       algo::quick_sort( found.data, found.count, helpers::by_number() );
       arena
@@ -84,20 +84,35 @@ namespace styx {
     }
 
     inline col::slice<part_pair> find_part_pairs(
-      const combined_placed &a, const combined_placed &b, const parts_reach &r, mem::arena_ref arena
+      const shape &a, const shape &b, const parts_reach &r, mem::arena_ref arena
     ) {
+      const bool several_a = is_combined( a.core ), several_b = is_combined( b.core );
+      if( !several_a || !several_b ) {
+        col::slice<uint32> list = { nullptr, 1 };
+        if( several_a ) {
+          list = find_parts( a, b, r, arena );
+        } else if( several_b ) {
+          list = find_parts( b, a, parts_reach{ r.reach, r.move_b, r.move_a }, arena );
+        }
+        part_pair *pairs = arena.push_array<part_pair>( list.count );
+        for( usize i = 0; i < list.count; ++i ) {
+          const uint32 part = list.data != nullptr ? list.data[i] : 0;
+          pairs[i]          = several_a ? part_pair{ part, 0 } : part_pair{ 0, part };
+        }
+        return col::slice<part_pair>{ pairs, list.count };
+      }
       // first the parts of B that A as a whole may reach, then A's for each of them
-      const combined_placed      bs = helpers::seen_from( a, b ), as = helpers::seen_from( b, a );
+      const shape                bs = helpers::seen_from( a, b ), as = helpers::seen_from( b, a );
       const helpers::part_ways   in_a  = helpers::ways_of( r, a.rotation );
       const parts_reach          back  = { r.reach, r.move_b, r.move_a };
       const helpers::part_ways   in_b  = helpers::ways_of( back, b.rotation );
-      const axis_box            &box   = a.combined->box;
+      const axis_box            &box   = combined_of( a.core ).box;
       const helpers::part_search whole = helpers::search_for(
         as.position, as.rotation, helpers::turned_box( as.position, as.rotation, box ), box, in_b,
-        r.reach
+        r.reach + a.core.radius + b.core.radius
       );
       slot_list near_b = no_slots( arena );
-      helpers::find_in_parts( *b.combined, whole, near_b );
+      helpers::find_in_parts( combined_of( b.core ), whole, near_b );
       arena.resize_last(
         near_b.data, near_b.room * sizeof( uint32 ), near_b.count * sizeof( uint32 )
       );
@@ -106,7 +121,9 @@ namespace styx {
       for( usize i = 0; i < near_b.count; ++i ) {
         const uint32 part = near_b.data[i];
         const usize  from = found.count;
-        helpers::find_near_shape( *a.combined, part_of( bs, part ), in_a, r.reach, found );
+        helpers::find_near_shape(
+          combined_of( a.core ), part_of( bs, part ), in_a, r.reach + a.core.radius, found
+        );
         const usize more = found.count - from;
         for( usize k = 0; k < more; k += 8 ) { // as many again
           found.count = from + more + k;
@@ -127,63 +144,45 @@ namespace styx {
       return col::slice<part_pair>{ pairs, count };
     }
 
-    inline part_ray cast_ray( const vec3 &from, const vec3 &move, const combined_placed &c ) {
-      const quat back = conj( c.rotation );
-      const vec3 at   = rotate( from - c.position, back );
-      // more than a hit is found early by
-      const axis_box box  = grown( axis_box{ at, at }, 1e-6 * ( 1 + len( at ) ) );
-      box_search     q    = helpers::search_parts( box, rotate( move, back ) );
-      part_ray       best = { no_part, { cast_missed, 1, from + move, vec3( 0, 0, 0 ) } };
-      box_met        m    = helpers::next_part_met( *c.combined, q, 1 );
-      for( ; m.slot != no_box; m = helpers::next_part_met( *c.combined, q, best.hit.time ) ) {
-        const ray_res r = cast_ray( from, move, part_of( c, m.slot ) );
-        if(
-          r.status != cast_missed &&
-          helpers::part_is_earlier( r.time, m.slot, best.hit.time, best.part )
-        ) {
-          best = part_ray{ m.slot, r };
-        }
-      }
-      return best;
-    }
-
-    inline part_cast cast(
-      const shape &a, const shape_motion &move_a, const combined_placed &b, const cast_options &o
+    inline col::slice<contact_res> contact(
+      const shape &a, const shape &b, mem::arena_ref arena, fp64 margin, const vec3 &direction,
+      const contact_motion *motion
     ) {
-      const quat back = conj( b.rotation );
-      const vec3 none( 0, 0, 0 );
-      // whichever way it has turned, and as far from it as it touches
-      const fp64 more = len( move_a.turn ) * move_a.arm + o.touch;
-      const fp64 slop = 1e-6 * ( 1 + len( a.position - b.position ) );
-      box_search q    = helpers::search_parts(
-        grown( box_of( helpers::seen_from( b, a ) ), more + slop ), rotate( move_a.move, back )
-      );
-      const shape_motion still = { none, none, 0 };
-      part_cast          best;
-      best.part       = no_part;
-      best.hit        = cast_res{};
-      best.hit.status = cast_missed;
-      best.hit.time   = 1;
-      box_met m       = helpers::next_part_met( *b.combined, q, 1 );
-      for( ; m.slot != no_box; m = helpers::next_part_met( *b.combined, q, best.hit.time ) ) {
-        const cast_res r = cast( a, move_a, part_of( b, m.slot ), still, o );
-        if(
-          r.status != cast_missed &&
-          helpers::part_is_earlier( r.time, m.slot, best.hit.time, best.part )
-        ) {
-          best = part_cast{ m.slot, r };
+      const col::slice<part_pair> pairs = helpers::parts_to_ask( a, b, margin, motion, arena );
+      contact_res                *list  = arena.push_array<contact_res>( pairs.count );
+      usize                       n     = 0;
+      for( usize i = 0; i < pairs.count; ++i ) {
+        const part_pair p = pairs.data[i];
+        contact_res     c =
+          convex_contact( part_of( a, p.a ), part_of( b, p.b ), arena, margin, direction, motion );
+        if( helpers::is_told( c, motion ) ) {
+          c.part_a  = uint16( p.a );
+          c.part_b  = uint16( p.b );
+          list[n++] = c;
         }
       }
-      return best;
+      arena.resize_last( list, pairs.count * sizeof( contact_res ), n * sizeof( contact_res ) );
+      return col::slice<contact_res>{ list, n };
     }
 
-    inline part_distance distance_within( const shape &s, const combined_placed &c, fp64 reach ) {
-      part_distance best;
-      best.part     = no_part;
-      best.d        = distance_res{};
-      best.d.status = gjk_beyond;
-      helpers::find_closest_part( s, c, 0, box_of( helpers::seen_from( c, s ) ), reach, best );
-      return best;
+    inline col::slice<manifold_res> manifold(
+      const shape &a, const shape &b, mem::arena_ref arena, fp64 margin, const vec3 &direction,
+      col::slice<const manifold_history> last, const manifold_options &options,
+      const contact_motion *motion
+    ) {
+      return helpers::manifolds_of(
+        a, b, arena, margin, direction, last, &options, nullptr, motion
+      );
+    }
+
+    inline col::slice<manifold_res> cap_manifold(
+      const shape &a, const shape &b, mem::arena_ref arena, fp64 margin, const vec3 &direction,
+      col::slice<const manifold_history> last, const cap_manifold_options &options,
+      const contact_motion *motion
+    ) {
+      return helpers::manifolds_of(
+        a, b, arena, margin, direction, last, nullptr, &options, motion
+      );
     }
   } // namespace geometric
 } // namespace styx

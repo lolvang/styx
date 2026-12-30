@@ -247,6 +247,12 @@ namespace styx {
         return 2 * carlson_rg( a * a, b * b, c * c );
       }
 
+      // ---- Combined shapes, defined with them (combined_helpers.inl) ----
+
+      vec3            combined_support( const shape_core &core, const vec3 &d );
+      fp64            combined_bound( const shape_core &core );
+      mass_properties combined_mass( const shape_core &core );
+
       // A core's volume, surface area and mean width, without its radius: the three measures in
       // Steiner's formula. A flat core's area counts both sides.
       struct core_measures {
@@ -310,6 +316,9 @@ namespace styx {
           case shape_polygon_hullf: {
             const polygon_hullf &h = *p.polygon_hullf.data;
             m                      = { h.volume, h.area, h.mean_width };
+          } break;
+          case shape_combined: {
+            m.volume = combined_mass( core ).volume;
           } break;
         }
         return m;
@@ -1530,6 +1539,9 @@ namespace styx {
           case shape_polygon_hullf: {
             const polygon_hullf &h = *p.polygon_hullf.data;
             return furthest_vertex( h.x, h.y, h.z, h.vertex_count );
+          } break;
+          case shape_combined: {
+            return combined_bound( core );
           } break;
         }
         return 0;

@@ -40,22 +40,8 @@ namespace styx {
       }
 
       // Whether any of the body's shapes is within the reach.
-      inline bool is_within(
-        const geometric::shape &s, const body &b, fp64 reach, mem::arena_ref scratch
-      ) {
-        if( b.combined == nullptr ) {
-          return geometric::gjk_within( s, shape_of( b ), reach );
-        }
-        const usize            mark = scratch.pos();
-        geometric::parts_reach r;
-        r.reach                        = reach;
-        const col::slice<uint32> parts = find_parts( placed_parts( b ), s, r, scratch );
-        bool                     any   = false;
-        for( usize i = 0; i < parts.count && !any; ++i ) {
-          any = geometric::gjk_within( s, shape_of( b, parts.data[i] ), reach );
-        }
-        scratch.pop( scratch.pos() - mark );
-        return any;
+      inline bool is_within( const geometric::shape &s, const body &b, fp64 reach ) {
+        return geometric::gjk_within( s, whole_shape( b ), reach );
       }
 
       // Adds a slot to a list that is the arena's last block, or empty.
@@ -91,21 +77,15 @@ namespace styx {
         if( !may_reach( q, b, slot, f ) ) {
           return;
         }
-        geometric::part_distance c;
-        if( b.combined != nullptr ) {
-          c = distance_within( *q.s, placed_parts( b ), q.reach );
-        } else {
-          c.part = 0;
-          c.d    = geometric::distance_within( *q.s, shape_of( b ), q.reach );
-        }
-        const geometric::distance_res &d = c.d;
+        const geometric::distance_res d =
+          geometric::distance_within( *q.s, whole_shape( b ), q.reach );
         if(
           d.status == geometric::gjk_beyond || d.distance > reach || !is_closer( d, slot, best )
         ) {
           return;
         }
         best.slot = slot;
-        best.part = c.part;
+        best.part = d.part_b;
         best.d    = d;
         // the slop is far above the rounding of the bounds
         const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
@@ -171,18 +151,11 @@ namespace styx {
         if( !passes( b, slot, f ) ) {
           return;
         }
-        geometric::part_ray r;
-        if( b.combined != nullptr ) {
-          r = geometric::cast_ray( from, move, placed_parts( b ) );
-        } else {
-          r.part = 0;
-          r.hit  = geometric::cast_ray( from, move, shape_of( b ) );
-        }
+        const geometric::ray_res r = geometric::cast_ray( from, move, whole_shape( b ) );
         if(
-          r.hit.status != geometric::cast_missed &&
-          is_earlier( r.hit.time, slot, best.hit.time, best.slot )
+          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
         ) {
-          best = ray_body{ slot, r.part, r.hit };
+          best = ray_body{ slot, r.part, r };
         }
       }
 
@@ -196,18 +169,11 @@ namespace styx {
         }
         const vec3                    none( 0, 0, 0 );
         const geometric::shape_motion still = { none, none, 0 };
-        geometric::part_cast          r;
-        if( b.combined != nullptr ) {
-          r = geometric::cast( s, m, placed_parts( b ), o );
-        } else {
-          r.part = 0;
-          r.hit  = geometric::cast( s, m, shape_of( b ), still, o );
-        }
+        const geometric::cast_res     r     = geometric::cast( s, m, whole_shape( b ), still, o );
         if(
-          r.hit.status != geometric::cast_missed &&
-          is_earlier( r.hit.time, slot, best.hit.time, best.slot )
+          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
         ) {
-          best = cast_body{ slot, r.part, r.hit };
+          best = cast_body{ slot, r.part_b, r };
         }
       }
 

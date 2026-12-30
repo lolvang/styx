@@ -53,19 +53,23 @@ namespace styx {
 
     struct cast_res {
       cast_status status;
-      fp64        time;       // of the touch, 0 to 1; 1 when missed
-      fp64        distance;   // at that time, radii included
-      vec3        point_a;    // the closest points then, in the world
-      vec3        point_b;    //
-      vec3        normal;     // length 1, from B towards A; 0 when missed or overlapping
-      uint32      rounds;     // distance queries
-      uint32      iterations; // support calls on each shape, all rounds together
+      uint16      part_a, part_b; // of combined shapes, the parts that touch; else 0
+      fp64        time;           // of the touch, 0 to 1; 1 when missed
+      fp64        distance;       // at that time, radii included
+      vec3        point_a;        // the closest points then, in the world
+      vec3        point_b;        //
+      vec3        normal;         // length 1, from B towards A; 0 when missed or overlapping
+      uint32      rounds;         // distance queries
+      uint32      iterations;     // support calls on each shape, all rounds together
     };
 
     // When A and B first touch. An overlap deeper than the options' is never missed, and shapes
     // that never come within `touch` are never reported; those between the two may be either.
     // `direction` is a guess of the normal at the start; 0 starts from the shapes' positions. No
     // memory.
+    //
+    // Of combined shapes it is the first two parts to touch, the lowest of those that do at once;
+    // `direction` isn't read for them. With two, each part of A is cast against the tree of B.
     cast_res cast(
       const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
       const cast_options &o = cast_options(), const vec3 &direction = vec3( 0, 0, 0 )
@@ -73,6 +77,7 @@ namespace styx {
 
     struct ray_res {
       cast_status status;
+      uint16      part;   // of a combined shape, the one hit; else 0
       fp64        time;   // of the hit as a share of the ray, 0 to 1; 1 when missed
       vec3        at;     // the point where it enters the shape
       vec3        normal; // the shape's there, length 1; 0 when missed or started inside
@@ -81,6 +86,7 @@ namespace styx {
     // Where a ray from `from` to `from + move` enters a shape, radius included. A ray that starts
     // inside overlaps. Exact to rounding for flat sides and spheres, within about 1e-9 m on other
     // curved ones. Rays that only graze a shape may go either way.
+    // Of a combined shape it is the part met first, the lowest of those met at once.
     ray_res cast_ray( const vec3 &from, const vec3 &move, const shape &s );
   } // namespace geometric
 } // namespace styx
