@@ -200,7 +200,8 @@ namespace styx {
 
       // Sets the start, the ramps and the caps of all of a pair's lines, four lines at a time, and
       // holds the stiffnesses they carried between start and cap. Each side goes by its own body's
-      // mass as the line sees it, over h^2, times its share.
+      // mass as the line sees it, over h^2, times its share. Beside a sleeper the normals' may only
+      // grow slowly (avbd_tuning::asleep_growth).
       inline void set_pair_stiffness(
         avbd_contact &c, const body &ba, const body &bb, const avbd_options &o, fp64 h,
         const fp64 *share
@@ -237,9 +238,11 @@ namespace styx {
         }
         const body *bodies[2] = { &ba, &bb };
         const F     zero( 0.0 );
+        const bool  asleep = ba.asleep || bb.asleep;
+        const fp64  rise   = ( 1 + o.tuning.asleep_growth ) / o.tuning.normal_start;
         for( uint32 from = 0; from < count; from += 4 ) {
           avbd_line   spare;
-          F           s[2], ll, low, up;
+          F           s[2], ll, low, up, slowly;
           vec3x<F>    ja[2];
           fp64       *at[2][4];
           const vec3 *turns[2][4];
@@ -256,6 +259,7 @@ namespace styx {
             set_lane( ll, i, moves[k] );
             set_lane( low, i, begin[k] );
             set_lane( up, i, ramp[k] );
+            set_lane( slowly, i, asleep && k < c.count ? 1.0 : 0.0 );
           }
           for( int side = 0; side < 2; ++side ) {
             const mat3 &m = bodies[side]->inverse_inertia;
@@ -278,10 +282,12 @@ namespace styx {
           take4( at[0], c0, lambda, k[0], k[1] );
           for( int side = 0; side < 2; ++side ) {
             // a side that can't move takes the other's
-            const F soft = pick( above( s[side], zero ), s[side], s[1 - side] );
-            ramps[side]  = up * soft;
-            caps[side]   = soft * F( o.tuning.most );
-            k[side]      = lower( higher( k[side], soft * low ), caps[side] );
+            const F       whole = pick( above( s[side], zero ), s[side], s[1 - side] );
+            const F::mask slow  = both( above( slowly, zero ), above( k[side], zero ) );
+            const F       soft  = pick( slow, lower( whole, k[side] * F( rise ) ), whole );
+            ramps[side]         = up * soft;
+            caps[side]          = soft * F( o.tuning.most );
+            k[side]             = lower( higher( k[side], soft * low ), caps[side] );
           }
           give4( at[0], c0, lambda, k[0], k[1] );
           give4( at[1], ramps[0], ramps[1], caps[0], caps[1] );
@@ -767,8 +773,8 @@ namespace styx {
       // One body of the pair in each lane, as the step begins.
       template <class F> struct wide_end {
         vec3x<F> position, velocity, angular;
-        F        inverse_mass, friction, rolling;
-        sym3x<F> inertia; // the inverse, world
+        F        inverse_mass, friction, rolling, asleep; // 1 for a sleeper, else 0
+        sym3x<F> inertia;                                 // the inverse, world
       };
 
       template <class F>
@@ -783,6 +789,7 @@ namespace styx {
             v[2 + k][i] = rows + k;
           }
           set_lane( out.inverse_mass, i, b[i]->inverse_mass );
+          set_lane( out.asleep, i, b[i]->asleep ? 1.0 : 0.0 );
           set_lane( out.friction, i, b[i]->friction );
           set_lane( out.rolling, i, b[i]->rolling );
         }
@@ -800,14 +807,13 @@ namespace styx {
         F own, other;
       };
 
-      // Sets a line's soft stiffnesses, and holds the stiffnesses it carried between start and cap:
-      // set_pair_stiffness in lanes. `moves` is 1 for a line along which the bodies move, 0 for one
-      // about which they only turn. 0 all of it outside `there`.
+      // Sets a line's soft stiffnesses. `moves` is 1 for a line along which the bodies move, 0 for
+      // one about which they only turn. 0 all of it outside `there`.
       template <class F>
-      STYX_FORCE_INLINE void stiffen(
+      STYX_FORCE_INLINE void soften(
         wide_line<F> &l, const F &moves, const vec3x<F> &ja_own, const vec3x<F> &ja_other,
         const wide_end<F> &own, const wide_end<F> &other, const wide_stiff<F> &share,
-        const typename F::mask &there, fp64 start, fp64 most
+        const typename F::mask &there
       ) {
         const F zero( 0.0 ), one( 1.0 );
         const F k0 = mul_add( own.inverse_mass, moves, dot( ja_own, mul( own.inertia, ja_own ) ) );
@@ -817,11 +823,28 @@ namespace styx {
         const F                s0 = only( both( m0, there ), share.own / pick( m0, k0, one ) );
         const F                s1 = only( both( m1, there ), share.other / pick( m1, k1, one ) );
         // a side that can't move takes the other's
-        const F soft_own = pick( m0, s0, s1 ), soft_other = pick( m1, s1, s0 );
-        l.soft_own   = soft_own;
-        l.soft_other = soft_other;
-        l.own        = lower( higher( l.own, soft_own * F( start ) ), soft_own * F( most ) );
-        l.other      = lower( higher( l.other, soft_other * F( start ) ), soft_other * F( most ) );
+        l.soft_own   = pick( m0, s0, s1 );
+        l.soft_other = pick( m1, s1, s0 );
+      }
+
+      // Where `asleep`, holds the soft stiffnesses down to `rise` times those that the line
+      // carried, if it carried any (avbd_tuning::asleep_growth).
+      template <class F>
+      STYX_FORCE_INLINE void hold_down(
+        wide_line<F> &l, const typename F::mask &asleep, const F &rise
+      ) {
+        const F                zero( 0.0 );
+        const typename F::mask own   = both( asleep, above( l.own, zero ) );
+        const typename F::mask other = both( asleep, above( l.other, zero ) );
+        l.soft_own                   = pick( own, lower( l.soft_own, l.own * rise ), l.soft_own );
+        l.soft_other = pick( other, lower( l.soft_other, l.other * rise ), l.soft_other );
+      }
+
+      // Holds the stiffnesses that a line carried between start and cap.
+      template <class F>
+      STYX_FORCE_INLINE void hold_between( wide_line<F> &l, fp64 start, fp64 most ) {
+        l.own   = lower( higher( l.own, l.soft_own * F( start ) ), l.soft_own * F( most ) );
+        l.other = lower( higher( l.other, l.soft_other * F( start ) ), l.soft_other * F( most ) );
       }
 
       // even_out in lanes, where `hit`.
@@ -985,16 +1008,15 @@ namespace styx {
           p.roll[x].lambda = dot( p.tangent[x], rolled ) * sign * F( keep );
           p.roll[x].own    = pick( is_b, roll[2 + x], roll[x] );
           p.roll[x].other  = pick( is_b, roll[x], roll[2 + x] );
-          stiffen(
-            p.drag[x], one, p.slide_own[x], p.slide_other[x], own, other, share, some, 1, t.most
-          );
-          stiffen(
-            p.roll[x], zero, p.tangent[x], p.tangent[x], own, other, share, some, 1, t.most
-          );
+          soften( p.drag[x], one, p.slide_own[x], p.slide_other[x], own, other, share, some );
+          soften( p.roll[x], zero, p.tangent[x], p.tangent[x], own, other, share, some );
+          hold_between( p.drag[x], 1, t.most );
+          hold_between( p.roll[x], 1, t.most );
         }
         p.twist.own   = pick( is_b, side_b[2], side_a[2] );
         p.twist.other = pick( is_b, side_a[2], side_b[2] );
-        stiffen( p.twist, zero, n, n, own, other, share, some, 1, t.most );
+        soften( p.twist, zero, n, n, own, other, share, some );
+        hold_between( p.twist, 1, t.most );
         // the last step's pushes count less the faster the pair slides (avbd_tuning)
         const vec3x<F> slip   = ( own.velocity + cross( own.angular, centre_own ) ) -
                                 ( other.velocity + cross( other.angular, centre_other ) );
@@ -1002,7 +1024,10 @@ namespace styx {
         const F        speed  = root( dot( across, across ) );
         const F        fade   = lower( higher( F( 2.0 ) - speed / F( t.slide_speed ), zero ), one );
         // the points' stiffnesses, and the bounds that their pushes give (set_friction_bounds)
-        F total = zero, twist = zero, rolling = zero;
+        const mask asleep = above( own.asleep + other.asleep, zero );
+        const bool sleeps = bits_of( asleep ) != 0;
+        const F    rise( ( 1 + t.asleep_growth ) / t.normal_start );
+        F          total = zero, twist = zero, rolling = zero;
         for( uint32 k = 0; k < p.count; ++k ) {
           wide_push<F>  &q     = p.push[k];
           const mask     there = above( counts, F( fp64( k ) ) );
@@ -1010,9 +1035,11 @@ namespace styx {
           const vec3x<F> flat  = mul_take( n, dot( d, n ), d );
           q.lever              = only( there, root( dot( flat, flat ) ) );
           q.last               = q.last * fade;
-          stiffen(
-            q.line, one, q.turn_own, q.turn_other, own, other, share, there, t.normal_start, t.most
-          );
+          soften( q.line, one, q.turn_own, q.turn_other, own, other, share, there );
+          if( sleeps ) {
+            hold_down( q.line, asleep, rise );
+          }
+          hold_between( q.line, t.normal_start, t.most );
           if( hits != 0 ) {
             even_out( q.line, hit, t );
           }

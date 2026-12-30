@@ -18,11 +18,12 @@ namespace styx {
         if( steps >= 1 ) {
           return o;
         }
-        avbd_options out        = o;
-        out.tuning.overlap_left = left_after( o.tuning.overlap_left, steps );
-        out.tuning.slip_left    = left_after( o.tuning.slip_left, steps );
-        out.tuning.normal_fade  = o.tuning.normal_fade * steps;
-        out.stop_at             = o.stop_at * steps * steps;
+        avbd_options out         = o;
+        out.tuning.overlap_left  = left_after( o.tuning.overlap_left, steps );
+        out.tuning.slip_left     = left_after( o.tuning.slip_left, steps );
+        out.tuning.normal_fade   = o.tuning.normal_fade * steps;
+        out.tuning.asleep_growth = o.tuning.asleep_growth * steps;
+        out.stop_at              = o.stop_at * steps * steps;
         return out;
       }
     } // namespace helpers

@@ -35,6 +35,11 @@ namespace styx {
       fp64 most          = 1e6;
       fp64 normal_fade = 0.001; // the share of a normal's that fades per step, for each iteration;
                                 // less in a step shorter than 1/60 s, by its length
+      // Beside a body that sleeps the start may rise no more than by this share per step; less in a
+      // shorter one, too. A sleeper is static, so when a light one falls asleep under a heavy one,
+      // the start is all at once that of the heavy one's mass. The overlap that carried it would
+      // then throw it off. Much faster is felt as a push, and wakes the sleeper again.
+      fp64 asleep_growth = 0.03;
       // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
       // evenly, else lighter neighbours get less of it. The bodies that touch it, straight or
       // through others, then take more passes (avbd_options).
