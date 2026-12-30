@@ -613,6 +613,13 @@
       "cpu": "oldest"
     },
     {
+      "step": "combined-shapes",
+      "description": "Several convex parts in one body: their poses about the common centre of mass, the mass, and finding which parts of two bodies may touch, by a list or a tree, in one body's frame or in both, in explorations/combined_shapes",
+      "source": "explorations/combined_shapes/main.cpp",
+      "levels": ["v4", "v3", "v1", "neon"],
+      "cpu": "oldest"
+    },
+    {
       "step": "hull-cut",
       "description": "A convex hull cut by planes inside a frame, straight on its faces against building each piece again with make_hull_data: planes in awkward places, pieces cut again and again, the time for one plane and for breaking a hull into cells, in explorations/hull_cut",
       "source": "explorations/hull_cut/main.cpp",
