@@ -13,15 +13,16 @@ namespace styx {
       // m: how far along a direction the pieces are looked at. Well below a piece's size.
       constexpr fp64 seam_probe = 2 * linear_slop;
 
-      // A contact as body m has it: the other body, and the normal towards m.
+      // A contact as body m has it: the other body and which of its shapes, and the normal towards
+      // m.
       struct contact_side {
-        uint32 other;
+        uint32 other, part;
         vec3   normal;
       };
       inline contact_side side_of( const contact_set &s, uint32 i, uint32 m ) {
         const contact_key &c = s.keys[i];
         const vec3        &n = s.manifolds[i].normal;
-        return c.a == m ? contact_side{ c.b, n } : contact_side{ c.a, -n };
+        return c.a == m ? contact_side{ c.b, c.part_b, n } : contact_side{ c.a, c.part_a, -n };
       }
 
       // Point k of body m's contact i, on the other body's surface.
@@ -37,21 +38,26 @@ namespace styx {
         const seam_options &o
       ) {
         const contact_side p = side_of( w.contacts, i, m ), q = side_of( w.contacts, j, m );
-        const fp64         along  = dot( p.normal, q.normal );
-        const vec3         across = q.normal - p.normal * along;
-        const fp64         sine   = len( across );
+        if( p.other == q.other && p.part == q.part ) {
+          return 0; // m touches it with several of its own shapes
+        }
+        const fp64 along  = dot( p.normal, q.normal );
+        const vec3 across = q.normal - p.normal * along;
+        const fp64 sine   = len( across );
         // Normals within 0.8 degrees agree; straight against each other they squeeze the body.
         if( along > 0.9999 || sine < 1e-9 ) {
           return 0;
         }
-        const fp64                 step  = o.step + linear_slop * 1e-3; // above the rounding
-        const vec3                 up    = across / sine;
-        const vec3                 into  = ( q.normal * along - p.normal ) / sine; // along Q, to P
-        const vec3                 touch = point_on_other( w.contacts, j, m, 0 );
-        const geometric::axis_box &box   = box_at( boxes, q.other, w.bodies[q.other], 0 );
-        const geometric::shape     sp    = shape_of( w.bodies[p.other] );
-        const geometric::shape     sq    = shape_of( w.bodies[q.other] );
-        uint32                     covered = 0;
+        const fp64                step    = o.step + linear_slop * 1e-3; // above the rounding
+        const vec3                up      = across / sine;
+        const vec3                into    = ( q.normal * along - p.normal ) / sine; // along Q, to P
+        const vec3                touch   = point_on_other( w.contacts, j, m, 0 );
+        const geometric::shape    sp      = shape_of( w.bodies[p.other], p.part );
+        const geometric::shape    sq      = shape_of( w.bodies[q.other], q.part );
+        const geometric::axis_box box     = w.bodies[q.other].combined != nullptr ?
+                                              box_of( sq ) :
+                                              box_at( boxes, q.other, w.bodies[q.other], 0 );
+        uint32                    covered = 0;
         for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
           if( ( open >> k & 1u ) == 0 ) {
             continue;
@@ -159,6 +165,30 @@ namespace styx {
           }
           cover[first] = not_covered;
         }
+      }
+
+      // The same for the contacts from i to `end`, those of body m with one other that moves too:
+      // of what that one is made of, a part may cover another. Those covered already stay so.
+      inline void cover_parts(
+        world &w, uint32 m, uint32 i, uint32 end, search_boxes &boxes, const seam_options &o,
+        uint32 *cover, uint32 *seen, mem::arena_ref scratch
+      ) {
+        if( w.bodies[side_of( w.contacts, i, m ).other].combined == nullptr ) {
+          return;
+        }
+        const usize mark = scratch.pos();
+        uint32     *own  = scratch.push_array<uint32>( end - i );
+        usize       held = 0;
+        for( ; i < end; ++i ) {
+          if( cover[i] == not_covered ) {
+            seen[i]     = 0;
+            own[held++] = i;
+          }
+        }
+        const col::slice<const uint32> list{ own, held };
+        find_covers( w, m, list, boxes, o, cover );
+        open_rings( w, m, list, cover, seen );
+        scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers
   } // namespace physics

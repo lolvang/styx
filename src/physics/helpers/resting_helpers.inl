@@ -103,14 +103,14 @@ namespace styx {
         return c.next[c.contact.key.a == slot ? 0 : 1];
       }
 
-      // Where the contact lies that a pair had when it was set aside, or no_contact.
-      inline uint32 resting_contact_of( const world &w, uint32 a, uint32 b ) {
+      // Where the contact lies that two shapes had when it was set aside, or no_contact.
+      inline uint32 resting_contact_of( const world &w, const body_parts &p ) {
         for( uint32 side = 0; side < 2; ++side ) {
-          const uint32 slot = side == 0 ? a : b;
+          const uint32 slot = side == 0 ? p.a : p.b;
           for( uint32 at = w.resting.first[slot]; at != no_contact;
                at        = next_resting( w, at, slot ) ) {
             const contact_key &c = w.resting.items[at].contact.key;
-            if( c.a == a && c.b == b ) {
+            if( c.a == p.a && c.b == p.b && c.part_a == p.part_a && c.part_b == p.part_b ) {
               return at;
             }
           }

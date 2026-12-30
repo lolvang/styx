@@ -60,9 +60,13 @@ def read_record(path: pathlib.Path) -> dict:
             scene["roams"] = True
         elif kind == "body":
             scene["bodies"].append({"colour": int(words[0]), **shape(words[1:])})
+            last = scene["bodies"][-1]
         elif kind == "fixed":
             pose = [float(v) for v in words[1:8]]
             scene["fixed"].append({"colour": int(words[0]), "pose": pose, **shape(words[8:])})
+            last = scene["fixed"][-1]
+        elif kind == "part":
+            last.setdefault("parts", []).append({"pose": [float(v) for v in words[:7]], **shape(words[7:])})
         elif kind == "run":
             scene["runs"].append({"name": rest})
         elif kind == "frames":

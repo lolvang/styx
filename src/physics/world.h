@@ -31,7 +31,8 @@ namespace styx {
       quat rotation; // of length 1
     };
 
-    // A rigid body: a shape with a mass. Its position is its shape's, and so its centre of mass.
+    // A rigid body: a shape with a mass, or several shapes that hold together
+    // (geometric/combined.h). Its position is its shape's, and so its centre of mass.
     //
     // The fields are for the caller to read and write between steps: move a body, set its
     // velocity or change its friction. The mass goes with the inertia: set them together or not at
@@ -46,11 +47,14 @@ namespace styx {
       // The caller's own number for the body, 0 at first, which nothing here reads: it goes along
       // when the body is stored and comes back with it (storing.h), as an id can't
       uint64 lasting_id;
-      mat3   inertia_local;         // about the centre of mass, in the body's frame
-      mat3   inverse_inertia_local; // 0 for a static body, and while asleep
-      mat3   inverse_inertia;       // in the world; each step sets it from the rotation
+      // its parts when it has several, else nullptr; borrowed as a hull is. It lies here, away from
+      // core, in what would else be padding
+      const geometric::combined_shape *combined;
+      mat3 inertia_local;         // about the centre of mass, in the body's frame
+      mat3 inverse_inertia_local; // 0 for a static body, and while asleep
+      mat3 inverse_inertia;       // in the world; each step sets it from the rotation
       // the body's shape without its placement (shape_of gives the whole); a hull is borrowed and
-      // must outlive the body
+      // must outlive the body. A point when it is of several parts
       geometric::shape_core core;
       fp64                  friction;    // two bodies touch with the root of their product
       fp64                  restitution; // and with the larger of these: 0 no bounce, 1 all of it
@@ -144,10 +148,12 @@ namespace styx {
     // (find_contacts, contacts.h). What there is to know about one is split by who needs it, so
     // that each part of a step reads only its own.
 
-    // Which bodies, and what contact of the search before it continues.
+    // Which bodies, and what contact of the search before it continues. Bodies of several parts
+    // have a contact for each two parts that touch.
     struct contact_key {
       uint32 a, b;                       // the bodies' slots, a below b
       uint32 generation_a, generation_b; // and which bodies had them
+      uint16 part_a, part_b;             // which part of each; 0 for a body of one shape
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
@@ -216,7 +222,8 @@ namespace styx {
       fp32 impulse; // N s
     };
 
-    // The contacts of one search, sorted by a, then b: contact i has place i in every array.
+    // The contacts of one search, sorted by a, then b, then their parts: contact i has place i in
+    // every array.
     struct contact_set {
       contact_key                 *keys;
       contact_manifold            *manifolds;
@@ -349,6 +356,8 @@ namespace styx {
       fp64                              friction         = 0.6; // as body's, and these two
       fp64                              restitution      = 0;
       fp64                              rolling          = 0;
+      // in place of the shape's core: the body is of these parts, placed where the shape is
+      const geometric::combined_shape *combined = nullptr;
     };
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,
@@ -376,6 +385,13 @@ namespace styx {
       mem::arena_ref scratch
     );
     body_id add_body( world &w, const new_body &b, mem::arena_ref scratch );
+
+    // One body of several parts (geometric::make_combined), which it borrows as it does a hull.
+    // Its mass is the parts' times the density: when they were combined with densities of their
+    // own, in kg/m^3, that is 1.
+    body_id add_body(
+      world &w, const geometric::combined_placed &c, fp64 density, mem::arena_ref scratch
+    );
 
     // The same for many bodies at once, such as the pieces of one that broke or a new part of the
     // world: they get the slots that add_body would give them in the same order, and the world
@@ -443,8 +459,10 @@ namespace styx {
     // the bodies. All that follows is the same to the bit.
     void update_boxes( world &w, mem::arena_ref scratch, thr::worker *threads = nullptr );
 
-    // The body's shape where it is now.
-    geometric::shape shape_of( const body &b );
+    // How many shapes the body has: 1, or its parts.
+    uint32 part_count( const body &b );
+    // One of the body's shapes where it is now. One without parts has only the first.
+    geometric::shape shape_of( const body &b, uint32 part = 0 );
 
     // Whether nothing ever moves the body: it has no mass, and isn't merely asleep.
     bool is_static( const body &b );

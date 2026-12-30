@@ -4,6 +4,7 @@
 
 #include "../collections/layout.h"
 #include "axis_box.h"
+#include "combined.h"
 #include "hull.h"
 #include "shape.h"
 
@@ -150,6 +151,15 @@ namespace styx {
       STYX_LAYOUT_TYPE( h, axis_boxf );
       STYX_LAYOUT_FIELD( h, axis_boxf, lower );
       STYX_LAYOUT_FIELD( h, axis_boxf, upper );
+      STYX_LAYOUT_TYPE( h, combined_shape );
+      STYX_LAYOUT_FIELD( h, combined_shape, parts );
+      STYX_LAYOUT_FIELD( h, combined_shape, bounds );
+      STYX_LAYOUT_FIELD( h, combined_shape, nodes );
+      STYX_LAYOUT_FIELD( h, combined_shape, count );
+      STYX_LAYOUT_FIELD( h, combined_shape, node_count );
+      STYX_LAYOUT_FIELD( h, combined_shape, box );
+      STYX_LAYOUT_FIELD( h, combined_shape, bound );
+      STYX_LAYOUT_FIELD( h, combined_shape, mass );
       STYX_LAYOUT_TYPE( h, box_node );
       STYX_LAYOUT_FIELD( h, box_node, lower );
       STYX_LAYOUT_FIELD( h, box_node, upper );

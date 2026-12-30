@@ -96,9 +96,11 @@ namespace styx {
       mem::byte_stream s = mem::read_stream( l.bytes.data, l.bytes.count );
       s.at               = l.at;
       for( uint32 n = 0; n < most && l.loaded < l.bodies; ++n ) {
-        const usize          mark = scratch.pos();
-        helpers::stored_body r    = helpers::read_body( s, l.loaded );
-        r.b.core                  = geometric::read_core( s, l.hulls ).core;
+        const usize                    mark = scratch.pos();
+        helpers::stored_body           r    = helpers::read_body( s, l.loaded );
+        const geometric::read_core_res of   = geometric::read_core( s, l.hulls );
+        r.b.core                            = of.core;
+        r.b.combined                        = of.combined;
         r.b.position += l.origin.at;
         const body_id id = helpers::put_body( w, r, scratch );
         l.ids[l.loaded]  = id;

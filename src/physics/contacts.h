@@ -91,7 +91,8 @@ namespace styx {
     // turns, a quarter more when it needs more than before, and sizeof( resting_contact ) per
     // contact set aside from the third. Scratch is given back: 60 KB for one pair's manifold at a
     // time, or 90 KB with hulls of 128 vertices, 14 bytes per body, and when an island wakes its
-    // pairs and all others once more, 8 bytes each.
+    // pairs and all others once more, 8 bytes each. A pair of parts takes 12 bytes, and where a
+    // body has several up to 24 more.
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.

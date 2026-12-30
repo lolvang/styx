@@ -194,5 +194,30 @@ namespace styx {
       CHECK( height == Approx( 4 ) );
       CHECK( touched.count == 1 );
     }
+
+    TEST_CASE( "physics_readme_parts" ) {
+      mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 28 );
+      contact_arenas     contacts;
+      physics::world     w =
+        physics::make_world( 10, 0, arena, contacts.a, contacts.b, contacts.resting );
+
+      geometric::shape parts[5];
+      parts[0] =
+        geometric::make_box( vec3( 0, 0.95, 0 ), quat::identity(), vec3( 0.8, 0.05, 0.5 ) );
+      for( uint32 i = 0; i < 4; ++i ) {
+        const vec3 leg( i & 1 ? 0.7 : -0.7, 0.45, i & 2 ? 0.4 : -0.4 );
+        parts[1 + i] = geometric::make_box( leg, quat::identity(), vec3( 0.05, 0.45, 0.05 ) );
+      }
+      geometric::combined_placed table = geometric::make_combined( parts, 5, arena, scratch );
+      physics::body_id           d     = physics::add_body( w, table, 600, scratch );
+
+      table.position = table.position + vec3( 3, 0, 0 );
+      physics::add_body( w, table, 600, scratch ); // another one, of the same parts
+
+      const physics::body &b = *physics::find_body( w, d );
+      CHECK( physics::part_count( b ) == 5 );
+      CHECK( len( physics::shape_of( b, 1 ).position - parts[1].position ) < 1e-12 );
+      CHECK( w.body_count == 2 );
+    }
   } // namespace physics_test
 } // namespace styx

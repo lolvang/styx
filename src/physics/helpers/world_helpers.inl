@@ -43,6 +43,26 @@ namespace styx {
         return r * b.inverse_inertia_local * transpose( r );
       }
 
+      // Two shapes that may touch: which bodies, and which part of each.
+      struct body_parts {
+        uint32 a, b; // slots, a below b
+        uint16 part_a, part_b;
+      };
+
+      // The parts of a body that has several, where they are.
+      inline geometric::combined_placed placed_parts( const body &b ) {
+        return geometric::combined_placed{ b.position, b.rotation, b.combined };
+      }
+
+      // Gives a body its shape.
+      inline void set_shape(
+        body &b, const geometric::shape_core &core, const geometric::combined_shape *combined
+      ) {
+        b.core     = combined != nullptr ? geometric::make_point( b.position ).core : core;
+        b.combined = combined;
+        b.bound    = combined != nullptr ? combined->bound : geometric::bound_of( core );
+      }
+
       // What a slot holds while it is free: a static point, so a loop over all slots does nothing
       // with it.
       inline body free_body( uint32 generation ) {
@@ -57,6 +77,7 @@ namespace styx {
         b.inverse_inertia_local       = mat3( 0.0 );
         b.inverse_inertia             = mat3( 0.0 );
         b.core                        = geometric::make_point( b.position ).core;
+        b.combined                    = nullptr;
         b.friction                    = 0;
         b.restitution                 = 0;
         b.rolling                     = 0;

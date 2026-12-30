@@ -37,6 +37,19 @@ namespace styx {
         helpers::find_covers( w, m, own, boxes, o, cover );
         helpers::open_rings( w, m, own, cover, seen );
       }
+      // several contacts of two bodies are of the parts of one or both
+      for( uint32 i = 0; i < count; ) {
+        const contact_key &c   = w.contacts.keys[i];
+        uint32             end = i + 1;
+        while( end < count && w.contacts.keys[end].a == c.a && w.contacts.keys[end].b == c.b ) {
+          ++end;
+        }
+        if( end - i > 1 && !is_static( w.bodies[c.a] ) && !is_static( w.bodies[c.b] ) ) {
+          helpers::cover_parts( w, c.a, i, end, boxes, o, cover, seen, scratch );
+          helpers::cover_parts( w, c.b, i, end, boxes, o, cover, seen, scratch );
+        }
+        i = end;
+      }
       uint32 kept = 0;
       for( uint32 i = 0; i < count; ++i ) {
         if( cover[i] != helpers::not_covered ) {

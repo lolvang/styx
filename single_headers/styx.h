@@ -37095,10 +37095,14 @@ namespace styx {
 
     // How a shape moves over a cast: its position goes straight by `move`, while it turns about its
     // position by the vector `turn` (its axis, as long as the angle in radians), at even speeds.
+    //
+    // A part of something larger turns about that one's middle instead: `about` says where that is,
+    // from the shape's position at the start. It is then what goes straight by `move`.
     struct shape_motion {
       vec3 move;
       vec3 turn;
-      fp64 arm; // no point of the core is further from the position than this
+      fp64 arm; // no point of the core is further from what it turns about than this
+      vec3 about = vec3( 0, 0, 0 );
     };
 
     // The arm comes from the core, a search through all points of a hull. One that is kept, such as
@@ -37160,11 +37164,17 @@ namespace styx {
 namespace styx {
   namespace geometric {
     namespace helpers {
+      // A turn about its own axis moves nothing of a round shape, but only if that goes through
+      // what it turns about.
+      inline bool turns_round( const shape &s, const shape_motion &m ) {
+        return is_round( s.core.type ) && dot( m.about, m.about ) == 0;
+      }
+
       // How far at most turning takes any point of the shape over the whole motion: a turn about
       // its own axis moves nothing of a round shape.
       inline fp64 most_turned( const shape &s, const shape_motion &m ) {
         vec3 turn = m.turn;
-        if( is_round( s.core.type ) ) {
+        if( turns_round( s, m ) ) {
           const vec3 axle = rotate( vec3( 0, 1, 0 ), s.rotation );
           turn            = turn - axle * dot( turn, axle );
         }
@@ -37174,12 +37184,20 @@ namespace styx {
       // The same along a direction n of length 1: a turn about n moves nothing along it. A round
       // shape's own axis turns with it, so only the whole bound holds there.
       inline fp64 turned_along( const shape &s, const shape_motion &m, fp64 most, const vec3 &n ) {
-        return is_round( s.core.type ) ? most :
-                                         std::fmin( most, len( cross( m.turn, n ) ) * m.arm );
+        return turns_round( s, m ) ? most : std::fmin( most, len( cross( m.turn, n ) ) * m.arm );
+      }
+
+      inline vec3 position_at( const shape &s, const shape_motion &m, fp64 time ) {
+        const vec3 straight = s.position + m.move * time;
+        if( dot( m.about, m.about ) == 0 ) {
+          return straight;
+        }
+        return straight + m.about -
+               rotate( m.about, rotation_step( quat::identity(), m.turn, time ) );
       }
 
       inline void place_at( gjk_shape &g, const shape &s, const shape_motion &m, fp64 time ) {
-        g.position = s.position + m.move * time;
+        g.position = position_at( s, m, time );
         if( m.arm > 0 ) {
           g.rotation = mat3( rotation_step( s.rotation, m.turn, time ) );
         }
@@ -37355,14 +37373,13 @@ namespace styx {
   namespace geometric {
     inline shape_motion make_motion( const shape &s, const vec3 &move, const vec3 &turn ) {
       const bool turns = turn.x != 0 || turn.y != 0 || turn.z != 0;
-      return shape_motion{
-        move, turn, turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0
-      };
+      const fp64 arm   = turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0;
+      return shape_motion{ move, turn, arm };
     }
 
     inline shape shape_at( const shape &s, const shape_motion &m, fp64 time ) {
       shape r    = s;
-      r.position = s.position + m.move * time;
+      r.position = helpers::position_at( s, m, time );
       r.rotation = rotation_step( s.rotation, m.turn, time );
       return r;
     }
@@ -37394,6 +37411,731 @@ namespace styx {
         time = std::fmin( time + c.distance / -dot( move, c.normal ), 1.0 );
       }
       return ray_res{ c.status, time, from + move * time, c.normal };
+    }
+  } // namespace geometric
+} // namespace styx
+
+
+#if defined( _MSC_VER )
+// MSVC warns of the padding that the alignment of mat3 and quat gives.
+#pragma warning( push )
+#pragma warning( disable : 4324 )
+#endif
+
+namespace styx {
+  namespace geometric {
+    // Several convex shapes that hold together as one, for what isn't convex: a table, a bowl, a
+    // block with a crater in it.
+    //
+    //   const shape table[5] = { top, leg, leg, leg, leg }; // where they are in any one space
+    //   const combined_placed t = make_combined( table, 5, arena, scratch );
+    //
+    // A core is centred on its centre of mass, and a shape says where that is. Here it is the same
+    // twice over: each part is a shape, placed in the combined shape's own space, whose origin is
+    // the centre of mass of all the parts together.
+    //
+    // Parts should touch or overlap little: where two overlap, the mass counts twice.
+    //
+    // The queries on shapes take convex ones only. Two combined shapes touch where their parts do,
+    // which can be in many places, so a caller asks which parts are close (find_part_pairs) and
+    // then contact() or manifold() for each pair of them.
+    struct combined_shape {
+      const shape    *parts;
+      const fp64     *bounds; // per part: none of its points is further from the origin
+      const box_node *nodes;  // a tree of the parts' boxes: the root first, each before those below
+                              // it. A child is a node, or box_leaf | a part's number
+      uint32          count, node_count;
+      axis_box        box;   // of all the parts
+      fp64            bound; // no point is further from the origin
+      mass_properties mass;  // of all the parts, per unit density; the centre is 0
+    };
+
+    // One placed in the world, as a shape is a placed core. It borrows the parts, which must
+    // outlive it: many can share them.
+    struct combined_placed {
+      vec3                  position; // where its origin, its centre of mass, is
+      quat                  rotation; // of length 1
+      const combined_shape *combined;
+    };
+
+    // The most parts that one can have.
+    constexpr uint32 most_parts = 65535;
+    constexpr uint32 no_part    = 0xFFFFFFFFu;
+
+    // Makes one of parts that are placed in the same space, and says where in it that is: its
+    // position is their common centre of mass, its rotation none. So a body made of it lies where
+    // the parts did.
+    //
+    // densities, one for each part, tells how heavy they are to each other; nullptr for all the
+    // same. The mass of a rounded hull is shape_mass_estimate's. Parts without any volume count by
+    // where their boxes are, and the whole then has none.
+    //
+    // The hulls stay the caller's: only the parts are copied. Takes sizeof( shape ) + 8 bytes per
+    // part from `out`, at most 224 more for each, and sizeof( combined_shape ). Scratch holds up
+    // to 260 bytes per part and is given back. About 0.1 us per part.
+    combined_placed make_combined(
+      const shape *parts, uint32 count, mem::arena_ref out, mem::arena_ref scratch,
+      const fp64 *densities = nullptr
+    );
+
+    // A part where it is in the world.
+    shape part_of( const combined_placed &c, uint32 part );
+
+    // A box that holds it: the eight boxes of the root turned, not the smallest one.
+    axis_box box_of( const combined_placed &c );
+
+    // How near parts are looked for: within `reach` of each other now, or on the way if A goes by
+    // move_a and B by move_b, or only one of them does.
+    struct parts_reach {
+      fp64 reach  = 0;
+      vec3 move_a = vec3( 0, 0, 0 );
+      vec3 move_b = vec3( 0, 0, 0 );
+    };
+
+    // The parts of A that may be so near to a convex shape B, by their boxes: rising, and none is
+    // missed. The boxes are compared both along A's axes and along B's own, so that a floor that A
+    // stands askew on isn't near to all of it.
+    //
+    // The list is the arena's last block, for the caller to give back: 4 bytes for each, and up to
+    // twice that and 256 more while it is made.
+    col::slice<uint32> find_parts(
+      const combined_placed &a, const shape &b, const parts_reach &r, mem::arena_ref arena
+    );
+
+    // The same for two combined ones: pairs of their parts, sorted by A's, then B's. The arena's
+    // last block, with a list of some of B's parts before it.
+    struct part_pair {
+      uint32 a, b;
+    };
+    col::slice<part_pair> find_part_pairs(
+      const combined_placed &a, const combined_placed &b, const parts_reach &r, mem::arena_ref arena
+    );
+
+    // The part that a ray or a moving shape meets first, the lowest of those met at once, and how
+    // (cast_ray, cast). The combined shape stands still. no_part, and missed, when it meets none.
+    struct part_ray {
+      uint32  part;
+      ray_res hit;
+    };
+    struct part_cast {
+      uint32   part;
+      cast_res hit;
+    };
+    part_ray  cast_ray( const vec3 &from, const vec3 &move, const combined_placed &c );
+    part_cast cast(
+      const shape &a, const shape_motion &move_a, const combined_placed &b,
+      const cast_options &o = cast_options()
+    );
+
+    // The part closest to a shape of those within `reach` of it, and distance( s, part ). Any part
+    // whose core overlaps the shape's is closer than one that doesn't. The status is gjk_beyond,
+    // and there is no part, when none is within the reach.
+    struct part_distance {
+      uint32       part;
+      distance_res d;
+    };
+    part_distance distance_within( const shape &s, const combined_placed &c, fp64 reach );
+  } // namespace geometric
+} // namespace styx
+
+#if defined( _MSC_VER )
+#pragma warning( pop )
+#endif
+
+#include <cmath>
+
+
+// Internals of combined.inl (namespace styx::geometric::helpers, not part of the API).
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // ---- Making the tree ----
+
+      struct part_tree {
+        const axis_box *boxes; // per part
+        uint32         *index; // the parts, in the order that they come in the tree
+        box_node       *nodes;
+        uint32          count;
+      };
+
+      struct by_middle {
+        const axis_box *boxes;
+        uint32          axis;
+        bool            before( uint32 a, uint32 b ) const {
+          const fp64 ma = boxes[a].lower.a[axis] + boxes[a].upper.a[axis];
+          const fp64 mb = boxes[b].lower.a[axis] + boxes[b].upper.a[axis];
+          return ma < mb || ( ma == mb && a < b );
+        }
+      };
+
+      inline axis_box box_of_parts( const part_tree &t, uint32 from, uint32 count ) {
+        axis_box b = t.boxes[t.index[from]];
+        for( uint32 i = 1; i < count; ++i ) {
+          b = joined( b, t.boxes[t.index[from + i]] );
+        }
+        return b;
+      }
+
+      inline void put_child( box_node &n, uint32 j, const axis_boxf &b, uint32 child ) {
+        for( uint32 k = 0; k < 3; ++k ) {
+          n.lower[k][j] = b.lower.a[k];
+          n.upper[k][j] = b.upper.a[k];
+        }
+        n.child[j] = child;
+      }
+
+      // Puts the k first of n parts, by their middles along an axis, before the others: in about n
+      // steps, where sorting them all would take n log n.
+      inline void first_to_front( uint32 *index, uint32 n, uint32 k, const by_middle &order ) {
+        uint32 low = 0, high = n - 1;
+        while( low < high ) {
+          const uint32 pivot = index[low + ( high - low ) / 2];
+          uint32       i = low, j = high;
+          while( i <= j ) {
+            while( order.before( index[i], pivot ) ) {
+              ++i;
+            }
+            while( order.before( pivot, index[j] ) ) {
+              --j;
+            }
+            if( i <= j ) {
+              util::swap( index[i], index[j] );
+              ++i;
+              if( j == 0 ) {
+                break;
+              }
+              --j;
+            }
+          }
+          if( k <= j ) {
+            high = j;
+          } else if( k >= i ) {
+            low = i;
+          } else {
+            return;
+          }
+        }
+      }
+
+      // Makes the node of index[from, from + count) and all below it, and returns its number. The
+      // group with the most parts is split across its longest side until there are eight, or each
+      // fits in a node.
+      inline uint32 make_part_node( part_tree &t, uint32 from, uint32 count ) {
+        const uint32 at = t.count++;
+        for( uint32 j = 0; j < 8; ++j ) {
+          put_child( t.nodes[at], j, empty_box(), no_box );
+        }
+        if( count <= 8 ) {
+          for( uint32 j = 0; j < count; ++j ) {
+            const uint32 part = t.index[from + j];
+            put_child( t.nodes[at], j, rounded_out( t.boxes[part] ), box_leaf | part );
+          }
+          return at;
+        }
+        uint32 first[8] = { from }, held[8] = { count }, groups = 1;
+        while( groups < 8 ) {
+          uint32 most = 0;
+          for( uint32 g = 1; g < groups; ++g ) {
+            most = held[g] > held[most] ? g : most;
+          }
+          if( held[most] <= 8 ) {
+            break;
+          }
+          const axis_box b    = box_of_parts( t, first[most], held[most] );
+          const vec3     size = b.upper - b.lower;
+          const uint32   axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
+          const uint32 below  = ( held[most] / 2 + 7 ) / 8 * 8; // full nodes, less than all of them
+          first_to_front( t.index + first[most], held[most], below, by_middle{ t.boxes, axis } );
+          first[groups] = first[most] + below;
+          held[groups]  = held[most] - below;
+          held[most]    = below;
+          ++groups;
+        }
+        for( uint32 g = 0; g < groups; ++g ) {
+          const axis_boxf b     = rounded_out( box_of_parts( t, first[g], held[g] ) );
+          const uint32    child = make_part_node( t, first[g], held[g] );
+          put_child( t.nodes[at], g, b, child );
+        }
+        return at;
+      }
+
+      // ---- Mass ----
+
+      // The mass of all the parts together, by the parallel axis theorem; without a volume the
+      // middle of all their boxes for a centre.
+      inline mass_properties mass_of_parts(
+        const shape *parts, const fp64 *densities, uint32 count, mem::arena_ref scratch
+      ) {
+        mass_properties  m    = { 0, vec3( 0, 0, 0 ), mat3( 0.0 ) };
+        const usize      mark = scratch.pos();
+        mass_properties *own  = scratch.push_array<mass_properties>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          own[i]           = shape_mass_estimate( parts[i].core, scratch );
+          const fp64 dense = densities != nullptr ? densities[i] : 1;
+          own[i].centre    = parts[i].position + rotate( own[i].centre, parts[i].rotation );
+          own[i].volume *= dense;
+          own[i].inertia *= dense;
+          m.volume += own[i].volume;
+          m.centre += own[i].centre * own[i].volume;
+        }
+        if( m.volume > 0 ) {
+          m.centre = m.centre / m.volume;
+          for( uint32 i = 0; i < count; ++i ) {
+            const mat3 r  = mat3( parts[i].rotation );
+            const vec3 d  = own[i].centre - m.centre;
+            const vec3 md = d * own[i].volume;
+            const fp64 dd = dot( d, md );
+            // clang-format off
+            const mat3 away(
+              dd - md.x * d.x,     -md.x * d.y,     -md.x * d.z,
+                  -md.y * d.x, dd - md.y * d.y,     -md.y * d.z,
+                  -md.z * d.x,     -md.z * d.y, dd - md.z * d.z
+            );
+            // clang-format on
+            m.inertia += r * own[i].inertia * transpose( r ) + away;
+          }
+        } else if( count > 0 ) {
+          axis_box b = box_of( parts[0] );
+          for( uint32 i = 1; i < count; ++i ) {
+            b = joined( b, box_of( parts[i] ) );
+          }
+          m.centre = ( b.lower + b.upper ) * 0.5;
+        }
+        scratch.pop( scratch.pos() - mark );
+        return m;
+      }
+
+      // ---- Which parts are near ----
+
+      // A box in the space of a combined shape's own that parts are looked for in, and the same
+      // box in the space of what it is of: the way there, and the box, by its middle and half
+      // sizes.
+      struct part_search {
+        axis_boxf here;
+        fp32      turn[3][3], size[3][3], at[3]; // size: turn without its signs
+        fp32      half[3];                       // the middle is taken from `at`
+      };
+
+      // How B goes as seen from A, in A's space: both move, only A or only B.
+      struct part_ways {
+        vec3 both, only_a, only_b;
+      };
+      inline part_ways ways_of( const parts_reach &r, const quat &rotation_a ) {
+        const quat back = conj( rotation_a );
+        const vec3 a = rotate( r.move_a, back ), b = rotate( r.move_b, back );
+        part_ways  w;
+        w.both   = b - a;
+        w.only_a = -a;
+        w.only_b = b;
+        return w;
+      }
+
+      // A box with all that it passes over as it goes any of the ways.
+      inline axis_box swept_by( const axis_box &b, const part_ways &w ) {
+        const vec3 none( 0, 0, 0 );
+        axis_box   r;
+        r.lower = b.lower + emin( emin( w.both, w.only_a ), emin( w.only_b, none ) );
+        r.upper = b.upper + emax( emax( w.both, w.only_a ), emax( w.only_b, none ) );
+        return r;
+      }
+
+      // For what lies at `position` and `rotation` in the combined shape's space, with the box
+      // `here` in that space and `there` in its own.
+      inline part_search search_for(
+        const vec3 &position, const quat &rotation, const axis_box &here, const axis_box &own,
+        const part_ways &ways, fp64 reach
+      ) {
+        part_search s;
+        const quat  back = conj( rotation );
+        const mat3  m    = mat3( back );
+        const vec3  at   = rotate( -position, back );
+        part_ways   turned;
+        turned.both           = rotate( ways.both, back );
+        turned.only_a         = rotate( ways.only_a, back );
+        turned.only_b         = rotate( ways.only_b, back );
+        const axis_box there  = swept_by( own, turned );
+        const vec3     half   = ( there.upper - there.lower ) * 0.5;
+        const vec3     middle = ( there.upper + there.lower ) * 0.5;
+        // for the rounding of floats, a millionth of how far away what meets it can be
+        const fp64 slack = reach + 1e-6 * ( len( position ) + len( half ) + len( middle ) );
+        for( uint32 r = 0; r < 3; ++r ) {
+          for( uint32 c = 0; c < 3; ++c ) {
+            s.turn[r][c] = fp32( m( r, c ) );
+            s.size[r][c] = std::fabs( s.turn[r][c] );
+          }
+          s.at[r]   = fp32( at.a[r] - middle.a[r] );
+          s.half[r] = fp32( half.a[r] + slack );
+        }
+        s.here = rounded_out( grown( swept_by( here, ways ), reach ) );
+        return s;
+      }
+
+      // Which of the node's boxes, turned into that other space, meet the box there, as bits. May
+      // have those of empty places. Loops that compilers make vectors of.
+      inline uint32 boxes_met_there( const box_node &n, const part_search &s ) {
+        fp32 middle[3][8], half[3][8], gap[8];
+        for( uint32 k = 0; k < 3; ++k ) {
+          for( uint32 j = 0; j < 8; ++j ) {
+            middle[k][j] = ( n.lower[k][j] + n.upper[k][j] ) * 0.5f;
+            half[k][j]   = ( n.upper[k][j] - n.lower[k][j] ) * 0.5f;
+          }
+        }
+        for( uint32 j = 0; j < 8; ++j ) {
+          gap[j] = -1;
+        }
+        for( uint32 k = 0; k < 3; ++k ) {
+          const fp32 *t = s.turn[k], *u = s.size[k], at = s.at[k], own = s.half[k];
+          for( uint32 j = 0; j < 8; ++j ) {
+            const fp32 way  = t[0] * middle[0][j] + t[1] * middle[1][j] + t[2] * middle[2][j] + at;
+            const fp32 room = u[0] * half[0][j] + u[1] * half[1][j] + u[2] * half[2][j] + own;
+            const fp32 over = std::fabs( way ) - room;
+            gap[j]          = over > gap[j] ? over : gap[j];
+          }
+        }
+        uint32 bits = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          bits |= uint32( gap[j] <= 0 ) << j;
+        }
+        return bits;
+      }
+
+      // Adds the parts whose boxes meet both. No tree of most_parts is more than 8 nodes deep, and
+      // each leaves up to 7 to come back to.
+      inline void find_in_parts( const combined_shape &c, const part_search &s, slot_list &out ) {
+        uint32 stack[64], top = 0;
+        stack[top++] = 0;
+        while( top > 0 ) {
+          const box_node &n    = c.nodes[stack[--top]];
+          uint32          bits = boxes_met( n, s.here );
+          bits                 = bits != 0 ? bits & boxes_met_there( n, s ) : 0;
+          make_room( out );
+          for( ; bits != 0; bits &= bits - 1 ) {
+            const uint32 child = n.child[styx::helpers::lowest_bit( bits )];
+            if( ( child & box_leaf ) != 0 ) {
+              out.data[out.count++] = child & ~box_leaf;
+            } else {
+              stack[top++] = child;
+            }
+          }
+        }
+      }
+
+      inline axis_box own_box( const shape_core &core ) {
+        return box_of( vec3( 0, 0, 0 ), quat::identity(), core );
+      }
+
+      // The convex shape b, in a's space, is looked for among a's parts.
+      inline void find_near_shape(
+        const combined_shape &a, const shape &b, const part_ways &ways, fp64 reach, slot_list &out
+      ) {
+        const part_search s =
+          search_for( b.position, b.rotation, box_of( b ), own_box( b.core ), ways, reach );
+        find_in_parts( a, s, out );
+      }
+
+      struct by_number {
+        bool before( uint32 a, uint32 b ) const { return a < b; }
+      };
+      struct by_parts {
+        uint64 key( const part_pair &p ) const { return uint64( p.a ) << 32 | p.b; }
+        bool before( const part_pair &p, const part_pair &q ) const { return key( p ) < key( q ); }
+      };
+
+      // The box of a turned box.
+      inline axis_box turned_box(
+        const mat3 &turn, const mat3 &size, const vec3 &at, const axis_box &b
+      ) {
+        const vec3 middle = turn * ( ( b.lower + b.upper ) * 0.5 ) + at;
+        const vec3 half   = size * ( ( b.upper - b.lower ) * 0.5 );
+        return axis_box{ middle - half, middle + half };
+      }
+
+      inline axis_box turned_box( const vec3 &position, const quat &rotation, const axis_box &b ) {
+        const mat3 turn = mat3( rotation );
+        const mat3 size(
+          emax( turn( 0 ), -turn( 0 ) ), emax( turn( 1 ), -turn( 1 ) ),
+          emax( turn( 2 ), -turn( 2 ) )
+        );
+        return turned_box( turn, size, position, b );
+      }
+
+      // A placement as seen from another.
+      inline combined_placed seen_from( const combined_placed &a, const combined_placed &b ) {
+        const quat back = conj( a.rotation );
+        return combined_placed{
+          rotate( b.position - a.position, back ), back * b.rotation, b.combined
+        };
+      }
+      inline shape seen_from( const combined_placed &a, const shape &b ) {
+        const quat back = conj( a.rotation );
+        return shape{ rotate( b.position - a.position, back ), back * b.rotation, b.core };
+      }
+
+      // A search of one's parts along a path, as box_search is of the trees of a world. The path is
+      // in the shape's space.
+      inline box_search search_parts( const axis_box &b, const vec3 &move ) {
+        box_search q;
+        q.path     = path_of( b, move );
+        q.count    = 1;
+        q.child[0] = 0;
+        q.time[0]  = 0;
+        return q;
+      }
+      inline box_met next_part_met( const combined_shape &c, box_search &q, fp64 until ) {
+        while( q.count > 0 ) {
+          const uint32 child = q.child[--q.count];
+          const fp32   time  = q.time[q.count];
+          if( time > until ) {
+            continue;
+          }
+          if( ( child & box_leaf ) != 0 ) {
+            return box_met{ child & ~box_leaf, time };
+          }
+          add_children( c.nodes[child], q, fp32( until ) );
+        }
+        return box_met{ no_box, 1 };
+      }
+
+      // Goes through a node, the closest boxes first; `at` is the shape's box in the parts' space.
+      // What is found before leaves out what is further away.
+      inline void find_closest_part(
+        const shape &s, const combined_placed &c, uint32 node, const axis_box &at, fp64 reach,
+        part_distance &best
+      ) {
+        const box_node &n = c.combined->nodes[node];
+        uint32          child[8];
+        fp64            gap[8]; // squared
+        uint32          count = 0;
+        for( uint32 j = 0; j < 8 && n.child[j] != no_box; ++j ) {
+          fp64 sum = 0;
+          for( uint32 k = 0; k < 3; ++k ) {
+            const fp64 over  = fp64( n.lower[k][j] ) - at.upper.a[k];
+            const fp64 under = at.lower.a[k] - fp64( n.upper[k][j] );
+            const fp64 d     = std::fmax( std::fmax( over, under ), 0.0 );
+            sum += d * d;
+          }
+          uint32 i = count++;
+          for( ; i > 0 && gap[i - 1] > sum; --i ) {
+            gap[i]   = gap[i - 1];
+            child[i] = child[i - 1];
+          }
+          gap[i]   = sum;
+          child[i] = n.child[j];
+        }
+        for( uint32 i = 0; i < count && best.d.status != gjk_deep; ++i ) {
+          const fp64 most  = best.part == no_part ? reach : std::fmin( reach, best.d.distance );
+          const fp64 slack = std::fmax( most, 0.0 ) + 1e-6 * ( 1 + len( at.upper ) ); // rounding
+          if( gap[i] > slack * slack ) {
+            return;
+          }
+          if( ( child[i] & box_leaf ) == 0 ) {
+            find_closest_part( s, c, child[i], at, reach, best );
+            continue;
+          }
+          const uint32       part = child[i] & ~box_leaf;
+          const distance_res d    = distance_within( s, part_of( c, part ), most );
+          if(
+            d.status != gjk_beyond &&
+            ( best.part == no_part || d.status == gjk_deep || d.distance < best.d.distance ||
+              ( d.distance == best.d.distance && part < best.part ) )
+          ) {
+            best = part_distance{ part, d };
+          }
+        }
+      }
+
+      inline bool part_is_earlier( fp64 time, uint32 part, fp64 than_time, uint32 than_part ) {
+        return than_part == no_part || time < than_time ||
+               ( time == than_time && part < than_part );
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    inline combined_placed make_combined(
+      const shape *given, uint32 count, mem::arena_ref out, mem::arena_ref scratch,
+      const fp64 *densities
+    ) {
+      if( count == 0 || count > most_parts ) {
+        mem::helpers::fail( "styx::geometric::make_combined: no parts, or too many" );
+      }
+      const usize        mark    = scratch.pos();
+      combined_shape    &c       = *out.push_array<combined_shape>( 1 );
+      shape             *own     = out.push_array<shape>( count );
+      fp64              *far_out = out.push_array<fp64>( count );
+      axis_box          *boxes   = scratch.push_array<axis_box>( count );
+      helpers::part_tree t;
+      t.boxes = boxes;
+      t.index = scratch.push_array<uint32>( count );
+      t.count = 0;
+      c.mass  = helpers::mass_of_parts( given, densities, count, scratch );
+      c.bound = 0;
+      for( uint32 i = 0; i < count; ++i ) {
+        own[i] = given[i];
+        own[i].position -= c.mass.centre;
+        boxes[i]   = box_of( own[i] );
+        t.index[i] = i;
+        c.box      = i == 0 ? boxes[i] : joined( c.box, boxes[i] );
+        far_out[i] = len( own[i].position ) + bound_of( own[i].core );
+        c.bound    = std::fmax( c.bound, far_out[i] );
+      }
+      // there are never more nodes than parts: of the leaves below a node one is full
+      const uint32 room = count;
+      t.nodes           = out.push_array<box_node>( room );
+      helpers::make_part_node( t, 0, count );
+      out.pop( ( room - t.count ) * sizeof( box_node ) );
+      c.parts                 = own;
+      c.bounds                = far_out;
+      c.nodes                 = t.nodes;
+      c.count                 = count;
+      c.node_count            = t.count;
+      const combined_placed r = { c.mass.centre, quat::identity(), &c };
+      c.mass.centre           = vec3( 0, 0, 0 );
+      scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
+    inline shape part_of( const combined_placed &c, uint32 part ) {
+      const shape &p = c.combined->parts[part];
+      return shape{
+        c.position + rotate( p.position, c.rotation ), c.rotation * p.rotation, p.core
+      };
+    }
+
+    inline axis_box box_of( const combined_placed &c ) {
+      const mat3 turn = mat3( c.rotation );
+      const mat3 size(
+        emax( turn( 0 ), -turn( 0 ) ), emax( turn( 1 ), -turn( 1 ) ), emax( turn( 2 ), -turn( 2 ) )
+      );
+      const box_node &n = c.combined->nodes[0];
+      axis_box        b;
+      for( uint32 j = 0; j < 8 && n.child[j] != no_box; ++j ) {
+        const axis_box own =
+          { vec3( n.lower[0][j], n.lower[1][j], n.lower[2][j] ),
+            vec3( n.upper[0][j], n.upper[1][j], n.upper[2][j] ) };
+        const axis_box there = helpers::turned_box( turn, size, c.position, own );
+        b                    = j == 0 ? there : joined( b, there );
+      }
+      return b;
+    }
+
+    inline col::slice<uint32> find_parts(
+      const combined_placed &a, const shape &b, const parts_reach &r, mem::arena_ref arena
+    ) {
+      slot_list found = no_slots( arena );
+      helpers::find_near_shape(
+        *a.combined, helpers::seen_from( a, b ), helpers::ways_of( r, a.rotation ), r.reach, found
+      );
+      algo::quick_sort( found.data, found.count, helpers::by_number() );
+      arena
+        .resize_last( found.data, found.room * sizeof( uint32 ), found.count * sizeof( uint32 ) );
+      return col::slice<uint32>{ found.data, found.count };
+    }
+
+    inline col::slice<part_pair> find_part_pairs(
+      const combined_placed &a, const combined_placed &b, const parts_reach &r, mem::arena_ref arena
+    ) {
+      // first the parts of B that A as a whole may reach, then A's for each of them
+      const combined_placed      bs = helpers::seen_from( a, b ), as = helpers::seen_from( b, a );
+      const helpers::part_ways   in_a  = helpers::ways_of( r, a.rotation );
+      const parts_reach          back  = { r.reach, r.move_b, r.move_a };
+      const helpers::part_ways   in_b  = helpers::ways_of( back, b.rotation );
+      const axis_box            &box   = a.combined->box;
+      const helpers::part_search whole = helpers::search_for(
+        as.position, as.rotation, helpers::turned_box( as.position, as.rotation, box ), box, in_b,
+        r.reach
+      );
+      slot_list near_b = no_slots( arena );
+      helpers::find_in_parts( *b.combined, whole, near_b );
+      arena.resize_last(
+        near_b.data, near_b.room * sizeof( uint32 ), near_b.count * sizeof( uint32 )
+      );
+      // both numbers of a pair are kept side by side as they are found, two slots for one
+      slot_list found = no_slots( arena );
+      for( usize i = 0; i < near_b.count; ++i ) {
+        const uint32 part = near_b.data[i];
+        const usize  from = found.count;
+        helpers::find_near_shape( *a.combined, part_of( bs, part ), in_a, r.reach, found );
+        const usize more = found.count - from;
+        for( usize k = 0; k < more; k += 8 ) { // as many again
+          found.count = from + more + k;
+          make_room( found );
+        }
+        for( usize k = more; k-- > 0; ) {
+          const uint32 of_a            = found.data[from + k];
+          found.data[from + 2 * k]     = of_a;
+          found.data[from + 2 * k + 1] = part;
+        }
+        found.count = from + 2 * more;
+      }
+      arena
+        .resize_last( found.data, found.room * sizeof( uint32 ), found.count * sizeof( uint32 ) );
+      part_pair  *pairs = reinterpret_cast<part_pair *>( found.data );
+      const usize count = found.count / 2;
+      algo::quick_sort( pairs, count, helpers::by_parts() );
+      return col::slice<part_pair>{ pairs, count };
+    }
+
+    inline part_ray cast_ray( const vec3 &from, const vec3 &move, const combined_placed &c ) {
+      const quat back = conj( c.rotation );
+      const vec3 at   = rotate( from - c.position, back );
+      // more than a hit is found early by
+      const axis_box box  = grown( axis_box{ at, at }, 1e-6 * ( 1 + len( at ) ) );
+      box_search     q    = helpers::search_parts( box, rotate( move, back ) );
+      part_ray       best = { no_part, { cast_missed, 1, from + move, vec3( 0, 0, 0 ) } };
+      box_met        m    = helpers::next_part_met( *c.combined, q, 1 );
+      for( ; m.slot != no_box; m = helpers::next_part_met( *c.combined, q, best.hit.time ) ) {
+        const ray_res r = cast_ray( from, move, part_of( c, m.slot ) );
+        if(
+          r.status != cast_missed &&
+          helpers::part_is_earlier( r.time, m.slot, best.hit.time, best.part )
+        ) {
+          best = part_ray{ m.slot, r };
+        }
+      }
+      return best;
+    }
+
+    inline part_cast cast(
+      const shape &a, const shape_motion &move_a, const combined_placed &b, const cast_options &o
+    ) {
+      const quat back = conj( b.rotation );
+      const vec3 none( 0, 0, 0 );
+      // whichever way it has turned, and as far from it as it touches
+      const fp64 more = len( move_a.turn ) * move_a.arm + o.touch;
+      const fp64 slop = 1e-6 * ( 1 + len( a.position - b.position ) );
+      box_search q    = helpers::search_parts(
+        grown( box_of( helpers::seen_from( b, a ) ), more + slop ), rotate( move_a.move, back )
+      );
+      const shape_motion still = { none, none, 0 };
+      part_cast          best;
+      best.part       = no_part;
+      best.hit        = cast_res{};
+      best.hit.status = cast_missed;
+      best.hit.time   = 1;
+      box_met m       = helpers::next_part_met( *b.combined, q, 1 );
+      for( ; m.slot != no_box; m = helpers::next_part_met( *b.combined, q, best.hit.time ) ) {
+        const cast_res r = cast( a, move_a, part_of( b, m.slot ), still, o );
+        if(
+          r.status != cast_missed &&
+          helpers::part_is_earlier( r.time, m.slot, best.hit.time, best.part )
+        ) {
+          best = part_cast{ m.slot, r };
+        }
+      }
+      return best;
+    }
+
+    inline part_distance distance_within( const shape &s, const combined_placed &c, fp64 reach ) {
+      part_distance best;
+      best.part     = no_part;
+      best.d        = distance_res{};
+      best.d.status = gjk_beyond;
+      helpers::find_closest_part( s, c, 0, box_of( helpers::seen_from( c, s ) ), reach, best );
+      return best;
     }
   } // namespace geometric
 } // namespace styx
@@ -47945,6 +48687,15 @@ namespace styx {
       STYX_LAYOUT_TYPE( h, axis_boxf );
       STYX_LAYOUT_FIELD( h, axis_boxf, lower );
       STYX_LAYOUT_FIELD( h, axis_boxf, upper );
+      STYX_LAYOUT_TYPE( h, combined_shape );
+      STYX_LAYOUT_FIELD( h, combined_shape, parts );
+      STYX_LAYOUT_FIELD( h, combined_shape, bounds );
+      STYX_LAYOUT_FIELD( h, combined_shape, nodes );
+      STYX_LAYOUT_FIELD( h, combined_shape, count );
+      STYX_LAYOUT_FIELD( h, combined_shape, node_count );
+      STYX_LAYOUT_FIELD( h, combined_shape, box );
+      STYX_LAYOUT_FIELD( h, combined_shape, bound );
+      STYX_LAYOUT_FIELD( h, combined_shape, mass );
       STYX_LAYOUT_TYPE( h, box_node );
       STYX_LAYOUT_FIELD( h, box_node, lower );
       STYX_LAYOUT_FIELD( h, box_node, upper );
@@ -53012,6 +53763,8 @@ namespace styx {
     struct named_hull {
       uint64     name; // the caller's own, always the same for this hull
       shape_core core; // of any shape that uses the hull; its radius isn't read
+      // what the name stands for instead, when it isn't a hull. Its parts' hulls need no names
+      const combined_shape *combined = nullptr;
     };
 
     // The table's hulls in the order that write_core needs, and in read_core's. They lie in the
@@ -53027,15 +53780,20 @@ namespace styx {
 
     // At most 52 bytes. False when its hull is not in the table: then it is written as a point.
     bool write_core( mem::byte_stream &s, const shape_core &core, const hulls_by_data &hulls );
+    // The same for a combined shape: 12 bytes, which read_core reads too.
+    bool write_combined(
+      mem::byte_stream &s, const combined_shape *combined, const hulls_by_data &hulls
+    );
 
     enum read_core_status : uint32 {
       read_core_ok      = 0,
       read_core_damaged = 1, // the stream ended, or no core has such numbers
-      read_core_unknown = 2, // its hull is not in the table
+      read_core_unknown = 2, // its hull or combined shape is not in the table
     };
     struct read_core_res {
-      read_core_status status;
-      shape_core       core; // a point unless it went well
+      read_core_status      status;
+      shape_core            core;               // a point unless it went well
+      const combined_shape *combined = nullptr; // when it is one: the core is then a point
     };
     read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls );
 
@@ -53064,14 +53822,53 @@ namespace styx {
         return uint64( reinterpret_cast<std::uintptr_t>( data ) );
       }
 
+      // What stands in the bytes for the type of a core, of a combined shape.
+      constexpr uint32 combined_type = 0xFFFFFFFFu;
+
+      inline uint64 address_of( const combined_shape *c ) {
+        return uint64( reinterpret_cast<std::uintptr_t>( c ) );
+      }
+      inline uint64 address_of( const named_hull &h ) {
+        return h.combined != nullptr ? address_of( h.combined ) : hull_address( h.core );
+      }
+
       struct by_hull_data {
         bool before( const named_hull &a, const named_hull &b ) const {
-          return hull_address( a.core ) < hull_address( b.core );
+          return address_of( a ) < address_of( b );
         }
       };
       struct by_hull_name {
         bool before( const named_hull &a, const named_hull &b ) const { return a.name < b.name; }
       };
+
+      // The entry for what lies at the address, or with the name; nullptr for none.
+      inline const named_hull *find_data( const hulls_by_data &hulls, uint64 address ) {
+        usize low = 0, high = hulls.items.count; // the first that isn't before it
+        while( low < high ) {
+          const usize middle = low + ( high - low ) / 2;
+          if( address_of( hulls.items.data[middle] ) < address ) {
+            low = middle + 1;
+          } else {
+            high = middle;
+          }
+        }
+        const bool found =
+          low < hulls.items.count && address_of( hulls.items.data[low] ) == address;
+        return found ? hulls.items.data + low : nullptr;
+      }
+      inline const named_hull *find_name( const hulls_by_name &hulls, uint64 name ) {
+        usize low = 0, high = hulls.items.count;
+        while( low < high ) {
+          const usize middle = low + ( high - low ) / 2;
+          if( hulls.items.data[middle].name < name ) {
+            low = middle + 1;
+          } else {
+            high = middle;
+          }
+        }
+        const bool found = low < hulls.items.count && hulls.items.data[low].name == name;
+        return found ? hulls.items.data + low : nullptr;
+      }
 
       inline col::slice<named_hull> copy_hulls(
         col::slice<const named_hull> hulls, mem::arena_ref arena
@@ -53109,25 +53906,29 @@ namespace styx {
         }
         return true;
       }
-      const uint64 data = helpers::hull_address( core );
-      usize        low = 0, high = hulls.items.count; // the first that isn't before it
-      while( low < high ) {
-        const usize middle = low + ( high - low ) / 2;
-        if( helpers::hull_address( hulls.items.data[middle].core ) < data ) {
-          low = middle + 1;
-        } else {
-          high = middle;
-        }
-      }
-      const bool found =
-        low < hulls.items.count && helpers::hull_address( hulls.items.data[low].core ) == data;
-      if( !found ) {
+      const named_hull *at = helpers::find_data( hulls, helpers::hull_address( core ) );
+      if( at == nullptr ) {
         write_core( s, make_point( vec3( 0, 0, 0 ) ).core, hulls );
         return false;
       }
-      uint64 name = hulls.items.data[low].name;
+      uint64 name = at->name;
       mem::pass( s, type );
       mem::pass( s, radius );
+      mem::pass( s, name );
+      return true;
+    }
+
+    inline bool write_combined(
+      mem::byte_stream &s, const combined_shape *combined, const hulls_by_data &hulls
+    ) {
+      const named_hull *at = helpers::find_data( hulls, helpers::address_of( combined ) );
+      if( at == nullptr ) {
+        write_core( s, make_point( vec3( 0, 0, 0 ) ).core, hulls );
+        return false;
+      }
+      uint32 type = helpers::combined_type;
+      uint64 name = at->name;
+      mem::pass( s, type );
       mem::pass( s, name );
       return true;
     }
@@ -53137,6 +53938,17 @@ namespace styx {
       uint32        type   = 0;
       fp64          radius = 0;
       mem::pass( s, type );
+      if( type == helpers::combined_type ) {
+        uint64 name = 0;
+        mem::pass( s, name );
+        if( !s.ended ) {
+          const named_hull *at    = helpers::find_name( hulls, name );
+          const bool        known = at != nullptr && at->combined != nullptr;
+          r.status                = known ? read_core_ok : read_core_unknown;
+          r.combined              = known ? at->combined : nullptr;
+        }
+        return r;
+      }
       mem::pass( s, radius );
       if( s.ended || type > shape_polygon_hullf || !std::isfinite( radius ) || radius < 0 ) {
         return r;
@@ -53161,22 +53973,11 @@ namespace styx {
       if( s.ended ) {
         return r;
       }
-      usize low = 0, high = hulls.items.count;
-      while( low < high ) {
-        const usize middle = low + ( high - low ) / 2;
-        if( hulls.items.data[middle].name < name ) {
-          low = middle + 1;
-        } else {
-          high = middle;
-        }
-      }
-      r.status = read_core_unknown;
-      if( low < hulls.items.count && hulls.items.data[low].name == name ) {
-        const shape_core &known = hulls.items.data[low].core;
-        if( known.type == core.type ) {
-          core.params = known.params;
-          r           = read_core_res{ read_core_ok, core };
-        }
+      r.status                = read_core_unknown;
+      const named_hull *known = helpers::find_name( hulls, name );
+      if( known != nullptr && known->combined == nullptr && known->core.type == core.type ) {
+        core.params = known->core.params;
+        r           = read_core_res{ read_core_ok, core };
       }
       return r;
     }
@@ -54172,9 +54973,10 @@ namespace styx {
 
     // Where the body in a slot was when the broad phase last looked at it.
     struct broad_body {
-      vec3                  position;
-      quat                  rotation;
-      geometric::shape_core core;
+      vec3                             position;
+      quat                             rotation;
+      geometric::shape_core            core;
+      const geometric::combined_shape *combined;
     };
 
     struct broad_phase {
@@ -54228,7 +55030,8 @@ namespace styx {
       quat rotation; // of length 1
     };
 
-    // A rigid body: a shape with a mass. Its position is its shape's, and so its centre of mass.
+    // A rigid body: a shape with a mass, or several shapes that hold together
+    // (geometric/combined.h). Its position is its shape's, and so its centre of mass.
     //
     // The fields are for the caller to read and write between steps: move a body, set its
     // velocity or change its friction. The mass goes with the inertia: set them together or not at
@@ -54243,11 +55046,14 @@ namespace styx {
       // The caller's own number for the body, 0 at first, which nothing here reads: it goes along
       // when the body is stored and comes back with it (storing.h), as an id can't
       uint64 lasting_id;
-      mat3   inertia_local;         // about the centre of mass, in the body's frame
-      mat3   inverse_inertia_local; // 0 for a static body, and while asleep
-      mat3   inverse_inertia;       // in the world; each step sets it from the rotation
+      // its parts when it has several, else nullptr; borrowed as a hull is. It lies here, away from
+      // core, in what would else be padding
+      const geometric::combined_shape *combined;
+      mat3 inertia_local;         // about the centre of mass, in the body's frame
+      mat3 inverse_inertia_local; // 0 for a static body, and while asleep
+      mat3 inverse_inertia;       // in the world; each step sets it from the rotation
       // the body's shape without its placement (shape_of gives the whole); a hull is borrowed and
-      // must outlive the body
+      // must outlive the body. A point when it is of several parts
       geometric::shape_core core;
       fp64                  friction;    // two bodies touch with the root of their product
       fp64                  restitution; // and with the larger of these: 0 no bounce, 1 all of it
@@ -54341,10 +55147,12 @@ namespace styx {
     // (find_contacts, contacts.h). What there is to know about one is split by who needs it, so
     // that each part of a step reads only its own.
 
-    // Which bodies, and what contact of the search before it continues.
+    // Which bodies, and what contact of the search before it continues. Bodies of several parts
+    // have a contact for each two parts that touch.
     struct contact_key {
       uint32 a, b;                       // the bodies' slots, a below b
       uint32 generation_a, generation_b; // and which bodies had them
+      uint16 part_a, part_b;             // which part of each; 0 for a body of one shape
       // the contact of last_contacts that this one continues, or no_contact; and the point there
       // that each point continues, or no_point. With from_resting it is one of world::resting
       uint32 from;
@@ -54413,7 +55221,8 @@ namespace styx {
       fp32 impulse; // N s
     };
 
-    // The contacts of one search, sorted by a, then b: contact i has place i in every array.
+    // The contacts of one search, sorted by a, then b, then their parts: contact i has place i in
+    // every array.
     struct contact_set {
       contact_key                 *keys;
       contact_manifold            *manifolds;
@@ -54546,6 +55355,8 @@ namespace styx {
       fp64                              friction         = 0.6; // as body's, and these two
       fp64                              restitution      = 0;
       fp64                              rolling          = 0;
+      // in place of the shape's core: the body is of these parts, placed where the shape is
+      const geometric::combined_shape *combined = nullptr;
     };
 
     // Adds a body of the shape at the shape's placement, at rest, with friction 0.6,
@@ -54573,6 +55384,13 @@ namespace styx {
       mem::arena_ref scratch
     );
     body_id add_body( world &w, const new_body &b, mem::arena_ref scratch );
+
+    // One body of several parts (geometric::make_combined), which it borrows as it does a hull.
+    // Its mass is the parts' times the density: when they were combined with densities of their
+    // own, in kg/m^3, that is 1.
+    body_id add_body(
+      world &w, const geometric::combined_placed &c, fp64 density, mem::arena_ref scratch
+    );
 
     // The same for many bodies at once, such as the pieces of one that broke or a new part of the
     // world: they get the slots that add_body would give them in the same order, and the world
@@ -54640,8 +55458,10 @@ namespace styx {
     // the bodies. All that follows is the same to the bit.
     void update_boxes( world &w, mem::arena_ref scratch, thr::worker *threads = nullptr );
 
-    // The body's shape where it is now.
-    geometric::shape shape_of( const body &b );
+    // How many shapes the body has: 1, or its parts.
+    uint32 part_count( const body &b );
+    // One of the body's shapes where it is now. One without parts has only the first.
+    geometric::shape shape_of( const body &b, uint32 part = 0 );
 
     // Whether nothing ever moves the body: it has no mass, and isn't merely asleep.
     bool is_static( const body &b );
@@ -54697,6 +55517,26 @@ namespace styx {
         return r * b.inverse_inertia_local * transpose( r );
       }
 
+      // Two shapes that may touch: which bodies, and which part of each.
+      struct body_parts {
+        uint32 a, b; // slots, a below b
+        uint16 part_a, part_b;
+      };
+
+      // The parts of a body that has several, where they are.
+      inline geometric::combined_placed placed_parts( const body &b ) {
+        return geometric::combined_placed{ b.position, b.rotation, b.combined };
+      }
+
+      // Gives a body its shape.
+      inline void set_shape(
+        body &b, const geometric::shape_core &core, const geometric::combined_shape *combined
+      ) {
+        b.core     = combined != nullptr ? geometric::make_point( b.position ).core : core;
+        b.combined = combined;
+        b.bound    = combined != nullptr ? combined->bound : geometric::bound_of( core );
+      }
+
       // What a slot holds while it is free: a static point, so a loop over all slots does nothing
       // with it.
       inline body free_body( uint32 generation ) {
@@ -54711,6 +55551,7 @@ namespace styx {
         b.inverse_inertia_local       = mat3( 0.0 );
         b.inverse_inertia             = mat3( 0.0 );
         b.core                        = geometric::make_point( b.position ).core;
+        b.combined                    = nullptr;
         b.friction                    = 0;
         b.restitution                 = 0;
         b.rolling                     = 0;
@@ -55104,8 +55945,18 @@ namespace styx {
       // ---- Boxes of bodies ----
 
       // Boxes whose shapes are compared within a reach are grown by half of it each.
+      inline geometric::axis_box box_of( const body &b ) {
+        return b.combined != nullptr ? box_of( placed_parts( b ) ) :
+                                       box_of( b.position, b.rotation, b.core );
+      }
       inline geometric::axis_box box_of( const body &b, fp64 reach ) {
-        return grown( box_of( b.position, b.rotation, b.core ), reach / 2 );
+        return grown( box_of( b ), reach / 2 );
+      }
+
+      // No point of the part's core is further from the body's position.
+      inline fp64 part_arm( const body &b, uint32 part ) {
+        const geometric::combined_shape &c = *b.combined;
+        return std::fmax( c.bounds[part] - c.parts[part].core.radius, 0.0 );
       }
 
       inline geometric::axis_box box_of( const geometric::shape &s, fp64 reach ) {
@@ -55123,13 +55974,22 @@ namespace styx {
           return travel{ vec3( 0, 0, 0 ), 0 };
         }
         vec3 turn = b.angular_velocity;
-        if( is_round( b.core.type ) ) {
+        if( b.combined == nullptr && is_round( b.core.type ) ) {
           const vec3 axle = rotate( vec3( 0, 1, 0 ), b.rotation );
           turn            = turn - axle * dot( turn, axle );
         }
         // the radius is around the core whichever way that is turned
         const fp64 arm = std::fmax( b.bound - b.core.radius, 0.0 );
         return travel{ b.velocity * ahead, len( turn ) * arm * ahead };
+      }
+
+      // The same for one of the body's parts, whose turn about the body's middle takes it along.
+      inline travel travel_of( const body &b, uint32 part, fp64 ahead ) {
+        if( b.combined == nullptr || b.inverse_mass == 0 ) {
+          return travel_of( b, ahead );
+        }
+        const fp64 arm = part_arm( b, part );
+        return travel{ b.velocity * ahead, len( b.angular_velocity ) * arm * ahead };
       }
 
       // ---- The state ----
@@ -55170,7 +56030,8 @@ namespace styx {
       inline bool lies_still( const broad_body &k, const body &b ) {
         return std::memcmp( &k.position, &b.position, sizeof( vec3 ) ) == 0 &&
                std::memcmp( &k.rotation, &b.rotation, sizeof( quat ) ) == 0 &&
-               std::memcmp( &k.core, &b.core, sizeof( geometric::shape_core ) ) == 0;
+               std::memcmp( &k.core, &b.core, sizeof( geometric::shape_core ) ) == 0 &&
+               k.combined == b.combined;
       }
 
       inline void look_at( broad_phase &p, uint32 slot, const body &b ) {
@@ -55178,7 +56039,8 @@ namespace styx {
         std::memcpy( static_cast<void *>( &k.position ), &b.position, sizeof( vec3 ) );
         std::memcpy( static_cast<void *>( &k.rotation ), &b.rotation, sizeof( quat ) );
         std::memcpy( static_cast<void *>( &k.core ), &b.core, sizeof( geometric::shape_core ) );
-        p.exact[slot] = box_of( b.position, b.rotation, b.core );
+        k.combined    = b.combined;
+        p.exact[slot] = box_of( b );
       }
 
       // The bodies' boxes in `count` slots, and the trees.
@@ -55576,14 +56438,15 @@ namespace styx {
         b.rotation         = n.shape.rotation;
         b.velocity         = n.velocity;
         b.angular_velocity = n.angular_velocity;
-        b.core             = n.shape.core;
         b.friction         = n.friction;
         b.restitution      = n.restitution;
         b.rolling          = n.rolling;
-        b.bound            = geometric::bound_of( n.shape.core );
+        set_shape( b, n.shape.core, n.combined );
         if( n.density > 0 ) {
           const geometric::mass_properties m =
-            n.mass != nullptr ? *n.mass : shape_mass_estimate( n.shape.core, scratch );
+            n.mass != nullptr     ? *n.mass :
+            n.combined != nullptr ? n.combined->mass :
+                                    shape_mass_estimate( n.shape.core, scratch );
           if( m.volume > 0 ) {
             b.inverse_mass          = 1 / ( n.density * m.volume );
             b.inertia_local         = m.inertia * n.density;
@@ -55761,14 +56624,14 @@ namespace styx {
         return c.next[c.contact.key.a == slot ? 0 : 1];
       }
 
-      // Where the contact lies that a pair had when it was set aside, or no_contact.
-      inline uint32 resting_contact_of( const world &w, uint32 a, uint32 b ) {
+      // Where the contact lies that two shapes had when it was set aside, or no_contact.
+      inline uint32 resting_contact_of( const world &w, const body_parts &p ) {
         for( uint32 side = 0; side < 2; ++side ) {
-          const uint32 slot = side == 0 ? a : b;
+          const uint32 slot = side == 0 ? p.a : p.b;
           for( uint32 at = w.resting.first[slot]; at != no_contact;
                at        = next_resting( w, at, slot ) ) {
             const contact_key &c = w.resting.items[at].contact.key;
-            if( c.a == a && c.b == b ) {
+            if( c.a == p.a && c.b == p.b && c.part_a == p.part_a && c.part_b == p.part_b ) {
               return at;
             }
           }
@@ -56076,6 +56939,15 @@ namespace styx {
       return add_body( w, new_body{ s, density, &m }, scratch );
     }
 
+    inline body_id add_body(
+      world &w, const geometric::combined_placed &c, fp64 density, mem::arena_ref scratch
+    ) {
+      new_body n{ geometric::make_point( c.position ), density };
+      n.shape.rotation = c.rotation;
+      n.combined       = c.combined;
+      return add_body( w, n, scratch );
+    }
+
     inline body_id add_body( world &w, const new_body &n, mem::arena_ref scratch ) {
       const body_id id = helpers::take_body_slot( w );
       helpers::fill_body( w, id, n, scratch );
@@ -56194,7 +57066,14 @@ namespace styx {
       }
     }
 
-    inline geometric::shape shape_of( const body &b ) {
+    inline uint32 part_count( const body &b ) {
+      return b.combined != nullptr ? b.combined->count : 1;
+    }
+
+    inline geometric::shape shape_of( const body &b, uint32 part ) {
+      if( b.combined != nullptr ) {
+        return part_of( helpers::placed_parts( b ), part );
+      }
       return geometric::shape{ b.position, b.rotation, b.core };
     }
 
@@ -63232,7 +64111,7 @@ namespace styx {
         if( well ) {
           return false;
         }
-        const geometric::axis_box box = box_of( b.position, b.rotation, b.core );
+        const geometric::axis_box box = box_of( b, 0 );
         for( uint32 k = 0; k < 3; ++k ) {
           if( box.lower.a[k] < in.lower.a[k] || box.upper.a[k] > in.upper.a[k] ) {
             return true;
@@ -63467,7 +64346,8 @@ namespace styx {
     // turns, a quarter more when it needs more than before, and sizeof( resting_contact ) per
     // contact set aside from the third. Scratch is given back: 60 KB for one pair's manifold at a
     // time, or 90 KB with hulls of 128 vertices, 14 bytes per body, and when an island wakes its
-    // pairs and all others once more, 8 bytes each.
+    // pairs and all others once more, 8 bytes each. A pair of parts takes 12 bytes, and where a
+    // body has several up to 24 more.
     //
     // The pairs needn't hold those of bodies that sleep: when an island wakes, the search finds its
     // pairs itself, as find_pairs would.
@@ -64008,14 +64888,18 @@ namespace styx {
         s.sleeps[to]   = s.sleeps[from];
       }
 
-      // The order of contacts and pairs, by a, then b.
-      inline bool comes_before( const contact_key &c, body_pair p ) {
-        return c.a != p.a ? c.a < p.a : c.b < p.b;
+      // The order of contacts and pairs, by a, then b, then the parts.
+      inline bool comes_before( const contact_key &c, const body_parts &p ) {
+        return c.a != p.a           ? c.a < p.a :
+               c.b != p.b           ? c.b < p.b :
+               c.part_a != p.part_a ? c.part_a < p.part_a :
+                                      c.part_b < p.part_b;
       }
 
-      // Whether the old contact is between the pair's bodies, and not ones since removed.
-      inline bool continues( const world &w, const contact_key &old, body_pair p ) {
-        return old.a == p.a && old.b == p.b && old.generation_a == w.bodies[p.a].generation &&
+      // Whether the old contact is between the pair's shapes, and not ones since removed.
+      inline bool continues( const world &w, const contact_key &old, const body_parts &p ) {
+        return old.a == p.a && old.b == p.b && old.part_a == p.part_a && old.part_b == p.part_b &&
+               old.generation_a == w.bodies[p.a].generation &&
                old.generation_b == w.bodies[p.b].generation;
       }
 
@@ -64039,11 +64923,11 @@ namespace styx {
         fp64             by; // both together
       };
 
-      inline grown_pair grown_to( const body &a, const body &b, fp64 reach ) {
+      inline grown_pair grown_to( const body &a, const body &b, const body_parts &p, fp64 reach ) {
         grown_pair g;
         g.by = std::fmax( reach - contact_margin, 0.0 );
-        g.a  = shape_of( a );
-        g.b  = shape_of( b );
+        g.a  = shape_of( a, p.part_a );
+        g.b  = shape_of( b, p.part_b );
         g.a.core.radius += g.by / 2;
         g.b.core.radius += g.by / 2;
         return g;
@@ -64079,13 +64963,15 @@ namespace styx {
       // The contact of two bodies from the manifold of their grown shapes.
       inline contact_pair contact_from(
         const geometric::manifold_res &m, const grown_pair &g, const body &ba, const body &bb,
-        body_pair p, fp64 reach
+        const body_parts &p, fp64 reach
       ) {
         contact_pair c;
         c.key.a            = p.a;
         c.key.b            = p.b;
         c.key.generation_a = ba.generation;
         c.key.generation_b = bb.generation;
+        c.key.part_a       = p.part_a;
+        c.key.part_b       = p.part_b;
         c.key.from         = no_contact;
         c.key.from_resting = false;
         c.key.count        = 0;
@@ -64126,18 +65012,88 @@ namespace styx {
       // The two bodies' contact, with its history from `old` when that isn't null; without points
       // when they are further apart than the reach. Impulses and matches are left empty.
       inline contact_pair contact_between(
-        const body &ba, const body &bb, body_pair p, const geometric::manifold_history *old,
+        const body &ba, const body &bb, const body_parts &p, const geometric::manifold_history *old,
         const contact_options &o, mem::arena_ref scratch
       ) {
-        const grown_pair g = grown_to( ba, bb, o.reach );
+        const grown_pair g = grown_to( ba, bb, p, o.reach );
         return contact_from( manifold_of( g, old, o, nullptr, scratch ), g, ba, bb, p, o.reach );
       }
 
       inline contact_pair contact_of(
-        const world &w, body_pair p, const geometric::manifold_history *old,
+        const world &w, const body_parts &p, const geometric::manifold_history *old,
         const contact_options &o, mem::arena_ref scratch
       ) {
         return contact_between( w.bodies[p.a], w.bodies[p.b], p, old, o, scratch );
+      }
+
+      // The parts of two bodies that may come within the reach in the time `ahead`, by their boxes
+      // and as may_meet judges bodies: of which one has several. Scratch's last block, with others
+      // before it.
+      inline col::slice<geometric::part_pair> parts_near(
+        const world &w, body_pair p, fp64 reach, fp64 ahead, mem::arena_ref scratch
+      ) {
+        const body            &a = w.bodies[p.a], &b = w.bodies[p.b];
+        const travel           ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        geometric::parts_reach r;
+        r.reach  = reach + ta.turned + tb.turned;
+        r.move_a = ta.along;
+        r.move_b = tb.along;
+        if( a.combined != nullptr && b.combined != nullptr ) {
+          return find_part_pairs( placed_parts( a ), placed_parts( b ), r, scratch );
+        }
+        const bool several_a = a.combined != nullptr;
+        if( !several_a ) {
+          util::swap( r.move_a, r.move_b );
+        }
+        const col::slice<uint32> found = find_parts(
+          placed_parts( several_a ? a : b ), shape_of( several_a ? b : a ), r, scratch
+        );
+        geometric::part_pair *pairs = scratch.push_array<geometric::part_pair>( found.count );
+        for( usize i = 0; i < found.count; ++i ) {
+          const uint32 part = found.data[i];
+          pairs[i] = several_a ? geometric::part_pair{ part, 0 } : geometric::part_pair{ 0, part };
+        }
+        return col::slice<geometric::part_pair>{ pairs, found.count };
+      }
+
+      inline bool has_parts( const world &w, body_pair p ) {
+        return w.bodies[p.a].combined != nullptr || w.bodies[p.b].combined != nullptr;
+      }
+
+      // The shapes of the pairs of bodies that may touch, in the same order: all pairs of theirs
+      // where one has several parts. Scratch's last block, with others before it.
+      inline col::slice<body_parts> shapes_of_pairs(
+        const world &w, col::slice<const body_pair> pairs, fp64 reach, fp64 ahead,
+        mem::arena_ref scratch
+      ) {
+        usize several = 0;
+        for( usize i = 0; i < pairs.count; ++i ) {
+          several += has_parts( w, pairs.data[i] ) ? 1 : 0;
+        }
+        using list  = col::slice<geometric::part_pair>;
+        list *lists = scratch.push_array<list>( several );
+        usize count = pairs.count - several, at = 0;
+        for( usize i = 0; i < pairs.count && at < several; ++i ) {
+          if( has_parts( w, pairs.data[i] ) ) {
+            lists[at] = parts_near( w, pairs.data[i], reach, ahead, scratch );
+            count += lists[at++].count;
+          }
+        }
+        body_parts *shapes = scratch.push_array<body_parts>( count );
+        usize       n      = 0;
+        at                 = 0;
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const body_pair p = pairs.data[i];
+          if( several == 0 || !has_parts( w, p ) ) {
+            shapes[n++] = body_parts{ p.a, p.b, 0, 0 };
+            continue;
+          }
+          const list &l = lists[at++];
+          for( usize k = 0; k < l.count; ++k ) {
+            shapes[n++] = body_parts{ p.a, p.b, uint16( l.data[k].a ), uint16( l.data[k].b ) };
+          }
+        }
+        return col::slice<body_parts>{ shapes, count };
       }
 
       // The body as it is after t seconds, if it goes on as it moves now.
@@ -64153,7 +65109,7 @@ namespace styx {
       // `apart`, and those points, are of the bodies' true shapes. They grow to `g`, where they
       // overlap.
       inline contact_pair contact_at(
-        const body &ba, const body &bb, body_pair p, const grown_pair &g, fp64 apart,
+        const body &ba, const body &bb, const body_parts &p, const grown_pair &g, fp64 apart,
         const vec3 &point_a, const vec3 &point_b, const vec3 &normal, const contact_options &o,
         fp64 reach, mem::arena_ref scratch
       ) {
@@ -64176,14 +65132,20 @@ namespace styx {
         return contact_from( m, g, ba, bb, p, reach );
       }
 
-      // How the body goes on in the time `ahead`, for a cast.
-      inline geometric::shape_motion path_of( const body &b, fp64 ahead ) {
-        const vec3 none( 0, 0, 0 );
-        const bool moves = b.inverse_mass > 0;
-        return geometric::shape_motion{
-          moves ? b.velocity * ahead : none, moves ? b.angular_velocity * ahead : none,
-          std::fmax( b.bound - b.core.radius, 0.0 )
-        };
+      // How the body's part goes on in the time `ahead`, for a cast.
+      inline geometric::shape_motion path_of( const body &b, uint32 part, fp64 ahead ) {
+        const vec3              none( 0, 0, 0 );
+        const bool              moves = b.inverse_mass > 0;
+        geometric::shape_motion m;
+        m.move = moves ? b.velocity * ahead : none;
+        m.turn = moves ? b.angular_velocity * ahead : none;
+        if( b.combined != nullptr ) {
+          m.arm   = part_arm( b, part );
+          m.about = -rotate( b.combined->parts[part].position, b.rotation );
+        } else {
+          m.arm = std::fmax( b.bound - b.core.radius, 0.0 );
+        }
+        return m;
       }
 
       // Whether two bodies that meet in the time `ahead` overlap by no more than the margin at its
@@ -64191,9 +65153,11 @@ namespace styx {
       // edge, which it is about to pass over; and where it does stop, the next step finds it
       // hardly deeper than bodies rest.
       inline bool grazes(
-        const body &ba, const body &bb, const contact_options &o, fp64 ahead, mem::arena_ref scratch
+        const body &ba, const body &bb, const body_parts &p, const contact_options &o, fp64 ahead,
+        mem::arena_ref scratch
       ) {
-        const grown_pair g = grown_to( body_after( ba, ahead ), body_after( bb, ahead ), o.reach );
+        const grown_pair g =
+          grown_to( body_after( ba, ahead ), body_after( bb, ahead ), p, o.reach );
         // the exact shapes: rounded edges would seem to miss where a corner grazes
         const geometric::contact_res end = geometric::contact( g.a, g.b, scratch, 0 );
         return end.status != geometric::contact_separated && end.distance + g.by >= -contact_margin;
@@ -64206,7 +65170,7 @@ namespace styx {
       // The points and the normal are those of where they first come so close that a contact would
       // be found. A normal found where they start instead would hold back bodies that pass by.
       inline contact_pair coming_contact(
-        const body &ba, const body &bb, body_pair p, const contact_options &o, fp64 ahead,
+        const body &ba, const body &bb, const body_parts &p, const contact_options &o, fp64 ahead,
         const vec3 &normal, mem::arena_ref scratch
       ) {
         contact_pair none;
@@ -64220,15 +65184,16 @@ namespace styx {
         how.touch                     = 0.1 * room;
         how.overlap                   = contact_margin;
         const geometric::cast_res met = geometric::cast(
-          shape_of( ba ), path_of( ba, ahead ), shape_of( bb ), path_of( bb, ahead ), how, normal
+          shape_of( ba, p.part_a ), path_of( ba, p.part_a, ahead ), shape_of( bb, p.part_b ),
+          path_of( bb, p.part_b, ahead ), how, normal
         );
-        if( met.status != geometric::cast_touches || grazes( ba, bb, o, ahead, scratch ) ) {
+        if( met.status != geometric::cast_touches || grazes( ba, bb, p, o, ahead, scratch ) ) {
           return none;
         }
         const body   a = body_after( ba, met.time * ahead ), b = body_after( bb, met.time * ahead );
         contact_pair c = contact_at(
-          a, b, p, grown_to( a, b, o.reach ), met.distance, met.point_a, met.point_b, met.normal, o,
-          o.reach, scratch
+          a, b, p, grown_to( a, b, p, o.reach ), met.distance, met.point_a, met.point_b, met.normal,
+          o, o.reach, scratch
         );
         for( uint32 k = 0; k < c.key.count; ++k ) {
           geometric::manifold_point &q = c.m.points[k];
@@ -64248,9 +65213,9 @@ namespace styx {
       // coming_contact and stopping_contact ask, so that a pair whose shapes the query shows to be
       // too far apart has neither.
       inline geometric::contact_motion motion_of(
-        const body &a, const body &b, const grown_pair &g, fp64 ahead
+        const body &a, const body &b, const body_parts &p, const grown_pair &g, fp64 ahead
       ) {
-        const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        const travel ta = travel_of( a, p.part_a, ahead ), tb = travel_of( b, p.part_b, ahead );
         const fp64   turned = ta.turned + tb.turned;
         const bool   both   = dot( ta.along, ta.along ) > 0 && dot( tb.along, tb.along ) > 0;
         geometric::contact_motion m;
@@ -64271,18 +65236,19 @@ namespace styx {
       // While neither is stopped, the contact holds nothing back: a pair whose motion as it is
       // would press on it gets none, as that is for coming_contact to judge.
       inline contact_pair stopping_contact(
-        const body &ba, const body &bb, body_pair p, const grown_pair &g,
+        const body &ba, const body &bb, const body_parts &p, const grown_pair &g,
         const geometric::contact_res &found, const contact_options &o, fp64 ahead,
         mem::arena_ref scratch
       ) {
-        const travel ta = travel_of( ba, ahead ), tb = travel_of( bb, ahead );
+        const travel ta = travel_of( ba, p.part_a, ahead ), tb = travel_of( bb, p.part_b, ahead );
         contact_pair none;
         none.key.count = 0;
         if( dot( ta.along, ta.along ) == 0 || dot( tb.along, tb.along ) == 0 ) {
           return none; // one lies still, so coming_contact has seen all there is
         }
-        const vec3 n        = found.normal;
-        const fp64 distance = geometric::distance_along( shape_of( ba ), shape_of( bb ), n );
+        const vec3 n = found.normal;
+        const fp64 distance =
+          geometric::distance_along( shape_of( ba, p.part_a ), shape_of( bb, p.part_b ), n );
         const fp64 by_a = -dot( ta.along, n ), by_b = dot( tb.along, n );
         if(
           distance > stopping_reach ||
@@ -64297,7 +65263,7 @@ namespace styx {
         const fp64   reach = apart + 2 * contact_margin;
         const vec3   back  = n * ( g.by / 2 );
         contact_pair c     = contact_at(
-          ba, bb, p, grown_to( ba, bb, reach ), found.distance + g.by, found.point_a + back,
+          ba, bb, p, grown_to( ba, bb, p, reach ), found.distance + g.by, found.point_a + back,
           found.point_b - back, n, o, reach, scratch
         );
         c.h.count = 0; // it holds points of shapes grown by more than the next search's
@@ -64323,14 +65289,13 @@ namespace styx {
       // What a search of pairs reads. None of it changes meanwhile.
       struct pair_search {
         const world           *w;
-        const body_pair       *pairs;
-        const uint8           *up;
+        const body_parts      *pairs;
         const contact_options *o;
         fp64                   ahead;
       };
 
       // The first contact from `from` on that doesn't come before the pair.
-      inline uint32 first_not_before( const contact_set &s, uint32 from, body_pair p ) {
+      inline uint32 first_not_before( const contact_set &s, uint32 from, const body_parts &p ) {
         uint32 to = s.count;
         while( from < to ) {
           const uint32 middle = from + ( to - from ) / 2;
@@ -64346,7 +65311,7 @@ namespace styx {
       // The contact of one pair, without points when they have none. `next` goes along the last
       // contacts: the first that doesn't come before the pair.
       inline contact_pair search_pair(
-        const pair_search &s, body_pair p, uint32 next, mem::arena_ref scratch
+        const pair_search &s, const body_parts &p, uint32 next, mem::arena_ref scratch
       ) {
         const world       &w       = *s.w;
         const contact_set &last    = w.last_contacts;
@@ -64356,7 +65321,7 @@ namespace styx {
         if( next < last.count && continues( w, last.keys[next], p ) ) {
           old = old_at( last, next );
         } else if( w.resting.held > 0 ) {
-          at = resting_contact_of( w, p.a, p.b );
+          at = resting_contact_of( w, p );
           if( at != no_contact && continues( w, w.resting.items[at].contact.key, p ) ) {
             old     = old_of( w.resting.items[at].contact );
             resting = true;
@@ -64364,10 +65329,10 @@ namespace styx {
         }
         const contact_options    &o = *s.o;
         const body               &a = w.bodies[p.a], &b = w.bodies[p.b];
-        const grown_pair          g = grown_to( a, b, o.reach );
+        const grown_pair          g = grown_to( a, b, p, o.reach );
         geometric::contact_motion motion;
         if( s.ahead > 0 ) {
-          motion = motion_of( a, b, g, s.ahead );
+          motion = motion_of( a, b, p, g, s.ahead );
         }
         const geometric::manifold_res m =
           manifold_of( g, old.history, o, s.ahead > 0 ? &motion : nullptr, scratch );
@@ -64406,12 +65371,9 @@ namespace styx {
         search_round      &r    = **static_cast<search_round **>( data );
         const pair_search &s    = *r.search;
         const contact_set &old  = s.w->last_contacts;
-        const body_pair   *some = s.pairs + r.first;
+        const body_parts  *some = s.pairs + r.first;
         uint32             next = first_not_before( old, 0, some[from] ), n = 0;
         for( uint32 i = from; i < to; ++i ) {
-          if( rests( *s.w, s.up, some[i].a, some[i].b ) ) {
-            continue;
-          }
           while( next < old.count && comes_before( old.keys[next], some[i] ) ) {
             ++next;
           }
@@ -64458,10 +65420,20 @@ namespace styx {
 
       // The contacts of the pairs, without those of which neither body moves.
       inline void search_pairs(
-        world &w, col::slice<body_pair> pairs, const uint8 *up, const contact_options &o,
+        world &w, col::slice<body_pair> bodies, const uint8 *up, const contact_options &o,
         fp64 ahead, mem::arena_ref scratch, thr::worker *me
       ) {
-        const pair_search s = { &w, pairs.data, up, &o, ahead };
+        // those that rest are left out first, as a body of several parts has many
+        body_pair *moving = scratch.push_array<body_pair>( bodies.count );
+        usize      many   = 0;
+        for( usize i = 0; i < bodies.count; ++i ) {
+          moving[many] = bodies.data[i];
+          many += rests( w, up, moving[many].a, moving[many].b ) ? 0 : 1;
+        }
+        const col::slice<body_parts> pairs = shapes_of_pairs(
+          w, col::slice<const body_pair>{ moving, many }, o.reach, ahead, scratch
+        );
+        const pair_search s = { &w, pairs.data, &o, ahead };
         make_room( w.contacts, w.contacts.count + uint32( pairs.count ) );
         if( me != nullptr && me->of->threads > 1 && pairs.count > pairs_at_once ) {
           search_pairs_on( *me, w, s, uint32( pairs.count ), scratch );
@@ -64471,10 +65443,7 @@ namespace styx {
         const contact_set &old  = w.last_contacts;
         uint32             next = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
-          const body_pair p = pairs.data[i];
-          if( rests( w, up, p.a, p.b ) ) {
-            continue;
-          }
+          const body_parts &p = pairs.data[i];
           while( next < old.count && comes_before( old.keys[next], p ) ) {
             ++next;
           }
@@ -64510,8 +65479,17 @@ namespace styx {
           if( !( a || b ) || rests_yet( w, r.up, p.a, p.b ) ) {
             continue;
           }
-          const uint32 next = first_not_before( w.last_contacts, 0, p );
-          if( search_pair( s, p, next, scratch ).key.count == 0 ) {
+          const usize                  mark   = scratch.pos();
+          const col::slice<body_parts> shapes = shapes_of_pairs(
+            w, col::slice<const body_pair>{ &p, 1 }, s.o->reach, s.ahead, scratch
+          );
+          bool touch = false;
+          for( usize k = 0; k < shapes.count && !touch; ++k ) {
+            const uint32 next = first_not_before( w.last_contacts, 0, shapes.data[k] );
+            touch             = search_pair( s, shapes.data[k], next, scratch ).key.count != 0;
+          }
+          scratch.pop( scratch.pos() - mark );
+          if( !touch ) {
             continue;
           }
           if( a ) {
@@ -64552,7 +65530,7 @@ namespace styx {
         world &w, raised_bodies &r, col::slice<body_pair> pairs, const contact_options &o,
         fp64 ahead, mem::arena_ref scratch
       ) {
-        const pair_search s = { &w, pairs.data, r.up, &o, ahead };
+        const pair_search s = { &w, nullptr, &o, ahead };
         raise_woken( w, r );
         raise_touched( w, r, s, pairs, scratch );
         // what wakes touches others, which may wake more
@@ -64627,14 +65605,14 @@ namespace styx {
     // of the sleeping ones gave. They hold no pointers and no slots, so they can go to a file and
     // into another world. Files, compression and when to do it are the caller's.
     //
-    // Hulls are not among them. A body borrows its hull, and the bytes hold the number that the
-    // caller's table gives it (geometric::named_hull, shape_bytes.h). An empty table does when
-    // there are none.
+    // Hulls are not among them, nor what bodies of several parts are made of. A body borrows those,
+    // and the bytes hold the number that the caller's table gives them (geometric::named_hull,
+    // shape_bytes.h). An empty table does when there are none.
 
     enum storing_status : uint32 {
       storing_ok           = 0,
       storing_joint_split  = 1, // a body is joined to one that is not among them
-      storing_unnamed_hull = 2, // a hull that is not in the table
+      storing_unnamed_hull = 2, // a hull or combined shape that is not in the table
       storing_damaged      = 3, // the bytes are not what save_bodies made, or of another version
       storing_unsound      = 4, // a body whose position, speed or mass is no number
     };
@@ -64661,7 +65639,7 @@ namespace styx {
     // stays, that needs a lasting_id in the other one.
     //
     // The bytes lie in `memory` for the caller to give back: about 320 for a box that sleeps, 155
-    // for one that is static, 390 per joint and 106 per contact with 4 points. Scratch, another
+    // for one that is static, 390 per joint and 114 per contact with 4 points. Scratch, another
     // arena, holds 4 bytes per body in the world, 16 per body saved, 4 per joint and per contact
     // in the world and the table of hulls, and is given back.
     saved_bodies save_bodies(
@@ -64754,7 +65732,8 @@ namespace styx {
     );
 
     // The bodies that are within `reach` of the shape, by the distance between the shapes; at 0
-    // those that touch or overlap it: is there room for it here? Their slots as find_near's.
+    // those that touch or overlap it: is there room for it here? Their slots as find_near's, and a
+    // little more while it looks at a body of several parts.
     col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
@@ -64763,6 +65742,7 @@ namespace styx {
     // The body closest to a shape, and how it lies to it.
     struct closest_body {
       uint32                  slot; // no_body when none is within the reach
+      uint32                  part; // which of the body's shapes it is (shape_of)
       geometric::distance_res d;    // geometric::distance( shape, body ): its normal is towards
                                     // the shape, its point_b on the body
     };
@@ -64778,10 +65758,12 @@ namespace styx {
     // they are now.
     struct ray_body {
       uint32             slot; // no_body when it meets none
+      uint32             part; // which of the body's shapes it meets
       geometric::ray_res hit;
     };
     struct cast_body {
       uint32              slot; // no_body when it meets none
+      uint32              part; // which of the body's shapes it meets
       geometric::cast_res hit;  // the shape is its A, so the normal is towards the shape
     };
 
@@ -64827,7 +65809,8 @@ namespace styx {
     namespace helpers {
       // What a search from a shape compares the bodies with.
       struct search_shape {
-        const geometric::shape *s;
+        const geometric::shape *s; // nullptr when only the bounds count
+        vec3                    position;
         fp64                    bound, reach;
         geometric::axis_box     box; // grown by half the reach
         geometric::axis_box     own; // the shape's
@@ -64835,7 +65818,12 @@ namespace styx {
 
       inline search_shape searched( const geometric::shape &s, fp64 reach ) {
         const geometric::axis_box own = box_of( s );
-        return search_shape{ &s, bound_of( s.core ), reach, grown( own, reach / 2 ), own };
+        return search_shape{ &s, s.position, bound_of( s.core ), reach, grown( own, reach / 2 ),
+                             own };
+      }
+      inline search_shape searched( const body &b, fp64 reach ) {
+        const geometric::axis_box own = box_of( b );
+        return search_shape{ nullptr, b.position, b.bound, reach, grown( own, reach / 2 ), own };
       }
 
       inline bool passes( const body &b, uint32 slot, const body_filter &f ) {
@@ -64849,8 +65837,27 @@ namespace styx {
       inline bool may_reach(
         const search_shape &q, const body &b, uint32 slot, const body_filter &f
       ) {
-        return spheres_meet( q.s->position - b.position, q.bound, b.bound, q.reach ) &&
+        return spheres_meet( q.position - b.position, q.bound, b.bound, q.reach ) &&
                passes( b, slot, f ) && boxes_meet( q.box, box_of( b, q.reach ) );
+      }
+
+      // Whether any of the body's shapes is within the reach.
+      inline bool is_within(
+        const geometric::shape &s, const body &b, fp64 reach, mem::arena_ref scratch
+      ) {
+        if( b.combined == nullptr ) {
+          return geometric::gjk_within( s, shape_of( b ), reach );
+        }
+        const usize            mark = scratch.pos();
+        geometric::parts_reach r;
+        r.reach                        = reach;
+        const col::slice<uint32> parts = find_parts( placed_parts( b ), s, r, scratch );
+        bool                     any   = false;
+        for( usize i = 0; i < parts.count && !any; ++i ) {
+          any = geometric::gjk_within( s, shape_of( b, parts.data[i] ), reach );
+        }
+        scratch.pop( scratch.pos() - mark );
+        return any;
       }
 
       // Adds a slot to a list that is the arena's last block, or empty.
@@ -64886,14 +65893,21 @@ namespace styx {
         if( !may_reach( q, b, slot, f ) ) {
           return;
         }
-        const geometric::distance_res d =
-          geometric::distance_within( *q.s, shape_of( b ), q.reach );
+        geometric::part_distance c;
+        if( b.combined != nullptr ) {
+          c = distance_within( *q.s, placed_parts( b ), q.reach );
+        } else {
+          c.part = 0;
+          c.d    = geometric::distance_within( *q.s, shape_of( b ), q.reach );
+        }
+        const geometric::distance_res &d = c.d;
         if(
           d.status == geometric::gjk_beyond || d.distance > reach || !is_closer( d, slot, best )
         ) {
           return;
         }
         best.slot = slot;
+        best.part = c.part;
         best.d    = d;
         // the slop is far above the rounding of the bounds
         const fp64 closer = std::fmax( d.distance, 0.0 ) + linear_slop;
@@ -64959,11 +65973,18 @@ namespace styx {
         if( !passes( b, slot, f ) ) {
           return;
         }
-        const geometric::ray_res r = geometric::cast_ray( from, move, shape_of( b ) );
+        geometric::part_ray r;
+        if( b.combined != nullptr ) {
+          r = geometric::cast_ray( from, move, placed_parts( b ) );
+        } else {
+          r.part = 0;
+          r.hit  = geometric::cast_ray( from, move, shape_of( b ) );
+        }
         if(
-          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
+          r.hit.status != geometric::cast_missed &&
+          is_earlier( r.hit.time, slot, best.hit.time, best.slot )
         ) {
-          best = ray_body{ slot, r };
+          best = ray_body{ slot, r.part, r.hit };
         }
       }
 
@@ -64977,11 +65998,18 @@ namespace styx {
         }
         const vec3                    none( 0, 0, 0 );
         const geometric::shape_motion still = { none, none, 0 };
-        const geometric::cast_res     r     = geometric::cast( s, m, shape_of( b ), still, o );
+        geometric::part_cast          r;
+        if( b.combined != nullptr ) {
+          r = geometric::cast( s, m, placed_parts( b ), o );
+        } else {
+          r.part = 0;
+          r.hit  = geometric::cast( s, m, shape_of( b ), still, o );
+        }
         if(
-          r.status != geometric::cast_missed && is_earlier( r.time, slot, best.hit.time, best.slot )
+          r.hit.status != geometric::cast_missed &&
+          is_earlier( r.hit.time, slot, best.hit.time, best.slot )
         ) {
-          best = cast_body{ slot, r };
+          best = cast_body{ slot, r.part, r.hit };
         }
       }
 
@@ -65056,9 +66084,8 @@ namespace styx {
       const col::slice<uint32> close = find_near( w, s, reach, f, arena );
       usize                    count = 0;
       for( usize i = 0; i < close.count; ++i ) {
-        const uint32           slot  = close.data[i];
-        const geometric::shape there = shape_of( w.bodies[slot] );
-        if( geometric::gjk_within( s, there, std::fmax( reach, 0.0 ) ) ) {
+        const uint32 slot = close.data[i];
+        if( helpers::is_within( s, w.bodies[slot], std::fmax( reach, 0.0 ), arena ) ) {
           close.data[count++] = slot;
         }
       }
@@ -65072,6 +66099,7 @@ namespace styx {
       helpers::search_shape q = helpers::searched( s, reach );
       closest_body          best;
       best.slot = no_body;
+      best.part = 0;
       best.d    = geometric::distance_res{};
       if( w.broad.options.enabled ) {
         const geometric::axis_boxf at = geometric::rounded_out( helpers::box_of( s, 0 ) );
@@ -65095,6 +66123,7 @@ namespace styx {
     ) {
       ray_body best;
       best.slot = no_body;
+      best.part = 0;
       best.hit  = geometric::ray_res{ geometric::cast_missed, 1, from + move, vec3( 0, 0, 0 ) };
       if( w.broad.options.enabled ) {
         const geometric::box_trees &trees = w.broad.trees;
@@ -65119,6 +66148,7 @@ namespace styx {
     ) {
       cast_body best;
       best.slot       = no_body;
+      best.part       = 0;
       best.hit        = geometric::cast_res{};
       best.hit.status = geometric::cast_missed;
       best.hit.time   = 1;
@@ -65147,10 +66177,8 @@ namespace styx {
       if( m == nullptr ) {
         return col::slice<body_pair>{ nullptr, 0 };
       }
-      const geometric::shape s = shape_of( *m );
-      helpers::search_shape  q = helpers::searched( s, reach );
-      q.bound                  = m->bound;
-      body_filter f;
+      const helpers::search_shape q = helpers::searched( *m, reach );
+      body_filter                 f;
       f.except                       = id.slot;
       const col::slice<uint32> found = helpers::slots_reached( w, q, f, arena );
       usize                    count = 0;
@@ -65180,11 +66208,14 @@ namespace styx {
       const world &w, body_id id, const contact_options &o, mem::arena_ref memory,
       mem::arena_ref scratch
     ) {
-      const usize                 mark  = scratch.pos();
-      const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
-      col::slice<contact_pair>    found{ nullptr, 0 };
-      for( usize i = 0; i < pairs.count; ++i ) {
-        const contact_pair c = helpers::contact_of( w, pairs.data[i], nullptr, o, scratch );
+      const usize                           mark  = scratch.pos();
+      const col::slice<body_pair>           pairs = find_pairs_of( w, id, o.reach, scratch );
+      col::slice<contact_pair>              found{ nullptr, 0 };
+      const col::slice<const body_pair>     of{ pairs.data, pairs.count };
+      const col::slice<helpers::body_parts> shapes =
+        helpers::shapes_of_pairs( w, of, o.reach, 0, scratch );
+      for( usize i = 0; i < shapes.count; ++i ) {
+        const contact_pair c = helpers::contact_of( w, shapes.data[i], nullptr, o, scratch );
         if( c.key.count > 0 ) {
           contact_pair *added = memory.push( c );
           found.data          = found.count++ == 0 ? added : found.data;
@@ -65206,7 +66237,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
-      constexpr uint32 stored_version = 2;                     // raise it with any change here
+      constexpr uint32 stored_version = 3;                     // raise it with any change here
       constexpr usize  header_size    = 64;
       constexpr usize  record_room    = 1024; // more than any one record takes
 
@@ -65318,10 +66349,11 @@ namespace styx {
       // What a contact gave the body that it is stored with, and where. The shapes are asked anew
       // for the rest, so a fp32 is enough.
       struct stored_contact {
-        bool   among; // the other body is among the bytes too
-        uint64 other; // its place there, else its lasting id
-        fp64   force; // contact_sleep::force
-        fp64   twist; // about the normal: the same for both bodies
+        bool   among;            // the other body is among the bytes too
+        uint64 other;            // its place there, else its lasting id
+        uint32 part, other_part; // of the body, and of the other one
+        fp64   force;            // contact_sleep::force
+        fp64   twist;            // about the normal: the same for both bodies
         vec3   friction, rolling;
         uint8  count;
         fp64   normal[geometric::manifold_point_room];
@@ -65339,6 +66371,8 @@ namespace styx {
       inline void pass_contact( mem::byte_stream &s, stored_contact &c ) {
         mem::pass_flag( s, c.among );
         mem::pass( s, c.other );
+        mem::pass( s, c.part );
+        mem::pass( s, c.other_part );
         mem::pass_rounded( s, c.force );
         mem::pass_rounded( s, c.twist );
         pass_rounded( s, c.friction );
@@ -65454,13 +66488,15 @@ namespace styx {
         const fp64     side = c.a == slot ? 1 : -1;
         const vec3    *at   = c.a == slot ? from.anchors->local_a : from.anchors->local_b;
         stored_contact r;
-        r.among    = among;
-        r.other    = among ? p.place[other] : o.lasting_id;
-        r.force    = from.sleep->force;
-        r.twist    = from.impulse->twist;
-        r.friction = from.impulse->friction * side;
-        r.rolling  = from.impulse->rolling * side;
-        r.count    = c.count;
+        r.among      = among;
+        r.other      = among ? p.place[other] : o.lasting_id;
+        r.part       = c.a == slot ? c.part_a : c.part_b;
+        r.other_part = c.a == slot ? c.part_b : c.part_a;
+        r.force      = from.sleep->force;
+        r.twist      = from.impulse->twist;
+        r.friction   = from.impulse->friction * side;
+        r.rolling    = from.impulse->rolling * side;
+        r.count      = c.count;
         for( uint32 k = 0; k < c.count; ++k ) {
           r.normal[k] = from.impulse->normal[k];
           r.point[k]  = at[k];
@@ -65499,7 +66535,8 @@ namespace styx {
         uint8            room[record_room];
         mem::byte_stream s = mem::write_stream( room, sizeof room );
         pass_body( s, r );
-        const bool  named = geometric::write_core( s, r.b.core, hulls );
+        const bool  named = r.b.combined != nullptr ? write_combined( s, r.b.combined, hulls ) :
+                                                      write_core( s, r.b.core, hulls );
         uint8      *start = static_cast<uint8 *>( memory.push_bytes( s.at, 1 ) );
         const usize size  = s.at;
         std::memcpy( start, room, size );
@@ -65621,11 +66658,11 @@ namespace styx {
 
       // Puts a body in the world that is asleep, frozen or static.
       inline body_id put_body( world &w, const stored_body &r, mem::arena_ref scratch ) {
-        const body_id id              = take_body_slot( w );
-        body          b               = r.b;
-        b.generation                  = id.generation;
-        b.used                        = true;
-        b.bound                       = bound_of( b.core );
+        const body_id id = take_body_slot( w );
+        body          b  = r.b;
+        b.generation     = id.generation;
+        b.used           = true;
+        set_shape( b, r.b.core, r.b.combined );
         b.inverse_inertia             = world_inverse_inertia( b );
         b.awake_inverse_mass          = b.inverse_mass;
         b.awake_inverse_inertia_local = b.inverse_inertia_local;
@@ -65702,12 +66739,16 @@ namespace styx {
         world &w, body_id id, const stored_contact *theirs, uint32 count, const body_id *ids,
         const contact_options &o, mem::arena_ref scratch
       ) {
-        const usize                 mark  = scratch.pos();
-        const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
+        const usize                       mark  = scratch.pos();
+        const col::slice<body_pair>       found = find_pairs_of( w, id, o.reach, scratch );
+        const col::slice<const body_pair> of{ found.data, found.count };
+        const col::slice<body_parts>      pairs = shapes_of_pairs( w, of, o.reach, 0, scratch );
         for( usize i = 0; i < pairs.count; ++i ) {
-          const body_pair p     = pairs.data[i];
-          const uint32    other = p.a == id.slot ? p.b : p.a;
-          const body     &b     = w.bodies[other];
+          const body_parts &p          = pairs.data[i];
+          const uint32      other      = p.a == id.slot ? p.b : p.a;
+          const uint32      part       = p.a == id.slot ? p.part_a : p.part_b;
+          const uint32      other_part = p.a == id.slot ? p.part_b : p.part_a;
+          const body       &b          = w.bodies[other];
           if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
             continue;
           }
@@ -65721,7 +66762,7 @@ namespace styx {
             const bool            same =
               r.among ? ids[r.other].slot == other && ids[r.other].generation == b.generation :
                         r.other == b.lasting_id;
-            if( same ) {
+            if( same && r.part == part && r.other_part == other_part ) {
               give_stored( c, id.slot, r );
               break;
             }
@@ -65826,9 +66867,11 @@ namespace styx {
       mem::byte_stream s = mem::read_stream( l.bytes.data, l.bytes.count );
       s.at               = l.at;
       for( uint32 n = 0; n < most && l.loaded < l.bodies; ++n ) {
-        const usize          mark = scratch.pos();
-        helpers::stored_body r    = helpers::read_body( s, l.loaded );
-        r.b.core                  = geometric::read_core( s, l.hulls ).core;
+        const usize                    mark = scratch.pos();
+        helpers::stored_body           r    = helpers::read_body( s, l.loaded );
+        const geometric::read_core_res of   = geometric::read_core( s, l.hulls );
+        r.b.core                            = of.core;
+        r.b.combined                        = of.combined;
         r.b.position += l.origin.at;
         const body_id id = helpers::put_body( w, r, scratch );
         l.ids[l.loaded]  = id;
@@ -66904,7 +67947,8 @@ namespace styx {
   namespace physics {
     // Ground is often made of several static bodies side by side, and a body that slides over it
     // must not catch where two of them meet. Contacts are found for two bodies at a time, so one
-    // with the next piece may push back from an edge that the piece before it covers.
+    // with the next piece may push back from an edge that the piece before it covers. The same goes
+    // for the parts of one body, whether it moves or not.
 
     struct seam_options {
       bool enabled = true;
@@ -66923,12 +67967,15 @@ namespace styx {
     // contact goes when all of its points are covered, by one body or several. A body keeps at
     // least one contact of those that cover each other, with a normal between theirs.
     //
+    // Of two bodies that both move, it takes out in the same way the contacts with a part of one
+    // that another part of it covers.
+    //
     // For between find_contacts and the solver, after wake_islands, whose islands stay valid.
     // Sleeping bodies are not looked at again: a contact that comes back while its body sleeps
     // goes the same way.
     //
     // Returns how many it took out. They are found again by the next search and start without
-    // impulses there. Gives scratch back, 57 bytes per body slot and 16 per contact.
+    // impulses there. Gives scratch back, 57 bytes per body slot and 20 per contact.
     uint32 drop_covered_contacts( world &w, const seam_options &o, mem::arena_ref scratch );
   } // namespace physics
 } // namespace styx
@@ -66945,15 +67992,16 @@ namespace styx {
       // m: how far along a direction the pieces are looked at. Well below a piece's size.
       constexpr fp64 seam_probe = 2 * linear_slop;
 
-      // A contact as body m has it: the other body, and the normal towards m.
+      // A contact as body m has it: the other body and which of its shapes, and the normal towards
+      // m.
       struct contact_side {
-        uint32 other;
+        uint32 other, part;
         vec3   normal;
       };
       inline contact_side side_of( const contact_set &s, uint32 i, uint32 m ) {
         const contact_key &c = s.keys[i];
         const vec3        &n = s.manifolds[i].normal;
-        return c.a == m ? contact_side{ c.b, n } : contact_side{ c.a, -n };
+        return c.a == m ? contact_side{ c.b, c.part_b, n } : contact_side{ c.a, c.part_a, -n };
       }
 
       // Point k of body m's contact i, on the other body's surface.
@@ -66969,21 +68017,26 @@ namespace styx {
         const seam_options &o
       ) {
         const contact_side p = side_of( w.contacts, i, m ), q = side_of( w.contacts, j, m );
-        const fp64         along  = dot( p.normal, q.normal );
-        const vec3         across = q.normal - p.normal * along;
-        const fp64         sine   = len( across );
+        if( p.other == q.other && p.part == q.part ) {
+          return 0; // m touches it with several of its own shapes
+        }
+        const fp64 along  = dot( p.normal, q.normal );
+        const vec3 across = q.normal - p.normal * along;
+        const fp64 sine   = len( across );
         // Normals within 0.8 degrees agree; straight against each other they squeeze the body.
         if( along > 0.9999 || sine < 1e-9 ) {
           return 0;
         }
-        const fp64                 step  = o.step + linear_slop * 1e-3; // above the rounding
-        const vec3                 up    = across / sine;
-        const vec3                 into  = ( q.normal * along - p.normal ) / sine; // along Q, to P
-        const vec3                 touch = point_on_other( w.contacts, j, m, 0 );
-        const geometric::axis_box &box   = box_at( boxes, q.other, w.bodies[q.other], 0 );
-        const geometric::shape     sp    = shape_of( w.bodies[p.other] );
-        const geometric::shape     sq    = shape_of( w.bodies[q.other] );
-        uint32                     covered = 0;
+        const fp64                step    = o.step + linear_slop * 1e-3; // above the rounding
+        const vec3                up      = across / sine;
+        const vec3                into    = ( q.normal * along - p.normal ) / sine; // along Q, to P
+        const vec3                touch   = point_on_other( w.contacts, j, m, 0 );
+        const geometric::shape    sp      = shape_of( w.bodies[p.other], p.part );
+        const geometric::shape    sq      = shape_of( w.bodies[q.other], q.part );
+        const geometric::axis_box box     = w.bodies[q.other].combined != nullptr ?
+                                              box_of( sq ) :
+                                              box_at( boxes, q.other, w.bodies[q.other], 0 );
+        uint32                    covered = 0;
         for( uint32 k = 0; k < w.contacts.keys[i].count; ++k ) {
           if( ( open >> k & 1u ) == 0 ) {
             continue;
@@ -67092,6 +68145,30 @@ namespace styx {
           cover[first] = not_covered;
         }
       }
+
+      // The same for the contacts from i to `end`, those of body m with one other that moves too:
+      // of what that one is made of, a part may cover another. Those covered already stay so.
+      inline void cover_parts(
+        world &w, uint32 m, uint32 i, uint32 end, search_boxes &boxes, const seam_options &o,
+        uint32 *cover, uint32 *seen, mem::arena_ref scratch
+      ) {
+        if( w.bodies[side_of( w.contacts, i, m ).other].combined == nullptr ) {
+          return;
+        }
+        const usize mark = scratch.pos();
+        uint32     *own  = scratch.push_array<uint32>( end - i );
+        usize       held = 0;
+        for( ; i < end; ++i ) {
+          if( cover[i] == not_covered ) {
+            seen[i]     = 0;
+            own[held++] = i;
+          }
+        }
+        const col::slice<const uint32> list{ own, held };
+        find_covers( w, m, list, boxes, o, cover );
+        open_rings( w, m, list, cover, seen );
+        scratch.pop( scratch.pos() - mark );
+      }
     } // namespace helpers
   } // namespace physics
 } // namespace styx
@@ -67131,6 +68208,19 @@ namespace styx {
         const col::slice<const uint32> own{ by_body.index.data + first, held };
         helpers::find_covers( w, m, own, boxes, o, cover );
         helpers::open_rings( w, m, own, cover, seen );
+      }
+      // several contacts of two bodies are of the parts of one or both
+      for( uint32 i = 0; i < count; ) {
+        const contact_key &c   = w.contacts.keys[i];
+        uint32             end = i + 1;
+        while( end < count && w.contacts.keys[end].a == c.a && w.contacts.keys[end].b == c.b ) {
+          ++end;
+        }
+        if( end - i > 1 && !is_static( w.bodies[c.a] ) && !is_static( w.bodies[c.b] ) ) {
+          helpers::cover_parts( w, c.a, i, end, boxes, o, cover, seen, scratch );
+          helpers::cover_parts( w, c.b, i, end, boxes, o, cover, seen, scratch );
+        }
+        i = end;
       }
       uint32 kept = 0;
       for( uint32 i = 0; i < count; ++i ) {
@@ -67667,6 +68757,9 @@ namespace styx {
       // that rolls the lowest point stays the lowest: turned with a wheel, it would be up its side
       // by the step's end, and the wheel in the ground.
       inline quat surface_turn( const body &b, const quat &start, const quat &turned ) {
+        if( b.combined != nullptr ) {
+          return turned;
+        }
         if( b.core.type == geometric::shape_point ) {
           return quat::identity();
         }
@@ -69221,6 +70314,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, friction );
       STYX_LAYOUT_FIELD( h, body, restitution );
       STYX_LAYOUT_FIELD( h, body, rolling );
+      STYX_LAYOUT_FIELD( h, body, combined );
       STYX_LAYOUT_FIELD( h, body, bound );
       STYX_LAYOUT_FIELD( h, body, group );
       STYX_LAYOUT_FIELD( h, body, generation );
@@ -69291,6 +70385,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_key, b );
       STYX_LAYOUT_FIELD( h, contact_key, generation_a );
       STYX_LAYOUT_FIELD( h, contact_key, generation_b );
+      STYX_LAYOUT_FIELD( h, contact_key, part_a );
+      STYX_LAYOUT_FIELD( h, contact_key, part_b );
       STYX_LAYOUT_FIELD( h, contact_key, from );
       STYX_LAYOUT_FIELD( h, contact_key, from_point );
       STYX_LAYOUT_FIELD( h, contact_key, from_resting );
@@ -69369,6 +70465,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_body, position );
       STYX_LAYOUT_FIELD( h, broad_body, rotation );
       STYX_LAYOUT_FIELD( h, broad_body, core );
+      STYX_LAYOUT_FIELD( h, broad_body, combined );
       STYX_LAYOUT_TYPE( h, broad_phase );
       STYX_LAYOUT_FIELD( h, broad_phase, options );
       STYX_LAYOUT_FIELD( h, broad_phase, reach );

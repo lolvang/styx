@@ -8,6 +8,7 @@
 #include "../geometric/axis_box_test.h"
 #include "../geometric/box_tree_test.h"
 #include "../geometric/cast_test.h"
+#include "../geometric/combined_test.h"
 #include "../geometric/contact_test.h"
 #include "../geometric/hull_cut_test.h"
 

@@ -2,6 +2,7 @@
 // The scenes: each a function that fills a stage, and what goes on in it besides the physics.
 #include "../../src/styx.h"
 #include "limbs.h"
+#include "parts.h"
 #include "roaming.h"
 #include <cmath>
 
@@ -111,6 +112,14 @@ namespace scenes {
       const vec3 &p, const quat &q, const vec3 &half, fp64 density, uint32 paint = 0
     ) {
       return add( geometric::make_box( p, q, half ), density, paint );
+    }
+    physics::body_id add(
+      const geometric::combined_placed &c, const vec3 &p, const quat &q, fp64 density, uint32 paint
+    ) {
+      const geometric::combined_placed at = { p, q, c.combined };
+      const physics::body_id           id = physics::add_body( w, at, density, scratch );
+      colour[id.slot]                     = uint8( paint );
+      return id;
     }
     void ground() { box( vec3( 0, -1, 0 ), vec3( 150, 1, 150 ), 0 ); }
 
@@ -1234,6 +1243,53 @@ namespace scenes {
     s.seconds    = 18;
   }
 
+  // Bodies of several parts, 2320 in all: tables of 5, corners of 2, bowls of 48 tiles and blocks
+  // cracked into 48 pieces, with balls among them. They fall in a heap and come to rest, and then a
+  // charge goes off under them.
+  inline void furniture( stage &s ) {
+    s.ground();
+    const geometric::combined_placed table = make_table( s.arena, s.scratch );
+    const geometric::combined_placed ell   = make_ell( s.arena, s.scratch );
+    const geometric::combined_placed bowl  = make_bowl( 0.8, 48, s.arena, s.scratch );
+    geometric::combined_placed       block[4];
+    for( geometric::combined_placed &b : block ) {
+      b = make_cracked( 0.55, 48, s.rng, s.arena, s.scratch );
+    }
+    for( uint32 i = 0; i < 160; ++i ) {
+      const vec3 at(
+        2.6 * ( i % 4 ) - 3.9 + s.rng.drand( -0.1, 0.1 ), 1.4 + 2.3 * ( i / 16 ),
+        2.6 * ( i / 4 % 4 ) - 3.9 + s.rng.drand( -0.1, 0.1 )
+      );
+      const quat turn =
+        norm( quat( s.rng.drand( -0.3, 0.3 ), s.rng.drand( -1, 1 ), s.rng.drand( -0.3, 0.3 ), 1 ) );
+      switch( ( i + i / 16 ) % 8 ) {
+        case 0:
+        case 3:
+        case 5: {
+          s.add( table, at, turn, 500, 1 );
+        } break;
+        case 1:
+        case 6: {
+          s.add( ell, at, turn, 700, 2 );
+        } break;
+        case 2: {
+          s.add( bowl, at, turn, 900, 0 );
+        } break;
+        case 4: {
+          s.add( block[i / 8 % 4], at, turn, 1000, 4 );
+        } break;
+        default: {
+          s.add( geometric::make_sphere( at, 0.3 ), 800, 5 );
+        } break;
+      }
+    }
+    s.blast      = vec3( 0.4, -0.5, 0.3 );
+    s.blast_time = 10;
+    s.done       = progress{ "mean metres from the middle", metres_out };
+    s.view       = camera{ vec3( 0, 3, 0 ), 30, 0.6, 0.35 };
+    s.seconds    = 20;
+  }
+
   // Crates in a heap that gets narrower upwards, `wide` in the lowest row and two deep.
   inline void crates( stage &s, const vec3 &at, const quat &q, uint32 wide, uint32 paint ) {
     const fp64 h = 0.4;
@@ -1339,6 +1395,7 @@ namespace scenes {
     { "mixer", "Spinning cross under a falling column", mixer },
     { "rubble", "A disc of rocks under its own gravity", rubble },
     { "pyramid", "A pyramid settles, sleeps and is blown up", pyramid },
+    { "furniture", "Tables, bowls and cracked blocks in a heap", furniture },
     { "journey", "A world loaded round a rolling ball", journey },
   };
 } // namespace scenes

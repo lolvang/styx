@@ -40,6 +40,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, friction );
       STYX_LAYOUT_FIELD( h, body, restitution );
       STYX_LAYOUT_FIELD( h, body, rolling );
+      STYX_LAYOUT_FIELD( h, body, combined );
       STYX_LAYOUT_FIELD( h, body, bound );
       STYX_LAYOUT_FIELD( h, body, group );
       STYX_LAYOUT_FIELD( h, body, generation );
@@ -110,6 +111,8 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_key, b );
       STYX_LAYOUT_FIELD( h, contact_key, generation_a );
       STYX_LAYOUT_FIELD( h, contact_key, generation_b );
+      STYX_LAYOUT_FIELD( h, contact_key, part_a );
+      STYX_LAYOUT_FIELD( h, contact_key, part_b );
       STYX_LAYOUT_FIELD( h, contact_key, from );
       STYX_LAYOUT_FIELD( h, contact_key, from_point );
       STYX_LAYOUT_FIELD( h, contact_key, from_resting );
@@ -188,6 +191,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_body, position );
       STYX_LAYOUT_FIELD( h, broad_body, rotation );
       STYX_LAYOUT_FIELD( h, broad_body, core );
+      STYX_LAYOUT_FIELD( h, broad_body, combined );
       STYX_LAYOUT_TYPE( h, broad_phase );
       STYX_LAYOUT_FIELD( h, broad_phase, options );
       STYX_LAYOUT_FIELD( h, broad_phase, reach );

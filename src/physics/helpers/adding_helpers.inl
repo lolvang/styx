@@ -17,14 +17,15 @@ namespace styx {
         b.rotation         = n.shape.rotation;
         b.velocity         = n.velocity;
         b.angular_velocity = n.angular_velocity;
-        b.core             = n.shape.core;
         b.friction         = n.friction;
         b.restitution      = n.restitution;
         b.rolling          = n.rolling;
-        b.bound            = geometric::bound_of( n.shape.core );
+        set_shape( b, n.shape.core, n.combined );
         if( n.density > 0 ) {
           const geometric::mass_properties m =
-            n.mass != nullptr ? *n.mass : shape_mass_estimate( n.shape.core, scratch );
+            n.mass != nullptr     ? *n.mass :
+            n.combined != nullptr ? n.combined->mass :
+                                    shape_mass_estimate( n.shape.core, scratch );
           if( m.volume > 0 ) {
             b.inverse_mass          = 1 / ( n.density * m.volume );
             b.inertia_local         = m.inertia * n.density;

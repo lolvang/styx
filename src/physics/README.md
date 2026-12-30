@@ -12,7 +12,7 @@ parts of a large world. Include `src/physics/physics.h`, or the single header
 compile with `-pthread`.
 
 - [A first world](#a-first-world)
-- [Bodies](#bodies)
+- [Bodies](#bodies), also of [several parts](#bodies-of-several-parts)
 - [Joints and motors](#joints-and-motors)
 - [Stepping](#stepping)
 - [Drawing](#drawing)
@@ -101,6 +101,46 @@ To remove many bodies, such as a part of the world that is left behind, give the
 ```cpp
 physics::remove_bodies( w, ids, count, scratch );
 ```
+
+### Bodies of several parts
+
+A body has one convex shape, or several that hold together as a
+[combined shape](../geometric/README.md#combined-shapes):
+
+```cpp
+geometric::shape parts[5];
+parts[0] = geometric::make_box( vec3( 0, 0.95, 0 ), quat::identity(), vec3( 0.8, 0.05, 0.5 ) );
+for( uint32 i = 0; i < 4; ++i ) {
+  const vec3 leg( i & 1 ? 0.7 : -0.7, 0.45, i & 2 ? 0.4 : -0.4 );
+  parts[1 + i] = geometric::make_box( leg, quat::identity(), vec3( 0.05, 0.45, 0.05 ) );
+}
+geometric::combined_placed table = geometric::make_combined( parts, 5, arena, scratch );
+physics::body_id           d     = physics::add_body( w, table, 600, scratch );
+
+table.position = table.position + vec3( 3, 0, 0 );
+physics::add_body( w, table, 600, scratch ); // another one, of the same parts
+```
+
+It is one body, with one mass and one place, so nothing holds the parts together and they can't come
+loose. The body borrows them as it does a hull. `part_count` and `shape_of( b, part )` give its
+shapes where they are, to draw them.
+
+Two bodies have a contact for each two parts that touch, and `contact_key` says which. Bodies slide
+over the seams between a body's parts as they do over [ground in pieces](#ground-in-pieces). The
+[searches](#searches) say which part they found.
+
+| 160 bodies in a heap | contacts | islands and seams | solver | whole step | worst step |
+|---|---:|---:|---:|---:|---:|
+| soft step, 1 thread | 0.47 | 0.07 | 0.22 | 0.77 | 4.2 |
+| soft step, 8 threads | 0.13 | 0.07 | 0.21 | 0.41 | 1.7 |
+| AVBD, 1 thread | 0.50 | 0.07 | 0.16 | 0.74 | 3.6 |
+| AVBD, 8 threads | 0.13 | 0.07 | 0.11 | 0.32 | 1.4 |
+
+Legend: ms per step of 1/60 s, the mean of 20 s and the worst, lower is better; clang, v4, on one
+half of a Ryzen 9 9950X3D. The bodies have 2,320 parts: tables, corners, bowls of 48 tiles and
+blocks cracked into 48 pieces. They are the scene `furniture` in
+[`scenes`](../../explorations/scenes/README.md). Which parts are close is found on one thread, 0.05
+ms of the contacts' time.
 
 ## Joints and motors
 
@@ -330,7 +370,7 @@ the solvers, without sleep and seams. From
 [`physics-threads`](../../benchmarks/simulation/README.md#several-threads).
 
 The contacts of boxes at rest in stacks gain the least: they are quick to compute, and reading and
-writing them takes most of the time. At 2,160 bytes each, those of this step and the last one don't
+writing them takes most of the time. At 2,164 bytes each, those of this step and the last one don't
 fit in the cache. So the places without points are not copied, and a search on one thread asks for
 the memory of the contacts ahead of it.
 
@@ -412,13 +452,15 @@ const geometric::named_hull                  table[] = { { 1, rock.core } }; // 
 const col::slice<const geometric::named_hull> hulls{ table, 1 };
 ```
 
+What bodies of several parts are made of is yours too, and has numbers in the same table.
+
 ms per 1,000 sleeping boxes on their ground, in a world of 100,000; lower is better:
 
 | Find | Save | Remove | Check | Load |
 |-----:|-----:|-------:|------:|-----:|
 | 0.03 | 0.65 |   0.15 |  0.26 |  2.2 |
 
-They take 372 bytes per body, with their contacts.
+They take 434 bytes per body, with their contacts.
 
 ---
 
@@ -645,9 +687,9 @@ yourself, call `update_boxes` before you search; `step` needs no such call.
 ## Memory and copies
 
 Bodies and joints take their memory once, in `make_world`: 1,527 bytes for each body there is room
-for, 614 of them the broad phase's, and at most 633 for each joint. Contacts take 2,160 bytes each,
+for, 614 of them the broad phase's, and at most 633 for each joint. Contacts take 2,164 bytes each,
 in two arenas by turns, with room for up to 5/4 of the pairs that the search is given. Those of
-sleeping bodies take 2,208 in the third. There is no limit but the arenas' own, and nothing else may
+sleeping bodies take 2,240 in the third. There is no limit but the arenas' own, and nothing else may
 push to those. AVBD's state takes 224 bytes more for each body, 320
 for each joint and 512 for each contact, the contacts' again in three arenas of their own. The
 scratch arena holds the most in the solver: about 1.3 KB per contact with the soft step and 2.7 KB

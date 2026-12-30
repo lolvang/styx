@@ -18,14 +18,13 @@ namespace styx {
       // What a search of pairs reads. None of it changes meanwhile.
       struct pair_search {
         const world           *w;
-        const body_pair       *pairs;
-        const uint8           *up;
+        const body_parts      *pairs;
         const contact_options *o;
         fp64                   ahead;
       };
 
       // The first contact from `from` on that doesn't come before the pair.
-      inline uint32 first_not_before( const contact_set &s, uint32 from, body_pair p ) {
+      inline uint32 first_not_before( const contact_set &s, uint32 from, const body_parts &p ) {
         uint32 to = s.count;
         while( from < to ) {
           const uint32 middle = from + ( to - from ) / 2;
@@ -41,7 +40,7 @@ namespace styx {
       // The contact of one pair, without points when they have none. `next` goes along the last
       // contacts: the first that doesn't come before the pair.
       inline contact_pair search_pair(
-        const pair_search &s, body_pair p, uint32 next, mem::arena_ref scratch
+        const pair_search &s, const body_parts &p, uint32 next, mem::arena_ref scratch
       ) {
         const world       &w       = *s.w;
         const contact_set &last    = w.last_contacts;
@@ -51,7 +50,7 @@ namespace styx {
         if( next < last.count && continues( w, last.keys[next], p ) ) {
           old = old_at( last, next );
         } else if( w.resting.held > 0 ) {
-          at = resting_contact_of( w, p.a, p.b );
+          at = resting_contact_of( w, p );
           if( at != no_contact && continues( w, w.resting.items[at].contact.key, p ) ) {
             old     = old_of( w.resting.items[at].contact );
             resting = true;
@@ -59,10 +58,10 @@ namespace styx {
         }
         const contact_options    &o = *s.o;
         const body               &a = w.bodies[p.a], &b = w.bodies[p.b];
-        const grown_pair          g = grown_to( a, b, o.reach );
+        const grown_pair          g = grown_to( a, b, p, o.reach );
         geometric::contact_motion motion;
         if( s.ahead > 0 ) {
-          motion = motion_of( a, b, g, s.ahead );
+          motion = motion_of( a, b, p, g, s.ahead );
         }
         const geometric::manifold_res m =
           manifold_of( g, old.history, o, s.ahead > 0 ? &motion : nullptr, scratch );
@@ -101,12 +100,9 @@ namespace styx {
         search_round      &r    = **static_cast<search_round **>( data );
         const pair_search &s    = *r.search;
         const contact_set &old  = s.w->last_contacts;
-        const body_pair   *some = s.pairs + r.first;
+        const body_parts  *some = s.pairs + r.first;
         uint32             next = first_not_before( old, 0, some[from] ), n = 0;
         for( uint32 i = from; i < to; ++i ) {
-          if( rests( *s.w, s.up, some[i].a, some[i].b ) ) {
-            continue;
-          }
           while( next < old.count && comes_before( old.keys[next], some[i] ) ) {
             ++next;
           }
@@ -153,10 +149,20 @@ namespace styx {
 
       // The contacts of the pairs, without those of which neither body moves.
       inline void search_pairs(
-        world &w, col::slice<body_pair> pairs, const uint8 *up, const contact_options &o,
+        world &w, col::slice<body_pair> bodies, const uint8 *up, const contact_options &o,
         fp64 ahead, mem::arena_ref scratch, thr::worker *me
       ) {
-        const pair_search s = { &w, pairs.data, up, &o, ahead };
+        // those that rest are left out first, as a body of several parts has many
+        body_pair *moving = scratch.push_array<body_pair>( bodies.count );
+        usize      many   = 0;
+        for( usize i = 0; i < bodies.count; ++i ) {
+          moving[many] = bodies.data[i];
+          many += rests( w, up, moving[many].a, moving[many].b ) ? 0 : 1;
+        }
+        const col::slice<body_parts> pairs = shapes_of_pairs(
+          w, col::slice<const body_pair>{ moving, many }, o.reach, ahead, scratch
+        );
+        const pair_search s = { &w, pairs.data, &o, ahead };
         make_room( w.contacts, w.contacts.count + uint32( pairs.count ) );
         if( me != nullptr && me->of->threads > 1 && pairs.count > pairs_at_once ) {
           search_pairs_on( *me, w, s, uint32( pairs.count ), scratch );
@@ -166,10 +172,7 @@ namespace styx {
         const contact_set &old  = w.last_contacts;
         uint32             next = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
-          const body_pair p = pairs.data[i];
-          if( rests( w, up, p.a, p.b ) ) {
-            continue;
-          }
+          const body_parts &p = pairs.data[i];
           while( next < old.count && comes_before( old.keys[next], p ) ) {
             ++next;
           }
@@ -205,8 +208,17 @@ namespace styx {
           if( !( a || b ) || rests_yet( w, r.up, p.a, p.b ) ) {
             continue;
           }
-          const uint32 next = first_not_before( w.last_contacts, 0, p );
-          if( search_pair( s, p, next, scratch ).key.count == 0 ) {
+          const usize                  mark   = scratch.pos();
+          const col::slice<body_parts> shapes = shapes_of_pairs(
+            w, col::slice<const body_pair>{ &p, 1 }, s.o->reach, s.ahead, scratch
+          );
+          bool touch = false;
+          for( usize k = 0; k < shapes.count && !touch; ++k ) {
+            const uint32 next = first_not_before( w.last_contacts, 0, shapes.data[k] );
+            touch             = search_pair( s, shapes.data[k], next, scratch ).key.count != 0;
+          }
+          scratch.pop( scratch.pos() - mark );
+          if( !touch ) {
             continue;
           }
           if( a ) {
@@ -247,7 +259,7 @@ namespace styx {
         world &w, raised_bodies &r, col::slice<body_pair> pairs, const contact_options &o,
         fp64 ahead, mem::arena_ref scratch
       ) {
-        const pair_search s = { &w, pairs.data, r.up, &o, ahead };
+        const pair_search s = { &w, nullptr, &o, ahead };
         raise_woken( w, r );
         raise_touched( w, r, s, pairs, scratch );
         // what wakes touches others, which may wake more

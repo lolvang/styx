@@ -22,10 +22,14 @@ namespace styx {
 
     // How a shape moves over a cast: its position goes straight by `move`, while it turns about its
     // position by the vector `turn` (its axis, as long as the angle in radians), at even speeds.
+    //
+    // A part of something larger turns about that one's middle instead: `about` says where that is,
+    // from the shape's position at the start. It is then what goes straight by `move`.
     struct shape_motion {
       vec3 move;
       vec3 turn;
-      fp64 arm; // no point of the core is further from the position than this
+      fp64 arm; // no point of the core is further from what it turns about than this
+      vec3 about = vec3( 0, 0, 0 );
     };
 
     // The arm comes from the core, a search through all points of a hull. One that is kept, such as

@@ -17,9 +17,8 @@ namespace styx {
       const col::slice<uint32> close = find_near( w, s, reach, f, arena );
       usize                    count = 0;
       for( usize i = 0; i < close.count; ++i ) {
-        const uint32           slot  = close.data[i];
-        const geometric::shape there = shape_of( w.bodies[slot] );
-        if( geometric::gjk_within( s, there, std::fmax( reach, 0.0 ) ) ) {
+        const uint32 slot = close.data[i];
+        if( helpers::is_within( s, w.bodies[slot], std::fmax( reach, 0.0 ), arena ) ) {
           close.data[count++] = slot;
         }
       }
@@ -33,6 +32,7 @@ namespace styx {
       helpers::search_shape q = helpers::searched( s, reach );
       closest_body          best;
       best.slot = no_body;
+      best.part = 0;
       best.d    = geometric::distance_res{};
       if( w.broad.options.enabled ) {
         const geometric::axis_boxf at = geometric::rounded_out( helpers::box_of( s, 0 ) );
@@ -56,6 +56,7 @@ namespace styx {
     ) {
       ray_body best;
       best.slot = no_body;
+      best.part = 0;
       best.hit  = geometric::ray_res{ geometric::cast_missed, 1, from + move, vec3( 0, 0, 0 ) };
       if( w.broad.options.enabled ) {
         const geometric::box_trees &trees = w.broad.trees;
@@ -80,6 +81,7 @@ namespace styx {
     ) {
       cast_body best;
       best.slot       = no_body;
+      best.part       = 0;
       best.hit        = geometric::cast_res{};
       best.hit.status = geometric::cast_missed;
       best.hit.time   = 1;
@@ -108,10 +110,8 @@ namespace styx {
       if( m == nullptr ) {
         return col::slice<body_pair>{ nullptr, 0 };
       }
-      const geometric::shape s = shape_of( *m );
-      helpers::search_shape  q = helpers::searched( s, reach );
-      q.bound                  = m->bound;
-      body_filter f;
+      const helpers::search_shape q = helpers::searched( *m, reach );
+      body_filter                 f;
       f.except                       = id.slot;
       const col::slice<uint32> found = helpers::slots_reached( w, q, f, arena );
       usize                    count = 0;
@@ -141,11 +141,14 @@ namespace styx {
       const world &w, body_id id, const contact_options &o, mem::arena_ref memory,
       mem::arena_ref scratch
     ) {
-      const usize                 mark  = scratch.pos();
-      const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
-      col::slice<contact_pair>    found{ nullptr, 0 };
-      for( usize i = 0; i < pairs.count; ++i ) {
-        const contact_pair c = helpers::contact_of( w, pairs.data[i], nullptr, o, scratch );
+      const usize                           mark  = scratch.pos();
+      const col::slice<body_pair>           pairs = find_pairs_of( w, id, o.reach, scratch );
+      col::slice<contact_pair>              found{ nullptr, 0 };
+      const col::slice<const body_pair>     of{ pairs.data, pairs.count };
+      const col::slice<helpers::body_parts> shapes =
+        helpers::shapes_of_pairs( w, of, o.reach, 0, scratch );
+      for( usize i = 0; i < shapes.count; ++i ) {
+        const contact_pair c = helpers::contact_of( w, shapes.data[i], nullptr, o, scratch );
         if( c.key.count > 0 ) {
           contact_pair *added = memory.push( c );
           found.data          = found.count++ == 0 ? added : found.data;

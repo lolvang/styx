@@ -232,8 +232,19 @@ function hullMesh(list) {
   }
   return out;
 }
-function meshOf({ kind, size }) {
+function meshOf({ kind, size, parts }) {
   switch (kind) {
+    case "combined": {
+      const out = [];
+      for (const part of parts) {
+        const mesh = meshOf(part), [x, y, z, ...q] = part.pose;
+        for (let i = 0; i < mesh.length; i += 6) {
+          const p = turned(mesh.slice(i, i + 3), q);
+          out.push(p[0] + x, p[1] + y, p[2] + z, ...turned(mesh.slice(i + 3, i + 6), q));
+        }
+      }
+      return out;
+    }
     case "box": return boxMesh(size);
     case "ball": return capsuleMesh(0, size[0]);
     case "capsule": return capsuleMesh(size[0], size[1]);
@@ -344,7 +355,7 @@ function makeBatches(scene) {
   }
   const found = new Map();
   const add = (body, entry) => {
-    const key = body.kind + body.size.join();
+    const key = body.kind + body.size.join() + JSON.stringify(body.parts ?? 0);
     if (!found.has(key)) {
       found.set(key, { body, list: [] });
     }
@@ -352,7 +363,7 @@ function makeBatches(scene) {
   };
   // what is static is drawn as it is; colour 5 marks walls that would hide the scene
   scene.fixed.filter(f => f.colour !== 5).forEach(f => add(f, { fixed: f }));
-  scene.bodies.forEach((b, index) => add(b, { index, colour: COLOURS[b.colour], pattern: b.colour === GROUND ? 2 : b.kind !== "box" && b.kind !== "hull" ? 1 : 0 }));
+  scene.bodies.forEach((b, index) => add(b, { index, colour: COLOURS[b.colour], pattern: b.colour === GROUND ? 2 : b.kind !== "box" && b.kind !== "hull" && b.kind !== "combined" ? 1 : 0 }));
   if (scene.roams) { // the loaded part's edge, in rods of 1 m
     let most = 0;
     for (const { all, values } of scene.runs) {

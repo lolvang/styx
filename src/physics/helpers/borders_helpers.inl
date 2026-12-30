@@ -25,7 +25,7 @@ namespace styx {
         if( well ) {
           return false;
         }
-        const geometric::axis_box box = box_of( b.position, b.rotation, b.core );
+        const geometric::axis_box box = box_of( b, 0 );
         for( uint32 k = 0; k < 3; ++k ) {
           if( box.lower.a[k] < in.lower.a[k] || box.upper.a[k] > in.upper.a[k] ) {
             return true;

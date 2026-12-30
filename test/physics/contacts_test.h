@@ -201,8 +201,8 @@ namespace styx {
         how.touch             = 0.1 * ( o.reach - contact_margin );
         how.overlap           = contact_margin;
         const geo::cast_res c = geo::cast(
-          shape_of( b[0] ), ph::path_of( b[0], ahead ), shape_of( b[1] ),
-          ph::path_of( b[1], ahead ), how
+          shape_of( b[0] ), ph::path_of( b[0], 0, ahead ), shape_of( b[1] ),
+          ph::path_of( b[1], 0, ahead ), how
         );
         if( c.status != geo::cast_missed ) {
           ++in;
@@ -456,7 +456,8 @@ namespace styx {
         CHECK( cs.room >= cs.count );
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_key &c = cs.keys[i];
-          wrong += i > 0 && !ph::comes_before( cs.keys[i - 1], body_pair{ c.a, c.b } ) ? 1 : 0;
+          wrong +=
+            i > 0 && !ph::comes_before( cs.keys[i - 1], ph::body_parts{ c.a, c.b, 0, 0 } ) ? 1 : 0;
           uint32 before = no_contact;
           for( uint32 j = 0; j < old.count; ++j ) {
             if( old.keys[j].a == c.a && old.keys[j].b == c.b ) {
@@ -473,7 +474,7 @@ namespace styx {
             if( is_static( w.bodies[a] ) && is_static( w.bodies[b] ) ) {
               continue;
             }
-            const body_pair              p    = { a, b };
+            const ph::body_parts         p    = { a, b, 0, 0 };
             const geo::manifold_history *from = nullptr;
             for( uint32 j = 0; j < old.count; ++j ) {
               if( old.keys[j].a == a && old.keys[j].b == b ) {

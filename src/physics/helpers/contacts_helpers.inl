@@ -525,14 +525,18 @@ namespace styx {
         s.sleeps[to]   = s.sleeps[from];
       }
 
-      // The order of contacts and pairs, by a, then b.
-      inline bool comes_before( const contact_key &c, body_pair p ) {
-        return c.a != p.a ? c.a < p.a : c.b < p.b;
+      // The order of contacts and pairs, by a, then b, then the parts.
+      inline bool comes_before( const contact_key &c, const body_parts &p ) {
+        return c.a != p.a           ? c.a < p.a :
+               c.b != p.b           ? c.b < p.b :
+               c.part_a != p.part_a ? c.part_a < p.part_a :
+                                      c.part_b < p.part_b;
       }
 
-      // Whether the old contact is between the pair's bodies, and not ones since removed.
-      inline bool continues( const world &w, const contact_key &old, body_pair p ) {
-        return old.a == p.a && old.b == p.b && old.generation_a == w.bodies[p.a].generation &&
+      // Whether the old contact is between the pair's shapes, and not ones since removed.
+      inline bool continues( const world &w, const contact_key &old, const body_parts &p ) {
+        return old.a == p.a && old.b == p.b && old.part_a == p.part_a && old.part_b == p.part_b &&
+               old.generation_a == w.bodies[p.a].generation &&
                old.generation_b == w.bodies[p.b].generation;
       }
 
@@ -556,11 +560,11 @@ namespace styx {
         fp64             by; // both together
       };
 
-      inline grown_pair grown_to( const body &a, const body &b, fp64 reach ) {
+      inline grown_pair grown_to( const body &a, const body &b, const body_parts &p, fp64 reach ) {
         grown_pair g;
         g.by = std::fmax( reach - contact_margin, 0.0 );
-        g.a  = shape_of( a );
-        g.b  = shape_of( b );
+        g.a  = shape_of( a, p.part_a );
+        g.b  = shape_of( b, p.part_b );
         g.a.core.radius += g.by / 2;
         g.b.core.radius += g.by / 2;
         return g;
@@ -596,13 +600,15 @@ namespace styx {
       // The contact of two bodies from the manifold of their grown shapes.
       inline contact_pair contact_from(
         const geometric::manifold_res &m, const grown_pair &g, const body &ba, const body &bb,
-        body_pair p, fp64 reach
+        const body_parts &p, fp64 reach
       ) {
         contact_pair c;
         c.key.a            = p.a;
         c.key.b            = p.b;
         c.key.generation_a = ba.generation;
         c.key.generation_b = bb.generation;
+        c.key.part_a       = p.part_a;
+        c.key.part_b       = p.part_b;
         c.key.from         = no_contact;
         c.key.from_resting = false;
         c.key.count        = 0;
@@ -643,18 +649,88 @@ namespace styx {
       // The two bodies' contact, with its history from `old` when that isn't null; without points
       // when they are further apart than the reach. Impulses and matches are left empty.
       inline contact_pair contact_between(
-        const body &ba, const body &bb, body_pair p, const geometric::manifold_history *old,
+        const body &ba, const body &bb, const body_parts &p, const geometric::manifold_history *old,
         const contact_options &o, mem::arena_ref scratch
       ) {
-        const grown_pair g = grown_to( ba, bb, o.reach );
+        const grown_pair g = grown_to( ba, bb, p, o.reach );
         return contact_from( manifold_of( g, old, o, nullptr, scratch ), g, ba, bb, p, o.reach );
       }
 
       inline contact_pair contact_of(
-        const world &w, body_pair p, const geometric::manifold_history *old,
+        const world &w, const body_parts &p, const geometric::manifold_history *old,
         const contact_options &o, mem::arena_ref scratch
       ) {
         return contact_between( w.bodies[p.a], w.bodies[p.b], p, old, o, scratch );
+      }
+
+      // The parts of two bodies that may come within the reach in the time `ahead`, by their boxes
+      // and as may_meet judges bodies: of which one has several. Scratch's last block, with others
+      // before it.
+      inline col::slice<geometric::part_pair> parts_near(
+        const world &w, body_pair p, fp64 reach, fp64 ahead, mem::arena_ref scratch
+      ) {
+        const body            &a = w.bodies[p.a], &b = w.bodies[p.b];
+        const travel           ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        geometric::parts_reach r;
+        r.reach  = reach + ta.turned + tb.turned;
+        r.move_a = ta.along;
+        r.move_b = tb.along;
+        if( a.combined != nullptr && b.combined != nullptr ) {
+          return find_part_pairs( placed_parts( a ), placed_parts( b ), r, scratch );
+        }
+        const bool several_a = a.combined != nullptr;
+        if( !several_a ) {
+          util::swap( r.move_a, r.move_b );
+        }
+        const col::slice<uint32> found = find_parts(
+          placed_parts( several_a ? a : b ), shape_of( several_a ? b : a ), r, scratch
+        );
+        geometric::part_pair *pairs = scratch.push_array<geometric::part_pair>( found.count );
+        for( usize i = 0; i < found.count; ++i ) {
+          const uint32 part = found.data[i];
+          pairs[i] = several_a ? geometric::part_pair{ part, 0 } : geometric::part_pair{ 0, part };
+        }
+        return col::slice<geometric::part_pair>{ pairs, found.count };
+      }
+
+      inline bool has_parts( const world &w, body_pair p ) {
+        return w.bodies[p.a].combined != nullptr || w.bodies[p.b].combined != nullptr;
+      }
+
+      // The shapes of the pairs of bodies that may touch, in the same order: all pairs of theirs
+      // where one has several parts. Scratch's last block, with others before it.
+      inline col::slice<body_parts> shapes_of_pairs(
+        const world &w, col::slice<const body_pair> pairs, fp64 reach, fp64 ahead,
+        mem::arena_ref scratch
+      ) {
+        usize several = 0;
+        for( usize i = 0; i < pairs.count; ++i ) {
+          several += has_parts( w, pairs.data[i] ) ? 1 : 0;
+        }
+        using list  = col::slice<geometric::part_pair>;
+        list *lists = scratch.push_array<list>( several );
+        usize count = pairs.count - several, at = 0;
+        for( usize i = 0; i < pairs.count && at < several; ++i ) {
+          if( has_parts( w, pairs.data[i] ) ) {
+            lists[at] = parts_near( w, pairs.data[i], reach, ahead, scratch );
+            count += lists[at++].count;
+          }
+        }
+        body_parts *shapes = scratch.push_array<body_parts>( count );
+        usize       n      = 0;
+        at                 = 0;
+        for( usize i = 0; i < pairs.count; ++i ) {
+          const body_pair p = pairs.data[i];
+          if( several == 0 || !has_parts( w, p ) ) {
+            shapes[n++] = body_parts{ p.a, p.b, 0, 0 };
+            continue;
+          }
+          const list &l = lists[at++];
+          for( usize k = 0; k < l.count; ++k ) {
+            shapes[n++] = body_parts{ p.a, p.b, uint16( l.data[k].a ), uint16( l.data[k].b ) };
+          }
+        }
+        return col::slice<body_parts>{ shapes, count };
       }
 
       // The body as it is after t seconds, if it goes on as it moves now.
@@ -670,7 +746,7 @@ namespace styx {
       // `apart`, and those points, are of the bodies' true shapes. They grow to `g`, where they
       // overlap.
       inline contact_pair contact_at(
-        const body &ba, const body &bb, body_pair p, const grown_pair &g, fp64 apart,
+        const body &ba, const body &bb, const body_parts &p, const grown_pair &g, fp64 apart,
         const vec3 &point_a, const vec3 &point_b, const vec3 &normal, const contact_options &o,
         fp64 reach, mem::arena_ref scratch
       ) {
@@ -693,14 +769,20 @@ namespace styx {
         return contact_from( m, g, ba, bb, p, reach );
       }
 
-      // How the body goes on in the time `ahead`, for a cast.
-      inline geometric::shape_motion path_of( const body &b, fp64 ahead ) {
-        const vec3 none( 0, 0, 0 );
-        const bool moves = b.inverse_mass > 0;
-        return geometric::shape_motion{
-          moves ? b.velocity * ahead : none, moves ? b.angular_velocity * ahead : none,
-          std::fmax( b.bound - b.core.radius, 0.0 )
-        };
+      // How the body's part goes on in the time `ahead`, for a cast.
+      inline geometric::shape_motion path_of( const body &b, uint32 part, fp64 ahead ) {
+        const vec3              none( 0, 0, 0 );
+        const bool              moves = b.inverse_mass > 0;
+        geometric::shape_motion m;
+        m.move = moves ? b.velocity * ahead : none;
+        m.turn = moves ? b.angular_velocity * ahead : none;
+        if( b.combined != nullptr ) {
+          m.arm   = part_arm( b, part );
+          m.about = -rotate( b.combined->parts[part].position, b.rotation );
+        } else {
+          m.arm = std::fmax( b.bound - b.core.radius, 0.0 );
+        }
+        return m;
       }
 
       // Whether two bodies that meet in the time `ahead` overlap by no more than the margin at its
@@ -708,9 +790,11 @@ namespace styx {
       // edge, which it is about to pass over; and where it does stop, the next step finds it
       // hardly deeper than bodies rest.
       inline bool grazes(
-        const body &ba, const body &bb, const contact_options &o, fp64 ahead, mem::arena_ref scratch
+        const body &ba, const body &bb, const body_parts &p, const contact_options &o, fp64 ahead,
+        mem::arena_ref scratch
       ) {
-        const grown_pair g = grown_to( body_after( ba, ahead ), body_after( bb, ahead ), o.reach );
+        const grown_pair g =
+          grown_to( body_after( ba, ahead ), body_after( bb, ahead ), p, o.reach );
         // the exact shapes: rounded edges would seem to miss where a corner grazes
         const geometric::contact_res end = geometric::contact( g.a, g.b, scratch, 0 );
         return end.status != geometric::contact_separated && end.distance + g.by >= -contact_margin;
@@ -723,7 +807,7 @@ namespace styx {
       // The points and the normal are those of where they first come so close that a contact would
       // be found. A normal found where they start instead would hold back bodies that pass by.
       inline contact_pair coming_contact(
-        const body &ba, const body &bb, body_pair p, const contact_options &o, fp64 ahead,
+        const body &ba, const body &bb, const body_parts &p, const contact_options &o, fp64 ahead,
         const vec3 &normal, mem::arena_ref scratch
       ) {
         contact_pair none;
@@ -737,15 +821,16 @@ namespace styx {
         how.touch                     = 0.1 * room;
         how.overlap                   = contact_margin;
         const geometric::cast_res met = geometric::cast(
-          shape_of( ba ), path_of( ba, ahead ), shape_of( bb ), path_of( bb, ahead ), how, normal
+          shape_of( ba, p.part_a ), path_of( ba, p.part_a, ahead ), shape_of( bb, p.part_b ),
+          path_of( bb, p.part_b, ahead ), how, normal
         );
-        if( met.status != geometric::cast_touches || grazes( ba, bb, o, ahead, scratch ) ) {
+        if( met.status != geometric::cast_touches || grazes( ba, bb, p, o, ahead, scratch ) ) {
           return none;
         }
         const body   a = body_after( ba, met.time * ahead ), b = body_after( bb, met.time * ahead );
         contact_pair c = contact_at(
-          a, b, p, grown_to( a, b, o.reach ), met.distance, met.point_a, met.point_b, met.normal, o,
-          o.reach, scratch
+          a, b, p, grown_to( a, b, p, o.reach ), met.distance, met.point_a, met.point_b, met.normal,
+          o, o.reach, scratch
         );
         for( uint32 k = 0; k < c.key.count; ++k ) {
           geometric::manifold_point &q = c.m.points[k];
@@ -765,9 +850,9 @@ namespace styx {
       // coming_contact and stopping_contact ask, so that a pair whose shapes the query shows to be
       // too far apart has neither.
       inline geometric::contact_motion motion_of(
-        const body &a, const body &b, const grown_pair &g, fp64 ahead
+        const body &a, const body &b, const body_parts &p, const grown_pair &g, fp64 ahead
       ) {
-        const travel ta = travel_of( a, ahead ), tb = travel_of( b, ahead );
+        const travel ta = travel_of( a, p.part_a, ahead ), tb = travel_of( b, p.part_b, ahead );
         const fp64   turned = ta.turned + tb.turned;
         const bool   both   = dot( ta.along, ta.along ) > 0 && dot( tb.along, tb.along ) > 0;
         geometric::contact_motion m;
@@ -788,18 +873,19 @@ namespace styx {
       // While neither is stopped, the contact holds nothing back: a pair whose motion as it is
       // would press on it gets none, as that is for coming_contact to judge.
       inline contact_pair stopping_contact(
-        const body &ba, const body &bb, body_pair p, const grown_pair &g,
+        const body &ba, const body &bb, const body_parts &p, const grown_pair &g,
         const geometric::contact_res &found, const contact_options &o, fp64 ahead,
         mem::arena_ref scratch
       ) {
-        const travel ta = travel_of( ba, ahead ), tb = travel_of( bb, ahead );
+        const travel ta = travel_of( ba, p.part_a, ahead ), tb = travel_of( bb, p.part_b, ahead );
         contact_pair none;
         none.key.count = 0;
         if( dot( ta.along, ta.along ) == 0 || dot( tb.along, tb.along ) == 0 ) {
           return none; // one lies still, so coming_contact has seen all there is
         }
-        const vec3 n        = found.normal;
-        const fp64 distance = geometric::distance_along( shape_of( ba ), shape_of( bb ), n );
+        const vec3 n = found.normal;
+        const fp64 distance =
+          geometric::distance_along( shape_of( ba, p.part_a ), shape_of( bb, p.part_b ), n );
         const fp64 by_a = -dot( ta.along, n ), by_b = dot( tb.along, n );
         if(
           distance > stopping_reach ||
@@ -814,7 +900,7 @@ namespace styx {
         const fp64   reach = apart + 2 * contact_margin;
         const vec3   back  = n * ( g.by / 2 );
         contact_pair c     = contact_at(
-          ba, bb, p, grown_to( ba, bb, reach ), found.distance + g.by, found.point_a + back,
+          ba, bb, p, grown_to( ba, bb, p, reach ), found.distance + g.by, found.point_a + back,
           found.point_b - back, n, o, reach, scratch
         );
         c.h.count = 0; // it holds points of shapes grown by more than the next search's

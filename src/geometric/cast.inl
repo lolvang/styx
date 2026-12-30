@@ -5,14 +5,13 @@ namespace styx {
   namespace geometric {
     inline shape_motion make_motion( const shape &s, const vec3 &move, const vec3 &turn ) {
       const bool turns = turn.x != 0 || turn.y != 0 || turn.z != 0;
-      return shape_motion{
-        move, turn, turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0
-      };
+      const fp64 arm   = turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0;
+      return shape_motion{ move, turn, arm };
     }
 
     inline shape shape_at( const shape &s, const shape_motion &m, fp64 time ) {
       shape r    = s;
-      r.position = s.position + m.move * time;
+      r.position = helpers::position_at( s, m, time );
       r.rotation = rotation_step( s.rotation, m.turn, time );
       return r;
     }

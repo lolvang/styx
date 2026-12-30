@@ -6,7 +6,8 @@ namespace styx {
   namespace physics {
     // Ground is often made of several static bodies side by side, and a body that slides over it
     // must not catch where two of them meet. Contacts are found for two bodies at a time, so one
-    // with the next piece may push back from an edge that the piece before it covers.
+    // with the next piece may push back from an edge that the piece before it covers. The same goes
+    // for the parts of one body, whether it moves or not.
 
     struct seam_options {
       bool enabled = true;
@@ -25,12 +26,15 @@ namespace styx {
     // contact goes when all of its points are covered, by one body or several. A body keeps at
     // least one contact of those that cover each other, with a normal between theirs.
     //
+    // Of two bodies that both move, it takes out in the same way the contacts with a part of one
+    // that another part of it covers.
+    //
     // For between find_contacts and the solver, after wake_islands, whose islands stay valid.
     // Sleeping bodies are not looked at again: a contact that comes back while its body sleeps
     // goes the same way.
     //
     // Returns how many it took out. They are found again by the next search and start without
-    // impulses there. Gives scratch back, 57 bytes per body slot and 16 per contact.
+    // impulses there. Gives scratch back, 57 bytes per body slot and 20 per contact.
     uint32 drop_covered_contacts( world &w, const seam_options &o, mem::arena_ref scratch );
   } // namespace physics
 } // namespace styx

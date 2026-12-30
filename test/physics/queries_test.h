@@ -134,7 +134,7 @@ namespace styx {
         for( usize j = 0; j < cs.count; ++j ) {
           const contact_key &have = cs[j].key;
           while( at < w.contacts.count &&
-                 ph::comes_before( w.contacts.keys[at], body_pair{ have.a, have.b } ) ) {
+                 ph::comes_before( w.contacts.keys[at], ph::body_parts{ have.a, have.b, 0, 0 } ) ) {
             ++at;
           }
           if(
@@ -205,10 +205,10 @@ namespace styx {
           const geo::ray_res  hit = geo::cast_ray( s.position, go, shape_of( w.bodies[j] ) );
           const geo::cast_res met = geo::cast( s, m, shape_of( w.bodies[j] ), still );
           if( hit.status != geo::cast_missed && ( r.slot == no_body || hit.time < r.hit.time ) ) {
-            r = ray_body{ j, hit };
+            r = ray_body{ j, 0, hit };
           }
           if( met.status != geo::cast_missed && ( c.slot == no_body || met.time < c.hit.time ) ) {
-            c = cast_body{ j, met };
+            c = cast_body{ j, 0, met };
           }
         }
         for( uint32 pass = 0; pass < 2; ++pass ) {

@@ -13,7 +13,7 @@ namespace styx {
   namespace physics {
     namespace helpers {
       constexpr uint64 stored_mark    = 0x59444f4258595453ull; // "STYXBODY"
-      constexpr uint32 stored_version = 2;                     // raise it with any change here
+      constexpr uint32 stored_version = 3;                     // raise it with any change here
       constexpr usize  header_size    = 64;
       constexpr usize  record_room    = 1024; // more than any one record takes
 
@@ -125,10 +125,11 @@ namespace styx {
       // What a contact gave the body that it is stored with, and where. The shapes are asked anew
       // for the rest, so a fp32 is enough.
       struct stored_contact {
-        bool   among; // the other body is among the bytes too
-        uint64 other; // its place there, else its lasting id
-        fp64   force; // contact_sleep::force
-        fp64   twist; // about the normal: the same for both bodies
+        bool   among;            // the other body is among the bytes too
+        uint64 other;            // its place there, else its lasting id
+        uint32 part, other_part; // of the body, and of the other one
+        fp64   force;            // contact_sleep::force
+        fp64   twist;            // about the normal: the same for both bodies
         vec3   friction, rolling;
         uint8  count;
         fp64   normal[geometric::manifold_point_room];
@@ -146,6 +147,8 @@ namespace styx {
       inline void pass_contact( mem::byte_stream &s, stored_contact &c ) {
         mem::pass_flag( s, c.among );
         mem::pass( s, c.other );
+        mem::pass( s, c.part );
+        mem::pass( s, c.other_part );
         mem::pass_rounded( s, c.force );
         mem::pass_rounded( s, c.twist );
         pass_rounded( s, c.friction );
@@ -261,13 +264,15 @@ namespace styx {
         const fp64     side = c.a == slot ? 1 : -1;
         const vec3    *at   = c.a == slot ? from.anchors->local_a : from.anchors->local_b;
         stored_contact r;
-        r.among    = among;
-        r.other    = among ? p.place[other] : o.lasting_id;
-        r.force    = from.sleep->force;
-        r.twist    = from.impulse->twist;
-        r.friction = from.impulse->friction * side;
-        r.rolling  = from.impulse->rolling * side;
-        r.count    = c.count;
+        r.among      = among;
+        r.other      = among ? p.place[other] : o.lasting_id;
+        r.part       = c.a == slot ? c.part_a : c.part_b;
+        r.other_part = c.a == slot ? c.part_b : c.part_a;
+        r.force      = from.sleep->force;
+        r.twist      = from.impulse->twist;
+        r.friction   = from.impulse->friction * side;
+        r.rolling    = from.impulse->rolling * side;
+        r.count      = c.count;
         for( uint32 k = 0; k < c.count; ++k ) {
           r.normal[k] = from.impulse->normal[k];
           r.point[k]  = at[k];
@@ -306,7 +311,8 @@ namespace styx {
         uint8            room[record_room];
         mem::byte_stream s = mem::write_stream( room, sizeof room );
         pass_body( s, r );
-        const bool  named = geometric::write_core( s, r.b.core, hulls );
+        const bool  named = r.b.combined != nullptr ? write_combined( s, r.b.combined, hulls ) :
+                                                      write_core( s, r.b.core, hulls );
         uint8      *start = static_cast<uint8 *>( memory.push_bytes( s.at, 1 ) );
         const usize size  = s.at;
         std::memcpy( start, room, size );
@@ -428,11 +434,11 @@ namespace styx {
 
       // Puts a body in the world that is asleep, frozen or static.
       inline body_id put_body( world &w, const stored_body &r, mem::arena_ref scratch ) {
-        const body_id id              = take_body_slot( w );
-        body          b               = r.b;
-        b.generation                  = id.generation;
-        b.used                        = true;
-        b.bound                       = bound_of( b.core );
+        const body_id id = take_body_slot( w );
+        body          b  = r.b;
+        b.generation     = id.generation;
+        b.used           = true;
+        set_shape( b, r.b.core, r.b.combined );
         b.inverse_inertia             = world_inverse_inertia( b );
         b.awake_inverse_mass          = b.inverse_mass;
         b.awake_inverse_inertia_local = b.inverse_inertia_local;
@@ -509,12 +515,16 @@ namespace styx {
         world &w, body_id id, const stored_contact *theirs, uint32 count, const body_id *ids,
         const contact_options &o, mem::arena_ref scratch
       ) {
-        const usize                 mark  = scratch.pos();
-        const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
+        const usize                       mark  = scratch.pos();
+        const col::slice<body_pair>       found = find_pairs_of( w, id, o.reach, scratch );
+        const col::slice<const body_pair> of{ found.data, found.count };
+        const col::slice<body_parts>      pairs = shapes_of_pairs( w, of, o.reach, 0, scratch );
         for( usize i = 0; i < pairs.count; ++i ) {
-          const body_pair p     = pairs.data[i];
-          const uint32    other = p.a == id.slot ? p.b : p.a;
-          const body     &b     = w.bodies[other];
+          const body_parts &p          = pairs.data[i];
+          const uint32      other      = p.a == id.slot ? p.b : p.a;
+          const uint32      part       = p.a == id.slot ? p.part_a : p.part_b;
+          const uint32      other_part = p.a == id.slot ? p.part_b : p.part_a;
+          const body       &b          = w.bodies[other];
           if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
             continue;
           }
@@ -528,7 +538,7 @@ namespace styx {
             const bool            same =
               r.among ? ids[r.other].slot == other && ids[r.other].generation == b.generation :
                         r.other == b.lasting_id;
-            if( same ) {
+            if( same && r.part == part && r.other_part == other_part ) {
               give_stored( c, id.slot, r );
               break;
             }

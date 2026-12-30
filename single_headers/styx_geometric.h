@@ -37095,10 +37095,14 @@ namespace styx {
 
     // How a shape moves over a cast: its position goes straight by `move`, while it turns about its
     // position by the vector `turn` (its axis, as long as the angle in radians), at even speeds.
+    //
+    // A part of something larger turns about that one's middle instead: `about` says where that is,
+    // from the shape's position at the start. It is then what goes straight by `move`.
     struct shape_motion {
       vec3 move;
       vec3 turn;
-      fp64 arm; // no point of the core is further from the position than this
+      fp64 arm; // no point of the core is further from what it turns about than this
+      vec3 about = vec3( 0, 0, 0 );
     };
 
     // The arm comes from the core, a search through all points of a hull. One that is kept, such as
@@ -37160,11 +37164,17 @@ namespace styx {
 namespace styx {
   namespace geometric {
     namespace helpers {
+      // A turn about its own axis moves nothing of a round shape, but only if that goes through
+      // what it turns about.
+      inline bool turns_round( const shape &s, const shape_motion &m ) {
+        return is_round( s.core.type ) && dot( m.about, m.about ) == 0;
+      }
+
       // How far at most turning takes any point of the shape over the whole motion: a turn about
       // its own axis moves nothing of a round shape.
       inline fp64 most_turned( const shape &s, const shape_motion &m ) {
         vec3 turn = m.turn;
-        if( is_round( s.core.type ) ) {
+        if( turns_round( s, m ) ) {
           const vec3 axle = rotate( vec3( 0, 1, 0 ), s.rotation );
           turn            = turn - axle * dot( turn, axle );
         }
@@ -37174,12 +37184,20 @@ namespace styx {
       // The same along a direction n of length 1: a turn about n moves nothing along it. A round
       // shape's own axis turns with it, so only the whole bound holds there.
       inline fp64 turned_along( const shape &s, const shape_motion &m, fp64 most, const vec3 &n ) {
-        return is_round( s.core.type ) ? most :
-                                         std::fmin( most, len( cross( m.turn, n ) ) * m.arm );
+        return turns_round( s, m ) ? most : std::fmin( most, len( cross( m.turn, n ) ) * m.arm );
+      }
+
+      inline vec3 position_at( const shape &s, const shape_motion &m, fp64 time ) {
+        const vec3 straight = s.position + m.move * time;
+        if( dot( m.about, m.about ) == 0 ) {
+          return straight;
+        }
+        return straight + m.about -
+               rotate( m.about, rotation_step( quat::identity(), m.turn, time ) );
       }
 
       inline void place_at( gjk_shape &g, const shape &s, const shape_motion &m, fp64 time ) {
-        g.position = s.position + m.move * time;
+        g.position = position_at( s, m, time );
         if( m.arm > 0 ) {
           g.rotation = mat3( rotation_step( s.rotation, m.turn, time ) );
         }
@@ -37355,14 +37373,13 @@ namespace styx {
   namespace geometric {
     inline shape_motion make_motion( const shape &s, const vec3 &move, const vec3 &turn ) {
       const bool turns = turn.x != 0 || turn.y != 0 || turn.z != 0;
-      return shape_motion{
-        move, turn, turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0
-      };
+      const fp64 arm   = turns ? std::fmax( bound_of( s.core ) - s.core.radius, 0.0 ) : 0;
+      return shape_motion{ move, turn, arm };
     }
 
     inline shape shape_at( const shape &s, const shape_motion &m, fp64 time ) {
       shape r    = s;
-      r.position = s.position + m.move * time;
+      r.position = helpers::position_at( s, m, time );
       r.rotation = rotation_step( s.rotation, m.turn, time );
       return r;
     }
@@ -37394,6 +37411,731 @@ namespace styx {
         time = std::fmin( time + c.distance / -dot( move, c.normal ), 1.0 );
       }
       return ray_res{ c.status, time, from + move * time, c.normal };
+    }
+  } // namespace geometric
+} // namespace styx
+
+
+#if defined( _MSC_VER )
+// MSVC warns of the padding that the alignment of mat3 and quat gives.
+#pragma warning( push )
+#pragma warning( disable : 4324 )
+#endif
+
+namespace styx {
+  namespace geometric {
+    // Several convex shapes that hold together as one, for what isn't convex: a table, a bowl, a
+    // block with a crater in it.
+    //
+    //   const shape table[5] = { top, leg, leg, leg, leg }; // where they are in any one space
+    //   const combined_placed t = make_combined( table, 5, arena, scratch );
+    //
+    // A core is centred on its centre of mass, and a shape says where that is. Here it is the same
+    // twice over: each part is a shape, placed in the combined shape's own space, whose origin is
+    // the centre of mass of all the parts together.
+    //
+    // Parts should touch or overlap little: where two overlap, the mass counts twice.
+    //
+    // The queries on shapes take convex ones only. Two combined shapes touch where their parts do,
+    // which can be in many places, so a caller asks which parts are close (find_part_pairs) and
+    // then contact() or manifold() for each pair of them.
+    struct combined_shape {
+      const shape    *parts;
+      const fp64     *bounds; // per part: none of its points is further from the origin
+      const box_node *nodes;  // a tree of the parts' boxes: the root first, each before those below
+                              // it. A child is a node, or box_leaf | a part's number
+      uint32          count, node_count;
+      axis_box        box;   // of all the parts
+      fp64            bound; // no point is further from the origin
+      mass_properties mass;  // of all the parts, per unit density; the centre is 0
+    };
+
+    // One placed in the world, as a shape is a placed core. It borrows the parts, which must
+    // outlive it: many can share them.
+    struct combined_placed {
+      vec3                  position; // where its origin, its centre of mass, is
+      quat                  rotation; // of length 1
+      const combined_shape *combined;
+    };
+
+    // The most parts that one can have.
+    constexpr uint32 most_parts = 65535;
+    constexpr uint32 no_part    = 0xFFFFFFFFu;
+
+    // Makes one of parts that are placed in the same space, and says where in it that is: its
+    // position is their common centre of mass, its rotation none. So a body made of it lies where
+    // the parts did.
+    //
+    // densities, one for each part, tells how heavy they are to each other; nullptr for all the
+    // same. The mass of a rounded hull is shape_mass_estimate's. Parts without any volume count by
+    // where their boxes are, and the whole then has none.
+    //
+    // The hulls stay the caller's: only the parts are copied. Takes sizeof( shape ) + 8 bytes per
+    // part from `out`, at most 224 more for each, and sizeof( combined_shape ). Scratch holds up
+    // to 260 bytes per part and is given back. About 0.1 us per part.
+    combined_placed make_combined(
+      const shape *parts, uint32 count, mem::arena_ref out, mem::arena_ref scratch,
+      const fp64 *densities = nullptr
+    );
+
+    // A part where it is in the world.
+    shape part_of( const combined_placed &c, uint32 part );
+
+    // A box that holds it: the eight boxes of the root turned, not the smallest one.
+    axis_box box_of( const combined_placed &c );
+
+    // How near parts are looked for: within `reach` of each other now, or on the way if A goes by
+    // move_a and B by move_b, or only one of them does.
+    struct parts_reach {
+      fp64 reach  = 0;
+      vec3 move_a = vec3( 0, 0, 0 );
+      vec3 move_b = vec3( 0, 0, 0 );
+    };
+
+    // The parts of A that may be so near to a convex shape B, by their boxes: rising, and none is
+    // missed. The boxes are compared both along A's axes and along B's own, so that a floor that A
+    // stands askew on isn't near to all of it.
+    //
+    // The list is the arena's last block, for the caller to give back: 4 bytes for each, and up to
+    // twice that and 256 more while it is made.
+    col::slice<uint32> find_parts(
+      const combined_placed &a, const shape &b, const parts_reach &r, mem::arena_ref arena
+    );
+
+    // The same for two combined ones: pairs of their parts, sorted by A's, then B's. The arena's
+    // last block, with a list of some of B's parts before it.
+    struct part_pair {
+      uint32 a, b;
+    };
+    col::slice<part_pair> find_part_pairs(
+      const combined_placed &a, const combined_placed &b, const parts_reach &r, mem::arena_ref arena
+    );
+
+    // The part that a ray or a moving shape meets first, the lowest of those met at once, and how
+    // (cast_ray, cast). The combined shape stands still. no_part, and missed, when it meets none.
+    struct part_ray {
+      uint32  part;
+      ray_res hit;
+    };
+    struct part_cast {
+      uint32   part;
+      cast_res hit;
+    };
+    part_ray  cast_ray( const vec3 &from, const vec3 &move, const combined_placed &c );
+    part_cast cast(
+      const shape &a, const shape_motion &move_a, const combined_placed &b,
+      const cast_options &o = cast_options()
+    );
+
+    // The part closest to a shape of those within `reach` of it, and distance( s, part ). Any part
+    // whose core overlaps the shape's is closer than one that doesn't. The status is gjk_beyond,
+    // and there is no part, when none is within the reach.
+    struct part_distance {
+      uint32       part;
+      distance_res d;
+    };
+    part_distance distance_within( const shape &s, const combined_placed &c, fp64 reach );
+  } // namespace geometric
+} // namespace styx
+
+#if defined( _MSC_VER )
+#pragma warning( pop )
+#endif
+
+#include <cmath>
+
+
+// Internals of combined.inl (namespace styx::geometric::helpers, not part of the API).
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+      // ---- Making the tree ----
+
+      struct part_tree {
+        const axis_box *boxes; // per part
+        uint32         *index; // the parts, in the order that they come in the tree
+        box_node       *nodes;
+        uint32          count;
+      };
+
+      struct by_middle {
+        const axis_box *boxes;
+        uint32          axis;
+        bool            before( uint32 a, uint32 b ) const {
+          const fp64 ma = boxes[a].lower.a[axis] + boxes[a].upper.a[axis];
+          const fp64 mb = boxes[b].lower.a[axis] + boxes[b].upper.a[axis];
+          return ma < mb || ( ma == mb && a < b );
+        }
+      };
+
+      inline axis_box box_of_parts( const part_tree &t, uint32 from, uint32 count ) {
+        axis_box b = t.boxes[t.index[from]];
+        for( uint32 i = 1; i < count; ++i ) {
+          b = joined( b, t.boxes[t.index[from + i]] );
+        }
+        return b;
+      }
+
+      inline void put_child( box_node &n, uint32 j, const axis_boxf &b, uint32 child ) {
+        for( uint32 k = 0; k < 3; ++k ) {
+          n.lower[k][j] = b.lower.a[k];
+          n.upper[k][j] = b.upper.a[k];
+        }
+        n.child[j] = child;
+      }
+
+      // Puts the k first of n parts, by their middles along an axis, before the others: in about n
+      // steps, where sorting them all would take n log n.
+      inline void first_to_front( uint32 *index, uint32 n, uint32 k, const by_middle &order ) {
+        uint32 low = 0, high = n - 1;
+        while( low < high ) {
+          const uint32 pivot = index[low + ( high - low ) / 2];
+          uint32       i = low, j = high;
+          while( i <= j ) {
+            while( order.before( index[i], pivot ) ) {
+              ++i;
+            }
+            while( order.before( pivot, index[j] ) ) {
+              --j;
+            }
+            if( i <= j ) {
+              util::swap( index[i], index[j] );
+              ++i;
+              if( j == 0 ) {
+                break;
+              }
+              --j;
+            }
+          }
+          if( k <= j ) {
+            high = j;
+          } else if( k >= i ) {
+            low = i;
+          } else {
+            return;
+          }
+        }
+      }
+
+      // Makes the node of index[from, from + count) and all below it, and returns its number. The
+      // group with the most parts is split across its longest side until there are eight, or each
+      // fits in a node.
+      inline uint32 make_part_node( part_tree &t, uint32 from, uint32 count ) {
+        const uint32 at = t.count++;
+        for( uint32 j = 0; j < 8; ++j ) {
+          put_child( t.nodes[at], j, empty_box(), no_box );
+        }
+        if( count <= 8 ) {
+          for( uint32 j = 0; j < count; ++j ) {
+            const uint32 part = t.index[from + j];
+            put_child( t.nodes[at], j, rounded_out( t.boxes[part] ), box_leaf | part );
+          }
+          return at;
+        }
+        uint32 first[8] = { from }, held[8] = { count }, groups = 1;
+        while( groups < 8 ) {
+          uint32 most = 0;
+          for( uint32 g = 1; g < groups; ++g ) {
+            most = held[g] > held[most] ? g : most;
+          }
+          if( held[most] <= 8 ) {
+            break;
+          }
+          const axis_box b    = box_of_parts( t, first[most], held[most] );
+          const vec3     size = b.upper - b.lower;
+          const uint32   axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
+          const uint32 below  = ( held[most] / 2 + 7 ) / 8 * 8; // full nodes, less than all of them
+          first_to_front( t.index + first[most], held[most], below, by_middle{ t.boxes, axis } );
+          first[groups] = first[most] + below;
+          held[groups]  = held[most] - below;
+          held[most]    = below;
+          ++groups;
+        }
+        for( uint32 g = 0; g < groups; ++g ) {
+          const axis_boxf b     = rounded_out( box_of_parts( t, first[g], held[g] ) );
+          const uint32    child = make_part_node( t, first[g], held[g] );
+          put_child( t.nodes[at], g, b, child );
+        }
+        return at;
+      }
+
+      // ---- Mass ----
+
+      // The mass of all the parts together, by the parallel axis theorem; without a volume the
+      // middle of all their boxes for a centre.
+      inline mass_properties mass_of_parts(
+        const shape *parts, const fp64 *densities, uint32 count, mem::arena_ref scratch
+      ) {
+        mass_properties  m    = { 0, vec3( 0, 0, 0 ), mat3( 0.0 ) };
+        const usize      mark = scratch.pos();
+        mass_properties *own  = scratch.push_array<mass_properties>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          own[i]           = shape_mass_estimate( parts[i].core, scratch );
+          const fp64 dense = densities != nullptr ? densities[i] : 1;
+          own[i].centre    = parts[i].position + rotate( own[i].centre, parts[i].rotation );
+          own[i].volume *= dense;
+          own[i].inertia *= dense;
+          m.volume += own[i].volume;
+          m.centre += own[i].centre * own[i].volume;
+        }
+        if( m.volume > 0 ) {
+          m.centre = m.centre / m.volume;
+          for( uint32 i = 0; i < count; ++i ) {
+            const mat3 r  = mat3( parts[i].rotation );
+            const vec3 d  = own[i].centre - m.centre;
+            const vec3 md = d * own[i].volume;
+            const fp64 dd = dot( d, md );
+            // clang-format off
+            const mat3 away(
+              dd - md.x * d.x,     -md.x * d.y,     -md.x * d.z,
+                  -md.y * d.x, dd - md.y * d.y,     -md.y * d.z,
+                  -md.z * d.x,     -md.z * d.y, dd - md.z * d.z
+            );
+            // clang-format on
+            m.inertia += r * own[i].inertia * transpose( r ) + away;
+          }
+        } else if( count > 0 ) {
+          axis_box b = box_of( parts[0] );
+          for( uint32 i = 1; i < count; ++i ) {
+            b = joined( b, box_of( parts[i] ) );
+          }
+          m.centre = ( b.lower + b.upper ) * 0.5;
+        }
+        scratch.pop( scratch.pos() - mark );
+        return m;
+      }
+
+      // ---- Which parts are near ----
+
+      // A box in the space of a combined shape's own that parts are looked for in, and the same
+      // box in the space of what it is of: the way there, and the box, by its middle and half
+      // sizes.
+      struct part_search {
+        axis_boxf here;
+        fp32      turn[3][3], size[3][3], at[3]; // size: turn without its signs
+        fp32      half[3];                       // the middle is taken from `at`
+      };
+
+      // How B goes as seen from A, in A's space: both move, only A or only B.
+      struct part_ways {
+        vec3 both, only_a, only_b;
+      };
+      inline part_ways ways_of( const parts_reach &r, const quat &rotation_a ) {
+        const quat back = conj( rotation_a );
+        const vec3 a = rotate( r.move_a, back ), b = rotate( r.move_b, back );
+        part_ways  w;
+        w.both   = b - a;
+        w.only_a = -a;
+        w.only_b = b;
+        return w;
+      }
+
+      // A box with all that it passes over as it goes any of the ways.
+      inline axis_box swept_by( const axis_box &b, const part_ways &w ) {
+        const vec3 none( 0, 0, 0 );
+        axis_box   r;
+        r.lower = b.lower + emin( emin( w.both, w.only_a ), emin( w.only_b, none ) );
+        r.upper = b.upper + emax( emax( w.both, w.only_a ), emax( w.only_b, none ) );
+        return r;
+      }
+
+      // For what lies at `position` and `rotation` in the combined shape's space, with the box
+      // `here` in that space and `there` in its own.
+      inline part_search search_for(
+        const vec3 &position, const quat &rotation, const axis_box &here, const axis_box &own,
+        const part_ways &ways, fp64 reach
+      ) {
+        part_search s;
+        const quat  back = conj( rotation );
+        const mat3  m    = mat3( back );
+        const vec3  at   = rotate( -position, back );
+        part_ways   turned;
+        turned.both           = rotate( ways.both, back );
+        turned.only_a         = rotate( ways.only_a, back );
+        turned.only_b         = rotate( ways.only_b, back );
+        const axis_box there  = swept_by( own, turned );
+        const vec3     half   = ( there.upper - there.lower ) * 0.5;
+        const vec3     middle = ( there.upper + there.lower ) * 0.5;
+        // for the rounding of floats, a millionth of how far away what meets it can be
+        const fp64 slack = reach + 1e-6 * ( len( position ) + len( half ) + len( middle ) );
+        for( uint32 r = 0; r < 3; ++r ) {
+          for( uint32 c = 0; c < 3; ++c ) {
+            s.turn[r][c] = fp32( m( r, c ) );
+            s.size[r][c] = std::fabs( s.turn[r][c] );
+          }
+          s.at[r]   = fp32( at.a[r] - middle.a[r] );
+          s.half[r] = fp32( half.a[r] + slack );
+        }
+        s.here = rounded_out( grown( swept_by( here, ways ), reach ) );
+        return s;
+      }
+
+      // Which of the node's boxes, turned into that other space, meet the box there, as bits. May
+      // have those of empty places. Loops that compilers make vectors of.
+      inline uint32 boxes_met_there( const box_node &n, const part_search &s ) {
+        fp32 middle[3][8], half[3][8], gap[8];
+        for( uint32 k = 0; k < 3; ++k ) {
+          for( uint32 j = 0; j < 8; ++j ) {
+            middle[k][j] = ( n.lower[k][j] + n.upper[k][j] ) * 0.5f;
+            half[k][j]   = ( n.upper[k][j] - n.lower[k][j] ) * 0.5f;
+          }
+        }
+        for( uint32 j = 0; j < 8; ++j ) {
+          gap[j] = -1;
+        }
+        for( uint32 k = 0; k < 3; ++k ) {
+          const fp32 *t = s.turn[k], *u = s.size[k], at = s.at[k], own = s.half[k];
+          for( uint32 j = 0; j < 8; ++j ) {
+            const fp32 way  = t[0] * middle[0][j] + t[1] * middle[1][j] + t[2] * middle[2][j] + at;
+            const fp32 room = u[0] * half[0][j] + u[1] * half[1][j] + u[2] * half[2][j] + own;
+            const fp32 over = std::fabs( way ) - room;
+            gap[j]          = over > gap[j] ? over : gap[j];
+          }
+        }
+        uint32 bits = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          bits |= uint32( gap[j] <= 0 ) << j;
+        }
+        return bits;
+      }
+
+      // Adds the parts whose boxes meet both. No tree of most_parts is more than 8 nodes deep, and
+      // each leaves up to 7 to come back to.
+      inline void find_in_parts( const combined_shape &c, const part_search &s, slot_list &out ) {
+        uint32 stack[64], top = 0;
+        stack[top++] = 0;
+        while( top > 0 ) {
+          const box_node &n    = c.nodes[stack[--top]];
+          uint32          bits = boxes_met( n, s.here );
+          bits                 = bits != 0 ? bits & boxes_met_there( n, s ) : 0;
+          make_room( out );
+          for( ; bits != 0; bits &= bits - 1 ) {
+            const uint32 child = n.child[styx::helpers::lowest_bit( bits )];
+            if( ( child & box_leaf ) != 0 ) {
+              out.data[out.count++] = child & ~box_leaf;
+            } else {
+              stack[top++] = child;
+            }
+          }
+        }
+      }
+
+      inline axis_box own_box( const shape_core &core ) {
+        return box_of( vec3( 0, 0, 0 ), quat::identity(), core );
+      }
+
+      // The convex shape b, in a's space, is looked for among a's parts.
+      inline void find_near_shape(
+        const combined_shape &a, const shape &b, const part_ways &ways, fp64 reach, slot_list &out
+      ) {
+        const part_search s =
+          search_for( b.position, b.rotation, box_of( b ), own_box( b.core ), ways, reach );
+        find_in_parts( a, s, out );
+      }
+
+      struct by_number {
+        bool before( uint32 a, uint32 b ) const { return a < b; }
+      };
+      struct by_parts {
+        uint64 key( const part_pair &p ) const { return uint64( p.a ) << 32 | p.b; }
+        bool before( const part_pair &p, const part_pair &q ) const { return key( p ) < key( q ); }
+      };
+
+      // The box of a turned box.
+      inline axis_box turned_box(
+        const mat3 &turn, const mat3 &size, const vec3 &at, const axis_box &b
+      ) {
+        const vec3 middle = turn * ( ( b.lower + b.upper ) * 0.5 ) + at;
+        const vec3 half   = size * ( ( b.upper - b.lower ) * 0.5 );
+        return axis_box{ middle - half, middle + half };
+      }
+
+      inline axis_box turned_box( const vec3 &position, const quat &rotation, const axis_box &b ) {
+        const mat3 turn = mat3( rotation );
+        const mat3 size(
+          emax( turn( 0 ), -turn( 0 ) ), emax( turn( 1 ), -turn( 1 ) ),
+          emax( turn( 2 ), -turn( 2 ) )
+        );
+        return turned_box( turn, size, position, b );
+      }
+
+      // A placement as seen from another.
+      inline combined_placed seen_from( const combined_placed &a, const combined_placed &b ) {
+        const quat back = conj( a.rotation );
+        return combined_placed{
+          rotate( b.position - a.position, back ), back * b.rotation, b.combined
+        };
+      }
+      inline shape seen_from( const combined_placed &a, const shape &b ) {
+        const quat back = conj( a.rotation );
+        return shape{ rotate( b.position - a.position, back ), back * b.rotation, b.core };
+      }
+
+      // A search of one's parts along a path, as box_search is of the trees of a world. The path is
+      // in the shape's space.
+      inline box_search search_parts( const axis_box &b, const vec3 &move ) {
+        box_search q;
+        q.path     = path_of( b, move );
+        q.count    = 1;
+        q.child[0] = 0;
+        q.time[0]  = 0;
+        return q;
+      }
+      inline box_met next_part_met( const combined_shape &c, box_search &q, fp64 until ) {
+        while( q.count > 0 ) {
+          const uint32 child = q.child[--q.count];
+          const fp32   time  = q.time[q.count];
+          if( time > until ) {
+            continue;
+          }
+          if( ( child & box_leaf ) != 0 ) {
+            return box_met{ child & ~box_leaf, time };
+          }
+          add_children( c.nodes[child], q, fp32( until ) );
+        }
+        return box_met{ no_box, 1 };
+      }
+
+      // Goes through a node, the closest boxes first; `at` is the shape's box in the parts' space.
+      // What is found before leaves out what is further away.
+      inline void find_closest_part(
+        const shape &s, const combined_placed &c, uint32 node, const axis_box &at, fp64 reach,
+        part_distance &best
+      ) {
+        const box_node &n = c.combined->nodes[node];
+        uint32          child[8];
+        fp64            gap[8]; // squared
+        uint32          count = 0;
+        for( uint32 j = 0; j < 8 && n.child[j] != no_box; ++j ) {
+          fp64 sum = 0;
+          for( uint32 k = 0; k < 3; ++k ) {
+            const fp64 over  = fp64( n.lower[k][j] ) - at.upper.a[k];
+            const fp64 under = at.lower.a[k] - fp64( n.upper[k][j] );
+            const fp64 d     = std::fmax( std::fmax( over, under ), 0.0 );
+            sum += d * d;
+          }
+          uint32 i = count++;
+          for( ; i > 0 && gap[i - 1] > sum; --i ) {
+            gap[i]   = gap[i - 1];
+            child[i] = child[i - 1];
+          }
+          gap[i]   = sum;
+          child[i] = n.child[j];
+        }
+        for( uint32 i = 0; i < count && best.d.status != gjk_deep; ++i ) {
+          const fp64 most  = best.part == no_part ? reach : std::fmin( reach, best.d.distance );
+          const fp64 slack = std::fmax( most, 0.0 ) + 1e-6 * ( 1 + len( at.upper ) ); // rounding
+          if( gap[i] > slack * slack ) {
+            return;
+          }
+          if( ( child[i] & box_leaf ) == 0 ) {
+            find_closest_part( s, c, child[i], at, reach, best );
+            continue;
+          }
+          const uint32       part = child[i] & ~box_leaf;
+          const distance_res d    = distance_within( s, part_of( c, part ), most );
+          if(
+            d.status != gjk_beyond &&
+            ( best.part == no_part || d.status == gjk_deep || d.distance < best.d.distance ||
+              ( d.distance == best.d.distance && part < best.part ) )
+          ) {
+            best = part_distance{ part, d };
+          }
+        }
+      }
+
+      inline bool part_is_earlier( fp64 time, uint32 part, fp64 than_time, uint32 than_part ) {
+        return than_part == no_part || time < than_time ||
+               ( time == than_time && part < than_part );
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    inline combined_placed make_combined(
+      const shape *given, uint32 count, mem::arena_ref out, mem::arena_ref scratch,
+      const fp64 *densities
+    ) {
+      if( count == 0 || count > most_parts ) {
+        mem::helpers::fail( "styx::geometric::make_combined: no parts, or too many" );
+      }
+      const usize        mark    = scratch.pos();
+      combined_shape    &c       = *out.push_array<combined_shape>( 1 );
+      shape             *own     = out.push_array<shape>( count );
+      fp64              *far_out = out.push_array<fp64>( count );
+      axis_box          *boxes   = scratch.push_array<axis_box>( count );
+      helpers::part_tree t;
+      t.boxes = boxes;
+      t.index = scratch.push_array<uint32>( count );
+      t.count = 0;
+      c.mass  = helpers::mass_of_parts( given, densities, count, scratch );
+      c.bound = 0;
+      for( uint32 i = 0; i < count; ++i ) {
+        own[i] = given[i];
+        own[i].position -= c.mass.centre;
+        boxes[i]   = box_of( own[i] );
+        t.index[i] = i;
+        c.box      = i == 0 ? boxes[i] : joined( c.box, boxes[i] );
+        far_out[i] = len( own[i].position ) + bound_of( own[i].core );
+        c.bound    = std::fmax( c.bound, far_out[i] );
+      }
+      // there are never more nodes than parts: of the leaves below a node one is full
+      const uint32 room = count;
+      t.nodes           = out.push_array<box_node>( room );
+      helpers::make_part_node( t, 0, count );
+      out.pop( ( room - t.count ) * sizeof( box_node ) );
+      c.parts                 = own;
+      c.bounds                = far_out;
+      c.nodes                 = t.nodes;
+      c.count                 = count;
+      c.node_count            = t.count;
+      const combined_placed r = { c.mass.centre, quat::identity(), &c };
+      c.mass.centre           = vec3( 0, 0, 0 );
+      scratch.pop( scratch.pos() - mark );
+      return r;
+    }
+
+    inline shape part_of( const combined_placed &c, uint32 part ) {
+      const shape &p = c.combined->parts[part];
+      return shape{
+        c.position + rotate( p.position, c.rotation ), c.rotation * p.rotation, p.core
+      };
+    }
+
+    inline axis_box box_of( const combined_placed &c ) {
+      const mat3 turn = mat3( c.rotation );
+      const mat3 size(
+        emax( turn( 0 ), -turn( 0 ) ), emax( turn( 1 ), -turn( 1 ) ), emax( turn( 2 ), -turn( 2 ) )
+      );
+      const box_node &n = c.combined->nodes[0];
+      axis_box        b;
+      for( uint32 j = 0; j < 8 && n.child[j] != no_box; ++j ) {
+        const axis_box own =
+          { vec3( n.lower[0][j], n.lower[1][j], n.lower[2][j] ),
+            vec3( n.upper[0][j], n.upper[1][j], n.upper[2][j] ) };
+        const axis_box there = helpers::turned_box( turn, size, c.position, own );
+        b                    = j == 0 ? there : joined( b, there );
+      }
+      return b;
+    }
+
+    inline col::slice<uint32> find_parts(
+      const combined_placed &a, const shape &b, const parts_reach &r, mem::arena_ref arena
+    ) {
+      slot_list found = no_slots( arena );
+      helpers::find_near_shape(
+        *a.combined, helpers::seen_from( a, b ), helpers::ways_of( r, a.rotation ), r.reach, found
+      );
+      algo::quick_sort( found.data, found.count, helpers::by_number() );
+      arena
+        .resize_last( found.data, found.room * sizeof( uint32 ), found.count * sizeof( uint32 ) );
+      return col::slice<uint32>{ found.data, found.count };
+    }
+
+    inline col::slice<part_pair> find_part_pairs(
+      const combined_placed &a, const combined_placed &b, const parts_reach &r, mem::arena_ref arena
+    ) {
+      // first the parts of B that A as a whole may reach, then A's for each of them
+      const combined_placed      bs = helpers::seen_from( a, b ), as = helpers::seen_from( b, a );
+      const helpers::part_ways   in_a  = helpers::ways_of( r, a.rotation );
+      const parts_reach          back  = { r.reach, r.move_b, r.move_a };
+      const helpers::part_ways   in_b  = helpers::ways_of( back, b.rotation );
+      const axis_box            &box   = a.combined->box;
+      const helpers::part_search whole = helpers::search_for(
+        as.position, as.rotation, helpers::turned_box( as.position, as.rotation, box ), box, in_b,
+        r.reach
+      );
+      slot_list near_b = no_slots( arena );
+      helpers::find_in_parts( *b.combined, whole, near_b );
+      arena.resize_last(
+        near_b.data, near_b.room * sizeof( uint32 ), near_b.count * sizeof( uint32 )
+      );
+      // both numbers of a pair are kept side by side as they are found, two slots for one
+      slot_list found = no_slots( arena );
+      for( usize i = 0; i < near_b.count; ++i ) {
+        const uint32 part = near_b.data[i];
+        const usize  from = found.count;
+        helpers::find_near_shape( *a.combined, part_of( bs, part ), in_a, r.reach, found );
+        const usize more = found.count - from;
+        for( usize k = 0; k < more; k += 8 ) { // as many again
+          found.count = from + more + k;
+          make_room( found );
+        }
+        for( usize k = more; k-- > 0; ) {
+          const uint32 of_a            = found.data[from + k];
+          found.data[from + 2 * k]     = of_a;
+          found.data[from + 2 * k + 1] = part;
+        }
+        found.count = from + 2 * more;
+      }
+      arena
+        .resize_last( found.data, found.room * sizeof( uint32 ), found.count * sizeof( uint32 ) );
+      part_pair  *pairs = reinterpret_cast<part_pair *>( found.data );
+      const usize count = found.count / 2;
+      algo::quick_sort( pairs, count, helpers::by_parts() );
+      return col::slice<part_pair>{ pairs, count };
+    }
+
+    inline part_ray cast_ray( const vec3 &from, const vec3 &move, const combined_placed &c ) {
+      const quat back = conj( c.rotation );
+      const vec3 at   = rotate( from - c.position, back );
+      // more than a hit is found early by
+      const axis_box box  = grown( axis_box{ at, at }, 1e-6 * ( 1 + len( at ) ) );
+      box_search     q    = helpers::search_parts( box, rotate( move, back ) );
+      part_ray       best = { no_part, { cast_missed, 1, from + move, vec3( 0, 0, 0 ) } };
+      box_met        m    = helpers::next_part_met( *c.combined, q, 1 );
+      for( ; m.slot != no_box; m = helpers::next_part_met( *c.combined, q, best.hit.time ) ) {
+        const ray_res r = cast_ray( from, move, part_of( c, m.slot ) );
+        if(
+          r.status != cast_missed &&
+          helpers::part_is_earlier( r.time, m.slot, best.hit.time, best.part )
+        ) {
+          best = part_ray{ m.slot, r };
+        }
+      }
+      return best;
+    }
+
+    inline part_cast cast(
+      const shape &a, const shape_motion &move_a, const combined_placed &b, const cast_options &o
+    ) {
+      const quat back = conj( b.rotation );
+      const vec3 none( 0, 0, 0 );
+      // whichever way it has turned, and as far from it as it touches
+      const fp64 more = len( move_a.turn ) * move_a.arm + o.touch;
+      const fp64 slop = 1e-6 * ( 1 + len( a.position - b.position ) );
+      box_search q    = helpers::search_parts(
+        grown( box_of( helpers::seen_from( b, a ) ), more + slop ), rotate( move_a.move, back )
+      );
+      const shape_motion still = { none, none, 0 };
+      part_cast          best;
+      best.part       = no_part;
+      best.hit        = cast_res{};
+      best.hit.status = cast_missed;
+      best.hit.time   = 1;
+      box_met m       = helpers::next_part_met( *b.combined, q, 1 );
+      for( ; m.slot != no_box; m = helpers::next_part_met( *b.combined, q, best.hit.time ) ) {
+        const cast_res r = cast( a, move_a, part_of( b, m.slot ), still, o );
+        if(
+          r.status != cast_missed &&
+          helpers::part_is_earlier( r.time, m.slot, best.hit.time, best.part )
+        ) {
+          best = part_cast{ m.slot, r };
+        }
+      }
+      return best;
+    }
+
+    inline part_distance distance_within( const shape &s, const combined_placed &c, fp64 reach ) {
+      part_distance best;
+      best.part     = no_part;
+      best.d        = distance_res{};
+      best.d.status = gjk_beyond;
+      helpers::find_closest_part( s, c, 0, box_of( helpers::seen_from( c, s ) ), reach, best );
+      return best;
     }
   } // namespace geometric
 } // namespace styx
@@ -47945,6 +48687,15 @@ namespace styx {
       STYX_LAYOUT_TYPE( h, axis_boxf );
       STYX_LAYOUT_FIELD( h, axis_boxf, lower );
       STYX_LAYOUT_FIELD( h, axis_boxf, upper );
+      STYX_LAYOUT_TYPE( h, combined_shape );
+      STYX_LAYOUT_FIELD( h, combined_shape, parts );
+      STYX_LAYOUT_FIELD( h, combined_shape, bounds );
+      STYX_LAYOUT_FIELD( h, combined_shape, nodes );
+      STYX_LAYOUT_FIELD( h, combined_shape, count );
+      STYX_LAYOUT_FIELD( h, combined_shape, node_count );
+      STYX_LAYOUT_FIELD( h, combined_shape, box );
+      STYX_LAYOUT_FIELD( h, combined_shape, bound );
+      STYX_LAYOUT_FIELD( h, combined_shape, mass );
       STYX_LAYOUT_TYPE( h, box_node );
       STYX_LAYOUT_FIELD( h, box_node, lower );
       STYX_LAYOUT_FIELD( h, box_node, upper );
@@ -53012,6 +53763,8 @@ namespace styx {
     struct named_hull {
       uint64     name; // the caller's own, always the same for this hull
       shape_core core; // of any shape that uses the hull; its radius isn't read
+      // what the name stands for instead, when it isn't a hull. Its parts' hulls need no names
+      const combined_shape *combined = nullptr;
     };
 
     // The table's hulls in the order that write_core needs, and in read_core's. They lie in the
@@ -53027,15 +53780,20 @@ namespace styx {
 
     // At most 52 bytes. False when its hull is not in the table: then it is written as a point.
     bool write_core( mem::byte_stream &s, const shape_core &core, const hulls_by_data &hulls );
+    // The same for a combined shape: 12 bytes, which read_core reads too.
+    bool write_combined(
+      mem::byte_stream &s, const combined_shape *combined, const hulls_by_data &hulls
+    );
 
     enum read_core_status : uint32 {
       read_core_ok      = 0,
       read_core_damaged = 1, // the stream ended, or no core has such numbers
-      read_core_unknown = 2, // its hull is not in the table
+      read_core_unknown = 2, // its hull or combined shape is not in the table
     };
     struct read_core_res {
-      read_core_status status;
-      shape_core       core; // a point unless it went well
+      read_core_status      status;
+      shape_core            core;               // a point unless it went well
+      const combined_shape *combined = nullptr; // when it is one: the core is then a point
     };
     read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls );
 
@@ -53064,14 +53822,53 @@ namespace styx {
         return uint64( reinterpret_cast<std::uintptr_t>( data ) );
       }
 
+      // What stands in the bytes for the type of a core, of a combined shape.
+      constexpr uint32 combined_type = 0xFFFFFFFFu;
+
+      inline uint64 address_of( const combined_shape *c ) {
+        return uint64( reinterpret_cast<std::uintptr_t>( c ) );
+      }
+      inline uint64 address_of( const named_hull &h ) {
+        return h.combined != nullptr ? address_of( h.combined ) : hull_address( h.core );
+      }
+
       struct by_hull_data {
         bool before( const named_hull &a, const named_hull &b ) const {
-          return hull_address( a.core ) < hull_address( b.core );
+          return address_of( a ) < address_of( b );
         }
       };
       struct by_hull_name {
         bool before( const named_hull &a, const named_hull &b ) const { return a.name < b.name; }
       };
+
+      // The entry for what lies at the address, or with the name; nullptr for none.
+      inline const named_hull *find_data( const hulls_by_data &hulls, uint64 address ) {
+        usize low = 0, high = hulls.items.count; // the first that isn't before it
+        while( low < high ) {
+          const usize middle = low + ( high - low ) / 2;
+          if( address_of( hulls.items.data[middle] ) < address ) {
+            low = middle + 1;
+          } else {
+            high = middle;
+          }
+        }
+        const bool found =
+          low < hulls.items.count && address_of( hulls.items.data[low] ) == address;
+        return found ? hulls.items.data + low : nullptr;
+      }
+      inline const named_hull *find_name( const hulls_by_name &hulls, uint64 name ) {
+        usize low = 0, high = hulls.items.count;
+        while( low < high ) {
+          const usize middle = low + ( high - low ) / 2;
+          if( hulls.items.data[middle].name < name ) {
+            low = middle + 1;
+          } else {
+            high = middle;
+          }
+        }
+        const bool found = low < hulls.items.count && hulls.items.data[low].name == name;
+        return found ? hulls.items.data + low : nullptr;
+      }
 
       inline col::slice<named_hull> copy_hulls(
         col::slice<const named_hull> hulls, mem::arena_ref arena
@@ -53109,25 +53906,29 @@ namespace styx {
         }
         return true;
       }
-      const uint64 data = helpers::hull_address( core );
-      usize        low = 0, high = hulls.items.count; // the first that isn't before it
-      while( low < high ) {
-        const usize middle = low + ( high - low ) / 2;
-        if( helpers::hull_address( hulls.items.data[middle].core ) < data ) {
-          low = middle + 1;
-        } else {
-          high = middle;
-        }
-      }
-      const bool found =
-        low < hulls.items.count && helpers::hull_address( hulls.items.data[low].core ) == data;
-      if( !found ) {
+      const named_hull *at = helpers::find_data( hulls, helpers::hull_address( core ) );
+      if( at == nullptr ) {
         write_core( s, make_point( vec3( 0, 0, 0 ) ).core, hulls );
         return false;
       }
-      uint64 name = hulls.items.data[low].name;
+      uint64 name = at->name;
       mem::pass( s, type );
       mem::pass( s, radius );
+      mem::pass( s, name );
+      return true;
+    }
+
+    inline bool write_combined(
+      mem::byte_stream &s, const combined_shape *combined, const hulls_by_data &hulls
+    ) {
+      const named_hull *at = helpers::find_data( hulls, helpers::address_of( combined ) );
+      if( at == nullptr ) {
+        write_core( s, make_point( vec3( 0, 0, 0 ) ).core, hulls );
+        return false;
+      }
+      uint32 type = helpers::combined_type;
+      uint64 name = at->name;
+      mem::pass( s, type );
       mem::pass( s, name );
       return true;
     }
@@ -53137,6 +53938,17 @@ namespace styx {
       uint32        type   = 0;
       fp64          radius = 0;
       mem::pass( s, type );
+      if( type == helpers::combined_type ) {
+        uint64 name = 0;
+        mem::pass( s, name );
+        if( !s.ended ) {
+          const named_hull *at    = helpers::find_name( hulls, name );
+          const bool        known = at != nullptr && at->combined != nullptr;
+          r.status                = known ? read_core_ok : read_core_unknown;
+          r.combined              = known ? at->combined : nullptr;
+        }
+        return r;
+      }
       mem::pass( s, radius );
       if( s.ended || type > shape_polygon_hullf || !std::isfinite( radius ) || radius < 0 ) {
         return r;
@@ -53161,22 +53973,11 @@ namespace styx {
       if( s.ended ) {
         return r;
       }
-      usize low = 0, high = hulls.items.count;
-      while( low < high ) {
-        const usize middle = low + ( high - low ) / 2;
-        if( hulls.items.data[middle].name < name ) {
-          low = middle + 1;
-        } else {
-          high = middle;
-        }
-      }
-      r.status = read_core_unknown;
-      if( low < hulls.items.count && hulls.items.data[low].name == name ) {
-        const shape_core &known = hulls.items.data[low].core;
-        if( known.type == core.type ) {
-          core.params = known.params;
-          r           = read_core_res{ read_core_ok, core };
-        }
+      r.status                = read_core_unknown;
+      const named_hull *known = helpers::find_name( hulls, name );
+      if( known != nullptr && known->combined == nullptr && known->core.type == core.type ) {
+        core.params = known->core.params;
+        r           = read_core_res{ read_core_ok, core };
       }
       return r;
     }

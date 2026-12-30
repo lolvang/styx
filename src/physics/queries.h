@@ -36,7 +36,8 @@ namespace styx {
     );
 
     // The bodies that are within `reach` of the shape, by the distance between the shapes; at 0
-    // those that touch or overlap it: is there room for it here? Their slots as find_near's.
+    // those that touch or overlap it: is there room for it here? Their slots as find_near's, and a
+    // little more while it looks at a body of several parts.
     col::slice<uint32> find_within(
       const world &w, const geometric::shape &s, fp64 reach, const body_filter &f,
       mem::arena_ref arena
@@ -45,6 +46,7 @@ namespace styx {
     // The body closest to a shape, and how it lies to it.
     struct closest_body {
       uint32                  slot; // no_body when none is within the reach
+      uint32                  part; // which of the body's shapes it is (shape_of)
       geometric::distance_res d;    // geometric::distance( shape, body ): its normal is towards
                                     // the shape, its point_b on the body
     };
@@ -60,10 +62,12 @@ namespace styx {
     // they are now.
     struct ray_body {
       uint32             slot; // no_body when it meets none
+      uint32             part; // which of the body's shapes it meets
       geometric::ray_res hit;
     };
     struct cast_body {
       uint32              slot; // no_body when it meets none
+      uint32              part; // which of the body's shapes it meets
       geometric::cast_res hit;  // the shape is its A, so the normal is towards the shape
     };
 

@@ -6,11 +6,17 @@
 namespace styx {
   namespace geometric {
     namespace helpers {
+      // A turn about its own axis moves nothing of a round shape, but only if that goes through
+      // what it turns about.
+      inline bool turns_round( const shape &s, const shape_motion &m ) {
+        return is_round( s.core.type ) && dot( m.about, m.about ) == 0;
+      }
+
       // How far at most turning takes any point of the shape over the whole motion: a turn about
       // its own axis moves nothing of a round shape.
       inline fp64 most_turned( const shape &s, const shape_motion &m ) {
         vec3 turn = m.turn;
-        if( is_round( s.core.type ) ) {
+        if( turns_round( s, m ) ) {
           const vec3 axle = rotate( vec3( 0, 1, 0 ), s.rotation );
           turn            = turn - axle * dot( turn, axle );
         }
@@ -20,12 +26,20 @@ namespace styx {
       // The same along a direction n of length 1: a turn about n moves nothing along it. A round
       // shape's own axis turns with it, so only the whole bound holds there.
       inline fp64 turned_along( const shape &s, const shape_motion &m, fp64 most, const vec3 &n ) {
-        return is_round( s.core.type ) ? most :
-                                         std::fmin( most, len( cross( m.turn, n ) ) * m.arm );
+        return turns_round( s, m ) ? most : std::fmin( most, len( cross( m.turn, n ) ) * m.arm );
+      }
+
+      inline vec3 position_at( const shape &s, const shape_motion &m, fp64 time ) {
+        const vec3 straight = s.position + m.move * time;
+        if( dot( m.about, m.about ) == 0 ) {
+          return straight;
+        }
+        return straight + m.about -
+               rotate( m.about, rotation_step( quat::identity(), m.turn, time ) );
       }
 
       inline void place_at( gjk_shape &g, const shape &s, const shape_motion &m, fp64 time ) {
-        g.position = s.position + m.move * time;
+        g.position = position_at( s, m, time );
         if( m.arm > 0 ) {
           g.rotation = mat3( rotation_step( s.rotation, m.turn, time ) );
         }

@@ -191,7 +191,8 @@ static void write_shape( FILE *f, const geometric::shape_core &c ) {
 
 // `threads` how many the steps had, where they had a pool; `fixed` a body that stays, its colour,
 // position, rotation and shape; `body` one that the frames place, its colour and shape, in their
-// order.
+// order. `part` lines follow the body whose shape is `combined`: position and rotation in it, and
+// shape.
 static void record_scene( recorder &r, const stage &s, const scene &which ) {
   const camera &v = s.view;
   std::fprintf( r.file, "scene %s|%s\ncounts %s\n", which.name, which.title, s.done.name );
@@ -215,8 +216,23 @@ static void record_scene( recorder &r, const stage &s, const scene &which ) {
         r.file, "fixed %u %g %g %g %g %g %g %g ", s.colour[i], p.x, p.y, p.z, q.x, q.y, q.z, q.w
       );
     }
-    write_shape( r.file, b.core );
-    std::fprintf( r.file, "\n" );
+    if( b.combined == nullptr ) {
+      write_shape( r.file, b.core );
+      std::fprintf( r.file, "\n" );
+      continue;
+    }
+    std::fprintf( r.file, "combined\n" );
+    for( uint32 k = 0; k < b.combined->count; ++k ) { // where each is in the body
+      const shape &part = b.combined->parts[k];
+      const vec3   at   = part.position;
+      const quat   turn = part.rotation;
+      std::fprintf(
+        r.file, "part %.4f %.4f %.4f %.6f %.6f %.6f %.6f ", at.x, at.y, at.z, turn.x, turn.y,
+        turn.z, turn.w
+      );
+      write_shape( r.file, part.core );
+      std::fprintf( r.file, "\n" );
+    }
   }
 }
 

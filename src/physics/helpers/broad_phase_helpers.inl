@@ -15,8 +15,18 @@ namespace styx {
       // ---- Boxes of bodies ----
 
       // Boxes whose shapes are compared within a reach are grown by half of it each.
+      inline geometric::axis_box box_of( const body &b ) {
+        return b.combined != nullptr ? box_of( placed_parts( b ) ) :
+                                       box_of( b.position, b.rotation, b.core );
+      }
       inline geometric::axis_box box_of( const body &b, fp64 reach ) {
-        return grown( box_of( b.position, b.rotation, b.core ), reach / 2 );
+        return grown( box_of( b ), reach / 2 );
+      }
+
+      // No point of the part's core is further from the body's position.
+      inline fp64 part_arm( const body &b, uint32 part ) {
+        const geometric::combined_shape &c = *b.combined;
+        return std::fmax( c.bounds[part] - c.parts[part].core.radius, 0.0 );
       }
 
       inline geometric::axis_box box_of( const geometric::shape &s, fp64 reach ) {
@@ -34,13 +44,22 @@ namespace styx {
           return travel{ vec3( 0, 0, 0 ), 0 };
         }
         vec3 turn = b.angular_velocity;
-        if( is_round( b.core.type ) ) {
+        if( b.combined == nullptr && is_round( b.core.type ) ) {
           const vec3 axle = rotate( vec3( 0, 1, 0 ), b.rotation );
           turn            = turn - axle * dot( turn, axle );
         }
         // the radius is around the core whichever way that is turned
         const fp64 arm = std::fmax( b.bound - b.core.radius, 0.0 );
         return travel{ b.velocity * ahead, len( turn ) * arm * ahead };
+      }
+
+      // The same for one of the body's parts, whose turn about the body's middle takes it along.
+      inline travel travel_of( const body &b, uint32 part, fp64 ahead ) {
+        if( b.combined == nullptr || b.inverse_mass == 0 ) {
+          return travel_of( b, ahead );
+        }
+        const fp64 arm = part_arm( b, part );
+        return travel{ b.velocity * ahead, len( b.angular_velocity ) * arm * ahead };
       }
 
       // ---- The state ----
@@ -81,7 +100,8 @@ namespace styx {
       inline bool lies_still( const broad_body &k, const body &b ) {
         return std::memcmp( &k.position, &b.position, sizeof( vec3 ) ) == 0 &&
                std::memcmp( &k.rotation, &b.rotation, sizeof( quat ) ) == 0 &&
-               std::memcmp( &k.core, &b.core, sizeof( geometric::shape_core ) ) == 0;
+               std::memcmp( &k.core, &b.core, sizeof( geometric::shape_core ) ) == 0 &&
+               k.combined == b.combined;
       }
 
       inline void look_at( broad_phase &p, uint32 slot, const body &b ) {
@@ -89,7 +109,8 @@ namespace styx {
         std::memcpy( static_cast<void *>( &k.position ), &b.position, sizeof( vec3 ) );
         std::memcpy( static_cast<void *>( &k.rotation ), &b.rotation, sizeof( quat ) );
         std::memcpy( static_cast<void *>( &k.core ), &b.core, sizeof( geometric::shape_core ) );
-        p.exact[slot] = box_of( b.position, b.rotation, b.core );
+        k.combined    = b.combined;
+        p.exact[slot] = box_of( b );
       }
 
       // The bodies' boxes in `count` slots, and the trees.

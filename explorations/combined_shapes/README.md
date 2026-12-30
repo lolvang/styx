@@ -131,5 +131,6 @@ show.
 - Where bodies touch, the contacts that are left cost more than the search. It is about even for
   two bowls of 512.
 
-Not tried yet: contacts for the body as a whole, the seams between parts lying flush, and what a
-simulation makes of it all.
+The library now has this as [`combined.h`](../../src/geometric/README.md#combined-shapes), and
+physics has bodies of such parts. The scene `furniture` in [`scenes`](../scenes/README.md) shows
+them. Not tried yet: contacts for the body as a whole.

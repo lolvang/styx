@@ -15,6 +15,7 @@ on top of it.
 - [Example](#example): two shapes to a contact manifold
 - [Shapes](#shapes) and their support functions, volume and mass properties
 - [Which query to use](#which-query-to-use)
+- [Combined shapes](#combined-shapes), of several convex parts
 - [Cutting shapes](#cutting-shapes), to break bodies
 - [Small helpers](#small-helpers), [shapes as bytes](#shapes-as-bytes) and [files](#files)
 - [hulls.md](hulls.md): convex hulls of point sets
@@ -298,6 +299,40 @@ tree is made, an item that is large next to the rest of a node's gets a place of
 [pool](../threads/README.md) last. The tree is the same to the bit. For 1,000 items, making the
 nodes takes about 0.06 ms on one thread and 0.03 on 12.
 
+## Combined shapes
+
+A table, a bowl or a block with a crater in it isn't convex. `combined.h` holds the convex shapes
+that such a thing is made of together as one:
+
+```cpp
+const geometric::shape table[5] = { top, leg_1, leg_2, leg_3, leg_4 }; // in any one space
+const geometric::combined_placed t = geometric::make_combined( table, 5, arena, scratch );
+```
+
+A core is centred on its centre of mass. Here that holds for the whole: each part is a shape placed
+in the combined shape's own space, whose origin is the parts' common centre of mass. The result says
+where that is, so `t` lies where the parts did. Many can share one `combined_shape`, each with a
+place of its own.
+
+The queries above take convex shapes only. Two combined shapes can touch in many places, so you ask
+which parts are close and then query those pairs:
+
+```cpp
+geometric::parts_reach r;
+r.reach = 0.02;
+const col::slice<geometric::part_pair> close = geometric::find_part_pairs( t, u, r, arena );
+for( usize i = 0; i < close.count; ++i ) {
+  // manifold( part_of( t, close.data[i].a ), part_of( u, close.data[i].b ), scratch )
+}
+```
+
+`find_parts` does the same against one convex shape. `cast_ray`, `cast` and `distance_within` give
+the first or closest part themselves. All of them walk a tree of the parts' boxes, so 512 parts of
+rubble cost less than twice what 32 do. Making one takes about 0.1 us per part.
+
+Where two parts overlap, the mass counts twice, so let them touch or overlap little.
+[`combined_shapes`](../../explorations/combined_shapes/README.md) has the measurements behind this.
+
 ## Small helpers
 
 `triangle.h` has two functions for a single triangle.
@@ -401,6 +436,7 @@ their numbers.
 struct named_hull {
   uint64     name; // the caller's own, always the same for this hull
   shape_core core; // of any shape that uses the hull; its radius isn't read
+  const combined_shape *combined = nullptr; // what the name stands for, if not a hull
 };
 hulls_by_data sort_by_data( col::slice<const named_hull> hulls, mem::arena_ref arena );
 hulls_by_name sort_by_name( col::slice<const named_hull> hulls, mem::arena_ref arena );
@@ -409,6 +445,8 @@ bool          write_core( mem::byte_stream &s, const shape_core &core,
                           const hulls_by_data &hulls ); // at most 52 bytes
 read_core_res read_core( mem::byte_stream &s, const hulls_by_name &hulls );
 ```
+
+A combined shape is stored as a number too, by `write_combined`, and `read_core` reads both.
 
 `write_core` returns false when the core's hull is not in the table, and writes a point instead.
 `read_core` returns a status (`read_core_ok`, `read_core_damaged` or `read_core_unknown`) and the
@@ -430,6 +468,7 @@ layer's `layout_fingerprint()`.
 | `hull_cut.h` | hulls cut by planes, to break bodies ([hulls.md](hulls.md#cutting-a-hull)) |
 | `shape_cut.h` | shapes of any kind cut by planes ([below](#cutting-shapes)) |
 | `cast.h` | when moving shapes first touch, and rays |
+| `combined.h` | several convex shapes as one ([above](#combined-shapes)) |
 | `gjk.h` | distance and intersection with GJK |
 | `contact.h` | `contact` and `gjk_epa_contact` |
 | `manifold.h` | `manifold`, `cap_manifold` and their histories |

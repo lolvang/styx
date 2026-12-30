@@ -797,7 +797,8 @@ namespace styx {
         rested += s.w.resting.held;
         for( uint32 j = 1; j < s.w.contacts.count; ++j ) { // by a, then b, and none twice
           const contact_key &c = s.w.contacts.keys[j];
-          unsorted += ph::comes_before( s.w.contacts.keys[j - 1], body_pair{ c.a, c.b } ) ? 0 : 1;
+          unsorted +=
+            ph::comes_before( s.w.contacts.keys[j - 1], ph::body_parts{ c.a, c.b, 0, 0 } ) ? 0 : 1;
         }
         for( uint32 i = 0; i < s.w.body_count; ++i ) {
           const body &b = s.w.bodies[i];

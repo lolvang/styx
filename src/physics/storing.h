@@ -25,14 +25,14 @@ namespace styx {
     // of the sleeping ones gave. They hold no pointers and no slots, so they can go to a file and
     // into another world. Files, compression and when to do it are the caller's.
     //
-    // Hulls are not among them. A body borrows its hull, and the bytes hold the number that the
-    // caller's table gives it (geometric::named_hull, shape_bytes.h). An empty table does when
-    // there are none.
+    // Hulls are not among them, nor what bodies of several parts are made of. A body borrows those,
+    // and the bytes hold the number that the caller's table gives them (geometric::named_hull,
+    // shape_bytes.h). An empty table does when there are none.
 
     enum storing_status : uint32 {
       storing_ok           = 0,
       storing_joint_split  = 1, // a body is joined to one that is not among them
-      storing_unnamed_hull = 2, // a hull that is not in the table
+      storing_unnamed_hull = 2, // a hull or combined shape that is not in the table
       storing_damaged      = 3, // the bytes are not what save_bodies made, or of another version
       storing_unsound      = 4, // a body whose position, speed or mass is no number
     };
@@ -59,7 +59,7 @@ namespace styx {
     // stays, that needs a lasting_id in the other one.
     //
     // The bytes lie in `memory` for the caller to give back: about 320 for a box that sleeps, 155
-    // for one that is static, 390 per joint and 106 per contact with 4 points. Scratch, another
+    // for one that is static, 390 per joint and 114 per contact with 4 points. Scratch, another
     // arena, holds 4 bytes per body in the world, 16 per body saved, 4 per joint and per contact
     // in the world and the table of hulls, and is given back.
     saved_bodies save_bodies(

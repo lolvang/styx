@@ -26,3 +26,6 @@
 // After storing_test.h, whose scene it uses
 #include "../physics/grid_test.h"
 #include "../physics/turns_test.h"
+
+// After threads_test.h, whose comparisons it uses
+#include "../physics/combined_test.h"
