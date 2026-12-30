@@ -4,6 +4,7 @@
 #include "avbd_hit_helpers.inl"
 #include "avbd_impact_helpers.inl"
 #include "avbd_memory_helpers.inl"
+#include "avbd_momentum_helpers.inl"
 #include "avbd_overlap_helpers.inl"
 #include "avbd_wide_helpers.inl"
 #include "hits_helpers.inl"
@@ -144,6 +145,33 @@ namespace styx {
         }
       }
 
+      // How much a body was carried by its contacts in the last step, from 0 to 1
+      // (avbd_tuning::carried_from). A contact that is new counts as if it bore the body's weight
+      // where the other lies below it, as nothing yet says that it doesn't.
+      inline fp64 carried_share(
+        const world &w, uint32 i, const algo::key_groups &by_pair, const uint32 *contact,
+        const avbd_contact_memory *memory, const avbd_tuning &t
+      ) {
+        fp64 push = 0;
+        for( uint32 k = by_pair.first[i]; k < by_pair.first[i + 1]; ++k ) {
+          const uint32       at  = contact[by_pair.index[k]];
+          const contact_key &c   = w.contacts.keys[at];
+          bool               met = false;
+          for( uint32 p = 0; p < c.count; ++p ) {
+            const avbd_point_memory &m = memory[at].point[p];
+            push += m.push;
+            met = met || m.penalty[0] > 0 || m.penalty[1] > 0;
+          }
+          if( !met ) {
+            const fp64 down = dot( w.gravity, w.contacts.manifolds[at].normal );
+            push += std::fmax( c.a == i ? -down : down, 0.0 ) / w.bodies[i].inverse_mass;
+          }
+        }
+        const fp64 gravity = len( w.gravity );
+        const fp64 share   = push * w.bodies[i].inverse_mass / ( gravity > 0 ? gravity : 10 );
+        return std::fmin( std::fmax( 2 * share / t.carried_from - 1, 0.0 ), 1.0 );
+      }
+
       // The start, ramps and caps of every pair's and joint's stiffnesses, the carried ones held
       // between start and cap. A body's stiffness is shared out over those it touches or is joined
       // to, by their weights. One on a joint counts whole: a heavy link on a light one would else
@@ -153,7 +181,8 @@ namespace styx {
       // record, which it marks, and set_joint_stiffnesses to the joints.
       inline body_loads add_loads(
         const world &w, col::slice<const uint32> touched, const algo::edge *ends,
-        const algo::key_groups &by_pair, const joint_step *joints, mem::arena_ref scratch
+        const algo::key_groups &by_pair, const joint_step *joints, const uint32 *contact,
+        const avbd_contact_memory *memory, const avbd_tuning &t, mem::arena_ref scratch
       ) {
         fp64   *weights  = scratch.push_array<fp64>( w.body_count );
         uint32 *touching = scratch.push_array<uint32>( w.body_count );
@@ -184,6 +213,10 @@ namespace styx {
               touching[i] += 1;
               weights[i] += neighbour_weight( w.bodies[i], w.bodies[other] );
             }
+          }
+          if( weights[i] > 0 && weights[i] < 1 && t.carried_from > 0 ) { // all are lighter
+            const fp64 carried = carried_share( w, i, by_pair, contact, memory, t );
+            weights[i]         = std::fmax( weights[i], 1 - carried );
           }
         }
         return body_loads{ weights, touching };
@@ -941,9 +974,11 @@ namespace styx {
         s.source.contact     = contact;
         s.source.memory      = state.contacts.items;
         s.source.first_joint = joints != nullptr ? joints->rows.by_body.first.data : nullptr;
-        s.source.loads       = add_loads( w, touched, ends, by_pair, joints, scratch );
-        s.source.spares      = make_spares( scratch );
-        s.source.marks       = scratch.push_array<uint8>( s.pair_count );
+        s.source.loads       = add_loads(
+          w, touched, ends, by_pair, joints, contact, state.contacts.items, o.tuning, scratch
+        );
+        s.source.spares = make_spares( scratch );
+        s.source.marks  = scratch.push_array<uint8>( s.pair_count );
         if( joints != nullptr ) {
           set_joint_stiffnesses( w, *joints, s.source.loads.weights, state.bodies, o, h );
         }
@@ -1025,11 +1060,23 @@ namespace styx {
           rows.hit != nullptr ? scratch.push_array_zeroed<pair_force>( s.pair_count ) : nullptr;
         solve_bodies( s, touched, group, scratch );
         each_body( s, do_velocities );
-        if( rows.hit != nullptr && o.tuning.uneven_passes > 0 ) {
+        for( uint32 q = 0; q < with_joints.rows.count; ++q ) { // on_static, now for joints too
+          on_static[with_joints.rows.ends[q].a] = on_static[with_joints.rows.ends[q].b] = 1;
+        }
+        const free_groups floating =
+          find_free_groups( w, rows, s.start, s.solved, s.solved_count, group, on_static, scratch );
+        if( floating.any ) {
+          keep_momentum( w, floating, rows, s.start, h, true );
+        }
+        const bool evens = rows.hit != nullptr && o.tuning.uneven_passes > 0;
+        if( evens ) {
           even_velocities(
             w, touched, rows, s.start, points, state.contacts.items, contact, s.pair_count,
             joints != nullptr ? &joints->rows.by_body : nullptr, o.tuning, h, scratch
           );
+          if( floating.any ) {
+            keep_momentum( w, floating, rows, s.start, h, false );
+          }
         }
         if( joints != nullptr ) {
           give_energy_back(

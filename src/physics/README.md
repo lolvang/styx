@@ -133,8 +133,8 @@ over the seams between a body's parts as they do over [ground in pieces](#ground
 |---|---:|---:|---:|---:|---:|
 | soft step, 1 thread | 0.47 | 0.07 | 0.22 | 0.77 | 4.2 |
 | soft step, 8 threads | 0.13 | 0.07 | 0.21 | 0.41 | 1.7 |
-| AVBD, 1 thread | 0.50 | 0.07 | 0.16 | 0.74 | 3.6 |
-| AVBD, 8 threads | 0.13 | 0.07 | 0.11 | 0.32 | 1.4 |
+| AVBD, 1 thread | 0.61 | 0.08 | 0.17 | 0.87 | 4.3 |
+| AVBD, 8 threads | 0.18 | 0.08 | 0.13 | 0.40 | 1.6 |
 
 Legend: ms per step of 1/60 s, the mean of 20 s and the worst, lower is better; clang, v4, on one
 half of a Ryzen 9 9950X3D. The bodies have 2,320 parts: tables, corners, bowls of 48 tiles and
@@ -550,7 +550,8 @@ It goes through the bodies `o.avbd.iterations` times, fewer where they have come
 bodies hit each other it takes three times as many passes in that step (`o.avbd.hit_passes`), so
 that the push gets through a row or a pile of them. What still pushed two bodies unequally when the
 iterations end is evened out in their speeds, so a ball that breaks a wall gives the bricks the
-momentum it loses, within a few per cent. The soft step keeps it exactly.
+momentum it loses, within a few per cent. Bodies that touch only each other, such as two that meet
+in the air, keep what they have together to rounding. The soft step always does.
 
 The solver may change from one step to the next, in either direction: AVBD starts from the impulses
 that the soft step left, and the other way round. Sleeping bodies sleep on. Bodies rest a little

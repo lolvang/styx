@@ -197,6 +197,51 @@ namespace styx {
       }
     }
 
+    // Boxes that touch only each other can't change what they have together: a small one pressed on
+    // a floating slab, off its middle, and two that hit a third in the air. The slab, 281 times
+    // heavier, used to be pushed away with 200 times the momentum that the small one gave it, and
+    // of two alike the pair got 1.8 times what it should.
+    TEST_CASE( "physics_avbd_floating_keeps_momentum" ) {
+      for( uint32 k = 0; k < 8; ++k ) {
+        CAPTURE( k );
+        avbd_scene s( 4 );
+        s.o.avbd.lanes        = k % 2 == 0 ? 4 : 8;
+        s.w.gravity           = vec3( 0, 0, 0 );
+        const fp64 density[3] = { 2000, 100, 7 };
+        if( k / 2 < 3 ) {
+          const vec3 slab( 3, 0.5, 3 ), crate( 0.4, 0.2, 0.4 );
+          s.add( geo::make_box( vec3( 0, 0, 0 ), quat::identity(), slab ), density[k / 2] );
+          s.add( geo::make_box( vec3( -1, 0.7, 0.13 ), quat::identity(), crate ), 1000 );
+        } else {
+          s.add_cube( vec3( 0, 0, 0 ), 1000 );
+          s.add_cube( vec3( 0.3, 1.2, 0 ), 300 ).velocity  = vec3( 0, -5, 1 );
+          s.add_cube( vec3( 1.3, 0.1, 0.2 ), 50 ).velocity = vec3( -9, 0, 0 );
+        }
+        vec3 given( 0, 0, 0 );
+        for( uint32 i = 0; i < s.w.body_count; ++i ) {
+          given = given + s.w.bodies[i].velocity / s.w.bodies[i].inverse_mass;
+        }
+        fp64 most = len( given );
+        for( uint32 n = 0; n < 60; ++n ) {
+          body &pressed = s.w.bodies[1];
+          pressed.velocity.y -= 10.0 / 60;
+          given.y -= 10.0 / 60 / pressed.inverse_mass;
+          most = std::fmax( most, len( given ) );
+          s.run( 1 );
+        }
+        vec3 have( 0, 0, 0 );
+        for( uint32 i = 0; i < s.w.body_count; ++i ) {
+          have = have + s.w.bodies[i].velocity / s.w.bodies[i].inverse_mass;
+        }
+        CHECK( len( have - given ) < 1e-9 * most );
+        // The small one is hardly pushed sideways, and stays on the slab.
+        if( k / 2 == 0 ) {
+          CHECK( std::fabs( s.w.bodies[1].velocity.x ) < 0.02 );
+          CHECK( len( s.w.bodies[1].position - s.w.bodies[0].position ) < 1.3 );
+        }
+      }
+    }
+
     // A crate thrown at a hanging chain neither pulls its joints apart nor gets energy from them.
     TEST_CASE( "physics_avbd_chain_is_hit" ) {
       avbd_scene s( 8 );
@@ -894,8 +939,10 @@ namespace styx {
         from.start                     = &start;
         from.contact                   = self;
         from.memory                    = s.state.contacts.items;
-        from.loads =
-          help::add_loads( w, help::touched_slots( w, room ), ends, by_body, nullptr, room );
+        from.loads                     = help::add_loads(
+          w, help::touched_slots( w, room ), ends, by_body, nullptr, self, from.memory, o.tuning,
+          room
+        );
         from.spares = help::make_spares( room );
         from.marks  = room.push_array<uint8>( count + 1 );
         for( uint32 first = 0; first + F::width <= count; ++first ) {

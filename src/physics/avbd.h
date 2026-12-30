@@ -40,6 +40,13 @@ namespace styx {
       // the start is all at once that of the heavy one's mass. The overlap that carried it would
       // then throw it off. Much faster is felt as a push, and wakes the sleeper again.
       fp64 asleep_growth = 0.03;
+      // A body whose contacts pushed it less than this share of gravity in the last step (of 10
+      // m/s^2 in a world without any) isn't carried by them. If all that it touches is lighter,
+      // each then gets a stiffness by its own mass and not the body's. That would push the body
+      // far harder than the light one, until the iterations converge, and so away from it. It is
+      // wholly so at half the share, and fades out from there. A body that rests on lighter ones
+      // needs its own stiffness. 0 never does it.
+      fp64 carried_from = 0.25;
       // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
       // evenly, else lighter neighbours get less of it. The bodies that touch it, straight or
       // through others, then take more passes (avbd_options).
@@ -199,16 +206,17 @@ namespace styx {
     //
     // This is Augmented Vertex Block Descent (ATTRIBUTIONS.md): one implicit step for the whole of
     // dt, found by moving each body in turn to where the forces on it balance. It holds up large
-    // differences in mass better than the soft step. Bodies on joints are solved together, a whole
+    // differences in mass better than the soft step. Bodies that touch only each other keep the
+    // momentum they have together, to rounding. Bodies on joints are solved together, a whole
     // chain at a time, and one that swings freely keeps its energy.
     //
     // The result depends only on the world, the state and the options, not on addresses or on what
-    // scratch held. Meanwhile scratch holds about 320 bytes per body, 2.7 KB per contact of four
-    // points between two bodies that move, 2.1 KB more where one of them is on a joint, and 2.5 KB
-    // per joint. Bodies whose joints or contacts make loops take more: 1 KB per link in a ring, and
-    // up to the square of the bodies held together where many touch, 288 bytes for every two. In a
-    // step where a joined body is hit, 1.5 KB more per joint and per contact of joined bodies. It
-    // is given back.
+    // scratch held. Meanwhile scratch holds about 320 bytes per body, twice that
+    // where some float free and touch, 2.7 KB per contact of four points between two bodies that
+    // move, 2.1 KB more where one of them is on a joint, and 2.5 KB per joint. Bodies whose joints
+    // or contacts make loops take more: 1 KB per link in a ring, and up to the square of the bodies
+    // held together where many touch, 288 bytes for every two. In a step where a joined body is
+    // hit, 1.5 KB more per joint and per contact of joined bodies. It is given back.
     //
     // With `threads`, the calling thread's worker in a pool, the pool's threads share the work: the
     // bodies one colour at a time, a colour being bodies that don't touch, and most loops before

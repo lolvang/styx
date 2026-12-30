@@ -228,9 +228,6 @@ namespace styx {
     // one that is made of blocks: nothing catches where they meet.
     TEST_CASE( "physics_combined_slides_over_its_seams" ) {
       for( uint32 k = 0; k < 8; ++k ) {
-        if( k % 4 == 1 ) {
-          continue; // AVBD pushes a free heavy slab away, whatever it is made of
-        }
         CAPTURE( k );
         fp64 speed[2] = { 0, 0 }, height[2] = { 0, 0 };
         for( uint32 whole = 0; whole < 2; ++whole ) {

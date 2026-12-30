@@ -57120,6 +57120,13 @@ namespace styx {
       // the start is all at once that of the heavy one's mass. The overlap that carried it would
       // then throw it off. Much faster is felt as a push, and wakes the sleeper again.
       fp64 asleep_growth = 0.03;
+      // A body whose contacts pushed it less than this share of gravity in the last step (of 10
+      // m/s^2 in a world without any) isn't carried by them. If all that it touches is lighter,
+      // each then gets a stiffness by its own mass and not the body's. That would push the body
+      // far harder than the light one, until the iterations converge, and so away from it. It is
+      // wholly so at half the share, and fades out from there. A body that rests on lighter ones
+      // needs its own stiffness. 0 never does it.
+      fp64 carried_from = 0.25;
       // m/s: in the step where a contact closes faster than this, a body's stiffness is shared out
       // evenly, else lighter neighbours get less of it. The bodies that touch it, straight or
       // through others, then take more passes (avbd_options).
@@ -57279,16 +57286,17 @@ namespace styx {
     //
     // This is Augmented Vertex Block Descent (ATTRIBUTIONS.md): one implicit step for the whole of
     // dt, found by moving each body in turn to where the forces on it balance. It holds up large
-    // differences in mass better than the soft step. Bodies on joints are solved together, a whole
+    // differences in mass better than the soft step. Bodies that touch only each other keep the
+    // momentum they have together, to rounding. Bodies on joints are solved together, a whole
     // chain at a time, and one that swings freely keeps its energy.
     //
     // The result depends only on the world, the state and the options, not on addresses or on what
-    // scratch held. Meanwhile scratch holds about 320 bytes per body, 2.7 KB per contact of four
-    // points between two bodies that move, 2.1 KB more where one of them is on a joint, and 2.5 KB
-    // per joint. Bodies whose joints or contacts make loops take more: 1 KB per link in a ring, and
-    // up to the square of the bodies held together where many touch, 288 bytes for every two. In a
-    // step where a joined body is hit, 1.5 KB more per joint and per contact of joined bodies. It
-    // is given back.
+    // scratch held. Meanwhile scratch holds about 320 bytes per body, twice that
+    // where some float free and touch, 2.7 KB per contact of four points between two bodies that
+    // move, 2.1 KB more where one of them is on a joint, and 2.5 KB per joint. Bodies whose joints
+    // or contacts make loops take more: 1 KB per link in a ring, and up to the square of the bodies
+    // held together where many touch, 288 bytes for every two. In a step where a joined body is
+    // hit, 1.5 KB more per joint and per contact of joined bodies. It is given back.
     //
     // With `threads`, the calling thread's worker in a pool, the pool's threads share the work: the
     // bodies one colour at a time, a colour being bodies that don't touch, and most loops before
@@ -61130,6 +61138,142 @@ namespace styx {
 } // namespace styx
 
 
+// What bodies that touch only each other do together. The forces between them can't move their
+// common centre of mass or turn them all about it, but each body moved by the forces as they were
+// at its own turn, and where the iterations didn't converge those of a contact's two sides differ.
+// Even two like boxes that float pressed together got 1.85 times the momentum they were pushed
+// with. So such a group is moved and turned as one to where it would have gone by itself. What its
+// bodies do against each other stays.
+
+namespace styx {
+  namespace physics {
+    namespace helpers {
+      // What a group has too much of, by its first body.
+      struct free_group {
+        fp64 mass;
+        vec3 centre;   // times the mass until all are summed
+        vec3 velocity; // the same
+        vec3 turning;  // angular momentum about the centre
+        mat3 inertia;  // about the centre; then its inverse
+        bool held;     // by something static, or a joint
+      };
+
+      // The bodies that move and touch something, and their groups.
+      struct free_groups {
+        const uint32 *bodies;
+        uint32        count;
+        const uint32 *group; // per body, its group's first
+        free_group   *items; // per body, those of the first ones used
+        bool          any;
+      };
+
+      // held: per body, whether something static or a joint holds it. Joined bodies are left out,
+      // as they step by BDF2 and get their energy back. From scratch 1 byte per body of the world,
+      // and sizeof( free_group ) more, 320, where a group floats.
+      inline free_groups find_free_groups(
+        const world &w, const step_rows &s, const avbd_start &st, const uint32 *bodies,
+        uint32 count, const uint32 *group, const uint8 *held, mem::arena_ref scratch
+      ) {
+        free_groups out   = { bodies, count, group, nullptr, false };
+        uint8      *stays = scratch.push_array_zeroed<uint8>( w.body_count );
+        for( uint32 q = 0; q < count; ++q ) {
+          stays[group[bodies[q]]] |= held[bodies[q]];
+        }
+        for( uint32 q = 0; q < count && !out.any; ++q ) {
+          out.any = !stays[group[bodies[q]]];
+        }
+        if( !out.any ) {
+          return out;
+        }
+        out.items = scratch.push_array<free_group>( w.body_count );
+        for( uint32 q = 0; q < count; ++q ) {
+          const uint32 i = bodies[q];
+          if( group[i] == i ) {
+            free_group &g = out.items[i];
+            g.mass        = 0;
+            g.centre      = vec3( 0, 0, 0 );
+            g.inertia     = mat3( vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), vec3( 0, 0, 0 ) );
+            g.held        = stays[i] != 0;
+          }
+        }
+        for( uint32 q = 0; q < count; ++q ) {
+          const uint32 i = bodies[q];
+          free_group  &g = out.items[group[i]];
+          const fp64   m = 1 / w.bodies[i].inverse_mass;
+          g.mass += m;
+          g.centre = g.centre + st.position[i] * m;
+        }
+        for( uint32 q = 0; q < count; ++q ) {
+          free_group &g = out.items[bodies[q]];
+          if( group[bodies[q]] == bodies[q] ) {
+            g.centre = g.centre / g.mass;
+          }
+        }
+        for( uint32 q = 0; q < count; ++q ) {
+          const uint32 i = bodies[q];
+          free_group  &g = out.items[group[i]];
+          const fp64   m = 1 / w.bodies[i].inverse_mass;
+          const vec3   r = st.position[i] - g.centre;
+          const mat3   away( r * ( r.x * m ), r * ( r.y * m ), r * ( r.z * m ) );
+          const fp64   square = dot( r, r ) * m;
+          const mat3   round( vec3( square, 0, 0 ), vec3( 0, square, 0 ), vec3( 0, 0, square ) );
+          g.inertia = g.inertia + s.inertia[i] + ( round - away );
+        }
+        for( uint32 q = 0; q < count; ++q ) {
+          if( group[bodies[q]] == bodies[q] ) {
+            out.items[bodies[q]].inertia = inverse( out.items[bodies[q]].inertia );
+          }
+        }
+        return out;
+      }
+
+      // Takes from each free group's velocities what the step gave it too much, and where `moves`
+      // from its poses too.
+      inline void keep_momentum(
+        world &w, const free_groups &f, const step_rows &s, const avbd_start &st, fp64 h, bool moves
+      ) {
+        for( uint32 q = 0; q < f.count; ++q ) {
+          if( f.group[f.bodies[q]] == f.bodies[q] ) {
+            free_group &g = f.items[f.bodies[q]];
+            g.velocity = g.turning = vec3( 0, 0, 0 );
+          }
+        }
+        for( uint32 q = 0; q < f.count; ++q ) {
+          const uint32 i = f.bodies[q];
+          const body  &b = w.bodies[i];
+          free_group  &g = f.items[f.group[i]];
+          if( g.held ) {
+            continue;
+          }
+          const vec3 by_itself = ( s.inertial[i] - st.position[i] ) / h;
+          const vec3 turned    = rotation_delta( s.turn[i], st.rotation[i] ) / h;
+          const vec3 excess    = ( b.velocity - by_itself ) / b.inverse_mass;
+          g.velocity           = g.velocity + excess;
+          g.turning            = g.turning + cross( st.position[i] - g.centre, excess ) +
+                                 s.inertia[i] * ( b.angular_velocity - turned );
+        }
+        for( uint32 q = 0; q < f.count; ++q ) {
+          const uint32      i = f.bodies[q];
+          body             &b = w.bodies[i];
+          const free_group &g = f.items[f.group[i]];
+          if( g.held ) {
+            continue;
+          }
+          const vec3 spin    = g.inertia * g.turning;
+          const vec3 back    = g.velocity / g.mass + cross( spin, st.position[i] - g.centre );
+          b.velocity         = b.velocity - back;
+          b.angular_velocity = b.angular_velocity - spin;
+          if( moves ) {
+            b.position = b.position - back * h;
+            b.rotation = rotation_step( b.rotation, -spin, h );
+          }
+        }
+      }
+    } // namespace helpers
+  } // namespace physics
+} // namespace styx
+
+
 // Overlaps pushed apart before AVBD's solve: bodies are moved along their contacts' normals by
 // position only, before the step records its start, so the move adds no speed and no energy.
 //
@@ -63080,6 +63224,33 @@ namespace styx {
         }
       }
 
+      // How much a body was carried by its contacts in the last step, from 0 to 1
+      // (avbd_tuning::carried_from). A contact that is new counts as if it bore the body's weight
+      // where the other lies below it, as nothing yet says that it doesn't.
+      inline fp64 carried_share(
+        const world &w, uint32 i, const algo::key_groups &by_pair, const uint32 *contact,
+        const avbd_contact_memory *memory, const avbd_tuning &t
+      ) {
+        fp64 push = 0;
+        for( uint32 k = by_pair.first[i]; k < by_pair.first[i + 1]; ++k ) {
+          const uint32       at  = contact[by_pair.index[k]];
+          const contact_key &c   = w.contacts.keys[at];
+          bool               met = false;
+          for( uint32 p = 0; p < c.count; ++p ) {
+            const avbd_point_memory &m = memory[at].point[p];
+            push += m.push;
+            met = met || m.penalty[0] > 0 || m.penalty[1] > 0;
+          }
+          if( !met ) {
+            const fp64 down = dot( w.gravity, w.contacts.manifolds[at].normal );
+            push += std::fmax( c.a == i ? -down : down, 0.0 ) / w.bodies[i].inverse_mass;
+          }
+        }
+        const fp64 gravity = len( w.gravity );
+        const fp64 share   = push * w.bodies[i].inverse_mass / ( gravity > 0 ? gravity : 10 );
+        return std::fmin( std::fmax( 2 * share / t.carried_from - 1, 0.0 ), 1.0 );
+      }
+
       // The start, ramps and caps of every pair's and joint's stiffnesses, the carried ones held
       // between start and cap. A body's stiffness is shared out over those it touches or is joined
       // to, by their weights. One on a joint counts whole: a heavy link on a light one would else
@@ -63089,7 +63260,8 @@ namespace styx {
       // record, which it marks, and set_joint_stiffnesses to the joints.
       inline body_loads add_loads(
         const world &w, col::slice<const uint32> touched, const algo::edge *ends,
-        const algo::key_groups &by_pair, const joint_step *joints, mem::arena_ref scratch
+        const algo::key_groups &by_pair, const joint_step *joints, const uint32 *contact,
+        const avbd_contact_memory *memory, const avbd_tuning &t, mem::arena_ref scratch
       ) {
         fp64   *weights  = scratch.push_array<fp64>( w.body_count );
         uint32 *touching = scratch.push_array<uint32>( w.body_count );
@@ -63120,6 +63292,10 @@ namespace styx {
               touching[i] += 1;
               weights[i] += neighbour_weight( w.bodies[i], w.bodies[other] );
             }
+          }
+          if( weights[i] > 0 && weights[i] < 1 && t.carried_from > 0 ) { // all are lighter
+            const fp64 carried = carried_share( w, i, by_pair, contact, memory, t );
+            weights[i]         = std::fmax( weights[i], 1 - carried );
           }
         }
         return body_loads{ weights, touching };
@@ -63877,9 +64053,11 @@ namespace styx {
         s.source.contact     = contact;
         s.source.memory      = state.contacts.items;
         s.source.first_joint = joints != nullptr ? joints->rows.by_body.first.data : nullptr;
-        s.source.loads       = add_loads( w, touched, ends, by_pair, joints, scratch );
-        s.source.spares      = make_spares( scratch );
-        s.source.marks       = scratch.push_array<uint8>( s.pair_count );
+        s.source.loads       = add_loads(
+          w, touched, ends, by_pair, joints, contact, state.contacts.items, o.tuning, scratch
+        );
+        s.source.spares = make_spares( scratch );
+        s.source.marks  = scratch.push_array<uint8>( s.pair_count );
         if( joints != nullptr ) {
           set_joint_stiffnesses( w, *joints, s.source.loads.weights, state.bodies, o, h );
         }
@@ -63961,11 +64139,23 @@ namespace styx {
           rows.hit != nullptr ? scratch.push_array_zeroed<pair_force>( s.pair_count ) : nullptr;
         solve_bodies( s, touched, group, scratch );
         each_body( s, do_velocities );
-        if( rows.hit != nullptr && o.tuning.uneven_passes > 0 ) {
+        for( uint32 q = 0; q < with_joints.rows.count; ++q ) { // on_static, now for joints too
+          on_static[with_joints.rows.ends[q].a] = on_static[with_joints.rows.ends[q].b] = 1;
+        }
+        const free_groups floating =
+          find_free_groups( w, rows, s.start, s.solved, s.solved_count, group, on_static, scratch );
+        if( floating.any ) {
+          keep_momentum( w, floating, rows, s.start, h, true );
+        }
+        const bool evens = rows.hit != nullptr && o.tuning.uneven_passes > 0;
+        if( evens ) {
           even_velocities(
             w, touched, rows, s.start, points, state.contacts.items, contact, s.pair_count,
             joints != nullptr ? &joints->rows.by_body : nullptr, o.tuning, h, scratch
           );
+          if( floating.any ) {
+            keep_momentum( w, floating, rows, s.start, h, false );
+          }
         }
         if( joints != nullptr ) {
           give_energy_back(
