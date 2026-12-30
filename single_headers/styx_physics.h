@@ -66686,16 +66686,20 @@ namespace styx {
       // end. One that slides over the next of several bodies side by side would else catch on its
       // edge, which it is about to pass over; and where it does stop, the next step finds it
       // hardly deeper than bodies rest.
+      //
+      // One that went all the way through, and is about to leave at the other side, overlaps as
+      // little. There the normal is turned round from `normal`, that of where they met.
       inline bool grazes(
         const body &ba, const body &bb, const body_parts &p, const contact_options &o, fp64 ahead,
-        mem::arena_ref scratch
+        const vec3 &normal, mem::arena_ref scratch
       ) {
         const grown_pair g = grown_to( body_after( ba, ahead ), body_after( bb, ahead ), o.reach );
         // the exact shapes: rounded edges would seem to miss where a corner grazes
         const geometric::contact_res end = geometric::convex_contact(
           part_of( g.a, p.part_a ), part_of( g.b, p.part_b ), scratch, 0
         );
-        return end.status != geometric::contact_separated && end.distance + g.by >= -contact_margin;
+        return end.status != geometric::contact_separated &&
+               end.distance + g.by >= -contact_margin && dot( end.normal, normal ) > -0.1;
       }
 
       // The contact of a pair further apart than the reach that would first touch in the time
@@ -66722,7 +66726,10 @@ namespace styx {
           shape_of( ba, p.part_a ), path_of( ba, p.part_a, ahead ), shape_of( bb, p.part_b ),
           path_of( bb, p.part_b, ahead ), how, normal
         );
-        if( met.status != geometric::cast_touches || grazes( ba, bb, p, o, ahead, scratch ) ) {
+        if(
+          met.status != geometric::cast_touches ||
+          grazes( ba, bb, p, o, ahead, met.normal, scratch )
+        ) {
           return none;
         }
         const body   a = body_after( ba, met.time * ahead ), b = body_after( bb, met.time * ahead );

@@ -221,6 +221,29 @@ namespace styx {
       CHECK( in > 100 );
     }
 
+    // A fast ball meets a wall wherever its steps end: also where one ends with the ball hardly in
+    // the wall any more, about to leave it at the back.
+    TEST_CASE( "physics_contacts_look_ahead_out_the_back" ) {
+      mem::growing_arena memory( 1 << 16, 1 << 16, 1 << 26 ), scratch( 1 << 16, 1 << 16, 1 << 26 );
+      contact_arenas     contacts;
+      const fp64         ahead = 1.0 / 60;
+      const contact_options o;
+      world w = make_world( 2, 0, memory, contacts.a, contacts.b, contacts.resting );
+      add_body( w, geo::make_box( vec3( 0 ), quat::identity(), vec3( 0.2, 1, 1 ) ), 0, scratch );
+      body &b    = *find_body( w, add_body( w, geo::make_sphere( vec3( 0 ), 0.12 ), 1, scratch ) );
+      b.position = vec3( -0.5, 0.1, 0.2 );
+      usize missed = 0;
+      for( uint32 i = 0; i <= 200; ++i ) { // it ends from 60 mm in at the back to 40 mm out
+        const fp64 end   = 0.26 + 0.0005 * i;
+        b.velocity       = vec3( ( end - b.position.x ) / ahead, 0, 0 );
+        const usize mark = scratch.pos();
+        find_contacts( w, find_pairs( w, o.reach, ahead, scratch ), o, ahead, scratch );
+        missed += w.contacts.count == 1 ? 0 : 1;
+        scratch.pop( scratch.pos() - mark );
+      }
+      CHECK( missed == 0 );
+    }
+
     // A contact that is to come: the points are those that will touch, on both bodies where they
     // are now. A body that passes by gets none, nor one that hardly gets into the other.
     TEST_CASE( "physics_contacts_look_ahead" ) {
