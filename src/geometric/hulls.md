@@ -233,7 +233,7 @@ with its own centre of mass in that space, which says where to place it:
 const hull_halves r = split_hull( hull, { vec3( 1, 0, 0 ), 0.2 }, arena, scratch );
 if( r.cut ) {
   // the hull was at `position` with `rotation`
-  const vec3 arm = rotate( rotation, r.below.hull.centroid );
+  const vec3 arm = rotate( r.below.hull.centroid, rotation );
   shape      s   = make_hull( position + arm, rotation, r.below.hull.hull );
   // and moving with `velocity` and `spin`, this side moves with velocity + cross( spin, arm )
 }

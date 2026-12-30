@@ -15,6 +15,7 @@ on top of it.
 - [Example](#example): two shapes to a contact manifold
 - [Shapes](#shapes) and their support functions, volume and mass properties
 - [Which query to use](#which-query-to-use)
+- [Cutting shapes](#cutting-shapes), to break bodies
 - [Small helpers](#small-helpers), [shapes as bytes](#shapes-as-bytes) and [files](#files)
 - [hulls.md](hulls.md): convex hulls of point sets
 - [contact.md](contact.md): distance, intersection, contact, manifolds and MPR
@@ -320,6 +321,75 @@ not work for a triangle whose plane goes through the origin.
 `line_triangle_test` crosses the whole line through p along d, in both directions, with the
 triangle. `point` and `barycentric` are 0 when it misses or the line is parallel to the triangle.
 
+## Cutting shapes
+
+To break a body, its shape is cut by planes. `shape_cut.h` does it for a shape of any kind: planes
+in the world go in, and placed shapes come out.
+
+```cpp
+shape_halves split_shape( const shape &s, const hull_plane &plane, mem::arena_ref out,
+                          mem::arena_ref scratch,
+                          const shape_cut_options &options = shape_cut_options() );
+shape_piece  clip_shape( const shape &s, const hull_plane *planes, uint32 count, ... );
+col::slice<shape_piece> clip_shape_cells( const shape &s, const hull_cell *cells, uint32 count,
+                                          ... );
+```
+
+`split_shape` gives both sides of one plane, `clip_shape` the one piece below all of its planes, and
+`clip_shape_cells` one piece per list of planes. They are the hulls' own cuts
+([hulls.md](hulls.md#cutting-a-hull), which also tells how to make lists that fill a shape) for
+everything, and pick the way by the shape:
+
+| Shape | Cut | Pieces |
+|---|---|---|
+| any | no plane reaches it | the shape as it was |
+| box | along its sides | boxes |
+| cylinder, frustum | straight across the axis | cylinders, frustums |
+| box, cylinder, frustum, ellipsoid, hull | any other | hulls, with the same rounding radius |
+| sphere, capsule, lozenge, wheel | any | hulls without a radius |
+
+A round shape is made into flat faces inside it, with their corners on its surface, so it loses a
+little volume and never grows into what it touches. `make_hull_of` does only that step.
+
+Two limits in the options say how fine the faces are, and the first one reached decides. `max_error`
+is how good they need to be: how far inside the shape they may lie, 3% of the radius by default,
+which gives a cylinder 16 sides. `max_corners` is what they may cost, 64 by default and 0 for no
+limit. The time of a cut follows the corners, and for the same error a sphere needs far more of them
+than a cylinder. Past the limit the faces lie further inside than `max_error` says.
+
+A sphere at the default error, with the error as a share of the radius, the volume of the hull
+against the sphere's, and the time to cut it by one plane in us; a lower error and time are better,
+and a volume nearer to 1:
+
+| `max_corners` | Corners | Error | Volume | One plane |
+|---|---|---|---|---|
+| 32 | 26 | 0.136 | 0.768 | 6.6 |
+| 64 | 62 | 0.064 | 0.891 | 13 |
+| 128 | 114 | 0.037 | 0.937 | 19 |
+| 0 | 182 | 0.024 | 0.960 | 26 |
+
+A radius that rounds a solid is kept: each piece ends at the plane with its new edges rounded too.
+That keeps a rounded box to 8 corners or so, and leaves a groove between two pieces.
+
+With `face_sources` each piece says where the parts of its surface came from: a hull's parts are its
+faces, and the other shapes have the flat sides along their axes and the round part
+(`shape_part`). New sides have the number of the plane that made them, from the cut shape's
+`shape_parts` on.
+
+The time to cut a shape in two by one plane, and into 10 pieces, in us on one thread of a Ryzen 9
+9950X3D, lower is better. The volume is the 10 pieces' against the shape's, where 1 is all of it:
+
+| Shape | One plane | 10 pieces | Volume |
+|---|---|---|---|
+| box, along its sides | 0.06 | | 1.000 |
+| box | 1.6 | 41 | 1.000 |
+| box with a radius of 0.02 on 0.5 to 1 | 1.6 | 40 | 0.997 |
+| cylinder, 16 sides | 6.3 | 64 | 0.974 |
+| cone, 16 sides | 4.5 | 62 | 0.974 |
+| capsule, 50 corners | 9.5 | 78 | 0.879 |
+| sphere, 62 corners | 13 | 96 | 0.891 |
+| hull, 23 corners | 11 | 91 | 1.000 |
+
 ## Shapes as bytes
 
 `shape_bytes.h` stores shape cores in a
@@ -358,6 +428,7 @@ layer's `layout_fingerprint()`.
 | `box_tree.h` | trees of boxes, eight to a node, which the physics layer searches |
 | `hull.h` | the hull builders ([hulls.md](hulls.md)) |
 | `hull_cut.h` | hulls cut by planes, to break bodies ([hulls.md](hulls.md#cutting-a-hull)) |
+| `shape_cut.h` | shapes of any kind cut by planes ([below](#cutting-shapes)) |
 | `cast.h` | when moving shapes first touch, and rays |
 | `gjk.h` | distance and intersection with GJK |
 | `contact.h` | `contact` and `gjk_epa_contact` |

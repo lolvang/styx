@@ -5,6 +5,7 @@
 //   check    pieces of planes in awkward places, for several widths of "on the plane"
 //   storm    pieces cut again and again
 //   time     one plane, and breaking into cells
+//   shapes   the same for shapes of other kinds, through shape_cut.h
 
 #include <cmath>
 #include <cstdio>
@@ -436,13 +437,159 @@ namespace {
       }
     }
   }
+
+  // The same for shapes of other kinds (shape_cut.h): one plane, and ten cells, in us.
+  void time_shapes( mem::arena_ref out, mem::arena_ref s ) {
+    constexpr int some = 256, cells = 10, count = 9;
+    const char   *names[count] = { "box straight", "box",     "box rounded", "cylinder", "cone",
+                                   "sphere",       "capsule", "ellipsoid",   "hull 40" };
+    std::printf(
+      "\nshapes, us\n%-13s | %8s %8s | %8s %8s | %8s\n", "shape", "corners", "a piece", "one plane",
+      "10 cells", "volume"
+    );
+    for( int kind = 0; kind < count; ++kind ) {
+      xor_shift::Rng32  rng( 41 );
+      static shape      shapes[some];
+      static hull_plane planes[some];
+      static hull_plane walls[some][cells][cells - 1];
+      static hull_cell  lists[some][cells];
+      const usize       mo = out.pos();
+      for( int i = 0; i < some; ++i ) {
+        const vec3 p = in_ball( rng ) * 10;
+        const quat q =
+          norm( quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), 0.5 ) );
+        vec3 n = norm( in_ball( rng ) );
+        switch( kind ) {
+          case 0: {
+            n         = rotate( vec3( 0, 1, 0 ), q );
+            shapes[i] = make_box( p, q, vec3( 1, 0.7, 0.5 ) );
+          } break;
+          case 1: {
+            shapes[i] = make_box( p, q, vec3( 1, 0.7, 0.5 ) );
+          } break;
+          case 2: {
+            shapes[i] = make_box( p, q, vec3( 1, 0.7, 0.5 ), 0.02 );
+          } break;
+          case 3: {
+            shapes[i] = make_cylinder( p, q, 0.8, 0.6 );
+          } break;
+          case 4: {
+            shapes[i] = make_frustum( p, q, 1.6, 0.8, 0 );
+          } break;
+          case 5: {
+            shapes[i] = make_sphere( p, 0.9 );
+          } break;
+          case 6: {
+            shapes[i] = make_segment( p, q, 0.6, 0.5 );
+          } break;
+          case 7: {
+            shapes[i] = make_ellipsoid( p, q, vec3( 1, 0.7, 0.5 ) );
+          } break;
+          default: {
+            shapes[i] = make_hull( p, q, make_kind( 5, rng, out, s ).hull );
+          } break;
+        }
+        planes[i] = { n, dot( n, shapes[i].position + in_ball( rng ) * 0.2 ) };
+        vec3 at[cells];
+        for( int k = 0; k < cells; ++k ) {
+          at[k] = shapes[i].position + in_ball( rng ) * 0.5;
+        }
+        for( int k = 0; k < cells; ++k ) {
+          int w = 0;
+          for( int j = 0; j < cells; ++j ) {
+            if( j != k ) {
+              const vec3 to  = norm( at[j] - at[k] );
+              walls[i][k][w] = { to, dot( to, ( at[j] + at[k] ) * 0.5 ) };
+              for( int b = w++; b > 0; --b ) { // the nearest first
+                const hull_plane u = walls[i][k][b], v = walls[i][k][b - 1];
+                if( u.offset - dot( u.normal, at[k] ) < v.offset - dot( v.normal, at[k] ) ) {
+                  walls[i][k][b]     = v;
+                  walls[i][k][b - 1] = u;
+                }
+              }
+            }
+          }
+          lists[i][k] = { walls[i][k], cells - 1 };
+        }
+      }
+      fp64 corners = 0, piece = 0, volume = 0;
+      for( int i = 0; i < some; ++i ) {
+        const shape        h = make_hull_of( shapes[i], out, s );
+        const shape_halves r = split_shape( shapes[i], planes[i], out, s );
+        corners += h.core.params.hull.data->vertex_count;
+        piece += r.cut && r.below.placed.core.type == shape_hull ?
+                   r.below.placed.core.params.hull.data->vertex_count :
+                   0;
+        const col::slice<shape_piece> all = clip_shape_cells( shapes[i], lists[i], cells, out, s );
+        fp64                          sum = 0;
+        for( usize k = 0; k < all.count; ++k ) {
+          sum += all[k].left ? shape_volume( all[k].placed ) : 0;
+        }
+        volume += sum / shape_volume( shapes[i] ) / some;
+      }
+      uint32     sink = 0;
+      const fp64 one  = best_of( 12, some, out, s, [&]( int i ) {
+        sink += split_shape( shapes[i], planes[i], out, s ).cut ? 1 : 0;
+      } );
+      const fp64 ten  = best_of( 6, some, out, s, [&]( int i ) {
+        sink += uint32( clip_shape_cells( shapes[i], lists[i], cells, out, s ).count );
+      } );
+      keep_value( sink );
+      std::printf(
+        "%-13s | %8.0f %8.0f | %8.2f %8.1f | %8.3f\n", names[kind], corners / some, piece / some,
+        one / 1000, ten / 1000, volume
+      );
+      out.pop( out.pos() - mo );
+    }
+    // what the most corners of a sphere and a capsule buy
+    std::printf(
+      "\n%-9s %5s | %8s %8s %8s | %8s\n", "shape", "most", "corners", "error", "volume", "one plane"
+    );
+    for( int kind = 0; kind < 3; ++kind ) {
+      const uint32 limits[5] = { 32, 64, 128, 256, 0 };
+      for( int l = 0; l < 5; ++l ) {
+        shape_cut_options options;
+        options.max_corners = limits[l];
+        xor_shift::Rng32 rng( 43 );
+        const vec3       o( 0, 0, 0 );
+        const quat       q     = quat::identity();
+        const shape      a     = kind == 0 ? make_sphere( o, 1 ) :
+                                 kind == 1 ? make_segment( o, q, 1, 1 ) :
+                                             make_cylinder( o, q, 1, 1 );
+        const usize      mo    = out.pos();
+        const shape      h     = make_hull_of( a, out, s, options );
+        fp64             error = 0;
+        hull_plane       planes[256];
+        for( int i = 0; i < 20000; ++i ) {
+          const vec3 d    = norm( in_ball( rng ) );
+          const fp64 e    = dot( support( a, d ) - support( h, d ), d );
+          error           = e > error ? e : error;
+          planes[i % 256] = { d, dot( d, in_ball( rng ) * 0.2 ) };
+        }
+        uint32     sink = 0;
+        const fp64 one  = best_of( 12, 256, out, s, [&]( int i ) {
+          sink += split_shape( a, planes[i], out, s, options ).cut ? 1 : 0;
+        } );
+        keep_value( sink );
+        std::printf(
+          "%-9s %5u | %8u %8.3f %8.3f | %8.2f\n",
+          kind == 0 ? "sphere" :
+          kind == 1 ? "capsule" :
+                      "cylinder",
+          limits[l], h.core.params.hull.data->vertex_count, error,
+          shape_volume( h ) / shape_volume( a ), one / 1000
+        );
+        out.pop( out.pos() - mo );
+      }
+    }
+  }
 } // namespace
 
 int main( int argc, char **argv ) {
   bool all = true;
   for( int i = 1; i < argc; ++i ) {
     all = all && std::strcmp( argv[i], "check" ) != 0 && std::strcmp( argv[i], "storm" ) != 0 &&
-          std::strcmp( argv[i], "time" ) != 0;
+          std::strcmp( argv[i], "time" ) != 0 && std::strcmp( argv[i], "shapes" ) != 0;
   }
   auto asked = [&]( const char *name ) {
     for( int i = 1; i < argc; ++i ) {
@@ -463,6 +610,9 @@ int main( int argc, char **argv ) {
   if( asked( "time" ) ) {
     time_one( out, scratch );
     time_cells( out, scratch );
+  }
+  if( asked( "shapes" ) ) {
+    time_shapes( out, scratch );
   }
   return 0;
 }

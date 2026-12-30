@@ -38,7 +38,7 @@ namespace styx {
 
     struct hull_piece {
       // The piece and its centre of mass in the cut hull's space: a body at position p with
-      // rotation q leaves the piece at p + rotate( q, centroid ). The hull is nullptr when nothing
+      // rotation q leaves the piece at p + rotate( centroid, q ). The hull is nullptr when nothing
       // is left.
       hull_data_placed hull;
       // One per face of the piece (its hull's face_count), or nullptr when not asked for: the face

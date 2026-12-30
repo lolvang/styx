@@ -26,6 +26,7 @@
 #include "scene_file.h"
 #include "shape.h"
 #include "shape_bytes.h"
+#include "shape_cut.h"
 #include "triangle.h"
 
 #if defined( STYX_GEOMETRIC_CONTRACT_OFF )

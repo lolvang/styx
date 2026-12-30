@@ -22,6 +22,12 @@ python build.py explore hull-cut storm
 python build.py explore hull-cut time
 ```
 
+```
+python build.py explore hull-cut shapes
+```
+
+The last one times the cuts of other shapes than hulls (`src/geometric/shape_cut.h`); its results are in the geometric layer's README.
+
 ## How the cut works
 
 The hull is only read, never changed, since other bodies may use it. The work has three steps, so that several planes in a row cost only the middle one each:
