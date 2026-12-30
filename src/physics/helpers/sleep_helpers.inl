@@ -45,6 +45,23 @@ namespace styx {
         return true;
       }
 
+      // Whether the place where a sleeper touches one that is awake has left where it was, by more
+      // than `most`, and the other one's part that was there has as well. Either alone says little:
+      // the place jumps in a heap where all stand still, as points come and go with the last bit
+      // of a pose, and a ball may turn on the spot.
+      inline bool has_shifted(
+        const body &sleeper, const body &other, const contact_sleep &held, const vec3 &middle,
+        fp64 most
+      ) {
+        const vec3 was = vec3( held.middle );
+        if( len( middle - was ) <= most ) {
+          return false;
+        }
+        const vec3 there = sleeper.position + rotate( was, sleeper.rotation );
+        const vec3 part  = other.position + rotate( vec3( held.under ), other.rotation );
+        return len( part - there ) > most;
+      }
+
       // What the sleeper would weigh, awake; and how much force it takes to call it leaning.
       inline fp64 weight_of( const world &w, const body &b ) {
         return len( w.gravity ) / b.awake_inverse_mass;
@@ -84,8 +101,10 @@ namespace styx {
         }
       }
 
-      // After the solver: wakes the sleeping bodies that something awake pushes harder than when
-      // they fell asleep, and those that leaned on something awake that has gone or gone elsewhere.
+      constexpr fp64 no_force_yet = -1e-30; // contact_sleep::force: awake, and nothing borne
+
+      // After the solver: wakes the sleeping bodies that something awake pushes harder than while
+      // they lay still, and those that leaned on something awake that has gone or gone elsewhere.
       // The next search then wakes their islands. Scratch holds 5 bytes per last contact and 8 per
       // contact.
       //
@@ -113,24 +132,31 @@ namespace styx {
             continue;
           }
           if( a.asleep == b.asleep || is_static( a ) || is_static( b ) ) {
-            held.force = -1;
-            held.slot  = no_island;
+            // what they bear without moving, for when one falls asleep
+            const bool still = !is_static( a ) && !is_static( b ) && a.sleep_time >= o.time &&
+                               b.sleep_time >= o.time;
+            const fp64 borne = still ? force_of( w.contacts, i, dt ) : 0;
+            held.force       = still ? -std::fmax( std::fabs( held.force ), borne ) : no_force_yet;
+            held.force       = std::fmin( held.force, no_force_yet );
+            held.slot        = no_island;
             continue;
           }
-          const uint32 slot   = a.asleep ? c.a : c.b;
-          const body  &s      = w.bodies[slot];
+          const uint32 slot = a.asleep ? c.a : c.b;
+          const body  &s = w.bodies[slot], &other = a.asleep ? b : a;
           const fp64   weight = weight_of( w, s ), force = force_of( w.contacts, i, dt );
           const vec3   middle = middle_on_sleeper( w, i );
           if( held.force < 0 ) {
-            held.force = s.slept_at == w.searches ? force : 0;
+            held.force = s.slept_at == w.searches ? std::fmax( force, -held.force ) : 0;
           }
           if( held.slot != slot ) {
-            held.middle = middle;
-            held.slot   = slot;
+            const vec3 there = s.position + rotate( middle, s.rotation );
+            held.middle      = vec3f( middle );
+            held.under       = vec3f( rotate( there - other.position, conj( other.rotation ) ) );
+            held.slot        = slot;
           }
           const bool leans = held.force > leaning_share * weight;
-          const bool gone =
-            has_gap( w.contacts, i ) || len( middle - held.middle ) > o.gentle_shift * s.bound;
+          const bool gone  = has_gap( w.contacts, i ) ||
+                             has_shifted( s, other, held, middle, o.gentle_shift * s.bound );
           if( leans && gone ) {
             fallen[fallen_count++] = slot;
           } else if( force > held.force + o.gentle_push * std::fmax( weight, held.force ) ) {

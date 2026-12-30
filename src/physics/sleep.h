@@ -17,8 +17,8 @@ namespace styx {
     // rest sleeps. What is joined still sleeps together only.
     //
     // Such a sleeper touches bodies that are awake. It wakes when one of them pushes harder than it
-    // did as it fell asleep, or when it leaned on one that has gone or gone elsewhere: otherwise it
-    // would hang in the air.
+    // did while both lay still, or when it leaned on one that has gone or gone elsewhere: otherwise
+    // it would hang in the air.
     //
     // A motor that has torque left keeps its bodies awake, however slowly it turns them. One that
     // is stuck, or at its target, may sleep.
@@ -37,12 +37,12 @@ namespace styx {
       fp64 gentle_speed = 0.2;
       // How much longer than `time` a body waits for its whole island, s.
       fp64 gentle_wait = 0.5;
-      // How much harder one may push before the sleeper wakes, as a share of the force
-      // between them as it fell asleep, or of its weight if that is more. Below 1 a stack may wake
-      // itself, as the forces in it rise when its top falls asleep.
+      // How much harder one may push before the sleeper wakes, as a share of the largest force
+      // between them while both lay still, or of its weight if that is more. Below 1 a stack may
+      // wake itself, as the forces in it rise when its top falls asleep.
       fp64 gentle_push = 1;
-      // How far the place where they touch may wander over the sleeper, as a share of its bound
-      // (world.h).
+      // How far the place where they touch may wander over the sleeper, and what it leaned on there
+      // may move, as a share of the sleeper's bound (world.h). It wakes when both have.
       fp64 gentle_shift = 0.1;
     };
 

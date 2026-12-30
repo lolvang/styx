@@ -1072,6 +1072,106 @@ namespace styx {
       }
     }
 
+    inline bool between( const contact_key &key, body_id a, body_id b ) {
+      return ( key.a == a.slot && key.b == b.slot ) || ( key.a == b.slot && key.b == a.slot );
+    }
+
+    // The middle of the points where a sleeper leans jumps as points come and go, and that alone
+    // doesn't wake it, or heaps of rubble never come to rest: what it leans on must have moved too.
+    TEST_CASE( "physics_step_jumping_points" ) {
+      for( uint32 k = 0; k < 2; ++k ) {
+        step_scene     s( 4 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = k == 0 ? solver_soft : solver_avbd;
+        s.add_ground();
+        const body_id below    = s.add_cube( vec3( 0, 0.5, 0 ) );
+        const body_id above    = s.add_cube( vec3( 0, 1.5, 0 ) );
+        const body_id ball     = s.add_ball_at( vec3( 0.75, 0.25, 0 ), 1000 );
+        s.at( below ).friction = 0;
+        s.at( ball ).friction  = 0; // it turns on, and keeps the lower one awake
+        for( uint32 i = 0; i < 120; ++i ) {
+          if( i == 90 || i == 110 ) {
+            REQUIRE( ( s.at( above ).asleep && !s.at( below ).asleep ) );
+            uint32 found = 0;
+            for( uint32 c = 0; c < s.w.contacts.count; ++c ) {
+              const contact_key &key  = s.w.contacts.keys[c];
+              contact_sleep     &held = s.w.contacts.sleeps[c];
+              if( between( key, above, below ) ) {
+                ++found;
+                CHECK( held.slot == above.slot );
+                if( i == 90 ) { // as if the points had been elsewhere on both
+                  held.middle = held.middle + vec3f( 0.4f, 0, 0 );
+                  held.under  = held.under + vec3f( 0.4f, 0, 0 );
+                } else { // and as if the lower one had moved from there
+                  held.under = held.under + vec3f( 0, 0, 0.4f );
+                }
+              }
+            }
+            REQUIRE( found == 1 );
+          }
+          s.at( ball ).velocity         = vec3( -0.02, 0, 0 );
+          s.at( ball ).angular_velocity = vec3( 0, 0.6, 0 );
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          if( i >= 90 && i < 110 ) {
+            CHECK( s.at( above ).asleep );
+          } else if( i == 110 ) {
+            CHECK_FALSE( s.at( above ).asleep );
+          }
+        }
+      }
+    }
+
+    // The largest force between two while both lay still is what a sleeper bears later, and not the
+    // last one: forces in a heap wander. One that moves in between forgets it.
+    TEST_CASE( "physics_step_borne_force" ) {
+      for( uint32 k = 0; k < 4; ++k ) {
+        const bool     moves = k >= 2;
+        step_scene     s( 4 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = k % 2 == 0 ? solver_soft : solver_avbd;
+        s.add_ground();
+        const body_id below    = s.add_cube( vec3( 0, 0.5, 0 ) );
+        const body_id above    = s.add_cube( vec3( 0, 1.5, 0 ) );
+        const body_id ball     = s.add_ball_at( vec3( 0.75, 0.25, 0 ), 1000 );
+        s.at( below ).friction = 0;
+        s.at( ball ).friction  = 0; // it turns on, and keeps the lower one awake
+        uint32 slept           = 0;
+        for( uint32 i = 0; i < 200 && slept == 0; ++i ) {
+          for( uint32 c = 0; c < s.w.contacts.count; ++c ) {
+            const contact_key &key  = s.w.contacts.keys[c];
+            contact_sleep     &held = s.w.contacts.sleeps[c];
+            const bool         ours = between( key, above, below );
+            if( ours && i == 45 ) {
+              CHECK( held.force < -9000 ); // the weight
+              held.force = -1e6;
+            }
+          }
+          if( moves && i == 50 ) {
+            s.at( above ).velocity = vec3( 0, 0.5, 0 ); // up, and down again
+          }
+          s.at( ball ).velocity         = vec3( -0.02, 0, 0 );
+          s.at( ball ).angular_velocity = vec3( 0, 0.6, 0 );
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          slept = s.at( above ).asleep ? i : 0;
+        }
+        REQUIRE( slept > 50 );
+        REQUIRE_FALSE( s.at( below ).asleep );
+        uint32 found = 0;
+        for( uint32 c = 0; c < s.w.contacts.count; ++c ) {
+          if( between( s.w.contacts.keys[c], above, below ) ) {
+            ++found;
+            const fp64 force = s.w.contacts.sleeps[c].force;
+            CAPTURE( k );
+            CAPTURE( force );
+            CHECK( ( moves ? force > 5000 && force < 1e5 : force == 1e6 ) );
+          }
+        }
+        CHECK( found == 1 );
+      }
+    }
+
     // A pyramid that slept for long goes on as one that was woken at once: what the solver knew of
     // its contacts was kept.
     TEST_CASE( "physics_step_wakes_as_it_slept" ) {

@@ -131,6 +131,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, contact_blow, closing );
       STYX_LAYOUT_TYPE( h, contact_sleep );
       STYX_LAYOUT_FIELD( h, contact_sleep, middle );
+      STYX_LAYOUT_FIELD( h, contact_sleep, under );
       STYX_LAYOUT_FIELD( h, contact_sleep, force );
       STYX_LAYOUT_FIELD( h, contact_sleep, slot );
       STYX_LAYOUT_TYPE( h, contact_pair );

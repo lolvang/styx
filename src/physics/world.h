@@ -187,11 +187,13 @@ namespace styx {
     };
 
     // While one of the bodies sleeps and the other doesn't, how they touched as it fell asleep: the
-    // force between them, N, and the middle of the points in the sleeper's frame. A contact that
-    // came later has no force. While both sleep the force stays; while both are awake it is below
-    // 0.
+    // middle of the points, in the frame of each, and the force between them, N: the largest since
+    // both have been slow for long enough to sleep. The forces in a heap wander though nothing
+    // moves, and what one has borne needn't wake it. A contact that came later has no force. While
+    // both sleep the force stays; while both are awake it is below 0, the largest so far negated.
     struct contact_sleep {
-      vec3   middle;
+      vec3f  middle; // in the sleeper's frame
+      vec3f  under;  // and in the other's: where that part of it is now tells how far it moved
       fp64   force;
       uint32 slot; // the sleeper whose frame the middle is in; no_island without
     };

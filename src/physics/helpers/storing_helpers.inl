@@ -522,7 +522,7 @@ namespace styx {
           if( c.key.count == 0 ) {
             continue;
           }
-          c.sleep.middle = vec3( 0, 0, 0 );
+          c.sleep.middle = c.sleep.under = vec3f( 0, 0, 0 );
           for( uint32 k = 0; k < count; ++k ) {
             const stored_contact &r = theirs[k];
             const bool            same =
