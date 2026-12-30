@@ -118,16 +118,41 @@ namespace styx {
         give_vec3( p[3], v.wb );
       }
 
-      template <class F> inline sym3x<F> take_inertia( body *const *b ) {
+      template <class F> inline sym3x<F> take_inertia( const mat3 *const *m ) {
         const vec3 *rows[3][F::width];
         for( uint32 i = 0; i < F::width; ++i ) {
           for( int k = 0; k < 3; ++k ) {
-            rows[k][i] = reinterpret_cast<const vec3 *>( &b[i]->inverse_inertia ) + k;
+            rows[k][i] = reinterpret_cast<const vec3 *>( m[i] ) + k;
           }
         }
         const vec3x<F> x = take_vec3<F>( rows[0] ), y = take_vec3<F>( rows[1] );
         const vec3x<F> z = take_vec3<F>( rows[2] );
         return sym3x<F>{ x.x, x.y, x.z, y.y, y.z, z.z };
+      }
+
+      // What a sleeping body would add to its contacts' inverse masses if it were awake; nothing
+      // for the others.
+      template <class F> struct wide_sleepers {
+        F        mass;
+        sym3x<F> inertia;
+      };
+      template <class F> inline wide_sleepers<F> take_sleepers( body *const *b ) {
+        mat3             inertia[F::width];
+        const mat3      *at[F::width];
+        wide_sleepers<F> s;
+        for( uint32 i = 0; i < F::width; ++i ) {
+          body awake = *b[i];
+          if( awake.asleep ) {
+            awake.inverse_inertia_local = awake.awake_inverse_inertia_local;
+            inertia[i]                  = world_inverse_inertia( awake );
+          } else {
+            inertia[i] = mat3( 0.0 );
+          }
+          at[i] = &inertia[i];
+          set_lane( s.mass, i, awake.asleep ? awake.awake_inverse_mass : 0 );
+        }
+        s.inertia = take_inertia<F>( at );
+        return s;
       }
 
       // Fills in the rows of the pairs in r.source; their bodies, count and room are set.
@@ -136,10 +161,17 @@ namespace styx {
         const world &w, wide_contact<F> &r, const softness &soft, const softness &static_soft,
         fp64 share
       ) {
-        const F            zero( 0.0 ), one( 1.0 );
-        const vec3         none( 0, 0, 0 );
-        const vec3        *at[2][F::width];
-        const sym3x<F>     ia = take_inertia<F>( r.a ), ib = take_inertia<F>( r.b );
+        const F     zero( 0.0 ), one( 1.0 );
+        const vec3  none( 0, 0, 0 );
+        const vec3 *at[2][F::width];
+        const mat3 *inertia[2][F::width];
+        bool        sleeps = false;
+        for( uint32 i = 0; i < F::width; ++i ) {
+          inertia[0][i] = &r.a[i]->inverse_inertia;
+          inertia[1][i] = &r.b[i]->inverse_inertia;
+          sleeps        = sleeps || r.a[i]->asleep || r.b[i]->asleep;
+        }
+        const sym3x<F>     ia = take_inertia<F>( inertia[0] ), ib = take_inertia<F>( inertia[1] );
         alignas( 64 ) vec3 normal[F::width], t1[F::width], t2[F::width], pushed[F::width];
         r.bounces = false;
         for( uint32 i = 0; i < F::width; ++i ) {
@@ -159,7 +191,8 @@ namespace styx {
             continue;
           }
           const contact_impulse &gave = w.contacts.impulses[r.source[i]];
-          // one that sleeps keeps its spring, or it would push what touches it away
+          // one that sleeps keeps its spring, or it would push what touches it away; its mass,
+          // which the spring's strength goes by, comes below
           const softness &s      = is_static( ba ) || is_static( bb ) ? static_soft : soft;
           const fp64      bounce = std::fmax( ba.restitution, bb.restitution );
           normal[i]              = -w.contacts.manifolds[r.source[i]].normal;
@@ -231,6 +264,18 @@ namespace styx {
           centre  = mul_add( q.anchor_a, weight, centre );
           other   = mul_add( q.anchor_b, weight, other );
           weights = weights + weight;
+        }
+        if( sleeps ) {
+          // The normals' masses with the sleepers' own. What lies pressed into a light body rests
+          // on a weak spring; as strong as for a body that nothing moves, it would shoot out.
+          const wide_sleepers<F> sa = take_sleepers<F>( r.a ), sb = take_sleepers<F>( r.b );
+          for( uint32 k = 0; k < r.count; ++k ) {
+            wide_point<F> &q = r.p[k];
+            const F still    = sa.mass + sb.mass + dot( q.turn_a, mul( sa.inertia, q.turn_a ) ) +
+                               dot( q.turn_b, mul( sb.inertia, q.turn_b ) );
+            const F was      = inverse_or_0( q.normal_mass ); // 0 where the lane has no point
+            q.normal_mass    = pick( above( was, zero ), inverse_or_0( was + still ), zero );
+          }
         }
         const typename F::mask some  = above( weights, zero );
         const F                by    = one / pick( some, weights, one );

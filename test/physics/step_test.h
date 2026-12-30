@@ -1122,6 +1122,39 @@ namespace styx {
       }
     }
 
+    // A heavy plate lies pressed into four light feet, and they fall asleep under it. The spring
+    // between them stays as weak as it was, and doesn't push the plate off or wake the feet.
+    TEST_CASE( "physics_step_light_sleepers" ) {
+      step_scene s( 8 );
+      s.add_ground();
+      body_id foot[4];
+      for( uint32 i = 0; i < 4; ++i ) {
+        const vec3 at( i & 1 ? 0.4 : -0.4, 0.02, i & 2 ? 0.4 : -0.4 );
+        foot[i] = s.add( geo::make_box( at, quat::identity(), vec3( 0.02 ) ), 1000 );
+      }
+      const shape slab =
+        geo::make_box( vec3( 0, 0.14, 0 ), quat::identity(), vec3( 0.5, 0.1, 0.5 ) );
+      const body_id plate   = s.add( slab, 2400 );
+      const body_id ball    = s.add_ball_at( vec3( 0, 0.49, 0 ), 100 );
+      s.at( ball ).friction = 0; // it turns on, and keeps the plate awake
+      fp64   before = 0, highest = 0;
+      uint32 slept = 0;
+      for( uint32 i = 0; i < 180; ++i ) {
+        s.at( ball ).angular_velocity = vec3( 0, 0.6, 0 );
+        s.run( 1 );
+        const fp64 y = s.at( plate ).position.y;
+        if( s.at( foot[0] ).asleep ) {
+          ++slept;
+          highest = std::fmax( highest, y );
+        } else {
+          before = y;
+        }
+      }
+      CHECK_FALSE( s.at( plate ).asleep );
+      CHECK( slept > 90 );
+      CHECK( highest < before + 0.0005 ); // 0.012 with the spring for the plate's mass
+    }
+
     // The largest force between two while both lay still is what a sleeper bears later, and not the
     // last one: forces in a heap wander. One that moves in between forgets it.
     TEST_CASE( "physics_step_borne_force" ) {
