@@ -85,9 +85,10 @@ namespace styx {
     };
 
     // Calls fn for 0 up to count, `grain` at a time, on up to `most_threads` threads, and returns
-    // when all is done. `data` is copied for each thread: at most 32 bytes, so a pointer to
-    // anything larger. For short, even loops one piece per thread is best, and a loop pays from
-    // about half a microsecond; otherwise several each, so that uneven work evens out.
+    // when all is done. A grain of 0 gives some 8 pieces per thread of the pool. `data` is copied
+    // for each thread: at most 32 bytes, so a pointer to anything larger. For short, even loops one
+    // piece per thread is best, and a loop pays from about half a microsecond; otherwise several
+    // each, so that uneven work evens out.
     template <class D>
     void run_pieces(
       worker &me, piece_fn fn, const D &data, uint32 count, uint32 grain, uint32 most_threads = ~0u

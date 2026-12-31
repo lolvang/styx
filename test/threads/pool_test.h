@@ -413,6 +413,25 @@ namespace styx {
     }
 
     // Every argument once, in order, whatever the grain, with memory fetched ahead or not.
+    inline void count_piece( void *data, uint32 from, uint32 to, thr::worker & ) {
+      std::atomic<uint32> *const sum = *static_cast<std::atomic<uint32> **>( data );
+      sum->fetch_add( to - from );
+    }
+
+    // A grain of 0 leaves it to the pool, as in run_all.
+    TEST_CASE( "thr_run_pieces_grain_0" ) {
+      mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 28 );
+      thr::pool_options  o;
+      o.threads = 4;
+      thr::pool p( arena, o );
+      for( uint32 count = 0; count < 100; count += 33 ) {
+        std::atomic<uint32>  sum( 0 );
+        std::atomic<uint32> *to = &sum;
+        thr::run_pieces( p.outside, count_piece, to, count, 0 );
+        CHECK( sum.load() == count );
+      }
+    }
+
     TEST_CASE( "thr_run_all_grains" ) {
       mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 28 );
       thr::pool_options  o;

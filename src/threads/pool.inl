@@ -58,6 +58,7 @@ namespace styx {
         sizeof( D ) <= message_room && std::is_trivially_copyable<D>::value,
         "data is copied into each thread's line: give a pointer to something larger"
       );
+      grain = helpers::grain_for( count, grain, me.of->threads );
       helpers::work w =
         helpers::open_group( me, fn, &data, sizeof( D ), count, grain, most_threads, true );
       helpers::wait_for( me, w );

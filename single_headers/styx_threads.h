@@ -7908,9 +7908,10 @@ namespace styx {
     };
 
     // Calls fn for 0 up to count, `grain` at a time, on up to `most_threads` threads, and returns
-    // when all is done. `data` is copied for each thread: at most 32 bytes, so a pointer to
-    // anything larger. For short, even loops one piece per thread is best, and a loop pays from
-    // about half a microsecond; otherwise several each, so that uneven work evens out.
+    // when all is done. A grain of 0 gives some 8 pieces per thread of the pool. `data` is copied
+    // for each thread: at most 32 bytes, so a pointer to anything larger. For short, even loops one
+    // piece per thread is best, and a loop pays from about half a microsecond; otherwise several
+    // each, so that uneven work evens out.
     template <class D>
     void run_pieces(
       worker &me, piece_fn fn, const D &data, uint32 count, uint32 grain, uint32 most_threads = ~0u
@@ -7971,10 +7972,10 @@ namespace styx {
       // Pauses once; false when `most` seconds have gone. Reads the clock now and then only, as
       // that takes longer than a pause.
       inline bool turn( spin &s, fp64 most ) {
+        os::pause();
         if( most <= 0 ) {
           return false;
         }
-        os::pause();
         if( s.turns++ % 16 != 0 ) {
           return true;
         }
@@ -8114,6 +8115,11 @@ namespace styx {
           done += line_of( p, w.slot, i ).done.load( std::memory_order_seq_cst );
         }
         return done == w.target;
+      }
+
+      inline uint32 grain_for( uint32 count, uint32 grain, uint32 threads ) {
+        const uint32 own = count / ( threads * 8 );
+        return grain != 0 ? grain : own != 0 ? own : 1;
       }
 
       // Tells the threads about fn over 0 to count, `grain` at a time, on `most_threads` at most.
@@ -8404,7 +8410,9 @@ namespace styx {
         pool        &p  = *me.of;
         box         &b  = p.mail[me.index];
         const uint32 i  = me.index;
-        os::set_priority( p.options.level );
+        if( p.options.level != os::priority_normal ) { // Linux: else as the one that made the pool
+          os::set_priority( p.options.level );
+        }
         if( p.options.own_cores ) {
           os::stay_on( os::core_cpus( i % os::core_count() ) );
         }
@@ -8713,6 +8721,7 @@ namespace styx {
         sizeof( D ) <= message_room && std::is_trivially_copyable<D>::value,
         "data is copied into each thread's line: give a pointer to something larger"
       );
+      grain = helpers::grain_for( count, grain, me.of->threads );
       helpers::work w =
         helpers::open_group( me, fn, &data, sizeof( D ), count, grain, most_threads, true );
       helpers::wait_for( me, w );
@@ -8931,11 +8940,6 @@ namespace styx {
         }
       }
 
-      inline uint32 grain_for( uint32 count, uint32 grain, uint32 threads ) {
-        const uint32 own = count / ( threads * 8 );
-        return grain != 0 ? grain : own != 0 ? own : 1;
-      }
-
       template <class R> job<R> job_of( work *w, R *result ) {
         if constexpr( std::is_void<R>::value ) {
           (void)result;
@@ -9051,7 +9055,7 @@ namespace styx {
       typedef helpers::many_call<R, A> call;
       const uint32                     count = uint32( args.count );
       const call c = { fn, ahead, args.data, helpers::room_for<R>( count, arena ) };
-      run_pieces( me, call::piece, c, count, helpers::grain_for( count, grain, me.of->threads ) );
+      run_pieces( me, call::piece, c, count, grain );
       return col::slice<R>{ c.results, count };
     }
     template <class A>
@@ -9063,7 +9067,7 @@ namespace styx {
       typedef helpers::many_call<void, A> call;
       const uint32                        count = uint32( args.count );
       const call                          c     = { fn, ahead, args.data, nullptr };
-      run_pieces( me, call::piece, c, count, helpers::grain_for( count, grain, me.of->threads ) );
+      run_pieces( me, call::piece, c, count, grain );
     }
   } // namespace thr
 } // namespace styx

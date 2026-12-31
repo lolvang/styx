@@ -38,10 +38,10 @@ namespace styx {
       // Pauses once; false when `most` seconds have gone. Reads the clock now and then only, as
       // that takes longer than a pause.
       inline bool turn( spin &s, fp64 most ) {
+        os::pause();
         if( most <= 0 ) {
           return false;
         }
-        os::pause();
         if( s.turns++ % 16 != 0 ) {
           return true;
         }
@@ -181,6 +181,11 @@ namespace styx {
           done += line_of( p, w.slot, i ).done.load( std::memory_order_seq_cst );
         }
         return done == w.target;
+      }
+
+      inline uint32 grain_for( uint32 count, uint32 grain, uint32 threads ) {
+        const uint32 own = count / ( threads * 8 );
+        return grain != 0 ? grain : own != 0 ? own : 1;
       }
 
       // Tells the threads about fn over 0 to count, `grain` at a time, on `most_threads` at most.
@@ -471,7 +476,9 @@ namespace styx {
         pool        &p  = *me.of;
         box         &b  = p.mail[me.index];
         const uint32 i  = me.index;
-        os::set_priority( p.options.level );
+        if( p.options.level != os::priority_normal ) { // Linux: else as the one that made the pool
+          os::set_priority( p.options.level );
+        }
         if( p.options.own_cores ) {
           os::stay_on( os::core_cpus( i % os::core_count() ) );
         }

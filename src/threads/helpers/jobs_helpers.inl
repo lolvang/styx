@@ -56,11 +56,6 @@ namespace styx {
         }
       }
 
-      inline uint32 grain_for( uint32 count, uint32 grain, uint32 threads ) {
-        const uint32 own = count / ( threads * 8 );
-        return grain != 0 ? grain : own != 0 ? own : 1;
-      }
-
       template <class R> job<R> job_of( work *w, R *result ) {
         if constexpr( std::is_void<R>::value ) {
           (void)result;

@@ -125,7 +125,7 @@ thr::run_pieces( me, move, bodies, count, grain );
 
 The grain is how many indices a thread takes at a time. For a short loop with even work,
 `count / p.threads` is best: one piece each. For uneven work, or from about 10 us, let there be
-several pieces per thread.
+several pieces per thread; 0 gives some 8 each.
 
 ## The threads
 
@@ -143,7 +143,8 @@ struct pool_options {
 Each thread has an arena for temporary data, `me.scratch`, that is put back after every job.
 
 Different kinds of work can have a pool each. Loading files gets one with low priority, so that it
-gives way to the simulation's.
+gives way to the simulation's. With normal priority the threads keep what they start with: on Linux
+that of the thread that made the pool.
 
 ### A core for each thread
 

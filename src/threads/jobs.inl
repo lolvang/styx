@@ -101,7 +101,7 @@ namespace styx {
       typedef helpers::many_call<R, A> call;
       const uint32                     count = uint32( args.count );
       const call c = { fn, ahead, args.data, helpers::room_for<R>( count, arena ) };
-      run_pieces( me, call::piece, c, count, helpers::grain_for( count, grain, me.of->threads ) );
+      run_pieces( me, call::piece, c, count, grain );
       return col::slice<R>{ c.results, count };
     }
     template <class A>
@@ -113,7 +113,7 @@ namespace styx {
       typedef helpers::many_call<void, A> call;
       const uint32                        count = uint32( args.count );
       const call                          c     = { fn, ahead, args.data, nullptr };
-      run_pieces( me, call::piece, c, count, helpers::grain_for( count, grain, me.of->threads ) );
+      run_pieces( me, call::piece, c, count, grain );
     }
   } // namespace thr
 } // namespace styx
