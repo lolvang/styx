@@ -259,5 +259,120 @@ namespace styx {
       }
       CHECK( wrong == 0 );
     }
+
+    // The plain loop extents_along stands for: the least and the most of the values that are
+    // numbers, with a zero always +0.
+    inline batch::extents_res extents_one_by_one(
+      const fp64 *x, const fp64 *y, const fp64 *z, usize n, const mat3 &m
+    ) {
+      batch::extents_res r;
+      for( uint32 k = 0; k < 3; ++k ) {
+        const vec3 d     = m( k );
+        fp64       least = HUGE_VAL, most = -HUGE_VAL;
+        for( usize i = 0; i < n; ++i ) {
+          // separate statements: no fusion
+          const fp64 xd = x[i] * d.x, yd = y[i] * d.y, zd = z[i] * d.z;
+          const fp64 s = xd + yd;
+          const fp64 v = s + zd;
+          least        = v < least ? v : least;
+          most         = v > most ? v : most;
+        }
+        r.least.a[k] = least == 0 ? 0 : least;
+        r.most.a[k]  = most == 0 ? 0 : most;
+      }
+      return r;
+    }
+
+    inline bool same_extents( const batch::extents_res &a, const batch::extents_res &b ) {
+      bool same = true;
+      for( uint32 k = 0; k < 3; ++k ) {
+        same = same && std::memcmp( &a.least.a[k], &b.least.a[k], sizeof( fp64 ) ) == 0 &&
+               std::memcmp( &a.most.a[k], &b.most.a[k], sizeof( fp64 ) ) == 0;
+      }
+      return same;
+    }
+
+    // extents_along gives the same bits at every level, so also the same zero when the least or
+    // the most is one: which of the points' zeros is met last goes by the level's lanes, so it is
+    // always +0. The directions are the axes and every point is on the diagonal, so each value is
+    // the point's own; the other points lie to one side of zero.
+    TEST_CASE( "batch: extents_along gives +0 whatever zeros the points have" ) {
+      const mat3       m( vec3( 1, 0, 0 ), vec3( 0, 1, 0 ), vec3( 0, 0, 1 ) );
+      xor_shift::Rng32 rng( 5 );
+      fp64             x[20];
+      fp32             xf[20];
+      vec3             points[20];
+      vec3f            floats[20];
+      uint32           wrong[4] = {};
+      for( uint32 round = 0; round < 6000; ++round ) {
+        const usize n    = 1 + rng.next() % 20;
+        const fp64  side = fp64( round % 3 ) - 1;
+        for( usize i = 0; i < n; ++i ) {
+          const uint32 pick = rng.next() % 3;
+          x[i]              = pick == 0 ? 0.0 : pick == 1 || side == 0 ? -0.0 : side;
+          xf[i]             = fp32( x[i] );
+          points[i]         = vec3( x[i], x[i], x[i] );
+          floats[i]         = vec3f( xf[i], xf[i], xf[i] );
+        }
+        const batch::extents_res plain = extents_one_by_one( x, x, x, n, m );
+        wrong[0] += same_extents( batch::extents_along( x, x, x, n, m ), plain ) ? 0 : 1;
+        wrong[1] += same_extents( batch::extents_along( xf, xf, xf, n, m ), plain ) ? 0 : 1;
+        wrong[2] += same_extents( batch::extents_along( points, n, m ), plain ) ? 0 : 1;
+        wrong[3] += same_extents( batch::extents_along( floats, n, m ), plain ) ? 0 : 1;
+      }
+      for( uint32 k = 0; k < 4; ++k ) {
+        INFO( "overload " << k );
+        CHECK( wrong[k] == 0 );
+      }
+    }
+
+    // A point with a NaN coordinate is never the furthest and doesn't hide the others, wherever it
+    // lies: the scans give what plain loops over the rest give, the same at every level.
+    TEST_CASE( "batch: a NaN point does not hide the others" ) {
+      const fp64       nan = std::numeric_limits<fp64>::quiet_NaN();
+      xor_shift::Rng32 rng( 9 );
+      static fp64      x[400], zero[400];
+      static fp32      xf[400], zerof[400];
+      static vec3      p[400];
+      const mat3       m( vec3( 1, 0, 0 ), vec3( -1, 0, 0 ), vec3( 2, 0, 0 ) );
+      const vec3       d( 1, 0, 0 );
+      const usize      sizes[10] = { 1, 2, 3, 4, 5, 8, 9, 24, 200, 400 };
+      for( uint32 round = 0; round < 2000; ++round ) {
+        const usize  n     = sizes[round % 10];
+        const uint32 share = 1 + rng.next() % 9; // tenths of the points that are NaN
+        uint32       most = 0, least = 0;
+        fp64         top = -HUGE_VAL, low = HUGE_VAL;
+        for( usize i = 0; i < n; ++i ) {
+          x[i] = rng.next() % 10 < share ? nan : fp64( rng.next() % 100 ) - 50;
+          if( round % 50 < 10 ) { // the first ones numbers, then NaN, then lower numbers
+            x[i] = i < 8 ? 5 : i < 16 ? nan : -1;
+          }
+          zero[i]  = 0;
+          xf[i]    = fp32( x[i] );
+          zerof[i] = 0;
+          p[i]     = vec3( x[i], 0, 0 );
+          most     = x[i] > top ? uint32( i ) : most;
+          top      = x[i] > top ? x[i] : top;
+          least    = x[i] < low ? uint32( i ) : least;
+          low      = x[i] < low ? x[i] : low;
+        }
+        const batch::extents_res            plain = extents_one_by_one( x, zero, zero, n, m );
+        const batch::direction_extremes_res of_p  = batch::direction_extremes( p, n );
+        const batch::direction_extremes_res of_x  = batch::direction_extremes( x, zero, zero, n );
+        bool                                ok    = true;
+        ok = ok && batch::furthest_along( x, zero, zero, n, d ) == most;
+        ok = ok && batch::furthest_along( p, n, d ) == most;
+        ok = ok && batch::furthest_along( xf, zerof, zerof, n, d ) == most;
+        ok = ok && batch::furthest_along( xf, zerof, zerof, n, d, 50.0f ) == most;
+        ok = ok && batch::furthest_along_in_fp32( xf, zerof, zerof, n, d, 50.0f ) == most;
+        ok = ok && of_p.along[2] == most && of_p.against[2] == least; // pair 2 is x
+        ok = ok && of_x.along[2] == most && of_x.against[2] == least;
+        ok = ok && same_extents( batch::extents_along( x, zero, zero, n, m ), plain );
+        ok = ok && same_extents( batch::extents_along( xf, zerof, zerof, n, m ), plain );
+        ok = ok && same_extents( batch::extents_along( p, n, m ), plain );
+        INFO( "round " << round << ", n = " << n );
+        REQUIRE( ok );
+      }
+    }
   } // namespace batch_extremes_test
 } // namespace styx

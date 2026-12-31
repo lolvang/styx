@@ -86,6 +86,38 @@ namespace styx {
         }
       }
     }
+
+    // few_above is a hint: it changes the speed, never the result, also when a distance is NaN.
+    // Here every point lies 5 above plane 0, NaN above plane 1 and 1 below plane 2, with a floor
+    // of 0: the answer is plane 0 at 5, as the documented loop gives (a NaN is never "more").
+    TEST_CASE( "batch: furthest_planes with a NaN distance is the same with the hint" ) {
+      const fp64 nan   = std::numeric_limits<fp64>::quiet_NaN();
+      const fp64 nx[3] = { 0, 0, 0 }, ny[3] = { 0, 0, 0 }, nz[3] = { 1, 1, 1 };
+      const fp64 no[3] = { -5, nan, 1 };
+      fp64       xyz[4 * 9];
+      for( fp64 &v : xyz ) {
+        v = 0;
+      }
+      for( usize n : { usize( 1 ), usize( 2 ), usize( 4 ), usize( 8 ), usize( 9 ) } ) {
+        INFO( "n = " << n );
+        uint32 plane[2][9];
+        fp64   distance[2][9];
+        for( int hint = 0; hint < 2; ++hint ) {
+          batch::furthest_planes(
+            xyz, 4, n, nx, ny, nz, no, 3, 0, plane[hint], distance[hint], hint != 0
+          );
+        }
+        uint32 differ = 0, wrong = 0;
+        for( usize i = 0; i < n; ++i ) {
+          differ += plane[0][i] != plane[1][i] || distance[0][i] != distance[1][i] ? 1 : 0;
+          wrong += plane[1][i] != 0 || distance[1][i] != 5 ? 1 : 0;
+        }
+        CHECK( differ == 0 );
+        CHECK( wrong == 0 );
+        CHECK( matches( xyz, 4, n, nx, ny, nz, no, 3, 0, false ) );
+        CHECK( matches( xyz, 4, n, nx, ny, nz, no, 3, 0, true ) );
+      }
+    }
   } // namespace batch_planes_test
 } // namespace styx
 

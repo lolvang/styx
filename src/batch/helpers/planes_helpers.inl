@@ -38,7 +38,8 @@ namespace styx {
           if( few_above ) {
             lanes::reg top = low;
             for( usize k = 0; k < m; ++k ) {
-              top = lanes::emax( top, plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] ) );
+              // the distance first: when it is NaN, emax gives the second
+              top = lanes::emax( plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] ), top );
             }
             if( !lanes::any( lanes::gt( top, low ) ) ) {
               lanes::store( distance + i, count, low );

@@ -106,6 +106,16 @@ namespace styx {
         STYX_FORCE_INLINE fp64 z( usize i ) const { return pz[i]; }
       };
 
+      // A NaN is never the largest or the smallest, and doesn't hide the values round it: emax and
+      // emin give their second operand when either is NaN, so the new value goes first and the
+      // largest so far second, and these make the first values fit to begin with.
+      template <class L> STYX_FORCE_INLINE typename L::reg no_less( const typename L::reg &v ) {
+        return L::emax( v, L::set1( -HUGE_VAL ) );
+      }
+      template <class L> STYX_FORCE_INLINE typename L::reg no_more( const typename L::reg &v ) {
+        return L::emin( v, L::set1( HUGE_VAL ) );
+      }
+
       // For few points: lanes::width points at a time, each lane keeping its largest and smallest
       // value per direction with the index of the first point that reached it (strictly greater or
       // smaller replaces); then of the lanes that reach the overall largest (smallest), the
@@ -122,7 +132,8 @@ namespace styx {
           pair_sums<Pairs, lanes>( x, y, z, hi );
           const lanes::reg at = lanes::indices( 0, n );
           for( int k = 0; k < Pairs; ++k ) {
-            lo[k]    = hi[k];
+            lo[k]    = no_more<lanes>( hi[k] );
+            hi[k]    = no_less<lanes>( hi[k] );
             hi_at[k] = lo_at[k] = at;
           }
         }
@@ -173,7 +184,8 @@ namespace styx {
             pts.load( b, e, x, y, z );
             pair_sums<Pairs, lanes>( x, y, z, bh );
             for( int k = 0; k < Pairs; ++k ) {
-              bl[k] = bh[k];
+              bl[k] = no_more<lanes>( bh[k] );
+              bh[k] = no_less<lanes>( bh[k] );
             }
           }
           for( usize i = b + lanes::width; i < e; i += lanes::width ) {
@@ -181,8 +193,8 @@ namespace styx {
             pts.load( i, e, x, y, z );
             pair_sums<Pairs, lanes>( x, y, z, v );
             for( int k = 0; k < Pairs; ++k ) {
-              bh[k] = lanes::emax( bh[k], v[k] );
-              bl[k] = lanes::emin( bl[k], v[k] );
+              bh[k] = lanes::emax( v[k], bh[k] );
+              bl[k] = lanes::emin( v[k], bl[k] );
             }
           }
           for( int k = 0; k < Pairs; ++k ) {
@@ -387,7 +399,7 @@ namespace styx {
         const typename A::dir d = along_dir_of<L>( dv );
         constexpr usize       W = L::width, C = W >= 4 ? 2 : 8 / W;
         const reg             iota  = L::indices( 0, W );
-        const reg             first = a.at( 0, n, d ), first_at = L::indices( 0, n );
+        const reg             first = no_less<L>( a.at( 0, n, d ) ), first_at = L::indices( 0, n );
         const reg             step = L::set1( fp64( C * W ) );
         reg                   best[C], best_at[C], at[C];
         for( usize c = 0; c < C; ++c ) {
@@ -448,18 +460,19 @@ namespace styx {
         // Block i's register r: unclamped in a full block, else past n the block's first point.
         const usize full = n - n % 4;
         for( usize r = 0; r < R; ++r ) {
-          top[r] = full > 0 ? a.full( r * W, d ) : a.at( r * W < n ? r * W : 0, n, d );
+          top[r] =
+            no_less<L>( full > 0 ? a.full( r * W, d ) : a.at( r * W < n ? r * W : 0, n, d ) );
         }
         usize i = 4;
         for( ; i < full; i += 4 ) {
           for( usize r = 0; r < R; ++r ) {
-            top[r] = L::emax( top[r], a.full( i + r * W, d ) );
+            top[r] = L::emax( a.full( i + r * W, d ), top[r] );
           }
         }
         if( i < n ) {
           for( usize r = 0; r < R; ++r ) {
             const usize j = i + r * W < n ? i + r * W : i;
-            top[r]        = L::emax( top[r], a.at( j, n, d ) );
+            top[r]        = L::emax( a.at( j, n, d ), top[r] );
           }
         }
         reg t = top[0];
@@ -502,35 +515,37 @@ namespace styx {
           a.load( 0, n, x, y, z );
         }
         for( uint32 k = 0; k < 3; ++k ) {
-          least[k] = most[k] = sum_along<L>( x, y, z, d[k] );
+          const reg v = sum_along<L>( x, y, z, d[k] );
+          least[k]    = no_more<L>( v );
+          most[k]     = no_less<L>( v );
         }
         usize i = W;
         for( ; i + W <= n; i += W ) {
           a.load_full( i, x, y, z );
           for( uint32 k = 0; k < 3; ++k ) {
             const reg v = sum_along<L>( x, y, z, d[k] );
-            least[k]    = L::emin( least[k], v );
-            most[k]     = L::emax( most[k], v );
+            least[k]    = L::emin( v, least[k] );
+            most[k]     = L::emax( v, most[k] );
           }
         }
         if( i < n && n >= W ) { // the last W points, some of them again
           a.load_full( n - W, x, y, z );
           for( uint32 k = 0; k < 3; ++k ) {
             const reg v = sum_along<L>( x, y, z, d[k] );
-            least[k]    = L::emin( least[k], v );
-            most[k]     = L::emax( most[k], v );
+            least[k]    = L::emin( v, least[k] );
+            most[k]     = L::emax( v, most[k] );
           }
         }
-        return extents_res{
-          vec3(
-            L::first( L::hmin( least[0] ) ), L::first( L::hmin( least[1] ) ),
-            L::first( L::hmin( least[2] ) )
-          ),
-          vec3(
-            L::first( L::hmax( most[0] ) ), L::first( L::hmax( most[1] ) ),
-            L::first( L::hmax( most[2] ) )
-          )
-        };
+        const vec3 low(
+          L::first( L::hmin( least[0] ) ), L::first( L::hmin( least[1] ) ),
+          L::first( L::hmin( least[2] ) )
+        );
+        const vec3 high(
+          L::first( L::hmax( most[0] ) ), L::first( L::hmax( most[1] ) ),
+          L::first( L::hmax( most[2] ) )
+        );
+        const vec3 zero( 0, 0, 0 ); // makes -0 +0: which came out went by the lanes' order
+        return extents_res{ low + zero, high + zero };
       }
 
       // The search for few points, the chains from extremes_level::chains_from on.
@@ -610,15 +625,15 @@ namespace styx {
         usize i = s;
         for( ; i + 4 * W <= e; i += 4 * W ) {
           for( usize r = 0; r < 4; ++r ) {
-            t[r] = lanes_f::emax( t[r], a.full( i + r * W ) );
+            t[r] = lanes_f::emax( a.full( i + r * W ), t[r] );
           }
         }
         for( ; i + W <= e; i += W ) {
-          t[0] = lanes_f::emax( t[0], a.full( i ) );
+          t[0] = lanes_f::emax( a.full( i ), t[0] );
         }
         if( i < e ) {
           // The register ending at n repeats points before i, harmless for a maximum.
-          t[1] = lanes_f::emax( t[1], a.n >= W ? a.full( a.n - W ) : a.few( i ) );
+          t[1] = lanes_f::emax( a.n >= W ? a.full( a.n - W ) : a.few( i ), t[1] );
         }
         return lanes_f::hmax(
           lanes_f::emax( lanes_f::emax( t[0], t[1] ), lanes_f::emax( t[2], t[3] ) )
@@ -717,7 +732,8 @@ namespace styx {
         a.n               = n;
         constexpr usize W = L::width, C = W >= 4 ? 2 : 8 / W;
         const reg       iota     = L::iota();
-        const reg       first    = n >= W ? a.full( 0 ) : a.few( 0 );
+        const reg       lowest   = L::set1( -HUGE_VALF );
+        const reg       first    = L::emax( n >= W ? a.full( 0 ) : a.few( 0 ), lowest );
         const reg       first_at = n >= W ? iota : L::indices( 0, n );
         const reg       step     = L::set1( fp32( C * W ) );
         reg             best[C], best_at[C], at[C];

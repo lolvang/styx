@@ -6,6 +6,9 @@
 // Extremes along the 26 directions with components in { -1, 0, 1 }: for each, the first point
 // furthest along it. Used for the first simplex of a convex hull, the start table of a hull's
 // support function, and bounding boxes along those directions.
+//
+// In all of these a point whose value is NaN is passed over, wherever it lies. When every point's
+// is, an index is 0, and extents_along's least is above its most (plus and minus infinity).
 
 namespace styx {
   namespace batch {
@@ -76,7 +79,7 @@ namespace styx {
     // How far points reach along three directions and against them: the least and the most of
     // ( x[i] d.x + y[i] d.y ) + z[i] d.z over the points, with d the rows of m in turn. So the
     // points turned by m lie in the box from least to most. One pass for all six, computed as
-    // furthest_along does; n > 0. The fp32 arrays are widened as they load.
+    // furthest_along does; n > 0. A zero is always +0. The fp32 arrays are widened as they load.
     struct extents_res {
       vec3 least, most;
     };
