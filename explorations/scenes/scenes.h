@@ -123,13 +123,6 @@ namespace scenes {
     }
     void ground() { box( vec3( 0, -1, 0 ), vec3( 150, 1, 150 ), 0 ); }
 
-    // Two bodies held as one: a hinge that can't turn.
-    void weld( physics::body_id a, physics::body_id b, const vec3 &p ) {
-      const physics::joint_id id = physics::add_hinge( w, a, b, p, vec3( 0, 1, 0 ) );
-      physics::joint         &j  = *physics::find_joint( w, id );
-      j.limit                    = true;
-      j.lower = j.upper = 0;
-    }
     physics::joint_id hinge(
       physics::body_id a, physics::body_id b, const vec3 &p, const vec3 &axis, fp64 lower,
       fp64 upper, fp64 friction = 0
@@ -844,26 +837,49 @@ namespace scenes {
     s.done    = progress{ "fallen", fallen };
   }
 
-  // A truck that drives along +x: a chassis with a bed, a cab and four wheels, each on an arm
-  // that a spring holds. `at` is the ground below its middle. Returns the chassis.
-  inline physics::body_id truck(
-    stage &s, const vec3 &at, uint32 group, uint32 crates, fp64 speed, fp64 strength
-  ) {
-    const vec3             c       = at + vec3( 0, 1.1, 0 );
-    const physics::body_id chassis = s.box( c, vec3( 2.2, 0.15, 0.8 ), 700, 3 );
-    const physics::body_id parts[] = {
-      s.box( c + vec3( 1.55, 0.75, 0 ), vec3( 0.6, 0.6, 0.8 ), 200, 3 ),
-      s.box( c + vec3( -0.65, 0.4, 0.76 ), vec3( 1.55, 0.25, 0.04 ), 400, 3 ),
-      s.box( c + vec3( -0.65, 0.4, -0.76 ), vec3( 1.55, 0.25, 0.04 ), 400, 3 ),
-      s.box( c + vec3( -2.16, 0.4, 0 ), vec3( 0.04, 0.25, 0.72 ), 400, 3 ),
+  // A tetrahedron ahead of a truck whose chassis is at c, as wide as its wheels, whose two faces
+  // throw what it meets up and to the sides. Its underside rises to the tip like a ski's: where a
+  // bridge sags under the wheels, a lower tip digs in under the next plank.
+  inline geometric::shape make_plow( stage &s, const vec3 &c ) {
+    // c is 1.1 m up, and 1 when the springs carry it
+    const vec3 points[4] = {
+      c + vec3( 3.3, -0.3, 0 ),
+      c + vec3( 2.1, -0.6, 1.2 ),
+      c + vec3( 2.1, -0.6, -1.2 ),
+      c + vec3( 2.1, 0.5, 0 ),
     };
-    s.at( chassis ).group        = group;
-    s.tracked[s.tracked_count++] = chassis.slot;
-    for( physics::body_id part : parts ) {
-      const vec3 p       = s.at( part ).position;
-      s.at( part ).group = group;
-      s.weld( chassis, part, vec3( p.x, c.y + 0.15, p.z ) );
+    const geometric::hull_data_placed h =
+      geometric::make_hull_data( points, 4, s.arena, s.scratch );
+    return geometric::make_hull( h.centroid, quat::identity(), h.hull );
+  }
+
+  // A truck that drives along +x: a body of a chassis with a bed, a cab and maybe a plow, and four
+  // wheels, each on an arm that a spring holds. `at` is the ground below the chassis' middle.
+  inline void truck(
+    stage &s, const vec3 &at, uint32 group, uint32 crates, fp64 speed, fp64 strength,
+    bool plows = false
+  ) {
+    const vec3 c     = at + vec3( 0, 1.1, 0 );
+    const quat level = quat::identity();
+    shape      parts[6];
+    parts[0] = geometric::make_box( c, level, vec3( 2.2, 0.15, 0.8 ) );
+    parts[1] = geometric::make_box( c + vec3( 1.55, 0.75, 0 ), level, vec3( 0.6, 0.6, 0.8 ) );
+    parts[2] = geometric::make_box( c + vec3( -0.65, 0.4, 0.76 ), level, vec3( 1.55, 0.25, 0.04 ) );
+    parts[3] =
+      geometric::make_box( c + vec3( -0.65, 0.4, -0.76 ), level, vec3( 1.55, 0.25, 0.04 ) );
+    parts[4] = geometric::make_box( c + vec3( -2.16, 0.4, 0 ), level, vec3( 0.04, 0.25, 0.72 ) );
+    if( plows ) {
+      parts[5] = make_plow( s, c );
     }
+    const fp64             densities[6] = { 700, 200, 400, 400, 400, 150 }; // kg/m^3
+    const physics::body_id chassis      = s.add(
+      geometric::make_combined( parts, plows ? 6 : 5, s.arena, s.scratch, densities ), 1, 3
+    );
+    s.at( chassis ).group = group;
+    if( plows ) { // smooth, so that nothing is dragged along; the bed's sides hold the crates
+      s.at( chassis ).friction = 0.05;
+    }
+    s.tracked[s.tracked_count++] = chassis.slot;
     for( uint32 i = 0; i < 4; ++i ) {
       const fp64 out = i % 2 == 0 ? 1 : -1;
       const vec3 hub = at + vec3( i < 2 ? 1.5 : -1.3, 0.52, 1.0 * out );
@@ -899,27 +915,6 @@ namespace scenes {
       const vec3 p( -1.7 + 0.72 * ( i % 4 ), 0.46 + 0.6 * ( i / 8 ), ( i / 4 % 2 ) * 0.7 - 0.35 );
       s.box( c + p, vec3( 0.28 ), 300, i % 2 );
     }
-    return chassis;
-  }
-
-  // A tetrahedron ahead of a truck, as wide as its wheels, whose two faces throw what it meets up
-  // and to the sides: smooth, so that nothing is dragged along. Its underside rises to the tip like
-  // a ski's: where a bridge sags under the wheels, a lower tip digs in under the next plank.
-  inline void plow( stage &s, physics::body_id chassis ) {
-    const vec3 c         = s.at( chassis ).position; // 1.1 m up, and 1 when the springs carry it
-    const vec3 points[4] = {
-      c + vec3( 3.3, -0.3, 0 ),
-      c + vec3( 2.1, -0.6, 1.2 ),
-      c + vec3( 2.1, -0.6, -1.2 ),
-      c + vec3( 2.1, 0.5, 0 ),
-    };
-    const geometric::hull_data_placed h =
-      geometric::make_hull_data( points, 4, s.arena, s.scratch );
-    const physics::body_id blade =
-      s.add( geometric::make_hull( h.centroid, quat::identity(), h.hull ), 150, 4 );
-    s.at( blade ).group    = s.at( chassis ).group;
-    s.at( blade ).friction = 0.05;
-    s.weld( chassis, blade, c + vec3( 2.2, 0, 0 ) );
   }
 
   inline fp64 hill( fp64 x, fp64 z ) {
@@ -1005,8 +1000,8 @@ namespace scenes {
       s.box( p, vec3( 0.3 ), 200, 2 );
     }
     // strong enough for the climb at the end of the bridge
-    plow( s, truck( s, vec3( -13, 0, 0 ), 1, 8, 3, 90 ) );
-    plow( s, truck( s, vec3( -20.5, 0, 0 ), 2, 8, 3, 90 ) );
+    truck( s, vec3( -13, 0, 0 ), 1, 8, 3, 90, true );
+    truck( s, vec3( -20.5, 0, 0 ), 2, 8, 3, 90, true );
     s.done    = progress{ "mean metres driven", metres_driven };
     s.view    = camera{ vec3( 0, -2, 0 ), 26, 0.35, 0.25 };
     s.seconds = 15;
@@ -1159,12 +1154,17 @@ namespace scenes {
   inline void mixer( stage &s ) {
     s.box( vec3( 0, -0.5, 0 ), vec3( 40, 0.5, 40 ), 0 );
     const vec3             hub( 0, 0.45, 0 );
-    const physics::body_id post   = s.add( geometric::make_sphere( hub, 0.1 ), 0 );
-    const physics::body_id bar    = s.box( hub, vec3( 2.6, 0.35, 0.2 ), 1500, 3 );
-    const physics::body_id across = s.box( hub, vec3( 0.2, 0.35, 2.6 ), 1500, 3 );
-    s.at( post ).group = s.at( bar ).group = s.at( across ).group = 1;
-    s.turn( physics::add_hinge( s.w, post, bar, hub, vec3( 0, 1, 0 ) ), 3, 60 );
-    s.weld( bar, across, hub );
+    const physics::body_id post = s.add( geometric::make_sphere( hub, 0.1 ), 0 );
+    shape                  bars[3]; // the one across in two, as what overlaps would weigh twice
+    bars[0] = geometric::make_box( hub, quat::identity(), vec3( 2.6, 0.35, 0.2 ) );
+    for( uint32 i = 0; i < 2; ++i ) {
+      const vec3 at = hub + vec3( 0, 0, i == 0 ? 1.4 : -1.4 );
+      bars[1 + i]   = geometric::make_box( at, quat::identity(), vec3( 0.2, 0.35, 1.2 ) );
+    }
+    const physics::body_id cross =
+      s.add( geometric::make_combined( bars, 3, s.arena, s.scratch ), 1500, 3 );
+    s.at( post ).group = s.at( cross ).group = 1;
+    s.turn( physics::add_hinge( s.w, post, cross, hub, vec3( 0, 1, 0 ) ), 3, 30 );
     for( uint32 i = 0; i < 240; ++i ) {
       const vec3   p( -1.2 + 0.8 * ( i % 4 ), 1.8 + 0.8 * ( i / 16 ), -1.2 + 0.8 * ( i / 4 % 4 ) );
       const uint32 layer = i / 80;

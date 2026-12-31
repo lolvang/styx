@@ -268,13 +268,18 @@ static void build_mixers( ScenesWorld &s ) {
   s.floor( 100 );
   for( uint32 n = 0; n < 16; ++n ) {
     const vec3             at( 24.0 * ( n % 4 ) - 36, 0, 24.0 * ( n / 4 ) - 36 );
-    const vec3             hub    = at + vec3( 0, 0.45, 0 ), y( 0, 1, 0 );
-    const physics::body_id post   = s.hook( hub );
-    const physics::body_id bar    = s.box( hub, vec3( 2.6, 0.35, 0.2 ), 1500 );
-    const physics::body_id across = s.box( hub, vec3( 0.2, 0.35, 2.6 ), 1500 );
-    s.at( post ).group = s.at( bar ).group = s.at( across ).group = ++s.group;
-    s.motor( post, bar, hub, y, 3, 60 );
-    s.bend( bar, across, hub, y, 0, 0 );
+    const vec3             hub  = at + vec3( 0, 0.45, 0 ), y( 0, 1, 0 );
+    const physics::body_id post = s.hook( hub );
+    geometric::shape       bars[3]; // the one across in two, as what overlaps would weigh twice
+    bars[0] = geometric::make_box( hub, quat::identity(), vec3( 2.6, 0.35, 0.2 ) );
+    for( uint32 i = 0; i < 2; ++i ) {
+      const vec3 beside = hub + vec3( 0, 0, i == 0 ? 1.4 : -1.4 );
+      bars[1 + i]       = geometric::make_box( beside, quat::identity(), vec3( 0.2, 0.35, 1.2 ) );
+    }
+    const physics::body_id cross =
+      s.add( geometric::make_combined( bars, 3, s.arena, s.scratch ), 1500 );
+    s.at( post ).group = s.at( cross ).group = ++s.group;
+    s.motor( post, cross, hub, y, 3, 30 );
     for( uint32 i = 0; i < 240; ++i ) {
       const vec3 p =
         at + vec3( 0.8 * ( i % 4 ) - 1.2, 1.8 + 0.8 * ( i / 16 ), 0.8 * ( i / 4 % 4 ) - 1.2 );

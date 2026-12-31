@@ -45,16 +45,20 @@ costs something else, so then only times will do.
 |---|---:|---|
 | `wrecking` | 332 | an iron ball of 24 tonnes on a chain swings into a brick house of two storeys |
 | `dominoes` | 320 | two spirals of dominoes fall towards ten pins each |
-| `hills` | 67 | three sprung trucks, two with crates, drive over hills of 1408 static hulls |
-| `bridge` | 80 | two trucks with plows cross a hanging bridge of planks with crates on it |
+| `hills` | 55 | three sprung trucks, two with crates, drive over hills of 1408 static hulls |
+| `bridge` | 70 | two trucks with plows cross a hanging bridge of planks with crates on it |
 | `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
 | `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
 | `dance` | 37 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
-| `mixer` | 242 | a column of blocks and rocks falls on a cross that spins above an open floor |
+| `mixer` | 241 | a column of blocks and rocks falls on a cross that spins above an open floor |
 | `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
 | `pyramid` | 1,015 | a pyramid of boxes settles and falls asleep, and is then blown up from inside |
 | `furniture` | 160 | tables, corners, bowls and cracked blocks fall in a heap with balls, and are blown up |
 | `journey` | 489 | a ball rolls round a loop wider than what is in memory, through walls and heaps |
+
+A truck's chassis, bed, cab and plow are one body of several parts, and so is the mixer's cross. A
+body has one friction, so the trucks with plows are smooth all over; the sides of the bed keep the
+crates in.
 
 The trucks' wheels and the mixer's cross are driven by motors on their hinges. The library has no
 gravity between bodies, so in `rubble` the scene does that between the steps, by changing

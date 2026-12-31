@@ -285,6 +285,8 @@ Legend: ns per body and step, static bodies too, without a pool -> on 8 threads,
 2026-12-29, v4, clang, each step the fastest of 3 runs, on 8 cores, a thread on each, that are kept
 awake. The steps are taken with sleep, but in the rubble, and with seams.
 
+The mixers had crosses of two bodies then. They are one body of three parts now, 16 bodies fewer.
+
 There are as many threads as cores, so the numbers show how well the work is shared. More threads
 than that share cores, which `physics-threads` shows with 16 on the same 8. Let the program use one
 CPU per core only. If it may use both, two threads can end up on one core, and the solver took 23 to
