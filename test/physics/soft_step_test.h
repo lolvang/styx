@@ -311,5 +311,37 @@ namespace styx {
       CHECK( len( ended[0] - ended[1] ) == 0 );
       CHECK( ended[0].x > 0.1 );
     }
+
+    // A contact that a caller empties between the search and the step pushes nothing, and what
+    // scratch held before doesn't matter, though the group that it is in has no point at all.
+    TEST_CASE( "physics_soft_step_emptied_contact_and_scratch" ) {
+      for( uint32 k = 0; k < 2; ++k ) {
+        vec3 velocity[2], turning[2];
+        for( uint32 run = 0; run < 2; ++run ) {
+          soft_scene s( 2 );
+          s.add_ground();
+          body &ball    = s.add( geo::make_sphere( vec3( 0, 0.5, 0 ), 0.5 ), 1000 );
+          ball.velocity = vec3( 1, -1, 0 );
+          ball.rolling  = k * 0.5;
+          find_contacts(
+            s.w, find_pairs( s.w, s.found.reach, 0, s.scratch ), s.found, 0, s.scratch
+          );
+          REQUIRE( s.w.contacts.count == 1 );
+          s.w.contacts.keys[0].count = 0;
+          const usize mark           = s.scratch.pos();
+          const usize bytes          = 1 << 18;
+          std::memset( s.scratch.push_bytes( bytes, 16 ), run == 0 ? 0 : 0xFF, bytes );
+          s.scratch.pop( s.scratch.pos() - mark );
+          soft_step( s.w, s.dt, s.soft, s.scratch );
+          velocity[run] = ball.velocity;
+          turning[run]  = ball.angular_velocity;
+        }
+        CAPTURE( k );
+        CHECK( std::isfinite( len( velocity[1] ) + len( turning[1] ) ) );
+        CHECK( velocity[0] == velocity[1] );
+        CHECK( turning[0] == turning[1] );
+        CHECK( velocity[0].x == 1 ); // untouched but for gravity
+      }
+    }
   } // namespace physics_test
 } // namespace styx

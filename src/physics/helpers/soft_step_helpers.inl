@@ -323,10 +323,13 @@ namespace styx {
           other   = mul_add( q.anchor_b, weight, other );
           weights = weights + weight;
         }
-        const typename F::mask some  = above( weights, zero );
-        const F                by    = one / pick( some, weights, one );
-        const vec3x<F>         first = r.p[0].anchor_a, first_b = r.p[0].anchor_b;
-        const vec3x<F>         centre_a =
+        const typename F::mask some = above( weights, zero );
+        const F                by   = one / pick( some, weights, one );
+        // all the group's contacts may be empty: the caller can take their points away
+        const vec3x<F> nowhere{ zero, zero, zero };
+        const vec3x<F> first   = r.count > 0 ? r.p[0].anchor_a : nowhere;
+        const vec3x<F> first_b = r.count > 0 ? r.p[0].anchor_b : nowhere;
+        const vec3x<F> centre_a =
           { pick( some, centre.x * by, first.x ), pick( some, centre.y * by, first.y ),
             pick( some, centre.z * by, first.z ) };
         const vec3x<F> centre_b =
