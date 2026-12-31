@@ -1103,7 +1103,7 @@ namespace scenes {
     return f;
   }
 
-  // 20 figures thrown down a flight of stairs.
+  // 20 figures thrown down a flight of stairs, and balls and cubes after them that spin and bounce.
   inline void stairs( stage &s ) {
     s.ground();
     const uint32 steps = 16;
@@ -1120,6 +1120,19 @@ namespace scenes {
       const fp64 push = 4 + i / 5;
       const vec3 v( s.rng.drand( push, push + 2 ), s.rng.drand( 0, 2 ), s.rng.drand( -0.3, 0.3 ) );
       figure( s, p, v, i + 1, i % 4 );
+    }
+    for( uint32 i = 0; i < 30; ++i ) { // over the figures' heads
+      const vec3 p(
+        -7.6 + 0.8 * ( i / 5 % 2 ), steps * 0.4 + 1 + 0.8 * ( i / 10 ), 1.8 * ( i % 5 ) - 3.6
+      );
+      const vec3 spin( s.rng.drand( -1, 1 ), s.rng.drand( -1, 1 ), s.rng.drand( -1, 1 ) );
+      const physics::body_id id = i % 2 == 0 ? s.add( geometric::make_sphere( p, 0.25 ), 400, 3 ) :
+                                               s.box( p, vec3( 0.22, 0.22, 0.22 ), 400, 2 );
+      physics::body         &b  = s.at( id );
+      b.restitution             = 0.8;
+      b.rolling                 = 0.5;
+      b.velocity                = vec3( s.rng.drand( 5, 8 ), s.rng.drand( 3, 5 ), 0 );
+      b.angular_velocity        = spin * 20;
     }
     s.done    = progress{ "figures down", figures_down };
     s.view    = camera{ vec3( 6.5, 2, 0 ), 23, 0.7, 0.35 };
@@ -1259,10 +1272,11 @@ namespace scenes {
   }
 
   // Bodies of several parts, 2320 in all: tables of 5, corners of 2, bowls of 48 tiles and blocks
-  // cracked into 48 pieces, with balls among them. They fall in a heap and come to rest, and then a
-  // charge goes off under them.
+  // cracked into 48 pieces, with balls among them that bounce. They fall in a heap and come to
+  // rest, and then a charge goes off under them.
   inline void furniture( stage &s ) {
-    s.ground();
+    // the balls bounce up to 250 m away after the blast
+    s.box( vec3( 0, -1, 0 ), vec3( 400, 1, 400 ), 0 );
     const geometric::shape table = make_table( s.arena, s.scratch );
     const geometric::shape ell   = make_ell( s.arena, s.scratch );
     const geometric::shape bowl  = make_bowl( 0.8, 48, s.arena, s.scratch );
@@ -1294,7 +1308,7 @@ namespace scenes {
           s.add( block[i / 8 % 4], at, turn, 1000, 4 );
         } break;
         default: {
-          s.add( geometric::make_sphere( at, 0.3 ), 800, 5 );
+          s.at( s.add( geometric::make_sphere( at, 0.3 ), 800, 5 ) ).restitution = 0.7;
         } break;
       }
     }

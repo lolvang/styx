@@ -86,7 +86,7 @@ of what a joint has stored. Only more of them than before means something.
 | `bridge` | 70 | two trucks with plows cross a hanging bridge of planks with crates on it |
 | `hanging` | 191 | what joints hold: a heavy ball, a loaded shelf, a mobile and more, on chains |
 | `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
-| `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
+| `stairs` | 250 | 20 figures of 11 capsules and balls fall down a flight of stairs, and balls and cubes bounce after them |
 | `dance` | 37 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
 | `mixer` | 241 | a column of blocks and rocks falls on a cross that spins above an open floor |
 | `rubble` | 600 | a thick, slowly turning disc of rocks gathers into clumps by its own gravity |
@@ -147,8 +147,11 @@ speed away from a point low inside, less the further off it is.
 
 In `furniture` all but the balls are bodies of several parts (`parts.h`), 2,320 in all: tables of
 five boxes, corners of two, bowls of 48 tiles, and blocks broken into 48 pieces that fill them. They
-land on each other's legs and in each other's bowls. The balls have nothing that brakes their
-rolling, so some roll on in their bowls or over the floor and stay awake for long.
+land on each other's legs and in each other's bowls. The balls bounce and have nothing that brakes
+their rolling, so some roll on in their bowls or over the floor and stay awake for long.
+
+Two scenes have things that bounce: the balls in `furniture`, and the balls and cubes in `stairs`,
+which spin as well and keep 0.8 of their speed.
 
 In `journey` only a part of the world is in memory: 5 x 5 cells of 6 m round the ball, of a world 72
 m across (`grid.h`). What the ball leaves behind is stored as bytes and removed, and comes back when
