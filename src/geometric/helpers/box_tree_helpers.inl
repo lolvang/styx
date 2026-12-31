@@ -784,6 +784,9 @@ namespace styx {
           }
           make_node_on( threads, s, t.root, items, g.count, g.box, scratch );
           hang_groups( s, t, t.root, g );
+          // the new top may have more nodes than the old one had
+          scratch.pop( scratch.pos() - mark );
+          held = scratch.push_array<uint32>( s.node_count );
           count_items( s, t.root, held );
         }
         list_parts( s, t.root, held );
