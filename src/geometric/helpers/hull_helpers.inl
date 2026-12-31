@@ -1953,8 +1953,26 @@ namespace styx {
         return r;
       }
 
+      // The plane offsets of an fp32 polygon hull whose vertices, normals and face lists are set:
+      // each through the face's furthest rounded corner along the rounded normal, as the double
+      // hulls' are, so that no corner is above it by more than the offset's own rounding.
+      inline const fp32 *hull_rounded_offsets( const polygon_hullf &h, mem::arena_ref out ) {
+        fp32 *offsets = out.push_array<fp32>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          fp64 most = -DBL_MAX;
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            const uint32 v = h.face_vertices[k];
+            const fp64   d = fp64( h.nx[f] ) * fp64( h.x[v] ) + fp64( h.ny[f] ) * fp64( h.y[v] ) +
+                             fp64( h.nz[f] ) * fp64( h.z[v] );
+            most           = d > most ? d : most;
+          }
+          offsets[f] = fp32( most );
+        }
+        return offsets;
+      }
+
       // The fp32 polygon hull of an fp64 one, into out: the vertices and normals rounded, each
-      // plane through its rounded first corner, the face lists copied.
+      // plane through its furthest rounded corner, the face lists copied.
       inline const polygon_hullf *hull_round_polygons( const polygon_hull &h, mem::arena_ref out ) {
         polygon_hullf *r       = out.push<polygon_hullf>();
         fp32          *x       = out.push_array<fp32>( h.padded_count );
@@ -1963,7 +1981,6 @@ namespace styx {
         fp32          *nx      = out.push_array<fp32>( h.face_padded_count );
         fp32          *ny      = out.push_array<fp32>( h.face_padded_count );
         fp32          *nz      = out.push_array<fp32>( h.face_padded_count );
-        fp32          *offsets = out.push_array<fp32>( h.face_count );
         fp32           bound   = 0;
         for( uint32 v = 0; v < h.padded_count; ++v ) {
           x[v]            = fp32( h.x[v] );
@@ -1979,15 +1996,6 @@ namespace styx {
           ny[f] = fp32( h.ny[f] );
           nz[f] = fp32( h.nz[f] );
         }
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          // The plane through the rounded first corner along the rounded normal, so the stored
-          // plane goes through the stored corners rather than the double ones.
-          uint32 v   = h.face_vertices[h.face_first[f]];
-          offsets[f] = fp32(
-            fp64( nx[f] ) * fp64( x[v] ) + fp64( ny[f] ) * fp64( y[v] ) +
-            fp64( nz[f] ) * fp64( z[v] )
-          );
-        }
         uint32 corners       = h.face_first[h.face_count];
         r->x                 = x;
         r->y                 = y;
@@ -1995,13 +2003,13 @@ namespace styx {
         r->nx                = nx;
         r->ny                = ny;
         r->nz                = nz;
-        r->offsets           = offsets;
         r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
         r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
         r->face_gap          = hull_copy_gaps( h.face_gap, h.face_count, out );
         r->vertex_count      = h.vertex_count;
         r->padded_count      = h.padded_count;
         r->face_count        = h.face_count;
+        r->offsets           = hull_rounded_offsets( *r, out );
         r->face_padded_count = h.face_padded_count;
         r->dimension         = h.dimension;
         r->bound             = bound;

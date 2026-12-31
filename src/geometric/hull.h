@@ -453,8 +453,9 @@ namespace styx {
     };
 
     // The float hulls (hull_dataf and polygon_hullf, shape.h) of a finished hull, built by any
-    // of the functions above: the vertices, normals and offsets rounded to fp32, the split
-    // pieces' corners lowered again in fp32, the rest copied. The centroid the build returned
+    // of the functions above: the vertices and normals rounded to fp32, the split pieces' corners
+    // lowered again in fp32, the polygon hull's planes put through each face's furthest rounded
+    // corner, the rest copied. The centroid the build returned
     // places the float hull too. Build the double hull in scratch and convert it into out, so
     // only the float one stays. Memory in out, besides the struct itself and alignment: for
     // hull_dataf 12 bytes per padded vertex, 24 per face (normals, face edges and gaps), 4 per

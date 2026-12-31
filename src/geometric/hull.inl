@@ -1126,14 +1126,7 @@ namespace styx {
       c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
       c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
       c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
-      fp32 *offsets                  = out.push_array<fp32>( h.face_count );
-      for( uint32 f = 0; f < h.face_count; ++f ) {
-        offsets[f] = fp32(
-          fp64( h.offsets[f] ) -
-          ( fp64( h.nx[f] ) * t.s.x + fp64( h.ny[f] ) * t.s.y + fp64( h.nz[f] ) * t.s.z )
-        );
-      }
-      c->offsets = offsets;
+      c->offsets                     = helpers::hull_rounded_offsets( *c, out );
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
         c->solid      = t.solid;

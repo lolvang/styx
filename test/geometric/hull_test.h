@@ -3094,5 +3094,44 @@ namespace styx {
       CHECK( beyond == 0 );
       CHECK( other == 0 );
     }
+
+    // A float polygon hull's planes: each goes through its face's furthest corner, so no corner of
+    // the face is above it by more than the rounding of the offset itself, half a step of fp32
+    // (the double hulls' rule, in the storage's rounding).
+    TEST_CASE( "hull: no corner above a float polygon hull's planes" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      vec3               prism[128];
+      for( int i = 0; i < 64; ++i ) {
+        const fp64 t     = 2 * M_PI * i / 64;
+        prism[2 * i]     = vec3( 1 + cos( t ), 0.5, sin( t ) );
+        prism[2 * i + 1] = vec3( 1 + cos( t ), -0.5, sin( t ) );
+      }
+      // turned, so that the caps' corners round off their plane
+      const quat turn = norm( quat( 0.3, -0.2, 0.5, 0.8 ) );
+      for( int i = 0; i < 128; ++i ) {
+        prism[i] = rotate( prism[i], turn );
+      }
+      quickhull_options qh;
+      qh.tolerance               = 0;
+      const polygon_hull  *pd    = make_polygon_hull( prism, 128, a, a, qh ).hull;
+      const polygon_hullf *pf    = convert_polygon_hullf( *pd, a );
+      uint32               above = 0;
+      fp64                 most  = 0; // in steps of the offset's fp32
+      for( uint32 f = 0; f < pf->face_count; ++f ) {
+        const fp64 offset = pf->offsets[f];
+        const fp64 step =
+          fp64( std::nextafter( std::fabs( pf->offsets[f] ), FLT_MAX ) ) - std::fabs( offset );
+        for( uint32 k = pf->face_first[f]; k < pf->face_first[f + 1]; ++k ) {
+          const uint32 v = pf->face_vertices[k];
+          const fp64   d = fp64( pf->nx[f] ) * fp64( pf->x[v] ) +
+                           fp64( pf->ny[f] ) * fp64( pf->y[v] ) +
+                           fp64( pf->nz[f] ) * fp64( pf->z[v] ) - offset;
+          above += d > 0.5 * step ? 1 : 0;
+          most = std::fmax( most, d / step );
+        }
+      }
+      INFO( "the highest corner is " << most << " steps above its plane" );
+      CHECK( above == 0 );
+    }
   } // namespace hull_test
 } // namespace styx
