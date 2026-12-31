@@ -197,6 +197,38 @@ namespace styx {
       }
     }
 
+    // A box of 57 kg is thrown at a block of 16 tonnes on the ground at 70 m/s, off its centre. The
+    // iterations are far from done after such a hit and leave forces that are much too large. What
+    // the bodies get from them mustn't fling the box away: one in five left faster than it came,
+    // some at over 100 km/s. In a long step the box may turn by several radians.
+    TEST_CASE( "physics_avbd_light_fast_hit" ) {
+      split_mix::Rng64 rng( 9 );
+      int              flung = 0;
+      for( int i = 0; i < 400; ++i ) {
+        avbd_scene s( 3 );
+        s.dt = i % 2 == 0 ? 1.0 / 60 : 1.0 / 20;
+        s.add_ground();
+        s.add(
+          geo::make_box( vec3( 0, 1, 0 ), quat::identity(), vec3( 1 ) ), i % 4 < 2 ? 2000 : 0
+        );
+        const vec3 to( rng.drand( -0.9, 0.9 ), rng.drand( 0.2, 1.8 ), 1 );
+        const vec3 from( rng.drand( -2, 2 ), rng.drand( 0.5, 4 ), rng.drand( 2.5, 4 ) );
+        const quat turned = norm(
+          quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) )
+        );
+        body &box    = s.add( geo::make_box( from, turned, vec3( 0.097 ) ), 7800 );
+        box.velocity = norm( to - from ) * 70;
+        fp64 fastest = 0;
+        for( int k = 0; k < 10; ++k ) {
+          s.run( 1 );
+          fastest = std::fmax( fastest, len( box.velocity ) );
+          fastest = std::fmax( fastest, len( box.angular_velocity ) * box.bound );
+        }
+        flung += fastest < 80 ? 0 : 1;
+      }
+      CHECK( flung == 0 );
+    }
+
     // The contacts of the same two bodies share what one of them alone would have.
     TEST_CASE( "physics_avbd_contacts_share_stiffness" ) {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 20 );

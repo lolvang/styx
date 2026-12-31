@@ -58425,10 +58425,11 @@ namespace styx {
       // Where the iterations of such a step still pushed two moving bodies' sides of a contact
       // unequally, by more than uneven_push m/s^2 of the heavier one's speed, the bodies on it get
       // their velocities anew from one push per contact, equal and opposite, in uneven_passes
-      // passes over those contacts. 0 passes leave the velocities as the moves gave them. Where
-      // nothing hit, the few bodies of a group that speeds up or slows down do from uneven_calm on,
-      // 0 never: a plank tipping over an edge under a crate, say. Much less keeps heaps from coming
-      // to rest.
+      // passes over those contacts. So does a body that goes further than its own size in the step
+      // and whose move is off by as much from what its contacts push it with. 0 passes leave the
+      // velocities as the moves gave them. Where nothing hit, the few bodies of a group that speeds
+      // up or slows down do from uneven_calm on, 0 never: a plank tipping over an edge under a
+      // crate, say. Much less keeps heaps from coming to rest.
       fp64   uneven_push   = 20;
       fp64   uneven_calm   = 1;
       uint32 uneven_passes = 4;
@@ -61016,6 +61017,54 @@ namespace styx {
         return any;
       }
 
+      // How far what body i's pairs pushed it with is from what moved it, in a second: m/s^2, a
+      // turn counted at its bound. 0 once the iterations are done. Until then each turn of the body
+      // changes the forces that the ones before went by.
+      inline fp64 unexplained_push(
+        const world &w, uint32 i, const step_rows &s, const avbd_start &st, fp64 h
+      ) {
+        const body &b = w.bodies[i];
+        vec3        push( 0, 0, 0 ), twist( 0, 0, 0 );
+        for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
+          const uint32 at   = s.pair_index[k];
+          const int    side = s.ends[at].a == i ? 0 : 1;
+          push              = push + s.forces[at].push[side];
+          twist             = twist + s.forces[at].twist[side];
+        }
+        const vec3 moved  = st.moved[i] - ( s.inertial[i] - st.position[i] );
+        const vec3 turned = st.turned[i] - rotation_delta( s.turn[i], st.rotation[i] );
+        return len( moved / ( h * h ) + push * b.inverse_mass ) +
+               len( turned / ( h * h ) + b.inverse_inertia * twist ) * b.bound;
+      }
+
+      // How far a body goes in the step, m, a turn counted at its bound: by itself, and as it did.
+      struct body_travel {
+        fp64 free, took;
+      };
+      inline body_travel travel_of(
+        const world &w, uint32 i, const step_rows &s, const avbd_start &st
+      ) {
+        const fp64 bound = w.bodies[i].bound;
+        return body_travel{
+          len( s.inertial[i] - st.position[i] ) +
+            len( rotation_delta( s.turn[i], st.rotation[i] ) ) * bound,
+          len( st.moved[i] ) + len( st.turned[i] ) * bound
+        };
+      }
+
+      // Whether a body goes further than its own size in the step, and what its pairs pushed it
+      // with is off by more than uneven_push from what moved it. The iterations can't follow it
+      // then, as its contacts are taken as they were when the step began. One that carries others
+      // never goes so far. In a long step its forces are off too, but a few passes can't find those
+      // of a large pile, which would fall apart.
+      inline bool is_lost(
+        const world &w, uint32 i, const step_rows &s, const avbd_start &st, fp64 uneven_push, fp64 h
+      ) {
+        const body_travel d = travel_of( w, i, s, st );
+        return std::fmax( d.free, d.took ) > w.bodies[i].bound &&
+               unexplained_push( w, i, s, st, h ) > uneven_push;
+      }
+
       // How many times lighter bodies are that a few passes can't make carry another: what rests on
       // such, without a hit, is left as its own stiffness held it.
       constexpr fp64 light_ratio = 4;
@@ -61024,14 +61073,25 @@ namespace styx {
       // unequally that the heavier one's speed is off by more than uneven_push over a second, or
       // uneven_calm in a group without a hit; null when none is. Without a hit it also has to
       // change its speed by at least as much as it is off, as the sides under a heavy body at rest
-      // are uneven too, and far lighter ones mustn't carry it. 9 bytes per body from scratch.
+      // are uneven too, and far lighter ones mustn't carry it. In a hit also whether it is_lost: a
+      // force that didn't move it would else be taken back out of its velocity, as for the others,
+      // and leave one that it never had. 9 bytes per body from scratch.
       inline const uint8 *mark_uneven(
-        const world &w, const step_rows &s, const avbd_start &st, uint32 count,
-        const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
+        uint32 count, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
-        uint8 *uneven  = scratch.push_array_zeroed<uint8>( w.body_count );
-        fp64  *carried = scratch.push_array_zeroed<fp64>( w.body_count ); // by light ones, m/s^2
-        bool   any     = false;
+        uint8 *uneven = scratch.push_array_zeroed<uint8>( w.body_count );
+        bool   any    = false;
+        if( s.hit != nullptr ) {
+          for( const uint32 i : touched ) {
+            const bool moves = w.bodies[i].inverse_mass > 0 && s.hit[i];
+            if( moves && is_lost( w, i, s, st, t.uneven_push, h ) ) {
+              uneven[i] = 1;
+              any       = true;
+            }
+          }
+        }
+        fp64 *carried = scratch.push_array_zeroed<fp64>( w.body_count ); // by light ones, m/s^2
         for( uint32 i = 0; i < count; ++i ) {
           const algo::edge c  = s.ends[i];
           const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
@@ -61085,57 +61145,186 @@ namespace styx {
                dot( jb, b.angular_velocity );
       }
 
-      // The impulses of a contact that still change: its points', their sum and the friction's.
+      // The impulses of a contact that still change: its points', their sum, the friction's, and
+      // the couples that resist twisting about the normal and rolling about the tangents.
       struct held_contact {
         uint32 record; // where its shape is
         fp64   push[geometric::manifold_point_room];
-        fp64   all, drag[2];
+        fp64   all, drag[2], turn[3];
       };
+
+      // The axis of a contact's couple k, and the most of it per impulse along the normal, in m.
+      inline const vec3 &couple_axis( const avbd_contact &c, int k ) {
+        return k == 0 ? c.normal : c.tangent[k - 1];
+      }
+      inline fp64 couple_arm( const avbd_contact &c, int k ) {
+        fp64 lever = 0;
+        for( uint32 i = 0; i < c.count; ++i ) {
+          lever += k == 0 ? c.lever[i] : c.rolling * std::fmin( c.lever[i], rolling_reach );
+        }
+        return c.friction * lever / c.count;
+      }
+
+      inline void turn_pair( body &a, body &b, const vec3 &axis, fp64 l ) {
+        a.angular_velocity = a.angular_velocity + a.inverse_inertia * ( axis * l );
+        b.angular_velocity = b.angular_velocity - b.inverse_inertia * ( axis * l );
+      }
 
       // Makes a contact's forces equal and opposite and takes them to the velocities: a body that
       // starts afresh gets the whole of it, any other the difference to what it moved by. Between
       // two moving bodies the lighter one's force counts for more, by their masses, else only the
-      // moving one's.
+      // moving one's. Only what hold_contact can take back again is given, each part within its
+      // bound. The iterations may leave a force that is far too large, and what of its turning
+      // no row holds would stay in the body and fling it away.
       inline held_contact share_force(
         world &w, const avbd_contact &c, const pair_force &f, const uint8 *afresh, fp64 h
       ) {
         body      &a = w.bodies[c.a], &b = w.bodies[c.b];
-        const fp64 to_a      = a.inverse_mass / ( a.inverse_mass + b.inverse_mass );
-        const bool both      = a.inverse_mass > 0 && b.inverse_mass > 0;
-        const vec3 couple[2] = {
-          f.twist[0] - cross( c.arm_a[0], f.push[0] ), f.twist[1] - cross( c.arm_b[0], f.push[1] )
-        };
+        const fp64 to_a = a.inverse_mass / ( a.inverse_mass + b.inverse_mass );
+        const bool both = a.inverse_mass > 0 && b.inverse_mass > 0;
         // on A, and the opposite on B; the sums hold the forces' negatives
-        const vec3 push   = both               ? f.push[0] * to_a - f.push[1] * ( 1 - to_a ) :
-                            a.inverse_mass > 0 ? f.push[0] :
-                                                 -f.push[1];
-        const vec3 twist  = both               ? couple[0] * to_a - couple[1] * ( 1 - to_a ) :
-                            a.inverse_mass > 0 ? couple[0] :
-                                                 -couple[1];
-        const vec3 arm[2] = { c.arm_a[0], c.arm_b[0] };
+        const vec3 push = both               ? f.push[0] * to_a - f.push[1] * ( 1 - to_a ) :
+                          a.inverse_mass > 0 ? f.push[0] :
+                                               -f.push[1];
         for( int side = 0; side < 2; ++side ) {
-          body      &to   = side == 0 ? a : b;
-          const fp64 sign = side == 0 ? -h : h;
-          vec3       dp = push * sign, dl = ( twist + cross( arm[side], push ) ) * sign;
           if( !afresh[side == 0 ? c.a : c.b] ) {
-            dp = dp + f.push[side] * h;
-            dl = dl + f.twist[side] * h;
+            body &to            = side == 0 ? a : b;
+            to.velocity         = to.velocity + f.push[side] * ( h * to.inverse_mass );
+            to.angular_velocity = to.angular_velocity + to.inverse_inertia * ( f.twist[side] * h );
           }
-          to.velocity         = to.velocity + dp * to.inverse_mass;
-          to.angular_velocity = to.angular_velocity + to.inverse_inertia * dl;
         }
         held_contact out;
-        out.all     = std::fmax( -dot( push, c.normal ) * h, 0.0 );
-        out.drag[0] = -dot( push, c.tangent[0] ) * h;
-        out.drag[1] = -dot( push, c.tangent[1] ) * h;
+        out.all           = std::fmax( -dot( push, c.normal ) * h, 0.0 );
+        const fp64 most   = c.friction * out.all;
+        const fp64 along0 = -dot( push, c.tangent[0] ) * h, along1 = -dot( push, c.tangent[1] ) * h;
+        out.drag[0] = std::fmin( std::fmax( along0, -most ), most );
+        out.drag[1] = std::fmin( std::fmax( along1, -most ), most );
         fp64 lambda = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
           lambda += c.push[k].lambda;
         }
         for( uint32 k = 0; k < c.count; ++k ) {
           out.push[k] = out.all * ( lambda < 0 ? c.push[k].lambda / lambda : 1.0 / c.count );
+          push_pair( a, b, c.normal, c.turn[k][0], c.turn[k][1], out.push[k] );
+        }
+        for( int k = 0; k < 2; ++k ) {
+          push_pair( a, b, c.tangent[k], c.slide[k][0], c.slide[k][1], out.drag[k] );
+        }
+        out.turn[0] = out.turn[1] = out.turn[2] = 0; // the passes find those
+        return out;
+      }
+
+      // What a contact's impulses add up to: the push and the turning on A, and the turning on B,
+      // whose push is the opposite; and how fast its gaps would let them close, by impulse.
+      struct impulse_sum {
+        vec3 push, on_a, on_b;
+        fp64 gaps;
+      };
+      inline impulse_sum sum_of( const avbd_contact &c, const held_contact &g, fp64 h ) {
+        impulse_sum out = { vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), 0 };
+        for( uint32 k = 0; k < c.count; ++k ) {
+          out.push = out.push + c.normal * g.push[k];
+          out.on_a = out.on_a + c.turn[k][0] * g.push[k];
+          out.on_b = out.on_b + c.turn[k][1] * g.push[k];
+          out.gaps += g.push[k] * std::fmax( c.push[k].c0, 0.0 ) / h;
+        }
+        for( int k = 0; k < 2; ++k ) {
+          out.push = out.push + c.tangent[k] * g.drag[k];
+          out.on_a = out.on_a + c.slide[k][0] * g.drag[k];
+          out.on_b = out.on_b + c.slide[k][1] * g.drag[k];
+        }
+        for( int k = 0; k < 3; ++k ) {
+          out.on_a = out.on_a + couple_axis( c, k ) * g.turn[k];
+          out.on_b = out.on_b - couple_axis( c, k ) * g.turn[k];
         }
         return out;
+      }
+
+      inline void scale_impulses( held_contact &g, uint32 points, fp64 by ) {
+        for( uint32 k = 0; k < points; ++k ) {
+          g.push[k] *= by;
+        }
+        g.all *= by;
+        g.drag[0] *= by;
+        g.drag[1] *= by;
+        for( int k = 0; k < 3; ++k ) {
+          g.turn[k] *= by;
+        }
+      }
+
+      // Takes the impulses of bodies that touch, straight or through others, down together, to
+      // where they leave the bodies the least energy. The iterations can leave forces that are many
+      // times too large, two of them each against the other as well, and the passes over the
+      // contacts would be far too few to take them back. Those that are right, or too small, stay.
+      // 4 bytes per body and 144 per contact from scratch.
+      inline void lower_groups(
+        world &w, const avbd_contact *shape, held_contact *held, uint32 count, fp64 h,
+        mem::arena_ref scratch
+      ) {
+        struct body_impulse {
+          vec3   push, turn;
+          fp64   work, give; // of the group whose first body this is
+          uint32 body;
+        };
+        // the moving bodies on these contacts, in the order they are met
+        body_impulse *on    = scratch.push_array<body_impulse>( 2 * count );
+        uint32       *place = scratch.push_array<uint32>( w.body_count );
+        uint32        met   = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          place[shape[i].a] = place[shape[i].b] = no_body;
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          for( const uint32 of : { shape[i].a, shape[i].b } ) {
+            if( place[of] == no_body && w.bodies[of].inverse_mass > 0 ) {
+              place[of] = met;
+              on[met++] = body_impulse{ vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), 0, 0, of };
+            }
+          }
+        }
+        algo::disjoint_sets sets = algo::make_disjoint_sets( met, scratch );
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 a = place[shape[i].a], b = place[shape[i].b];
+          if( a != no_body && b != no_body ) {
+            algo::join( sets, a, b );
+          }
+        }
+        algo::flatten( sets );
+        const uint32 *group = sets.root.data;
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32      a = place[shape[i].a], b = place[shape[i].b];
+          const body       &ba = w.bodies[shape[i].a], &bb = w.bodies[shape[i].b];
+          const impulse_sum p   = sum_of( shape[i], held[i], h );
+          fp64             &all = on[group[a != no_body ? a : b]].work;
+          all += p.gaps + dot( p.push, ba.velocity - bb.velocity ) +
+                 dot( p.on_a, ba.angular_velocity ) + dot( p.on_b, bb.angular_velocity );
+          if( a != no_body ) {
+            on[a].push = on[a].push + p.push;
+            on[a].turn = on[a].turn + p.on_a;
+          }
+          if( b != no_body ) {
+            on[b].push = on[b].push - p.push;
+            on[b].turn = on[b].turn + p.on_b;
+          }
+        }
+        for( uint32 i = 0; i < met; ++i ) {
+          const body &b = w.bodies[on[i].body];
+          on[group[i]].give += dot( on[i].push, on[i].push ) * b.inverse_mass +
+                               dot( on[i].turn, b.inverse_inertia * on[i].turn );
+        }
+        for( uint32 i = 0; i < met; ++i ) { // from here on, work is the share to take away
+          body_impulse &o = on[i];
+          if( group[i] == i ) {
+            o.work = o.work > 0 && o.give > 0 ? std::fmin( o.work / o.give, 1.0 ) : 0;
+          }
+          body      &b       = w.bodies[o.body];
+          const fp64 less    = on[group[i]].work;
+          b.velocity         = b.velocity - o.push * ( less * b.inverse_mass );
+          b.angular_velocity = b.angular_velocity - b.inverse_inertia * ( o.turn * less );
+        }
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 a = place[shape[i].a], b = place[shape[i].b];
+          scale_impulses( held[i], shape[i].count, 1 - on[group[a != no_body ? a : b]].work );
+        }
       }
 
       // One pass over a contact: its friction stops the slide within what the points push, then
@@ -61152,6 +61341,17 @@ namespace styx {
           push_pair( a, b, c.tangent[k], ja, jb, held - g.drag[k] );
           g.drag[k] = held;
         }
+        for( int k = 0; k < 3; ++k ) {
+          const fp64 bound = couple_arm( c, k ) * g.all;
+          if( bound > 0 || g.turn[k] != 0 ) {
+            const vec3 &axis = couple_axis( c, k );
+            const fp64  give = dot( axis, ( a.inverse_inertia + b.inverse_inertia ) * axis );
+            const fp64  spin = dot( axis, a.angular_velocity - b.angular_velocity );
+            const fp64  held = std::fmin( std::fmax( g.turn[k] - spin / give, -bound ), bound );
+            turn_pair( a, b, axis, held - g.turn[k] );
+            g.turn[k] = held;
+          }
+        }
         for( uint32 k = 0; k < c.count; ++k ) {
           const vec3 &ja = c.turn[k][0], &jb = c.turn[k][1];
           const fp64  gap    = std::fmax( c.push[k].c0, 0.0 );
@@ -61163,18 +61363,34 @@ namespace styx {
         }
       }
 
-      // Gives the bodies on contacts that were pushed unequally their velocities anew: from where
-      // they would go by themselves and each contact's shared force, then in uneven_passes passes
-      // over those contacts. Joined bodies keep theirs and get the difference. by_joint is null in
-      // a world without joints. contact: per pair, the world's contact. Returns whether any were.
-      // Takes 10 bytes per body, and 2.2 KB per such contact, from scratch.
+      // Gives a body the velocity of its move back where the passes left it more than twice as fast
+      // as that, and as it would go by itself. A few of them don't find the forces on a stone that
+      // is pressed between a heavy body and the ground, say, and would shoot it out.
+      inline void hold_back(
+        world &w, uint32 i, const step_rows &s, const avbd_start &st, fp64 h
+      ) {
+        constexpr fp64    slack = 2; // m/s
+        body             &b     = w.bodies[i];
+        const body_travel d     = travel_of( w, i, s, st );
+        const fp64        now   = len( b.velocity ) + len( b.angular_velocity ) * b.bound;
+        if( now > 2 * std::fmax( d.free, d.took ) / h + slack ) {
+          b.velocity         = st.moved[i] / h;
+          b.angular_velocity = st.turned[i] / h;
+        }
+      }
+
+      // Gives the bodies that mark_uneven finds their velocities anew: from where they would go by
+      // themselves and each contact's shared force, then in uneven_passes passes over those
+      // contacts. Joined bodies keep theirs and get the difference. by_joint is null in a world
+      // without joints. contact: per pair, the world's contact. Returns whether any were. Takes 14
+      // bytes per body, and 2.4 KB per such contact, from scratch.
       inline bool even_velocities(
         world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
         const moved_points &points, const avbd_contact_memory *memory, const uint32 *contact,
         uint32 count, const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h,
         mem::arena_ref scratch
       ) {
-        const uint8 *uneven = mark_uneven( w, s, st, count, t, h, scratch );
+        const uint8 *uneven = mark_uneven( w, touched, s, st, count, t, h, scratch );
         if( uneven == nullptr ) {
           return false;
         }
@@ -61208,11 +61424,20 @@ namespace styx {
           held[q]        = share_force( w, c, s.forces[pair[q]], afresh, h );
           held[q].record = q;
         }
+        lower_groups( w, shape, held, kept, h, scratch );
         // back and forth, so that a push gets through a row of bodies either way
         for( uint32 pass = 0; pass < t.uneven_passes; ++pass ) {
           for( uint32 i = 0; i < kept; ++i ) {
             held_contact &g = held[pass % 2 == 0 ? i : kept - 1 - i];
             hold_contact( w, shape[g.record], g, h );
+          }
+        }
+        for( uint32 q = 0; q < kept; ++q ) {
+          for( const uint32 i : { shape[q].a, shape[q].b } ) {
+            const bool joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
+            if( w.bodies[i].inverse_mass > 0 && !joined ) {
+              hold_back( w, i, s, st, h );
+            }
           }
         }
         return true;
