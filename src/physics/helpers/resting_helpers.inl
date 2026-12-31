@@ -205,14 +205,19 @@ namespace styx {
       }
 
       // Those that a body which was hit, not searched for yet, has a contact set aside with, and so
-      // on.
+      // on. The other body may be gone, as move_grid wakes nothing when it removes: then its slot
+      // may be another's by now, which the blow doesn't reach.
       inline void raise_neighbours( world &w, raised_bodies &r ) {
         for( uint32 k = r.done; k < r.count; ++k ) {
           const uint32 i = r.slots[k];
           for( uint32 at = w.resting.first[i]; at != no_contact && r.up[i] == 3;
                at        = next_resting( w, at, i ) ) {
-            const contact_key &c = w.resting.items[at].contact.key;
-            raise_island( w, r, c.a == i ? c.b : c.a, true );
+            const contact_key &c          = w.resting.items[at].contact.key;
+            const uint32       other      = c.a == i ? c.b : c.a;
+            const uint32       generation = c.a == i ? c.generation_b : c.generation_a;
+            if( w.bodies[other].generation == generation ) {
+              raise_island( w, r, other, true );
+            }
           }
         }
       }

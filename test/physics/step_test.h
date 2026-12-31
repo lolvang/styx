@@ -1348,5 +1348,38 @@ namespace styx {
         CHECK( apart < 1e-9 );
       }
     }
+
+    // A static body that a sleeper rests on is taken away without waking it, as the grid does with
+    // what leaves, and another body gets its slot. The contact that was set aside with the one
+    // that is gone is no contact with the newcomer: a hit on the sleeper doesn't wake the newcomer,
+    // which is far away, and gives the contact back.
+    TEST_CASE( "physics_step_removed_support_is_not_the_newcomer" ) {
+      step_scene s( 8 );
+      s.add_ground();
+      const body_id shelf =
+        s.add( geo::make_box( vec3( 0, 3, 0 ), quat::identity(), vec3( 1, 0.1, 1 ) ), 0 );
+      const body_id cube = s.add_cube( vec3( 0, 3.6, 0 ) );
+      s.run( 60 );
+      REQUIRE( s.at( cube ).asleep );
+      REQUIRE( s.w.resting.held == 1 );
+      ph::remove_listed( s.w, &shelf, 1, false, s.scratch );
+      const body_id away = s.add_cube( vec3( 20, 0.5, 0 ) );
+      REQUIRE( away.slot == shelf.slot );
+      s.run( 60 );
+      REQUIRE( s.at( away ).asleep );
+      REQUIRE( s.at( cube ).asleep );
+      const body_id ball    = s.add_ball_at( vec3( 0, 4.5, 0 ), 1000 );
+      s.at( ball ).velocity = vec3( 0, -8, 0 );
+      bool woke = false, both = false;
+      for( uint32 i = 0; i < 10; ++i ) {
+        s.run( 1 );
+        woke = woke || !s.at( cube ).asleep;
+        both = both || !s.at( away ).asleep;
+      }
+      CHECK( woke );
+      CHECK_FALSE( both );
+      CHECK( s.w.resting.held == 1 ); // the newcomer's with the ground
+      CHECK( len( s.at( away ).position - vec3( 20, 0.5, 0 ) ) < 1e-3 );
+    }
   } // namespace physics_test
 } // namespace styx
