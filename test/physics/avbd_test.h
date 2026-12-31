@@ -652,6 +652,36 @@ namespace styx {
       }
     }
 
+    // Cubes that spin fast land on a floor without friction and bounce all the way. Such a bounce
+    // keeps the energy, also when the body turns 19 degrees in the step.
+    TEST_CASE( "physics_avbd_spinning_bounce_keeps_energy" ) {
+      xor_shift::Rng32 rng( 3 );
+      uint32           hits = 0, gained = 0;
+      fp64             total = 0;
+      for( uint32 k = 0; k < 60; ++k ) {
+        avbd_scene s( 2 );
+        s.w.gravity = vec3( 0, 0, 0 );
+        s.add_ground();
+        const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -1, 1 ), z = rng.drand( -1, 1 );
+        const vec3 at( 0, 1.2 + rng.drand( 0, 1 ), 0 );
+        body &cube    = s.add( geo::make_box( at, norm( quat( x, y, z, 1 ) ), vec3( 0.5 ) ), 1000 );
+        cube.velocity = vec3( 0, rng.drand( -8, -4 ), 0 );
+        cube.angular_velocity  = norm( vec3( y, z, x ) ) * 20;
+        cube.restitution       = 1;
+        cube.friction          = 0;
+        s.w.bodies[0].friction = 0;
+        const fp64 before      = s.energy();
+        s.run( 40 );
+        const fp64 kept = s.energy() / before;
+        hits += cube.velocity.y > 0 ? 1 : 0;
+        gained += kept > 1.1 ? 1 : 0;
+        total += kept;
+      }
+      CHECK( hits == 60 );
+      CHECK( gained == 0 );
+      CHECK( std::fabs( total / 60 - 1 ) < 0.03 );
+    }
+
     // The threshold is the world's: a ball that lands at 3 m/s bounces only when it is lower.
     TEST_CASE( "physics_restitution_threshold" ) {
       for( int solver = 0; solver < 2; ++solver ) {

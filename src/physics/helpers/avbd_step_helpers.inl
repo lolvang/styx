@@ -528,7 +528,7 @@ namespace styx {
         }
         for( uint32 pass = 0; pass < from.o->tuning.restitution_passes; ++pass ) {
           for( uint32 i = 0; i < kept; ++i ) {
-            rows[i].pushed = bounce( w, st, rows[i].point, rows[i].pushed );
+            rows[i].pushed = bounce( w, rows[i].point, rows[i].pushed );
           }
         }
         for( uint32 i = 0; i < kept; ++i ) {

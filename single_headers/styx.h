@@ -59324,18 +59324,18 @@ namespace styx {
       };
 
       // Gives the point its bounce by an impulse, with `pushed` its normal impulse so far, held to
-      // push only. Returns the new one.
-      inline fp64 bounce( world &w, const avbd_start &st, const bounce_point &p, fp64 pushed ) {
+      // push only. Returns the new one. The arms are the step's start's, as the approach speed's,
+      // the spins and the inertias are (turn_spins comes after). With arms turned to the end, a
+      // cube that spun fast came off the ground with a tenth more energy than it had.
+      inline fp64 bounce( world &w, const bounce_point &p, fp64 pushed ) {
         body      &ba = w.bodies[p.a];
         body      &bb = w.bodies[p.b];
-        const vec3 ra = rotate( p.arm_a, ba.rotation * conj( st.rotation[p.a] ) );
-        const vec3 rb = rotate( p.arm_b, bb.rotation * conj( st.rotation[p.b] ) );
         const fp64 vn = dot(
-          p.normal, ( ba.velocity + cross( ba.angular_velocity, ra ) ) -
-                      ( bb.velocity + cross( bb.angular_velocity, rb ) )
+          p.normal, ( ba.velocity + cross( ba.angular_velocity, p.arm_a ) ) -
+                      ( bb.velocity + cross( bb.angular_velocity, p.arm_b ) )
         );
-        const vec3 ja    = cross( ra, p.normal );
-        const vec3 jb    = cross( rb, p.normal );
+        const vec3 ja    = cross( p.arm_a, p.normal );
+        const vec3 jb    = cross( p.arm_b, p.normal );
         const fp64 mass  = effective_mass( ba, bb, ja, jb );
         const fp64 held  = std::fmax( pushed + ( -p.restitution * p.approach - vn ) * mass, 0.0 );
         const fp64 apply = held - pushed;
@@ -65572,7 +65572,7 @@ namespace styx {
         }
         for( uint32 pass = 0; pass < from.o->tuning.restitution_passes; ++pass ) {
           for( uint32 i = 0; i < kept; ++i ) {
-            rows[i].pushed = bounce( w, st, rows[i].point, rows[i].pushed );
+            rows[i].pushed = bounce( w, rows[i].point, rows[i].pushed );
           }
         }
         for( uint32 i = 0; i < kept; ++i ) {
