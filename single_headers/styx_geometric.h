@@ -34455,6 +34455,16 @@ namespace styx {
         return u;
       }
 
+      inline uint32 hull_before( const hull_dataf &h, uint32 v, uint32 u ) {
+        const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+        for( uint32 k = b; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == u ) {
+            return h.vertex_neighbours[k > b ? k - 1 : e - 1];
+          }
+        }
+        return u;
+      }
+
       inline uint32 hull_face( const hull_dataf &h, uint32 f, uint32 *ids ) {
         uint32       u     = h.face_edges[2 * f];
         uint32       v     = h.face_edges[2 * f + 1];
@@ -38245,6 +38255,9 @@ namespace styx {
     // refine_mean_width's), and its volume and area are the base's. One base can have a copy per
     // radius in use, each shared by any number of shapes; radius 0 gives an exact copy.
     //
+    // Moving the vertices rounds them anew, so the copy of a lean hull lowers the corners of its
+    // split faces again, as the build does: support queries on it are as good as on the base.
+    //
     // The copy has new vertices (and, for the polygon layouts, plane offsets) in `out` and shares
     // everything else with the base: its normals, faces and adjacency, so the base's memory must
     // outlive it. The work walks the faces and edges as shape_mass_properties does, for the volume
@@ -39640,6 +39653,64 @@ namespace styx {
         return r;
       }
 
+      inline vec3 hull_face_normal( const hull_data &h, uint32 f ) { return h.normals[f]; }
+      inline vec3 hull_face_normal( const hull_dataf &h, uint32 f ) {
+        return vec3( h.nx[f], h.ny[f], h.nz[f] );
+      }
+
+      // Lowers the split pieces' own corners again after the lean hull h's vertices have been
+      // rounded anew to x, y and z, in T's rounding (fp32 or fp64), parents first, as the double
+      // build did (hull_split_form), then refreshes the padding. h gives the faces, whose normal
+      // the pieces keep.
+      //
+      // A piece has 3 or 4 corners (hull_piece_most). From its first edge u -> v: the third corner
+      // is the neighbour after u round v, and the last the neighbour before v round u, which is
+      // the third on a triangle. Its parent lies across the chord u -> last, so its corners run u,
+      // last, the neighbour after u round last, ..., the neighbour before last round u: on a
+      // triangle parent the same corner twice. Each pair of scans is independent.
+      template <class Hull, class T>
+      inline void hull_lower_corners( const Hull &h, T *x, T *y, T *z ) {
+        static_assert( hull_piece_most == 4, "a piece's corners are found directly" );
+        const bool to_fp32 = sizeof( T ) == sizeof( fp32 );
+        uint32     ring[4], par[4];
+        vec3       others[2];
+        for( uint32 q = h.piece_first; q < h.face_count; ++q ) {
+          ring[0]         = h.face_edges[2 * q];
+          ring[1]         = h.face_edges[2 * q + 1];
+          ring[2]         = hull_after( h, ring[1], ring[0] );
+          const uint32 l  = hull_before( h, ring[0], ring[1] );
+          const uint32 n  = l == ring[2] ? 3 : 4;
+          ring[3]         = l;
+          par[0]          = ring[0];
+          par[1]          = l;
+          par[2]          = hull_after( h, l, ring[0] );
+          par[3]          = hull_before( h, ring[0], l );
+          const uint32 pn = par[3] == par[2] ? 3 : 4;
+          const uint32 ia = ring[0], ib = ring[n - 1];
+          const vec3   a( x[ia], y[ia], z[ia] ), b( x[ib], y[ib], z[ib] );
+          const vec3   normal = hull_face_normal( h, q );
+          uint32       no     = 0;
+          for( uint32 i = 0; i < pn; ++i ) {
+            if( par[i] != ia && par[i] != ib ) {
+              others[no++] = vec3( x[par[i]], y[par[i]], z[par[i]] );
+            }
+          }
+          const hull_chord_planes cp = hull_chord_planes_of( a, b, others, no, normal );
+          for( uint32 i = 1; i + 1 < n; ++i ) {
+            const uint32 v = ring[i];
+            const vec3   p = hull_lower_point( vec3( x[v], y[v], z[v] ), cp, normal, to_fp32 );
+            x[v]           = T( p.x );
+            y[v]           = T( p.y );
+            z[v]           = T( p.z );
+          }
+        }
+        for( uint32 v = h.vertex_count; v < h.padded_count; ++v ) {
+          x[v] = x[0];
+          y[v] = y[0];
+          z[v] = z[0];
+        }
+      }
+
       // The fp32 lean hull of an fp64 one, into out: the vertices and normals rounded, the split
       // pieces' corners lowered again in fp32, the start table and counts copied. The adjacency
       // (face edges, neighbours, corners across) is copied, or shared when it is already in out.
@@ -39671,55 +39742,12 @@ namespace styx {
         }
         STYX_HOOK_LEAN_PHASE( 0 );
         if( h.piece_first != 0 ) {
-          // The pieces' own corners lowered again in fp32's rounding, parents first, as the
-          // double build did (hull_split_form); the pieces keep their face's normal.
-          // A piece has 3 or 4 corners (hull_piece_most). From its first edge u -> v: the
-          // third corner is the neighbour after u round v, and the last the neighbour before v
-          // round u, which is the third on a triangle. Its parent lies across the chord u -> last,
-          // so its corners run u, last, the neighbour after u round last, ..., the neighbour before
-          // last round u: on a triangle parent the same corner twice. Each pair of scans is
-          // independent.
-          static_assert( hull_piece_most == 4, "a piece's corners are found directly" );
-          uint32 ring[4], par[4];
-          vec3   others[2];
-          for( uint32 q = h.piece_first; q < h.face_count; ++q ) {
-            ring[0]         = h.face_edges[2 * q];
-            ring[1]         = h.face_edges[2 * q + 1];
-            ring[2]         = hull_after( h, ring[1], ring[0] );
-            const uint32 l  = hull_before( h, ring[0], ring[1] );
-            const uint32 n  = l == ring[2] ? 3 : 4;
-            ring[3]         = l;
-            par[0]          = ring[0];
-            par[1]          = l;
-            par[2]          = hull_after( h, l, ring[0] );
-            par[3]          = hull_before( h, ring[0], l );
-            const uint32 pn = par[3] == par[2] ? 3 : 4;
-            const uint32 ia = ring[0], ib = ring[n - 1];
-            const vec3   a( x[ia], y[ia], z[ia] ), b( x[ib], y[ib], z[ib] );
-            uint32       no = 0;
-            for( uint32 i = 0; i < pn; ++i ) {
-              if( par[i] != ia && par[i] != ib ) {
-                others[no++] = vec3( x[par[i]], y[par[i]], z[par[i]] );
-              }
-            }
-            const hull_chord_planes cp = hull_chord_planes_of( a, b, others, no, h.normals[q] );
-            for( uint32 i = 1; i + 1 < n; ++i ) {
-              const uint32 c = ring[i];
-              const vec3   p = hull_lower_point( vec3( x[c], y[c], z[c] ), cp, h.normals[q], true );
-              x[c]           = fp32( p.x );
-              y[c]           = fp32( p.y );
-              z[c]           = fp32( p.z );
-            }
-          }
+          hull_lower_corners( h, x, y, z );
           bound = 0;
-          for( uint32 k = 0; k < h.padded_count; ++k ) {
-            const uint32 w  = k < h.vertex_count ? k : 0;
-            x[k]            = x[w];
-            y[k]            = y[w];
-            z[k]            = z[w];
-            const fp32 c[3] = { std::fabs( x[k] ), std::fabs( y[k] ), std::fabs( z[k] ) };
-            for( int j = 0; j < 3; ++j ) {
-              bound = c[j] > bound ? c[j] : bound;
+          for( uint32 v = 0; v < h.padded_count; ++v ) {
+            const fp32 c[3] = { std::fabs( x[v] ), std::fabs( y[v] ), std::fabs( z[v] ) };
+            for( int k = 0; k < 3; ++k ) {
+              bound = c[k] > bound ? c[k] : bound;
             }
           }
         }
@@ -45359,9 +45387,15 @@ namespace styx {
       const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
       hull_data                   *c = out.push<hull_data>();
       *c                             = h;
-      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
-      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
-      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      fp64 *x                        = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      fp64 *y                        = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      fp64 *z                        = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      if( h.piece_first != 0 ) {
+        helpers::hull_lower_corners( h, x, y, z ); // the move rounded them anew
+      }
+      c->x = x;
+      c->y = y;
+      c->z = z;
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
         c->solid      = t.solid;
@@ -45406,10 +45440,16 @@ namespace styx {
       const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
       hull_dataf                  *c = out.push<hull_dataf>();
       *c                             = h;
-      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
-      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
-      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
-      c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
+      fp32 *x                        = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      fp32 *y                        = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      fp32 *z                        = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      if( h.piece_first != 0 ) {
+        helpers::hull_lower_corners( h, x, y, z ); // the move rounded them anew
+      }
+      c->x     = x;
+      c->y     = y;
+      c->z     = z;
+      c->bound = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
         c->solid      = t.solid;

@@ -3133,5 +3133,42 @@ namespace styx {
       INFO( "the highest corner is " << most << " steps above its plane" );
       CHECK( above == 0 );
     }
+
+    // A rounded copy of a float hull answers a support query as well as its base does: the climb
+    // over its edges ends at the vertex a scan of them all finds. The build sees to that by
+    // lowering the corners of the pieces of a split face until none stands over a chord, in the
+    // storage's own rounding. The copy moves every vertex, which rounds each anew, so it has to
+    // lower them again, or the climb stops short on a face that isn't square to an axis.
+    //
+    // A prism on an egg of 128 corners, lopsided so that rounding moves its centre of mass, with
+    // its caps in planes x - 3 y = c and every corner on a grid, so that the caps are flat to the
+    // bit in the base.
+    TEST_CASE( "hull: a rounded copy of a float hull climbs as its base" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 77 );
+      constexpr int      sides = 128;
+      vec3f              points[2 * sides];
+      const fp64         grid = 4096;
+      for( int i = 0; i < sides; ++i ) {
+        const fp64 t      = 2 * M_PI * i / sides;
+        const fp64 wide   = cos( t ) > 0 ? 1.5 : 1;
+        const fp64 u      = std::round( wide * cos( t ) * grid ) / grid;
+        const fp64 w      = std::round( sin( t ) * grid ) / grid;
+        points[2 * i]     = vec3f( fp32( 3 * u - 0.375 ), fp32( u + 1.125 ), fp32( w ) );
+        points[2 * i + 1] = vec3f( fp32( 3 * u + 0.375 ), fp32( u - 1.125 ), fp32( w ) );
+      }
+      quickhull_options qh;
+      qh.tolerance                 = 0;
+      const hull_dataf_placed base = make_hull_dataf( points, 2 * sides, a, s, qh );
+      REQUIRE( base.hull->piece_first != 0 ); // the caps are split
+      CHECK( float_support_shorts( *base.hull, rng ) == 0 );
+      const fp64 radii[3] = { 0.015625, 0.25, 0.5 };
+      uint32     shorts   = 0;
+      for( int i = 0; i < 3; ++i ) {
+        const hull_dataf_placed copy = hull_rounded_copy( base, radii[i], a, s );
+        shorts += float_support_shorts( *copy.hull, rng );
+      }
+      CHECK( shorts == 0 );
+    }
   } // namespace hull_test
 } // namespace styx

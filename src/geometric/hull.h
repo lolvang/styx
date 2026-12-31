@@ -597,6 +597,9 @@ namespace styx {
     // refine_mean_width's), and its volume and area are the base's. One base can have a copy per
     // radius in use, each shared by any number of shapes; radius 0 gives an exact copy.
     //
+    // Moving the vertices rounds them anew, so the copy of a lean hull lowers the corners of its
+    // split faces again, as the build does: support queries on it are as good as on the base.
+    //
     // The copy has new vertices (and, for the polygon layouts, plane offsets) in `out` and shares
     // everything else with the base: its normals, faces and adjacency, so the base's memory must
     // outlive it. The work walks the faces and edges as shape_mass_properties does, for the volume

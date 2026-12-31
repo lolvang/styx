@@ -76,6 +76,16 @@ namespace styx {
         return u;
       }
 
+      inline uint32 hull_before( const hull_dataf &h, uint32 v, uint32 u ) {
+        const uint32 b = h.vertex_first[v], e = h.vertex_first[v + 1];
+        for( uint32 k = b; k < e; ++k ) {
+          if( h.vertex_neighbours[k] == u ) {
+            return h.vertex_neighbours[k > b ? k - 1 : e - 1];
+          }
+        }
+        return u;
+      }
+
       inline uint32 hull_face( const hull_dataf &h, uint32 f, uint32 *ids ) {
         uint32       u     = h.face_edges[2 * f];
         uint32       v     = h.face_edges[2 * f + 1];

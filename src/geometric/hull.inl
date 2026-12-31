@@ -1053,9 +1053,15 @@ namespace styx {
       const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
       hull_data                   *c = out.push<hull_data>();
       *c                             = h;
-      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
-      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
-      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      fp64 *x                        = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      fp64 *y                        = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      fp64 *z                        = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      if( h.piece_first != 0 ) {
+        helpers::hull_lower_corners( h, x, y, z ); // the move rounded them anew
+      }
+      c->x = x;
+      c->y = y;
+      c->z = z;
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
         c->solid      = t.solid;
@@ -1100,10 +1106,16 @@ namespace styx {
       const helpers::rounded_shift t = helpers::rounded_shift_of( h, radius, scratch );
       hull_dataf                  *c = out.push<hull_dataf>();
       *c                             = h;
-      c->x                           = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
-      c->y                           = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
-      c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
-      c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
+      fp32 *x                        = helpers::shifted_coords( h.x, h.padded_count, t.s.x, out );
+      fp32 *y                        = helpers::shifted_coords( h.y, h.padded_count, t.s.y, out );
+      fp32 *z                        = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
+      if( h.piece_first != 0 ) {
+        helpers::hull_lower_corners( h, x, y, z ); // the move rounded them anew
+      }
+      c->x     = x;
+      c->y     = y;
+      c->z     = z;
+      c->bound = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
       if( h.dimension == 3 ) {
         c->mean_width = t.mean_width;
         c->solid      = t.solid;
