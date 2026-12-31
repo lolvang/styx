@@ -85,7 +85,8 @@ namespace styx {
 
     // Where a ray from `from` to `from + move` enters a shape, radius included. A ray that starts
     // inside overlaps. Exact to rounding for flat sides and spheres, within about 1e-9 m on other
-    // curved ones. Rays that only graze a shape may go either way.
+    // curved ones, and as much more for each metre between `from` and the shape's position. Rays
+    // that only graze a shape may go either way.
     // Of a combined shape it is the part met first, the lowest of those met at once.
     ray_res cast_ray( const vec3 &from, const vec3 &move, const shape &s );
   } // namespace geometric

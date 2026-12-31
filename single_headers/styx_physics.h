@@ -37286,7 +37286,8 @@ namespace styx {
 
     // Where a ray from `from` to `from + move` enters a shape, radius included. A ray that starts
     // inside overlaps. Exact to rounding for flat sides and spheres, within about 1e-9 m on other
-    // curved ones. Rays that only graze a shape may go either way.
+    // curved ones, and as much more for each metre between `from` and the shape's position. Rays
+    // that only graze a shape may go either way.
     // Of a combined shape it is the part met first, the lowest of those met at once.
     ray_res cast_ray( const vec3 &from, const vec3 &move, const shape &s );
   } // namespace geometric
@@ -37551,13 +37552,20 @@ namespace styx {
       const shape_motion still = { none, none, 0 };
       cast_options       o;
       // On the surface to rounding. A round goes all the way to the plane that the last one found,
-      // which on a flat side is the side itself.
+      // which on a flat side is the side itself. A curved one bends away from it, by far more than
+      // the touch where the ray only grazes it and the rest of the way is long: then the ray stays
+      // where it stopped, which is near enough.
       o.touch = 1e-9 * ( 1 + len( from - s.position ) );
       const cast_res c =
         helpers::advance( make_point( from ), shape_motion{ move, none, 0 }, s, still, o, 0, none );
-      fp64 time = c.time;
-      if( c.status == cast_touches ) { // the rest of the way, to the plane where it stopped
-        time = std::fmin( time + c.distance / -dot( move, c.normal ), 1.0 );
+      fp64       time    = c.time;
+      const fp64 closing = -dot( move, c.normal );
+      if( c.status == cast_touches && closing > 0 ) { // the rest, to the plane where it stopped
+        const fp64 there = std::fmin( time + c.distance / closing, 1.0 );
+        const bool brief = std::fabs( there - time ) * len( move ) <= 16 * o.touch;
+        if( brief || distance( make_point( from + move * there ), s ).distance <= o.touch ) {
+          time = there;
+        }
       }
       return ray_res{ c.status, 0, time, from + move * time, c.normal };
     }

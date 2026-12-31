@@ -162,6 +162,38 @@ namespace styx {
       CHECK( inside > 5 );
     }
 
+    // Rays that pass a rounded side within a hair of its tangent. A hit is on the surface, however
+    // long the ray and slight the angle.
+    TEST_CASE( "cast_ray: a ray that grazes a rounded side" ) {
+      xor_shift::Rng32 rng( 5 );
+      const fp64       round = 0.5;
+      const quat       lying = quat::rotation_z( 1.5707963267948966 );
+      const vec3       none( 0, 0, 0 );
+      const shape      shapes[] =
+        { make_segment( none, lying, 1.0, round ), make_cylinder( none, lying, 1.0, round ),
+          make_box( none, quat::identity(), vec3( 1, 0.3, 0.3 ), round ) };
+      uint32 hits  = 0;
+      fp64   worst = 0;
+      for( uint32 i = 0; i < 3000; ++i ) {
+        const uint32 kind   = i % 3;
+        const fp64   length = i % 2 == 0 ? 4 : 100;
+        const fp64   turn   = rng.drand( 0, 6.28 );
+        const fp64   off    = std::pow( 10.0, rng.drand( -12, -7 ) ) * ( i % 4 < 2 ? -1 : 1 );
+        const vec3   out( 0, std::cos( turn ), std::sin( turn ) );
+        const vec3   middle =
+          kind < 2 ? none : vec3( 0, std::copysign( 0.3, out.y ), std::copysign( 0.3, out.z ) );
+        const vec3 way  = norm( vec3( rng.drand( -0.2, 0.2 ), -out.z, out.y ) );
+        const vec3 from = middle + out * ( round + off ) - way * ( rng.drand( 0.2, 0.8 ) * length );
+        const ray_res r = cast_ray( from, way * length, shapes[kind] );
+        if( r.status == cast_touches ) {
+          ++hits;
+          worst = std::fmax( worst, nearest_surface( r.at, shapes[kind] ).distance );
+        }
+      }
+      CHECK( hits > 1500 );
+      CHECK( worst < 1e-7 );
+    }
+
     // The closed forms of spheres and boxes against the search that all other shapes take.
     TEST_CASE( "cast_ray: spheres and boxes against the general search" ) {
       mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
