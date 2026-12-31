@@ -444,6 +444,40 @@ namespace styx {
       CHECK( fastest < 12 );
     }
 
+    // A ball of 7.6 tonnes rolls at 6.5 m/s over a leg that lies on the ground, two limbs of a few
+    // kg and a joint: it may drag them along, but not shoot them out. What the iterations leave on
+    // a limb pressed between the two is much too large, and gave one in 40 more than 40 m/s, up to
+    // 270. A few still get 20 to 35, as the ball climbs them.
+    TEST_CASE( "physics_avbd_rolled_over_leg" ) {
+      split_mix::Rng64 rng( 5 );
+      int              flung = 0;
+      for( int i = 0; i < 200; ++i ) {
+        avbd_scene s( 4 );
+        s.dt = i % 2 == 0 ? 1.0 / 60 : 1.0 / 20;
+        s.add_ground();
+        const fp64 angle = rng.drand( 0, half_turn );
+        const vec3 along( std::cos( angle ), 0, std::sin( angle ) );
+        const quat lying =
+          norm( quat::rotation( vec3( 0, 1, 0 ), -angle ) ) * quat::rotation_z( 0.5 * half_turn );
+        const vec3  knee( rng.drand( -0.3, 0.3 ), 0.06, rng.drand( -0.4, 0.4 ) );
+        const body &thigh =
+          s.add( geo::make_segment( knee - along * 0.2, lying, 0.15, 0.06 ), 1000 );
+        const body &shin =
+          s.add( geo::make_segment( knee + along * 0.2, lying, 0.15, 0.05 ), 1000 );
+        add_ball( s.w, id_of_body( s.w, 1 ), id_of_body( s.w, 2 ), knee );
+        body &ball            = s.add( geo::make_sphere( vec3( -1.6, 0.9, 0 ), 0.9 ), 2500 );
+        ball.velocity         = vec3( 6.5, 0, 0 );
+        ball.angular_velocity = vec3( 0, 0, -6.5 / 0.9 );
+        fp64 fastest          = 0;
+        for( fp64 t = 0; t < 1; t += s.dt ) {
+          s.run( 1 );
+          fastest = std::fmax( fastest, std::fmax( len( thigh.velocity ), len( shin.velocity ) ) );
+        }
+        flung += fastest < 40 ? 0 : 1;
+      }
+      CHECK( flung == 0 );
+    }
+
     // Plates that land flat on the ground while they slide, one or a stack, lose the speed that
     // friction can take: its share of what they weigh and of the speed they land with. Forces
     // raised too often in the landing would pass what it needs, fall back to none, and leave the

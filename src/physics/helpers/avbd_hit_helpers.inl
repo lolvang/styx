@@ -420,26 +420,33 @@ namespace styx {
         }
       }
 
-      // Gives a body the velocity of its move back where the passes left it more than twice as fast
-      // as that, and as it would go by itself. A few of them don't find the forces on a stone that
-      // is pressed between a heavy body and the ground, say, and would shoot it out.
+      // A body's velocity and turning speed as the iterations left them.
+      struct solved_speed {
+        vec3 velocity, angular;
+      };
+
+      // Gives a body the velocity that the iterations gave it back where the passes left it more
+      // than twice as fast as its move, and as it would go by itself. A few of them don't find the
+      // forces on a stone or a limb that is pressed between a heavy body and the ground, say, and
+      // would shoot it out.
       inline void hold_back(
-        world &w, uint32 i, const step_rows &s, const avbd_start &st, fp64 h
+        world &w, uint32 i, const solved_speed &solved, const step_rows &s, const avbd_start &st,
+        fp64 h
       ) {
         constexpr fp64    slack = 2; // m/s
         body             &b     = w.bodies[i];
         const body_travel d     = travel_of( w, i, s, st );
         const fp64        now   = len( b.velocity ) + len( b.angular_velocity ) * b.bound;
         if( now > 2 * std::fmax( d.free, d.took ) / h + slack ) {
-          b.velocity         = st.moved[i] / h;
-          b.angular_velocity = st.turned[i] / h;
+          b.velocity         = solved.velocity;
+          b.angular_velocity = solved.angular;
         }
       }
 
       // Gives the bodies that mark_uneven finds their velocities anew: from where they would go by
       // themselves and each contact's shared force, then in uneven_passes passes over those
       // contacts. Joined bodies keep theirs and get the difference. by_joint is null in a world
-      // without joints. contact: per pair, the world's contact. Returns whether any were. Takes 14
+      // without joints. contact: per pair, the world's contact. Returns whether any were. Takes 78
       // bytes per body, and 2.4 KB per such contact, from scratch.
       inline bool even_velocities(
         world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
@@ -451,8 +458,10 @@ namespace styx {
         if( uneven == nullptr ) {
           return false;
         }
-        uint8 *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8        *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
+        solved_speed *solved = scratch.push_array<solved_speed>( w.body_count );
         for( const uint32 i : touched ) {
+          solved[i]         = solved_speed{ w.bodies[i].velocity, w.bodies[i].angular_velocity };
           const bool joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
           if( uneven[i] && !joined ) {
             body &b            = w.bodies[i];
@@ -491,9 +500,8 @@ namespace styx {
         }
         for( uint32 q = 0; q < kept; ++q ) {
           for( const uint32 i : { shape[q].a, shape[q].b } ) {
-            const bool joined = by_joint != nullptr && by_joint->first[i] < by_joint->first[i + 1];
-            if( w.bodies[i].inverse_mass > 0 && !joined ) {
-              hold_back( w, i, s, st, h );
+            if( w.bodies[i].inverse_mass > 0 ) {
+              hold_back( w, i, solved[i], s, st, h );
             }
           }
         }

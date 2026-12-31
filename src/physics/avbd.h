@@ -229,7 +229,8 @@ namespace styx {
     // move, 2.1 KB more where one of them is on a joint, and 2.5 KB per joint. Bodies whose joints
     // or contacts make loops take more: 1 KB per link in a ring, and up to the square of the bodies
     // held together where many touch, 288 bytes for every two. In a step where a joined body is
-    // hit, 1.5 KB more per joint and per contact of joined bodies. It is given back.
+    // hit, 1.5 KB more per joint and per contact of joined bodies. In one where the iterations left
+    // uneven pushes, 78 bytes more per body, and 2.4 KB per contact of such. It is given back.
     //
     // With `threads`, the calling thread's worker in a pool, the pool's threads share the work: the
     // bodies one colour at a time, a colour being bodies that don't touch, and most loops before
