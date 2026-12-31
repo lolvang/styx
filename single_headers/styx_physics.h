@@ -45813,7 +45813,8 @@ namespace styx {
             res = epa_at_face( poly, kept, kept_slot, eps );
           } else {
             // Every face collapsed: rounding left no volume after all.
-            res = epa_flat( p[0], vec3( 0, 1, 0 ), len( hint ) > 0 ? hint : vec3( 0, 1, 0 ) );
+            const vec3 n = len( hint ) > 0 ? hint / len( hint ) : vec3( 0, 1, 0 );
+            res          = epa_flat( p[0], n, n );
           }
           res.converged  = have && converged;
           res.iterations = iterations;
@@ -46231,9 +46232,11 @@ namespace styx {
         }
         if( f == mpr_flat ) {
           r.intersect = mpr_fallback( a, b );
-          r.normal    = s.flat_normal; // no extent across it: no depth
-          r.point_a   = a.position;
-          r.point_b   = a.position;
+          if( r.intersect ) {
+            r.normal  = s.flat_normal; // no extent across it: no depth
+            r.point_a = s.v[1].a;      // any support point lies in that plane
+            r.point_b = s.v[1].b;
+          }
           return r;
         }
         bool inside = false;

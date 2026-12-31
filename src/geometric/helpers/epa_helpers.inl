@@ -409,7 +409,8 @@ namespace styx {
             res = epa_at_face( poly, kept, kept_slot, eps );
           } else {
             // Every face collapsed: rounding left no volume after all.
-            res = epa_flat( p[0], vec3( 0, 1, 0 ), len( hint ) > 0 ? hint : vec3( 0, 1, 0 ) );
+            const vec3 n = len( hint ) > 0 ? hint / len( hint ) : vec3( 0, 1, 0 );
+            res          = epa_flat( p[0], n, n );
           }
           res.converged  = have && converged;
           res.iterations = iterations;

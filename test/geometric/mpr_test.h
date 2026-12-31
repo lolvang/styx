@@ -99,5 +99,35 @@ namespace styx {
       CHECK( p.intersect );
       CHECK( p.distance == 0 );
     }
+
+    // Two rectangles in one plane, a long one and one standing off its side, so that A - B is
+    // flat and the line between the centres doesn't settle it. Apart, the normal is zero as for
+    // every other pair that is apart; overlapping, each point is on its own shape.
+    TEST_CASE( "mpr: the normal and points of flat pairs" ) {
+      const quat  id = quat( 0, 0, 0, 1 );
+      const shape a  = make_rectangle( vec3( 0, 0, 0 ), id, 1, 0.1 );
+
+      // 0.2 from A's side
+      const shape           off   = make_rectangle( vec3( 0.5, 0, 1.3 ), id, 0.1, 1 );
+      const penetration_res apart = mpr_penetration( a, off );
+      CHECK( !mpr_intersect( a, off ) );
+      CHECK( !apart.intersect );
+      CHECK( apart.distance == 0 );
+      CHECK( len( apart.normal ) == 0 );
+
+      // 0.1 over it
+      const shape           b = make_rectangle( vec3( 0.5, 0, 1 ), id, 0.1, 1 );
+      const penetration_res p = mpr_penetration( a, b );
+      CHECK( p.intersect );
+      CHECK( p.distance == 0 );
+      CHECK( fabs( len( p.normal ) - 1 ) < 1e-14 );
+      const vec3 in_a = p.point_a - a.position, in_b = p.point_b - b.position;
+      CHECK(
+        ( fabs( in_a.x ) <= 1 + 1e-12 && fabs( in_a.y ) <= 1e-12 && fabs( in_a.z ) <= 0.1 + 1e-12 )
+      );
+      CHECK(
+        ( fabs( in_b.x ) <= 0.1 + 1e-12 && fabs( in_b.y ) <= 1e-12 && fabs( in_b.z ) <= 1 + 1e-12 )
+      );
+    }
   } // namespace mpr_test
 } // namespace styx
