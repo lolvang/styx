@@ -1019,6 +1019,42 @@ namespace styx {
       }
     }
 
+    // Points on a grid in a cube, or in a plate, off by 1e-13 to 1e-8. That is far more than
+    // rounding, so it takes a larger margin to see them as in one plane, and with the smaller ones
+    // the faces fold over each other.
+    TEST_CASE( "hull: points of a grid with noise give a closed hull" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 5 );
+      vec3               p[340];
+      for( int set = 0; set < 1000; ++set ) {
+        const quat q = norm(
+          quat( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( 0.1, 1 ) )
+        );
+        const usize n     = 150 + usize( set % 190 );
+        const fp64  noise = std::pow( 10.0, rng.drand( -13, -8 ) );
+        const bool  plate = set % 2 == 0;
+        for( usize i = 0; i < n; ++i ) {
+          vec3 c( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          c = vec3( std::round( c.x * 3 ), std::round( c.y * 3 ), std::round( c.z * 3 ) ) / 3;
+          if( plate ) {
+            c.z *= noise;
+          }
+          const vec3 off( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+          p[i] = rotate( c, q ) + off * noise;
+        }
+        geometric::quickhull_options o;
+        o.tolerance          = 0;
+        const convex_hull &h = *make_convex_hull( p, n, a, a, o ).hull;
+        const hull_data   &l = *make_hull_data( p, n, a, a, o ).hull;
+        CAPTURE( set );
+        CHECK( l.dimension == h.dimension );
+        if( l.dimension == 3 ) {
+          CHECK( 2 * ( l.vertex_count + l.face_count ) == l.vertex_first[l.vertex_count] + 4 );
+        }
+        a.reset();
+      }
+    }
+
     inline fp64 hull_area( const convex_hull &h ) {
       fp64 area = 0;
       for( uint32 f = 0; f < h.face_count; ++f ) {

@@ -127,6 +127,9 @@ namespace styx {
         uint32                  forced[fm_forced_room];
         uint32                  forced_count = 0;
         bool level = false; // whether an eye was within rounding (64 eps) of a face's plane
+        // Whether an eye saw no edge to build a fan on. Without rounding there are always three:
+        // the faces have folded over each other, and the build can't go on.
+        bool broken = false;
         uint32                  search; // the current search's mark
         uint32                  born;   // faces made so far
         fp64                    eps;    // a point further than this above a face sees it
@@ -216,7 +219,8 @@ namespace styx {
         // closed loop, each edge's end the next one's start. A face within rounding of the eye's
         // plane (64 eps) that a fan face would lie turned over on goes with the seen ones: that is
         // decided per face once the horizon is known, and the search run again (rare).
-        void find_horizon( uint32 start, const vec3 &eye ) {
+        // False when the mesh is broken.
+        bool find_horizon( uint32 start, const vec3 &eye ) {
           forced_count = 0;
           for( ;; ) {
             search_from( start, eye );
@@ -237,7 +241,8 @@ namespace styx {
               more = force_islands();
             }
             if( !more ) {
-              return;
+              broken = horizon.count < 3;
+              return !broken;
             }
           }
         }
@@ -478,8 +483,6 @@ namespace styx {
         fp64          volume;
         vec3          centroid;
       };
-
-      constexpr fp64 qh_most_margin = 4096; // quickhull_closed's last try
 
       // Where a build writes: the arena, and which hull it writes there. The full hull
       // (convex_hull, make_convex_hull) keeps the face lists and their planes; the lean one
@@ -2920,7 +2923,9 @@ namespace styx {
             break;
           }
           const uint32 p = cand[pick];
-          m.find_horizon( cand_face[pick].face, points[p] );
+          if( !m.find_horizon( cand_face[pick].face, points[p] ) ) {
+            break;
+          }
           m.add_cone( p );
           added.point[added.count++] = p;
           cand[pick]                 = cand[--candidates];
@@ -2989,7 +2994,9 @@ namespace styx {
             continue;
           }
           const uint32 eye = ff.eye;
-          m.find_horizon( fb.face, points[eye] );
+          if( !m.find_horizon( fb.face, points[eye] ) ) {
+            return;
+          }
 
           // The seen faces' points, apart from the eye, need new faces.
           uint32 nt = 0;
@@ -3071,7 +3078,9 @@ namespace styx {
             continue;
           }
           const uint32 eye = ff.eye;
-          m.find_horizon( w.face, points[eye] );
+          if( !m.find_horizon( w.face, points[eye] ) ) {
+            return false;
+          }
           const uint32 next = faces - uint32( m.visible.count ) + uint32( m.horizon.count );
           if(
             ( vertex_limit > 0 && next / 2 + 2 > vertex_limit ) ||
@@ -3599,8 +3608,13 @@ namespace styx {
         col::block_array<fm_born, Large> order( scratch );
         const qh_tet                     t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
         STYX_HOOK_QUICKHULL_PHASE( 1 );
+        qh_result again;
+        again.unclosed = true;
         const qh_added added =
           qh_insert_extremes( m, points, i0, i1, i2, i3, t, extreme, extremes, m.outside, order );
+        if( m.broken ) {
+          return again;
+        }
         STYX_HOOK_QUICKHULL_PHASE( 2 );
         // The memory the expansion uses is dead once the live faces are listed: everything pushed
         // after the mark (the ring, the work lists, the order's later blocks) is given back
@@ -3623,7 +3637,7 @@ namespace styx {
           budget_reached = qh_expand_budget( m, points, n, order, work, ring, out, scratch );
         } else {
           qh_expand( m, points, n, order, work, ring, scratch );
-          if( work.defer && work.deferred_count > 0 ) {
+          if( work.defer && work.deferred_count > 0 && !m.broken ) {
             // The coplanar list, handed to every live face of the hull as it is now, without
             // the list, and a second pass over the faces that took any. Its blocks come from the
             // arena (an empty ring): these faces are old, below where the ring frees blocks.
@@ -3645,14 +3659,15 @@ namespace styx {
             qh_expand( m, points, n, order, work, arena_blocks, scratch );
           }
         }
+        if( m.broken ) {
+          return again;
+        }
         STYX_HOOK_QUICKHULL_PHASE( 4 );
         const qh_live lf = qh_live_faces( m, order, live, number );
         scratch.pop( scratch.pos() - mark );
         const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
-        if( m.level && out.margin < qh_most_margin && !qh_closed( polys, n, scratch ) ) {
-          qh_result again;
-          again.unclosed = true;
+        if( ( m.level || polys.count() < lf.count ) && !qh_closed( polys, n, scratch ) ) {
           return again;
         }
         const qh_mass mass = qh_mass_of( points, polys );
@@ -5014,8 +5029,10 @@ namespace styx {
 
       // quickhull_sized, and again with a margin 16 times larger while the faces don't close
       // (qh_closed): what was near one plane is then well within the margin of it, and where the
-      // rounding fell no longer decides. The largest margin is 4096, about 1e-11 of the points'
-      // largest coordinates.
+      // rounding fell no longer decides. Points off by rounding close with the first few. Those off
+      // by more, such as 1e-10, have noise about as large as one of these margins, and close with a
+      // larger one. It ends, as with a margin of the points' own size they count as flat, a segment
+      // or a point, which are always closed.
       inline qh_result quickhull_closed(
         const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
         usize broad_points
