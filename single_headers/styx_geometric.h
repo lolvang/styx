@@ -8152,8 +8152,11 @@ namespace styx {
         ++s.turn;
         w.target = s.pieces;
         // To look through the others' lines costs as much as all the rest. When none has more than
-        // one piece, only the one who waits does it, for threads that sleep or are late.
-        const uint32 look = waits && pieces <= most ? 0 : most;
+        // one piece, only the one who waits does it, for threads that sleep or are late. But with
+        // fewer pieces than threads and some asleep, all do: which of them wake can't be chosen, so
+        // those that do may have no part of their own.
+        const bool   lost = pieces < most && p.sleepers.load( std::memory_order_relaxed ) != 0;
+        const uint32 look = waits && pieces <= most && !lost ? 0 : most;
         // With fewer pieces than threads, the others get them before the one who asks.
         const uint32 shift = !waits && pieces < most ? me.index + 1 : 0;
         const uint32 parts = pieces < most ? pieces : most;

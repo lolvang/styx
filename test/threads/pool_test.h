@@ -435,5 +435,59 @@ namespace styx {
         }
       }
     }
+
+    // ---- Few pieces for threads that sleep ----
+
+    struct meet_data {
+      std::atomic<uint32> *running, *met, *threads_seen;
+    };
+    // Notes its thread, then waits for another piece to be running at the same time, for at most
+    // 50 ms: threads take some 20 us to wake.
+    inline void meet_another( void *data, uint32, uint32, thr::worker &me ) {
+      const meet_data d = *static_cast<const meet_data *>( data );
+      d.threads_seen->fetch_or( 1u << me.index );
+      d.running->fetch_add( 1 );
+      timer::Timer clock;
+      for( fp64 waited = 0; waited < 0.05 && d.met->load() == 0; waited += clock.tick() ) {
+        if( d.running->load() >= 2 ) {
+          d.met->store( 1 );
+        }
+        os::pause();
+      }
+      d.running->fetch_sub( 1 );
+    }
+
+    // Fewer pieces than threads, given to a pool whose threads all sleep, by a caller that waits:
+    // the threads that are woken find a piece, so two soon run at the same time. The pieces go to
+    // threads 0 and up, but any of the sleepers may be the ones that wake, so those have to take
+    // another's piece, or the caller does every piece itself, one after the other.
+    TEST_CASE( "thr_pool_few_pieces_wake_their_threads" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
+      thr::pool_options  o;
+      o.threads = 8;
+      thr::pool p( arena, o );
+      REQUIRE( p.threads >= 3 );
+      uint32 alone = 0, awake = 0, rounds = 0;
+      for( uint32 pieces : { 2u, 3u, 4u, 2u, 3u, 4u } ) {
+        if( pieces < p.threads ) {
+          timer::Timer clock;
+          fp64         waited = 0;
+          while( waited < 5 && p.sleepers.load() != p.threads - 1 ) {
+            os::pause();
+            waited += clock.tick();
+          }
+          awake += waited >= 5 ? 1 : 0;
+          std::atomic<uint32> running( 0 ), met( 0 ), threads_seen( 0 );
+          const meet_data     d = { &running, &met, &threads_seen };
+          thr::run_pieces( p.outside, meet_another, d, pieces, 1 );
+          const uint32 seen = threads_seen.load();
+          alone += met.load() == 0 || ( seen & ( seen - 1 ) ) == 0 ? 1 : 0;
+          ++rounds;
+        }
+      }
+      INFO( "of " << rounds << " rounds" );
+      CHECK( awake == 0 ); // every thread slept before each round
+      CHECK( alone == 0 ); // rounds in which no two pieces ran at the same time
+    }
   } // namespace pool_test
 } // namespace styx

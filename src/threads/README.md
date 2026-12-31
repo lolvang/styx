@@ -255,7 +255,8 @@ parts, is shared. After [Lace](https://github.com/trolando/lace), see
 [ATTRIBUTIONS](../../ATTRIBUTIONS.md).
 
 **Sleeping threads** wait at one semaphore. The caller wakes one of them, and that one wakes the
-rest.
+rest. Which ones wake can't be chosen, so when a loop has fewer pieces than there are threads and
+some sleep, the threads look through each other's parts too.
 
 ## Files
 
