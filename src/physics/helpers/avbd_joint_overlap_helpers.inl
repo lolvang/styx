@@ -275,10 +275,30 @@ namespace styx {
         return count;
       }
 
+      // How far the worst of machine t's joints is from its targets.
+      inline fp64 worst_joint_miss(
+        const world &w, const joint_machines &m, uint32 t, const machine_work &work
+      ) {
+        fp64 worst = 0;
+        for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
+          const uint32 i = m.body[q];
+          for( uint32 k = m.links.first[i]; k < m.links.first[i + 1]; ++k ) {
+            const uint32 at = m.links.index[k];
+            const joint &j  = w.joints[at];
+            if( j.a != i && w.bodies[j.a].inverse_mass > 0 ) {
+              continue; // looked at from A, which is in the machine too
+            }
+            const joint_miss e = joint_miss_of( w, j, work.gap[at], work.skew[at] );
+            worst              = std::fmax( worst, std::fmax( len( e.off ), len( e.turn ) ) );
+          }
+        }
+        return worst;
+      }
+
       // The joints' and masses' part of machine t's system, in the joints' arrays.
       inline void set_machine(
         const world &w, const joint_machines &m, uint32 t, const machine_work &work, fp64 kl,
-        fp64 ka, fp64 &worst
+        fp64 ka
       ) {
         for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
           const uint32 i    = m.body[q];
@@ -309,7 +329,6 @@ namespace styx {
             const vec3 flat = e.turn - e.axis * dot( e.axis, e.turn );
             f               = f + pull;
             l               = l + cross( arm, pull ) + flat * ( is_a ? kn : -kn );
-            worst           = std::fmax( worst, std::fmax( len( e.off ), len( e.turn ) ) );
             add_stiffness( lhs, arm, arm, e.axis, kl, kn );
             const uint32 other = is_a ? j.b : j.a;
             if( q > m.from[t] && other == m.body[m.parent[q]] ) {
@@ -400,7 +419,7 @@ namespace styx {
         for( uint32 pass = 0; pass < passes; ++pass ) {
           fp64         worst = 0;
           const uint32 count = points_against( w, m, t, work, worst );
-          set_machine( w, m, t, work, kl, ka, worst );
+          worst              = std::fmax( worst, worst_joint_miss( w, m, t, work ) );
           if( pass == 0 ) {
             first        = worst;
             work.room[t] = work.room[t] < 0 ? machine_reach * worst : work.room[t];
@@ -417,6 +436,7 @@ namespace styx {
             break;
           }
           last = worst;
+          set_machine( w, m, t, work, kl, ka );
           for( uint32 turns = 0; turns < 6; ++turns ) {
             for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
               work.lhs[q]  = work.joints_lhs[q];
