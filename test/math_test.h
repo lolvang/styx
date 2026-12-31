@@ -126,5 +126,52 @@ namespace styx {
       CHECK( sgn( lane( a, 3 ) ) == lane( c, 3 ) );
     }
 #endif
+
+    // A number is close to itself, and to its nearest neighbour, however large it is: the
+    // tolerance goes by the exponent, also where 2 to that power is more than an integer holds.
+    TEST_CASE( "close_holds_for_large_values" ) {
+      for( int e : { 29, 30, 31, 32, 40, 62, 63, 64, 100, 127 } ) {
+        const fp32 x    = std::ldexp( 1.0f, e );
+        const fp32 next = std::nextafter( x, std::numeric_limits<fp32>::infinity() );
+        INFO( "fp32, 2^" << e );
+        CHECK( close( x, x ) );
+        CHECK( close( -x, -x ) );
+        CHECK( close( x, next ) );
+        CHECK( reps( x ) > 0 );
+      }
+      for( int e : { 30, 31, 32, 62, 63, 64, 65, 100, 500, 1023 } ) {
+        const fp64 x    = std::ldexp( 1.0, e );
+        const fp64 next = std::nextafter( x, std::numeric_limits<fp64>::infinity() );
+        INFO( "fp64, 2^" << e );
+        CHECK( close( x, x ) );
+        CHECK( close( -x, -x ) );
+        CHECK( close( x, next ) );
+        CHECK( reps( x ) >= next - x );
+      }
+    }
+
+    // Whether two numbers are close does not depend on which is given first, also for a pair on
+    // either side of a power of two.
+    TEST_CASE( "close_is_symmetric" ) {
+      {
+        const fp64 a = 1, b = 1 - 1.5 * DEPS;
+        CHECK( close( a, b ) == close( b, a ) );
+      }
+      {
+        const fp32 a = 1, b = 1 - 1.5f * FEPS;
+        CHECK( close( a, b ) == close( b, a ) );
+      }
+      {
+        const fp64 a = 1024, b = 1024 - 1024 * 1.5 * DEPS;
+        CHECK( close( a, b ) == close( b, a ) );
+      }
+    }
+
+    // abs_def of an expression is its absolute value.
+    TEST_CASE( "abs_def_of_an_expression" ) {
+      const fp64 x = 1, y = 3;
+      CHECK( abs_def( x - y ) == 2 );
+      CHECK( abs_def( y - x ) == 2 );
+    }
   } // namespace math_test
 } // namespace styx

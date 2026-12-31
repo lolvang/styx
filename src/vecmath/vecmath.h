@@ -63,7 +63,7 @@ namespace styx {
 #endif
 
 #ifndef abs_def
-#define abs_def( a ) ( ( ( a ) > 0 ) ? ( a ) : ( -a ) )
+#define abs_def( a ) ( ( ( a ) > 0 ) ? ( a ) : ( -( a ) ) )
 #endif
 
 #include "level.h"
@@ -117,18 +117,23 @@ namespace styx {
   inline fp32 reps( fp32 a ) {
     int e;
     (void)frexp( a, &e ); // only the exponent is needed
-    return ( e > 0 ) ? ( FEPS * fp32( 1 << ( e ) ) ) : FEPS;
+    return e > 0 ? std::ldexp( FEPS, e ) : FEPS;
   }
 
   inline fp64 reps( fp64 a ) {
     int e;
     (void)frexp( a, &e ); // only the exponent is needed
-    return ( e > 0 ) ? ( DEPS * fp64( 1ull << ( e ) ) ) : DEPS;
+    return e > 0 ? std::ldexp( DEPS, e ) : DEPS;
   }
 
-  inline bool close( fp32 a, fp32 b ) { return abs_def( ( a - b ) ) < reps( a ); }
+  // By the larger of the two, so that the order doesn't matter.
+  inline bool close( fp32 a, fp32 b ) {
+    return abs_def( a - b ) < reps( abs_def( a ) > abs_def( b ) ? a : b );
+  }
 
-  inline bool close( fp64 a, fp64 b ) { return abs_def( ( a - b ) ) < reps( a ); }
+  inline bool close( fp64 a, fp64 b ) {
+    return abs_def( a - b ) < reps( abs_def( a ) > abs_def( b ) ? a : b );
+  }
 
 
   inline fp32  sgn( fp32 val ) { return std::copysign( 1.f, val ); }

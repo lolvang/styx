@@ -50,6 +50,7 @@ namespace styx {
   bool operator!=( const mat3 &a, const mat3 &b );
   bool close( const mat3 &a, const mat3 &b );
 
+  mat3 operator-( const mat3 &m );
   mat3 operator+( const mat3 &a, const mat3 &b ); // element-wise add
   mat3 operator-( const mat3 &a, const mat3 &b ); // element-wise subtract
   mat3 operator*( const mat3 &a, const mat3 &b ); // matrix multiplication

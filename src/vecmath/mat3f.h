@@ -51,6 +51,7 @@ namespace styx {
   bool operator!=( const mat3f &a, const mat3f &b );
   bool close( const mat3f &a, const mat3f &b );
 
+  mat3f operator-( const mat3f &m );
   mat3f operator+( const mat3f &a, const mat3f &b ); // element-wise add
   mat3f operator-( const mat3f &a, const mat3f &b ); // element-wise subtract
   mat3f operator*( const mat3f &a, const mat3f &b ); // matrix multiplication
