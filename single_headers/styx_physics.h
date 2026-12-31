@@ -58582,7 +58582,9 @@ namespace styx {
       // none, and friction with them.
       uint32 hit_passes = 3;
       // The same two for joined bodies that touch nothing, and have no limit, spring or friction.
-      // They take at most `iterations` too, and 1 or more.
+      // They take at most `iterations` too, and 1 or more. The length is the same in shorter steps:
+      // taken down as stop_at is, it cost a tenth to a quarter more, and only gaps that were well
+      // under a millimetre already got smaller. The chains kept no more of their energy.
       uint32 free_iterations = 6;
       fp64   free_stop_at    = 5e-4;
       // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the
@@ -66226,7 +66228,7 @@ namespace styx {
       }
 
       // The options for a step of h seconds: what they say of a step of 1/60 s taken down to a
-      // shorter one (avbd_options).
+      // shorter one (avbd_options). free_stop_at stays, as a length that joints may be off by.
       inline avbd_options options_for( const avbd_options &o, fp64 h ) {
         const fp64 steps = h * 60;
         if( steps >= 1 ) {

@@ -118,7 +118,9 @@ namespace styx {
       // none, and friction with them.
       uint32 hit_passes = 3;
       // The same two for joined bodies that touch nothing, and have no limit, spring or friction.
-      // They take at most `iterations` too, and 1 or more.
+      // They take at most `iterations` too, and 1 or more. The length is the same in shorter steps:
+      // taken down as stop_at is, it cost a tenth to a quarter more, and only gaps that were well
+      // under a millimetre already got smaller. The chains kept no more of their energy.
       uint32 free_iterations = 6;
       fp64   free_stop_at    = 5e-4;
       // How many bodies are solved at once, 4 or 8. 8 needs the v4 level (AVX-512), and is 4 at the

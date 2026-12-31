@@ -12,7 +12,7 @@ namespace styx {
       }
 
       // The options for a step of h seconds: what they say of a step of 1/60 s taken down to a
-      // shorter one (avbd_options).
+      // shorter one (avbd_options). free_stop_at stays, as a length that joints may be off by.
       inline avbd_options options_for( const avbd_options &o, fp64 h ) {
         const fp64 steps = h * 60;
         if( steps >= 1 ) {
