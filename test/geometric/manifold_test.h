@@ -668,6 +668,28 @@ namespace styx {
       CHECK( scratch.pos() == before );
     }
 
+    // A ring so thin that its area is lost in rounding, and a point beyond its end that reads as
+    // outside every one of its edges: there is no outline to tell, so the caller works it out from
+    // the points instead.
+    TEST_CASE( "cap manifold: a sliver's ring seen from all sides" ) {
+      mem::growing_arena      scratch( 1 << 16, 1 << 16, 1 << 24 );
+      geometric::helpers::cap c;
+      vec3                    points[4] =
+        { vec3( 0.51452980500228895, -1.3798685875492931, 0 ),
+          vec3( 0.099934088606629473, -0.26800373535803684, 0 ),
+          vec3( -0.27206616849037885, 0.72962840244618488, 0 ),
+          vec3( 0.32289040142733572, -0.8659290828619346, 0 ) };
+      c.points     = points;
+      c.count      = 4;
+      c.ring_first = 1;
+      c.ring_count = 3;
+      fp64        hu[8], hv[8];
+      uint32      hi[8];
+      const usize before = scratch.pos();
+      CHECK( geometric::helpers::ring_outline( c, hu, hv, hi, scratch ) == 0 );
+      CHECK( scratch.pos() == before );
+    }
+
     // The same pairs on several threads at once, each with its own scratch, give what one thread
     // gives.
     TEST_CASE( "cap manifold: the same on several threads" ) {

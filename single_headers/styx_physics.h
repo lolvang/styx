@@ -47918,8 +47918,12 @@ namespace styx {
           // The edges it sees are a run, from the one after an unseen edge: keep the corners from
           // the run's end round to its start, then the point.
           uint32 start = 0;
-          while( !( sees[start] && !sees[start == 0 ? n - 1 : start - 1] ) ) {
+          while( start < n && !( sees[start] && !sees[start == 0 ? n - 1 : start - 1] ) ) {
             ++start;
+          }
+          if( start == n ) {
+            scratch.pop( scratch.pos() - mark );
+            return 0; // it sees them all: a sliver, its area lost in rounding
           }
           uint32 end = start;
           while( sees[end + 1 < n ? end + 1 : 0] ) {
