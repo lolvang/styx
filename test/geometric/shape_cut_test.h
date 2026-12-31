@@ -462,5 +462,56 @@ namespace styx {
         CHECK( volume < shape_volume( s ) * 1.001 );
       }
     }
+
+    // A combined shape is not cut, whether or not it has a radius: every cut leaves it as it is,
+    // as it does one without a radius.
+    TEST_CASE( "shape_cut: a combined shape with a radius isn't cut" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 ), work( 1 << 20, 1 << 20, 1 << 28 );
+      const quat         none = quat::identity();
+      const vec3         leg( 0.05, 0.4, 0.05 );
+      const shape        parts[5] = {
+        make_box( vec3( 0, 0.85, 0 ), none, vec3( 1, 0.05, 0.6 ) ),
+        make_box( vec3( -0.9, 0.4, -0.5 ), none, leg ),
+        make_box( vec3( 0.9, 0.4, -0.5 ), none, leg ),
+        make_box( vec3( -0.9, 0.4, 0.5 ), none, leg ),
+        make_box( vec3( 0.9, 0.4, 0.5 ), none, leg ),
+      };
+      const shape bare  = make_combined( parts, 5, a, work );
+      shape       table = bare;
+      table.core.radius = 0.01;
+      const vec3 x( 1, 0, 0 );
+      // through the middle, through two legs, past it all and before it all
+      const fp64 offsets[4] = { 0, 0.9, 5, -5 };
+      hull_plane planes[4];
+      for( int i = 0; i < 4; ++i ) {
+        planes[i] = { x, dot( x, table.position ) + offsets[i] };
+      }
+      for( int i = 0; i < 4; ++i ) {
+        INFO( "plane " << i );
+        const usize        before = a.pos();
+        const shape_halves r      = split_shape( table, planes[i], a, work );
+        CHECK( !r.cut );
+        CHECK( a.pos() == before ); // nothing is made
+
+        const shape_piece was  = clip_shape( bare, &planes[i], 1, a, work );
+        const shape_piece left = clip_shape( table, &planes[i], 1, a, work );
+        CHECK( left.left == was.left );
+        CHECK( left.placed.core.type == shape_combined );
+        CHECK( left.placed.core.radius == table.core.radius );
+
+        const hull_cell               cells[2] = { { &planes[i], 1 }, { planes, 4 } };
+        const col::slice<shape_piece> of_bare  = clip_shape_cells( bare, cells, 2, a, work );
+        const col::slice<shape_piece> pieces   = clip_shape_cells( table, cells, 2, a, work );
+        REQUIRE( pieces.count == 2 );
+        for( uint32 k = 0; k < 2; ++k ) {
+          CHECK( pieces[k].left == of_bare[k].left );
+          CHECK( pieces[k].placed.core.type == shape_combined );
+        }
+      }
+      // and it has no hull of its own
+      const shape h = make_hull_of( table, a, work );
+      CHECK( h.core.type == shape_combined );
+      CHECK( h.core.radius == table.core.radius );
+    }
   } // namespace shape_cut_test
 } // namespace styx

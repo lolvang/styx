@@ -55438,6 +55438,9 @@ namespace styx {
 
       inline bool shape_can_be_cut( const shape_core &core ) {
         switch( core.type ) {
+          case shape_combined: {
+            return false; // its parts can, one at a time
+          } break;
           case shape_hull: {
             return hull_can_be_cut( *core.params.hull.data );
           } break;
