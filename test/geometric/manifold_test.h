@@ -1473,5 +1473,45 @@ namespace styx {
         CHECK( parts == 0 );
       }
     }
+
+    // Rounding can put a picked point outside the triangle of the picked ones, and two of them can
+    // lie so near each other that one could take the other's place.
+    TEST_CASE( "manifold: no point twice" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 31 );
+      shape              shapes[24];
+      for( uint32 k = 0; k < 24; ++k ) {
+        vec3         p[40];
+        const uint32 n = 5 + k;
+        for( uint32 i = 0; i < n; ++i ) {
+          p[i] = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        }
+        shapes[k] =
+          make_hull( vec3( 0, 0, 0 ), quat::identity(), make_hull_data( p, n, arena, arena ).hull );
+      }
+      const usize mark    = arena.pos();
+      uint32      touched = 0, twice = 0;
+      for( uint32 i = 0; i < 60000; ++i ) {
+        shape       a    = shapes[i % 24];
+        const shape b    = shapes[( i / 24 ) % 24];
+        const fp64  tilt = std::pow( 10.0, rng.drand( -5, -1 ) );
+        const fp64  turn = rng.drand( -1, 1 );
+        a.rotation = norm( quat( rng.drand( -tilt, tilt ), turn, rng.drand( -tilt, tilt ), 1 ) );
+        a.position = vec3( rng.drand( -1, 1 ), 5, rng.drand( -1, 1 ) );
+        const distance_res d = distance( a, b );
+        a.position           = a.position - d.normal * ( d.distance + rng.drand( -0.02, 0.02 ) );
+        const manifold_res m = i % 4 == 0 ? convex_manifold( a, b, arena, 0.05 ) :
+                                            convex_cap_manifold( a, b, arena, 0.05 );
+        touched += m.count > 0 ? 1 : 0;
+        for( uint32 j = 1; j < m.count; ++j ) {
+          for( uint32 k = 0; k < j; ++k ) {
+            twice += m.points[j].point_b == m.points[k].point_b ? 1 : 0;
+          }
+        }
+        arena.pop( arena.pos() - mark );
+      }
+      CHECK( touched > 25000 );
+      CHECK( twice == 0 );
+    }
   } // namespace manifold_test
 } // namespace styx

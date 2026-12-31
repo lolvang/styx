@@ -1427,7 +1427,7 @@ namespace styx {
               at   = k;
             }
           }
-          if( at == np ) {
+          if( at == np || at == pick[0] || at == pick[1] ) { // itself by rounding, as in reduce()
             return s;
           }
           pick[s++] = at;
@@ -1449,7 +1449,7 @@ namespace styx {
               at   = k;
             }
           }
-          if( at != np ) {
+          if( at != np && at != pick[0] && at != pick[1] && at != pick[2] ) {
             pick[s++] = at;
           }
         }
@@ -2194,7 +2194,10 @@ namespace styx {
         uint32 count = 0;
         for( uint32 i = 0; i < 3; ++i ) {
           const manifold_point &p   = pts[all.at[i]];
-          bool                  had = false;
+          bool                  had = false; // a picked one, which may lie near another as well
+          for( uint32 k = 0; k < picked; ++k ) {
+            had = had || pick[k] == all.at[i];
+          }
           for( uint32 k = 0; k < picked && !had; ++k ) {
             const vec3 to = p.point_b - pts[pick[k]].point_b;
             const vec3 t  = to - n * dot( to, n );

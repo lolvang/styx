@@ -645,7 +645,9 @@ namespace styx {
             i2   = k;
           }
         }
-        if( i2 == i0 ) {
+        // Rounding can put a picked point a hair off its own line or outside its own triangle, and
+        // when no other is further, it would be picked again.
+        if( i2 == i0 || i2 == i1 ) {
           return 2;
         }
         pick[2]        = i2;
@@ -669,7 +671,7 @@ namespace styx {
             i3  = k;
           }
         }
-        if( i3 == i0 ) {
+        if( i3 == i0 || i3 == i1 || i3 == i2 ) {
           return 3;
         }
         pick[3] = i3;

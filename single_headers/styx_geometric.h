@@ -47704,7 +47704,9 @@ namespace styx {
             i2   = k;
           }
         }
-        if( i2 == i0 ) {
+        // Rounding can put a picked point a hair off its own line or outside its own triangle, and
+        // when no other is further, it would be picked again.
+        if( i2 == i0 || i2 == i1 ) {
           return 2;
         }
         pick[2]        = i2;
@@ -47728,7 +47730,7 @@ namespace styx {
             i3  = k;
           }
         }
-        if( i3 == i0 ) {
+        if( i3 == i0 || i3 == i1 || i3 == i2 ) {
           return 3;
         }
         pick[3] = i3;
@@ -49244,7 +49246,7 @@ namespace styx {
               at   = k;
             }
           }
-          if( at == np ) {
+          if( at == np || at == pick[0] || at == pick[1] ) { // itself by rounding, as in reduce()
             return s;
           }
           pick[s++] = at;
@@ -49266,7 +49268,7 @@ namespace styx {
               at   = k;
             }
           }
-          if( at != np ) {
+          if( at != np && at != pick[0] && at != pick[1] && at != pick[2] ) {
             pick[s++] = at;
           }
         }
@@ -50011,7 +50013,10 @@ namespace styx {
         uint32 count = 0;
         for( uint32 i = 0; i < 3; ++i ) {
           const manifold_point &p   = pts[all.at[i]];
-          bool                  had = false;
+          bool                  had = false; // a picked one, which may lie near another as well
+          for( uint32 k = 0; k < picked; ++k ) {
+            had = had || pick[k] == all.at[i];
+          }
           for( uint32 k = 0; k < picked && !had; ++k ) {
             const vec3 to = p.point_b - pts[pick[k]].point_b;
             const vec3 t  = to - n * dot( to, n );
