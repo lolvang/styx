@@ -69,9 +69,7 @@ namespace styx {
         F             mass;    // over the mass term's step squared, as the inertia
         sym3x<F>      inertia; // world
         F             bound;
-        vec3x<F>      target;             // the predicted move
-        quatx<F>      predicted, started; // rotations: predicted, and at the step's start
-        quatx<F>      rotation;
+        vec3x<F>      target, target_turn; // where it would go by itself
         vec3x<F>      moved, turned;
         vec3          nowhere[2]; // where the empty lanes put their moves
       };
@@ -304,73 +302,6 @@ namespace styx {
         }
       }
 
-      // ---- Rotations ----
-
-      // rotation_delta and rotation_step (over 1) in lanes; a lane that turns too far for the
-      // series takes the exact form by itself.
-      template <class F>
-      STYX_FORCE_INLINE vec3x<F> rotation_delta( const quatx<F> &r, const quatx<F> &r0 ) {
-        const F        zero( 0.0 );
-        const vec3x<F> rv = { r.x, r.y, r.z }, sv = { r0.x, r0.y, r0.z };
-        // the vector part of r conj( r0 )
-        const vec3x<F>         v    = mul_take( sv, r.w, rv * r0.w ) - cross( rv, sv );
-        const F                w    = mul_add( r.w, r0.w, dot( rv, sv ) );
-        const typename F::mask back = above( zero, w );
-        const F                q    = dot( v, v );
-        F                      by   = mul_add( q, F( 35.0 / 576 ), F( 5.0 / 56 ) );
-        by                          = mul_add( q, by, F( 3.0 / 20 ) );
-        by                          = mul_add( q, by, F( 1.0 / 3 ) );
-        by                          = mul_add( q, by, F( 2.0 ) );
-        by                          = pick( back, zero - by, by );
-        vec3x<F> out                = v * by;
-        uint32   large              = bits_of( above( q, F( 0.02 * 0.02 ) ) );
-        for( uint32 i = 0; large != 0; ++i, large >>= 1 ) {
-          if( ( large & 1 ) != 0 ) {
-            const vec3 one = rotation_delta(
-              quat( lane( r.x, i ), lane( r.y, i ), lane( r.z, i ), lane( r.w, i ) ),
-              quat( lane( r0.x, i ), lane( r0.y, i ), lane( r0.z, i ), lane( r0.w, i ) )
-            );
-            set_lane( out.x, i, one.x );
-            set_lane( out.y, i, one.y );
-            set_lane( out.z, i, one.z );
-          }
-        }
-        return out;
-      }
-
-      template <class F>
-      STYX_FORCE_INLINE quatx<F> rotation_step( const quatx<F> &q, const vec3x<F> &w ) {
-        const F one( 1.0 ), half( 0.5 );
-        const F a2        = dot( w, w );
-        const F x         = F( 0.25 ) * a2;
-        F       sine      = mul_take( x, F( 1.0 / 5040 ), F( 1.0 / 120 ) );
-        sine              = mul_take( x, sine, F( 1.0 / 6 ) );
-        sine              = half * mul_take( x, sine, one );
-        F cosine          = mul_take( x, F( 1.0 / 720 ), F( 1.0 / 24 ) );
-        cosine            = mul_take( x, cosine, half );
-        cosine            = mul_take( x, cosine, one );
-        const vec3x<F> tv = w * sine, qv = { q.x, q.y, q.z };
-        const vec3x<F> v = mul_add( qv, cosine, tv * q.w ) + cross( tv, qv );
-        const F        s =
-          mul_take( tv.x, q.x, mul_take( tv.y, q.y, mul_take( tv.z, q.z, cosine * q.w ) ) );
-        const F  by    = one / root( mul_add( s, s, dot( v, v ) ) );
-        quatx<F> out   = { v.x * by, v.y * by, v.z * by, s * by };
-        uint32   large = bits_of( above( a2, F( 0.04 * 0.04 ) ) );
-        for( uint32 i = 0; large != 0; ++i, large >>= 1 ) {
-          if( ( large & 1 ) != 0 ) {
-            const quat single = rotation_step(
-              quat( lane( q.x, i ), lane( q.y, i ), lane( q.z, i ), lane( q.w, i ) ),
-              vec3( lane( w.x, i ), lane( w.y, i ), lane( w.z, i ) ), 1
-            );
-            set_lane( out.x, i, single.x );
-            set_lane( out.y, i, single.y );
-            set_lane( out.z, i, single.z );
-            set_lane( out.w, i, single.w );
-          }
-        }
-        return out;
-      }
-
       // ---- The primal pass ----
 
       // body_sum in lanes: the 6 x 6 matrix's lower triangle in its 3 x 3 blocks (moves, turns by
@@ -499,7 +430,7 @@ namespace styx {
         sum.al[0] = sum.al[1] = sum.al[2] = none;
         sum.aa                            = b.inertia;
         sum.push                          = ( b.moved - b.target ) * b.mass;
-        sum.twist = mul( b.inertia, rotation_delta( b.rotation, b.predicted ) );
+        sum.twist                         = mul( b.inertia, b.turned - b.target_turn );
         for( uint32 i = 0; i < b.count; ++i ) {
           add_pair( sum, b, b.pairs[i] );
         }
@@ -609,12 +540,8 @@ namespace styx {
             dx.turn =
               vec3x<F>{ only( on, dx.turn.x ), only( on, dx.turn.y ), only( on, dx.turn.z ) };
           }
-          const F zero( 0.0 );
-          b.moved    = b.moved - dx.move;
-          b.rotation = rotation_step(
-            b.rotation, vec3x<F>{ zero - dx.turn.x, zero - dx.turn.y, zero - dx.turn.z }
-          );
-          b.turned = rotation_delta( b.rotation, b.started );
+          b.moved  = b.moved - dx.move;
+          b.turned = b.turned - dx.turn;
           give_vec3( b.moved_at, b.moved );
           give_vec3( b.turned_at, b.turned );
           const F reach =
@@ -752,16 +679,14 @@ namespace styx {
         geometric::manifold_point point;
         avbd_contact_memory       memory;
         vec3                      none, up;
-        quat                      level;
         mat3                      unit;
       };
 
       inline const wide_spares *make_spares( mem::arena_ref scratch ) {
         wide_spares *s = scratch.push_array<wide_spares>( 1 );
         std::memset( static_cast<void *>( s ), 0, sizeof( wide_spares ) );
-        s->up    = vec3( 0, 0, 1 );
-        s->level = quat::identity();
-        s->unit  = mat3( 1.0 );
+        s->up   = vec3( 0, 0, 1 );
+        s->unit = mat3( 1.0 );
         return s;
       }
 
@@ -1080,8 +1005,7 @@ namespace styx {
         const uint32       count  = plan.bodies;
         const vec3        &none   = spares.none;
         alignas( 64 ) vec3 target[F::width];
-        const vec3        *v[4][F::width];
-        const quat        *q[3][F::width];
+        const vec3        *v[5][F::width];
         const vec3        *rows[3][F::width];
         const body        *bodies[F::width];
         const F            weight( s.weight );
@@ -1101,9 +1025,7 @@ namespace styx {
           v[1][i]           = some ? &st.moved[at] : &none;
           v[2][i]           = some ? &st.turned[at] : &none;
           v[3][i]           = some ? &st.position[at] : &none;
-          q[0][i]           = some ? &s.turn[at] : &spares.level;
-          q[1][i]           = some ? &st.rotation[at] : &spares.level;
-          q[2][i]           = some ? &bodies[i]->rotation : &spares.level;
+          v[4][i]           = some ? &s.free_turn[at] : &none;
           for( int k = 0; k < 3; ++k ) {
             rows[k][i] = reinterpret_cast<const vec3 *>( &m ) + k;
           }
@@ -1116,9 +1038,7 @@ namespace styx {
         g.target              = take_vec3<F>( v[0] );
         g.moved               = take_vec3<F>( v[1] );
         g.turned              = take_vec3<F>( v[2] );
-        g.predicted           = take_quat<F>( q[0] );
-        g.started             = take_quat<F>( q[1] );
-        g.rotation            = take_quat<F>( q[2] );
+        g.target_turn         = take_vec3<F>( v[4] );
         const wide_end<F> own = take_end<F>( bodies, v[3] );
         for( uint32 n = 0; n < g.count; ++n ) {
           wide_pair<F> &p = g.pairs[n];
@@ -1190,10 +1110,7 @@ namespace styx {
           if( ( b.used >> i & 1 ) != 0 ) {
             body &to    = w.bodies[b.index[i]];
             to.position = st.position[b.index[i]] + st.moved[b.index[i]];
-            to.rotation = quat(
-              lane( b.rotation.x, i ), lane( b.rotation.y, i ), lane( b.rotation.z, i ),
-              lane( b.rotation.w, i )
-            );
+            to.rotation = rotation_step( st.rotation[b.index[i]], st.turned[b.index[i]], 1 );
           }
         }
       }

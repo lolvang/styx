@@ -388,29 +388,36 @@ namespace styx {
           felt               = std::isfinite( felt ) ? std::fmin( std::fmax( felt, 0.0 ), 1.0 ) : 0;
           m.previous_velocity = b.velocity;
           b.rotation          = s.turn[i];
+          s.free_turn[i]      = rotation_delta( b.rotation, st.rotation[i] );
           if( held[i] ) {
             b.position = b.position + b.velocity * h + w.gravity * ( felt * h * h );
           } else {
             b.position = s.inertial[i]; // nothing holds it, so it is there already
           }
           st.moved[i]  = b.position - st.position[i];
-          st.turned[i] = rotation_delta( b.rotation, st.rotation[i] );
+          st.turned[i] = s.free_turn[i];
         }
       }
 
-      // Takes a solved step for a body, and marks its group when it went far.
+      // Takes a solved step for a body, and marks its group when it went far. alone: turns_alone.
       inline void move_body(
-        world &w, uint32 i, const vec6 &dx, const avbd_start &st, const wide_stop &stop
+        world &w, uint32 i, const vec6 &dx, const avbd_start &st, const wide_stop &stop, bool alone
       ) {
         body      &b  = w.bodies[i];
         const fp64 at = stop.is_free != nullptr && stop.is_free[i] ? stop.free_at : stop.at;
         if( stop.enabled && reach_of( dx, b ) >= at ) {
           stir( stop, i );
         }
-        b.position   = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
-        b.rotation   = rotation_step( b.rotation, -vec3( dx.v[3], dx.v[4], dx.v[5] ), 1 );
-        st.moved[i]  = b.position - st.position[i];
-        st.turned[i] = rotation_delta( b.rotation, st.rotation[i] );
+        const vec3 turn( dx.v[3], dx.v[4], dx.v[5] );
+        b.position  = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
+        st.moved[i] = b.position - st.position[i];
+        if( alone ) {
+          st.turned[i] = st.turned[i] - turn;
+          b.rotation   = rotation_step( st.rotation[i], st.turned[i], 1 );
+        } else {
+          b.rotation   = rotation_step( b.rotation, -turn, 1 );
+          st.turned[i] = rotation_delta( b.rotation, st.rotation[i] );
+        }
       }
 
       // The velocities that the moves give, and the moves for the next step's BDF2. A step with an
@@ -436,6 +443,22 @@ namespace styx {
           m.last_moved  = st.moved[i];
           m.last_turned = st.turned[i];
           m.has_last    = joints != nullptr && is_joined( joints->rows, i );
+        }
+      }
+
+      // What the step solved for is each body's turn from its start, and its spin goes with that.
+      // Turned as the body has, it keeps the energy that it was given there: a spin about the axis
+      // that the body turned about stays as it is, but what the contacts changed afterwards may be
+      // about another. Without it a hit gave a plank that turns fast several times its energy.
+      inline void turn_spins(
+        world &w, const step_rows &s, const avbd_start &st, uint32 from, uint32 to
+      ) {
+        for( uint32 nth = from; nth < to; ++nth ) {
+          const uint32 i = w.active.slots[nth];
+          body        &b = w.bodies[i];
+          if( b.inverse_mass > 0 && turns_alone( s, i ) ) {
+            b.angular_velocity = rotate( b.angular_velocity, b.rotation * conj( st.rotation[i] ) );
+          }
         }
       }
 
@@ -563,6 +586,7 @@ namespace styx {
         do_unpack,     // groups: the poses back, and what the world and the next step get
         do_store,      // the records of pairs with no body in lanes: the same
         do_velocities, // bodies
+        do_spins,      // bodies: their spin turned as they have
         do_leave       // bodies: what the next step starts from
       };
 
@@ -608,7 +632,7 @@ namespace styx {
         }
         solve_tree( *s.w, trees, n, s.rows, s.joints->rows, s.start, s.o->tuning, s.pass );
         for( uint32 q = trees.from[n]; q < trees.from[n + 1]; ++q ) {
-          move_body( *s.w, trees.body[q], trees.move[q], s.start, s.stop );
+          move_body( *s.w, trees.body[q], trees.move[q], s.start, s.stop, false );
           s.state->bodies[trees.body[q]].taken = s.iteration + 1;
         }
         for( uint32 q = trees.from[n]; q < trees.from[n + 1] && s.notes != note_none; ++q ) {
@@ -756,6 +780,9 @@ namespace styx {
           case do_velocities: {
             set_velocities( w, *s.state, s.start, s.joints, s.h, from, to );
           } break;
+          case do_spins: {
+            turn_spins( w, s.rows, s.start, from, to );
+          } break;
           case do_store: {
             for( uint32 q = from; q < to; ++q ) {
               const avbd_contact &c = s.rows.records[q];
@@ -818,7 +845,8 @@ namespace styx {
                 joined_sum( w, i, s.rows, s.joints->rows, s.start, s.o->tuning, s.pass ) :
                 touched_sum( w.bodies[i], i, s.rows, s.start, s.o->tuning );
             move_body(
-              w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), s.start, s.stop
+              w, i, solve6( factor6_of( matrix_of( sum ) ), side_of( sum ) ), s.start, s.stop,
+              turns_alone( s.rows, i )
             );
             if( is_noted( s.notes, s.rows, s.stop, i ) ) {
               note_forces( i, s.rows, s.start, s.o->tuning );
@@ -1057,7 +1085,9 @@ namespace styx {
         rows.pair_index     = by_pair.index.data;
         rows.inertial       = scratch.push_array<vec3>( w.body_count );
         rows.turn           = scratch.push_array<quat>( w.body_count );
+        rows.free_turn      = scratch.push_array<vec3>( w.body_count );
         rows.inertia        = scratch.push_array<mat3>( w.body_count );
+        rows.first_joint    = s.source.first_joint;
         rows.weight         = 1 / ( h * h );
         rows.smooth_weight  = 1 / ( smooth_step( h ) * smooth_step( h ) );
         rows.smooth         = joints != nullptr ? joints->smooth : nullptr;
@@ -1127,6 +1157,7 @@ namespace styx {
           );
         }
         bounce_points( w, state, s.source, s.pair_count, scratch );
+        each_body( s, do_spins );
 #if STYX_PHYSICS_ENERGY_CAP || STYX_PHYSICS_ENERGY_TOLD
         check_energy( w, energy, h, STYX_PHYSICS_ENERGY_CAP != 0, &state, scratch );
 #endif

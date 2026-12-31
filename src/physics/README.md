@@ -584,6 +584,9 @@ speeds, or its moves, are scaled down to that.
 Smaller faults are left alone, up to 1 m/s for the whole group, and so are groups with a spring or a
 motor, which do give energy. A light body can still get too much of what a heavy one beside it has.
 
+Most such steps come from bodies that start out deep in each other, and with AVBD from long bodies
+that are joined, turn fast and hit something in steps as long as 1/20 s.
+
 Two macros, defined before styx is included and alike in all files, choose what is done:
 
 ```cpp

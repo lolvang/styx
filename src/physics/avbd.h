@@ -218,7 +218,7 @@ namespace styx {
     // chain at a time, and one that swings freely keeps its energy.
     //
     // The result depends only on the world, the state and the options, not on addresses or on what
-    // scratch held. Meanwhile scratch holds about 320 bytes per body, twice that
+    // scratch held. Meanwhile scratch holds about 340 bytes per body, twice that
     // where some float free and touch, 2.7 KB per contact of four points between two bodies that
     // move, 2.1 KB more where one of them is on a joint, and 2.5 KB per joint. Bodies whose joints
     // or contacts make loops take more: 1 KB per link in a ring, and up to the square of the bodies

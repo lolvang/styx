@@ -110,7 +110,7 @@ namespace styx {
             continue;
           }
           const vec3 by_itself = ( s.inertial[i] - st.position[i] ) / h;
-          const vec3 turned    = rotation_delta( s.turn[i], st.rotation[i] ) / h;
+          const vec3 turned    = s.free_turn[i] / h;
           const vec3 excess    = ( b.velocity - by_itself ) / b.inverse_mass;
           g.velocity           = g.velocity + excess;
           g.turning            = g.turning + cross( st.position[i] - g.centre, excess ) +

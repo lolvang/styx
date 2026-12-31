@@ -43,7 +43,7 @@ namespace styx {
           return 0;
         }
         const vec3 moved  = st.moved[i] - ( s.inertial[i] - st.position[i] );
-        const vec3 turned = st.turned[i] - rotation_delta( s.turn[i], st.rotation[i] );
+        const vec3 turned = st.turned[i] - s.free_turn[i];
         return ( len( moved + w.gravity * ( h * h ) ) + len( turned ) * bound ) / ( h * h );
       }
 
@@ -90,7 +90,7 @@ namespace styx {
           twist             = twist + s.forces[at].twist[side];
         }
         const vec3 moved  = st.moved[i] - ( s.inertial[i] - st.position[i] );
-        const vec3 turned = st.turned[i] - rotation_delta( s.turn[i], st.rotation[i] );
+        const vec3 turned = st.turned[i] - s.free_turn[i];
         return len( moved / ( h * h ) + push * b.inverse_mass ) +
                len( turned / ( h * h ) + b.inverse_inertia * twist ) * b.bound;
       }
@@ -104,8 +104,7 @@ namespace styx {
       ) {
         const fp64 bound = w.bodies[i].bound;
         return body_travel{
-          len( s.inertial[i] - st.position[i] ) +
-            len( rotation_delta( s.turn[i], st.rotation[i] ) ) * bound,
+          len( s.inertial[i] - st.position[i] ) + len( s.free_turn[i] ) * bound,
           len( st.moved[i] ) + len( st.turned[i] ) * bound
         };
       }
@@ -458,7 +457,7 @@ namespace styx {
           if( uneven[i] && !joined ) {
             body &b            = w.bodies[i];
             b.velocity         = ( s.inertial[i] - st.position[i] ) / h;
-            b.angular_velocity = rotation_delta( s.turn[i], st.rotation[i] ) / h;
+            b.angular_velocity = s.free_turn[i] / h;
             afresh[i]          = 1;
           }
         }

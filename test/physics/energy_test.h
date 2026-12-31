@@ -105,5 +105,52 @@ namespace styx {
         CHECK( styx_test_energy.times == 0 );
       }
     }
+
+    // Long planks that turn fast and hit fixed boxes: they turn far in a step, so what the solvers
+    // take of them from its start mustn't give them energy.
+    TEST_CASE( "physics_energy_turning_planks" ) {
+      for( const int hz : { 20, 60 } ) {
+        for( int solver = 0; solver < 2; ++solver ) {
+          split_mix::Rng64 rng( 7 );
+          fp64             worst = 0;
+          uint32           hits  = 0;
+          for( int n = 0; n < 200; ++n ) {
+            avbd_scene s( 3 );
+            s.dt              = 1.0 / hz;
+            s.o.solver        = solver == 0 ? solver_soft : solver_avbd;
+            s.o.soft.substeps = hz == 20 ? 12 : 4;
+            s.w.gravity       = vec3( 0, 0, 0 );
+            quat q[2];
+            for( quat &turn : q ) {
+              const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -1, 1 ), z = rng.drand( -1, 1 );
+              turn = norm( quat( x, y, z, 1.0 ) );
+            }
+            body &plank =
+              s.add( geo::make_box( vec3( 0, 0, 0 ), q[0], vec3( 4, 0.05, 0.1 ) ), 500 );
+            const fp64 x = rng.drand( -8, 8 ), y = rng.drand( -8, 8 ), z = rng.drand( -8, 8 );
+            plank.angular_velocity = vec3( x, y, z );
+            const vec3 at          = rotate( vec3( rng.drand( -4, 4 ), 0, 0 ), q[0] );
+            const vec3 way         = cross( plank.angular_velocity, at );
+            if( len( way ) < 0.5 ) {
+              continue;
+            }
+            // the box is just ahead of a place on the plank
+            s.add( geo::make_box( at + way * ( 1.0 / len( way ) ), q[1], vec3( 0.5 ) ), 0 );
+            const fp64 had = physics::helpers::spin_energy( plank, q[0], plank.angular_velocity );
+            for( int i = 0; i < 3; ++i ) {
+              s.run( 1 );
+              const fp64 has =
+                0.5 * dot( plank.velocity, plank.velocity ) / plank.inverse_mass +
+                physics::helpers::spin_energy( plank, plank.rotation, plank.angular_velocity );
+              worst = std::fmax( worst, has / had );
+              hits += s.w.contacts.count > 0 ? 1 : 0;
+            }
+          }
+          CAPTURE( hz, solver, worst, hits );
+          CHECK( hits > 100 );
+          CHECK( worst < 1.1 );
+        }
+      }
+    }
   } // namespace physics_test
 } // namespace styx

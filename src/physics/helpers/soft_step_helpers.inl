@@ -54,6 +54,7 @@ namespace styx {
         uint32           source[F::width];               // the pair, or no_contact in an empty lane
         uint32           count;                          // the most points of its pairs
         bool             bounces;                        // one of them has restitution
+        bool             sleeps;                         // one of its bodies does
         bool             hits;  // one of them closed fast as the step began
         uint16           fixed; // a bit for each lane whose A doesn't move, then for each B
         wide_point<F>   *p;
@@ -156,6 +157,72 @@ namespace styx {
         return s;
       }
 
+      // Whether a body of the pairs has got another inertia in this substep.
+      template <class F>
+      inline bool any_weighed( const step_motion &st, const wide_contact<F> &r ) {
+        uint32 any = 0;
+        for( uint32 i = 0; i < F::width; ++i ) {
+          any |= st.weighed[r.at_a[i]] | st.weighed[r.at_b[i]];
+        }
+        return any != 0;
+      }
+
+      // The part of the rows that the bodies' inertias in the world decide: the spins that a unit
+      // impulse gives, and the masses. A point that a lane doesn't have keeps a normal_mass of 0.
+      template <class F> inline void weigh_rows( wide_contact<F> &r ) {
+        const F     zero( 0.0 );
+        const mat3 *inertia[2][F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          inertia[0][i] = &r.a[i]->inverse_inertia;
+          inertia[1][i] = &r.b[i]->inverse_inertia;
+        }
+        const sym3x<F> ia = take_inertia<F>( inertia[0] ), ib = take_inertia<F>( inertia[1] );
+        const F        sum = r.mass_a + r.mass_b;
+        for( uint32 k = 0; k < r.count; ++k ) {
+          wide_point<F> &q = r.p[k];
+          q.spin_a         = mul( ia, q.turn_a );
+          q.spin_b         = mul( ib, q.turn_b );
+          const F kn       = sum + dot( q.turn_a, q.spin_a ) + dot( q.turn_b, q.spin_b );
+          q.normal_mass    = pick( above( q.normal_mass, zero ), inverse_or_0( kn ), zero );
+        }
+        if( r.sleeps ) {
+          // The normals' masses with the sleepers' own. What lies pressed into a light body rests
+          // on a weak spring; as strong as for a body that nothing moves, it would shoot out.
+          const wide_sleepers<F> sa = take_sleepers<F>( r.a ), sb = take_sleepers<F>( r.b );
+          for( uint32 k = 0; k < r.count; ++k ) {
+            wide_point<F> &q = r.p[k];
+            const F still    = sa.mass + sb.mass + dot( q.turn_a, mul( sa.inertia, q.turn_a ) ) +
+                               dot( q.turn_b, mul( sb.inertia, q.turn_b ) );
+            const F was      = inverse_or_0( q.normal_mass ); // 0 where the lane has no point
+            q.normal_mass    = pick( above( was, zero ), inverse_or_0( was + still ), zero );
+          }
+        }
+        for( int i = 0; i < 2; ++i ) {
+          r.spin_a[i] = mul( ia, r.turn_a[i] );
+          r.spin_b[i] = mul( ib, r.turn_b[i] );
+        }
+        const F k00       = sum + dot( r.turn_a[0], r.spin_a[0] ) + dot( r.turn_b[0], r.spin_b[0] );
+        const F k01       = dot( r.turn_a[0], r.spin_a[1] ) + dot( r.turn_b[0], r.spin_b[1] );
+        const F k11       = sum + dot( r.turn_a[1], r.spin_a[1] ) + dot( r.turn_b[1], r.spin_b[1] );
+        const F id        = inverse_or_0( k00 * k11 - k01 * k01 );
+        r.tangent_mass[0] = k11 * id;
+        r.tangent_mass[1] = zero - k01 * id;
+        r.tangent_mass[2] = k00 * id;
+        r.twist_a         = mul( ia, r.normal );
+        r.twist_b         = mul( ib, r.normal );
+        r.twist_mass      = inverse_or_0( dot( r.normal, r.twist_a ) + dot( r.normal, r.twist_b ) );
+        if( r.rolling != nullptr ) {
+          wide_rolling<F> &roll = *r.rolling;
+          const vec3x<F>   t[2] = { r.t1, r.t2 };
+          for( int i = 0; i < 2; ++i ) {
+            roll.spin_a[i] = mul( ia, t[i] );
+            roll.spin_b[i] = mul( ib, t[i] );
+            roll.mass[i] =
+              inverse_or_0( dot( t[i], roll.spin_a[i] ) + dot( t[i], roll.spin_b[i] ) );
+          }
+        }
+      }
+
       // Fills in the rows of the pairs in r.source; their bodies, count and room are set.
       template <class F>
       inline void prepare_wide(
@@ -165,18 +232,12 @@ namespace styx {
         const F     zero( 0.0 ), one( 1.0 );
         const vec3  none( 0, 0, 0 );
         const vec3 *at[2][F::width];
-        const mat3 *inertia[2][F::width];
-        bool        sleeps = false;
-        for( uint32 i = 0; i < F::width; ++i ) {
-          inertia[0][i] = &r.a[i]->inverse_inertia;
-          inertia[1][i] = &r.b[i]->inverse_inertia;
-          sleeps        = sleeps || r.a[i]->asleep || r.b[i]->asleep;
-        }
-        const sym3x<F>     ia = take_inertia<F>( inertia[0] ), ib = take_inertia<F>( inertia[1] );
+        r.sleeps = false;
         alignas( 64 ) vec3 normal[F::width], t1[F::width], t2[F::width], pushed[F::width];
         r.bounces = false;
         for( uint32 i = 0; i < F::width; ++i ) {
           const body &ba = *r.a[i], &bb = *r.b[i];
+          r.sleeps = r.sleeps || ba.asleep || bb.asleep;
           at[0][i] = &ba.position;
           at[1][i] = &bb.position;
           set_lane( r.mass_a, i, ba.inverse_mass );
@@ -221,7 +282,6 @@ namespace styx {
         r.t1                           = take_vec3<F>( list[1] );
         r.t2                           = take_vec3<F>( list[2] );
         const vec3x<F>           n     = r.normal;
-        const F                  sum   = r.mass_a + r.mass_b;
         const wide_velocities<F> v     = take_velocities( r );
         const vec3x<F>           dv    = v.vb - v.va;
         const F                  dvn   = dot( dv, n );
@@ -250,10 +310,7 @@ namespace styx {
           q.base_separation   = distance - dot( q.anchor_b - q.anchor_a, n );
           q.turn_a            = cross( q.anchor_a, n );
           q.turn_b            = cross( q.anchor_b, n );
-          q.spin_a            = mul( ia, q.turn_a );
-          q.spin_b            = mul( ib, q.turn_b );
-          const F kn          = sum + dot( q.turn_a, q.spin_a ) + dot( q.turn_b, q.spin_b );
-          q.normal_mass       = inverse_or_0( kn ) * there;
+          q.normal_mass       = there; // whether the lane has it, for weigh_rows
           q.most_pushed       = zero;
           q.given             = zero;
           q.relative_velocity = dvn + dot( v.wb, q.turn_b ) - dot( v.wa, q.turn_a );
@@ -265,18 +322,6 @@ namespace styx {
           centre  = mul_add( q.anchor_a, weight, centre );
           other   = mul_add( q.anchor_b, weight, other );
           weights = weights + weight;
-        }
-        if( sleeps ) {
-          // The normals' masses with the sleepers' own. What lies pressed into a light body rests
-          // on a weak spring; as strong as for a body that nothing moves, it would shoot out.
-          const wide_sleepers<F> sa = take_sleepers<F>( r.a ), sb = take_sleepers<F>( r.b );
-          for( uint32 k = 0; k < r.count; ++k ) {
-            wide_point<F> &q = r.p[k];
-            const F still    = sa.mass + sb.mass + dot( q.turn_a, mul( sa.inertia, q.turn_a ) ) +
-                               dot( q.turn_b, mul( sb.inertia, q.turn_b ) );
-            const F was      = inverse_or_0( q.normal_mass ); // 0 where the lane has no point
-            q.normal_mass    = pick( above( was, zero ), inverse_or_0( was + still ), zero );
-          }
         }
         const typename F::mask some  = above( weights, zero );
         const F                by    = one / pick( some, weights, one );
@@ -296,21 +341,9 @@ namespace styx {
         for( int i = 0; i < 2; ++i ) {
           r.turn_a[i] = cross( centre_a, t[i] );
           r.turn_b[i] = cross( centre_b, t[i] );
-          r.spin_a[i] = mul( ia, r.turn_a[i] );
-          r.spin_b[i] = mul( ib, r.turn_b[i] );
         }
-        const F k00       = sum + dot( r.turn_a[0], r.spin_a[0] ) + dot( r.turn_b[0], r.spin_b[0] );
-        const F k01       = dot( r.turn_a[0], r.spin_a[1] ) + dot( r.turn_b[0], r.spin_b[1] );
-        const F k11       = sum + dot( r.turn_a[1], r.spin_a[1] ) + dot( r.turn_b[1], r.spin_b[1] );
-        const F id        = inverse_or_0( k00 * k11 - k01 * k01 );
-        r.tangent_mass[0] = k11 * id;
-        r.tangent_mass[1] = zero - k01 * id;
-        r.tangent_mass[2] = k00 * id;
         r.friction_impulse[0] = dot( fi, r.t1 );
         r.friction_impulse[1] = dot( fi, r.t2 );
-        r.twist_a             = mul( ia, n );
-        r.twist_b             = mul( ib, n );
-        r.twist_mass          = inverse_or_0( dot( n, r.twist_a ) + dot( n, r.twist_b ) );
         if( r.rolling != nullptr ) {
           wide_rolling<F> &roll = *r.rolling;
           for( uint32 i = 0; i < F::width; ++i ) {
@@ -321,13 +354,10 @@ namespace styx {
           }
           const vec3x<F> turn = take_vec3<F>( list[3] );
           for( int i = 0; i < 2; ++i ) {
-            roll.spin_a[i] = mul( ia, t[i] );
-            roll.spin_b[i] = mul( ib, t[i] );
-            roll.mass[i] =
-              inverse_or_0( dot( t[i], roll.spin_a[i] ) + dot( t[i], roll.spin_b[i] ) );
             roll.impulse[i] = dot( turn, t[i] );
           }
         }
+        weigh_rows( r );
       }
 
       // Gives the bodies what the last substep ended with.
@@ -675,6 +705,9 @@ namespace styx {
       template <class F> inline void relax_contact( const soft_work<F> &s, wide_contact<F> &r ) {
         const fp64 push_out = s.o->tuning.push_out;
         update_separations( s.motion, r );
+        if( any_weighed( s.motion, r ) ) {
+          weigh_rows( r );
+        }
         wide_velocities<F> v = take_velocities( r );
         solve_normals( v, r, s.inv_h, push_out, false );
         solve_friction( v, r );
@@ -726,6 +759,7 @@ namespace styx {
           } break;
           case pass_pose: {
             integrate_poses( w, s.h, from, to );
+            weigh_turned( w, s.motion, from, to );
             update_motion( w, s.motion, from, to );
           } break;
           case pass_warm_joints: {

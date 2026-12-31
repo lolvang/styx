@@ -145,14 +145,25 @@ namespace styx {
         const uint32 *record;
         vec3         *inertial;
         quat         *turn;
+        vec3         *free_turn; // from the start to there, as avbd_start::turned
         mat3         *inertia;
         fp64          weight, smooth_weight;
-        const uint8  *smooth; // null without joints, and so is tree
-        const uint32 *tree;   // no_tree for a body in none
-        const uint8  *hit;    // the bodies of groups with a hit, null without any
-        uint8        *noted;  // the bodies whose forces are noted; null when none are to be
+        const uint8  *smooth;      // null without joints, and so is tree
+        const uint32 *tree;        // no_tree for a body in none
+        const uint32 *first_joint; // per body the first of its joints, null without any
+        const uint8  *hit;         // the bodies of groups with a hit, null without any
+        uint8        *noted;       // the bodies whose forces are noted; null when none are to be
         pair_force   *forces; // per pair, noted as those bodies move; null while there are none
       };
+
+      // Whether a body's turn is solved for as the vector from the step's start that its contacts
+      // read: when it has no joints, which read the poses. The mass term then goes by the inertia
+      // at the start, and what the contacts take is taken from the energy that the body has.
+      // Measured from the predicted pose instead, the two differ for a long body that turns far in
+      // a step, and a hit gave a plank up to 100 times its energy.
+      inline bool turns_alone( const step_rows &s, uint32 i ) {
+        return s.first_joint == nullptr || s.first_joint[i] == s.first_joint[i + 1];
+      }
 
       constexpr uint32 no_tree   = 0xFFFFFFFFu;
       constexpr uint32 no_record = 0xFFFFFFFFu;
@@ -205,8 +216,10 @@ namespace styx {
           sum.al[q] = vec3( 0, 0, 0 );
           sum.aa[q] = vec3( inertia( q, 0 ), inertia( q, 1 ), inertia( q, 2 ) ) * ih2;
         }
-        sum.push  = ( b.position - s.inertial[i] ) * mh;
-        sum.twist = inertia * rotation_delta( b.rotation, s.turn[i] ) * ih2;
+        sum.push       = ( b.position - s.inertial[i] ) * mh;
+        const vec3 off = turns_alone( s, i ) ? st.turned[i] - s.free_turn[i] :
+                                               rotation_delta( b.rotation, s.turn[i] );
+        sum.twist      = inertia * off * ih2;
         for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
           const avbd_contact &c = record_of( s, s.pair_index[k] );
           add_pair( sum, c, c.a == i ? 0 : 1, s, st, t );

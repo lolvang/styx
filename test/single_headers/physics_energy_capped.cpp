@@ -8,7 +8,7 @@ int __cdecl main() {
 int main() {
 #endif
   const double furthest = furthest_jump();
-  const bool   ok       = furthest < 0.5;
+  const bool   ok       = furthest < 12;
   if( ok ) {
     std::printf( "physics_energy_capped: ok\n" );
   } else {

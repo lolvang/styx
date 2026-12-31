@@ -234,7 +234,7 @@ namespace styx {
       }
       CHECK( flung == 0 );
       CHECK( jumped == 0 );
-      CHECK( styx_test_energy.times > 0 ); // the energy cap took some of it back
+      CHECK( styx_test_energy.times == 0 ); // and not for the energy cap taking it back
     }
 
     // The contacts of the same two bodies share what one of them alone would have.

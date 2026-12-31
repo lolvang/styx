@@ -1,4 +1,4 @@
-// Without the energy cap and its hook the check isn't there at all, and heavy bodies jump.
+// Without the energy cap and its hook the check isn't there at all, and some bodies jump.
 #define STYX_PHYSICS_ENERGY_CAP 0
 #include "energy_throws.h"
 
@@ -8,7 +8,7 @@ int __cdecl main() {
 int main() {
 #endif
   const double furthest = furthest_jump();
-  const bool   ok       = furthest > 0.5;
+  const bool   ok       = furthest > 12;
   if( ok ) {
     std::printf( "physics_energy_off: ok\n" );
   } else {
