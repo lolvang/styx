@@ -2,6 +2,7 @@
 
 #include "../../algo/algo.h"
 #include "../../batch/batch.h"
+#include "energy_helpers.inl"
 #include "hits_helpers.inl"
 #include "motion_helpers.inl"
 #include "soft_joints_helpers.inl"
@@ -812,6 +813,9 @@ namespace styx {
         const fp64   h = dt / n, inv_h = 1 / h;
         const fp64   hertz = o.tuning.contact_rate * inv_h;
         list_touched( w, scratch );
+#if STYX_PHYSICS_ENERGY_TOLD
+        const energy_start *energy = note_energy( w, dt, scratch );
+#endif
         soft_work<F> s;
         s.w       = &w;
         s.o       = &o;
@@ -845,6 +849,9 @@ namespace styx {
         }
         run_pass( s, pass_store, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
+#if STYX_PHYSICS_ENERGY_TOLD
+        check_energy( w, energy, dt, false, nullptr, scratch );
+#endif
         fill_hits( w, threads );
         scratch.pop( scratch.pos() - mark );
       }

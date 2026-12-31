@@ -201,14 +201,16 @@ namespace styx {
     // iterations are far from done after such a hit and leave forces that are much too large. What
     // the bodies get from them mustn't fling the box away: one in five left faster than it came,
     // some at over 100 km/s. In a long step the box may turn by several radians.
+    // Nor may the step of the hit itself move either of them far: the block went up to 6 m.
     TEST_CASE( "physics_avbd_light_fast_hit" ) {
       split_mix::Rng64 rng( 9 );
-      int              flung = 0;
+      int              flung = 0, jumped = 0;
+      styx_test_energy.times = 0;
       for( int i = 0; i < 400; ++i ) {
         avbd_scene s( 3 );
         s.dt = i % 2 == 0 ? 1.0 / 60 : 1.0 / 20;
         s.add_ground();
-        s.add(
+        const body &block = s.add(
           geo::make_box( vec3( 0, 1, 0 ), quat::identity(), vec3( 1 ) ), i % 4 < 2 ? 2000 : 0
         );
         const vec3 to( rng.drand( -0.9, 0.9 ), rng.drand( 0.2, 1.8 ), 1 );
@@ -218,15 +220,21 @@ namespace styx {
         );
         body &box    = s.add( geo::make_box( from, turned, vec3( 0.097 ) ), 7800 );
         box.velocity = norm( to - from ) * 70;
-        fp64 fastest = 0;
+        fp64 fastest = 0, furthest = 0;
         for( int k = 0; k < 10; ++k ) {
+          const vec3 box_at = box.position, block_at = block.position;
           s.run( 1 );
-          fastest = std::fmax( fastest, len( box.velocity ) );
-          fastest = std::fmax( fastest, len( box.angular_velocity ) * box.bound );
+          furthest = std::fmax( furthest, len( box.position - box_at ) - 70 * s.dt );
+          furthest = std::fmax( furthest, len( block.position - block_at ) );
+          fastest  = std::fmax( fastest, len( box.velocity ) );
+          fastest  = std::fmax( fastest, len( box.angular_velocity ) * box.bound );
         }
         flung += fastest < 80 ? 0 : 1;
+        jumped += furthest < 0.5 ? 0 : 1;
       }
       CHECK( flung == 0 );
+      CHECK( jumped == 0 );
+      CHECK( styx_test_energy.times > 0 ); // the energy cap took some of it back
     }
 
     // The contacts of the same two bodies share what one of them alone would have.

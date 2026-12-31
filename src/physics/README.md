@@ -559,6 +559,9 @@ such as a crate that tips a plank over an edge, until their pushes differ by les
 gravity. Bodies that touch only each other, such as two that meet in the air, keep what they have
 together to rounding. The soft step always does.
 
+What a hard hit gives bodies too much of is taken back at the end of an AVBD step: see
+[energy from nowhere](#energy-from-nowhere).
+
 The solver may change from one step to the next, in either direction: AVBD starts from the impulses
 that the soft step left, and the other way round. Sleeping bodies sleep on. Bodies rest a little
 deeper in each other under AVBD, so a pile that is awake settles by a few millimetres at a change.
@@ -569,6 +572,31 @@ What decides how things behave belongs to the bodies and the world, so both solv
 body's `friction`, `restitution` and `rolling` (rolling resistance, 0 from `add_body`), and the
 world's `gravity` and `restitution_threshold`. The solvers' own options only say how well and how
 fast they solve.
+
+### Energy from nowhere
+
+Contacts, friction and joints only take energy out. Bodies that touch or are joined can therefore
+have no more after a step than if only gravity had acted on them. After a hard hit the iterations of
+AVBD may be far from done, and could send a light body or a heavy block off at any speed. So its
+step ends with a check of each such group. Where one has more than twice what it could have, its
+speeds, or its moves, are scaled down to that.
+
+Smaller faults are left alone, up to 1 m/s for the whole group, and so are groups with a spring or a
+motor, which do give energy. A light body can still get too much of what a heavy one beside it has.
+
+Two macros, defined before styx is included and alike in all files, choose what is done:
+
+```cpp
+#define STYX_PHYSICS_ENERGY_CAP 0 // takes nothing back; 1, the default, does
+#define STYX_HOOK_ENERGY_RISE( w, body, count, had, has, moved ) \
+  energy_rose( body, count, had, has, moved ) // a function of yours
+```
+
+The hook is called for each group with too much, before anything is taken back, and tells of the
+soft step's too, which has no cap. It gets the world, the lowest slot of the group's bodies and how
+many they are. The energies are in J: what they could have, what their speeds hold, and what their
+moves would hold as speeds. Use it to find the steps that need a closer look. With the cap off and
+no hook nothing is computed.
 
 ## The parts of a step
 

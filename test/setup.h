@@ -21,6 +21,15 @@ struct styx_test_mem_fail {
 };
 #define STYX_MEM_FAIL( msg ) \
   throw styx_test_mem_fail { msg }
+// The solvers tell of steps that gave bodies far too much energy (physics/helpers/hooks.inl): the
+// tests count them, and keep the last.
+struct styx_test_rise {
+  unsigned times, count;
+  double   had, has, moved;
+};
+inline styx_test_rise styx_test_energy = {};
+#define STYX_HOOK_ENERGY_RISE( w, body, count, had, has, moved ) \
+  styx_test_energy = { styx_test_energy.times + 1, count, had, has, moved }
 // CPU level under test: the build may define one (VECMATH_SCALAR, VECMATH_V1, VECMATH_V2,
 // VECMATH_AVX, VECMATH_V3, VECMATH_V4); otherwise vecmath.h uses the level the compiler targets.
 // STYX_TESTS_FROM_SRC is for editors (tools/compile_commands.py): clangd then sees src/, so a

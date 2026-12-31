@@ -9,6 +9,11 @@
 //   threads=N      the steps share their work among N threads (0: one per CPU); all on one without
 //   cores          with threads=N: ties each thread to a core of its own, for steadier times
 //   trees          instead of the table: how good the broad phase's trees are (trees.h)
+
+// How often a step gave bodies far more energy than they could have (physics/helpers/hooks.inl).
+static unsigned energy_rises = 0;
+#define STYX_HOOK_ENERGY_RISE( w, body, count, had, has, moved ) ++energy_rises
+
 #include "scenes.h"
 #include "trees.h"
 #include <cstdio>
@@ -337,7 +342,8 @@ static void run_scene( const scene &which, recorder *r, bool trees, thr::worker 
     cells.reset();
     swapped.reset();
     stage s( memory, scratch, contacts_a, contacts_b, resting, cells, swapped );
-    s.threads = threads;
+    energy_rises = 0;
+    s.threads    = threads;
     which.build( s );
     for( uint32 i = 0; i < s.w.body_count; ++i ) {
       s.start[i] = s.w.bodies[i].position;
@@ -408,9 +414,11 @@ static void run_scene( const scene &which, recorder *r, bool trees, thr::worker 
       return;
     }
     if( r == nullptr || motion ) {
-      const woken after = wake_all( s, state, dt, steps, o );
+      const unsigned rises = energy_rises;
+      const woken    after = wake_all( s, state, dt, steps, o );
       if( motion ) {
         std::fprintf( r->file, "woken %u %u %.1f\n", after.asleep, after.moved, after.furthest );
+        std::fprintf( r->file, "rises %u\n", rises );
         continue;
       }
       fp64 whole = 0;
@@ -420,10 +428,11 @@ static void run_scene( const scene &which, recorder *r, bool trees, thr::worker 
       std::printf(
         "| %s | %u | %s | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.2f | %.1f | %.1f | %u of %u, "
         "%.0f | "
-        "%s: %.1f |%s\n",
+        "%s: %.1f | %u |%s\n",
         which.name, count, k.name, mean.ms[part_pairs], mean.ms[part_contacts],
         mean.ms[part_islands], mean.ms[part_solver], mean.ms[part_grid], whole, worst, gap, overlap,
-        after.moved, after.asleep, after.furthest, s.done.name, done, lost ? " LOST A BODY" : ""
+        after.moved, after.asleep, after.furthest, s.done.name, done, rises,
+        lost ? " LOST A BODY" : ""
       );
       std::fflush( stdout );
     }
@@ -490,12 +499,13 @@ int main( int argc, char **argv ) {
       "widest joint gap and the deepest overlap of the run, mm. Lower is better. Woken: how many "
       "of the "
       "bodies asleep at the end go further than 10 mm in a second when all are woken, and the "
-      "furthest way, mm; many or far means that they slept where nothing held them.\n\n"
+      "furthest way, mm; many or far means that they slept where nothing held them. Rises: how "
+      "often a step gave bodies far more energy than they could have, which AVBD takes back.\n\n"
       "| scene | bodies | run | pairs | contacts | islands and seams | solver | grid | all | worst "
       "| gap "
       "| "
-      "overlap | woken | at the end "
-      "|\n|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|\n"
+      "overlap | woken | at the end | rises "
+      "|\n|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|\n"
     );
   }
   if( !shared ) {

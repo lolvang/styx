@@ -7,6 +7,7 @@
 #include "avbd_momentum_helpers.inl"
 #include "avbd_overlap_helpers.inl"
 #include "avbd_wide_helpers.inl"
+#include "energy_helpers.inl"
 #include "hits_helpers.inl"
 #include "threads_helpers.inl"
 
@@ -959,6 +960,10 @@ namespace styx {
         }
         const col::slice<const uint32> touched = touched_slots( w, scratch );
         push_overlaps_apart( w, touched, points, s.depth, state.contacts.items, o, h, scratch );
+#if STYX_PHYSICS_ENERGY_CAP || STYX_PHYSICS_ENERGY_TOLD
+        // from here, as that moves bodies without a speed
+        const energy_start *energy = note_energy( w, h, scratch );
+#endif
         each_body( s, do_inertia );
         joint_step with_joints;
         with_joints.rows = take_joints( w, state, o, scratch );
@@ -1122,6 +1127,9 @@ namespace styx {
           );
         }
         bounce_points( w, state, s.source, s.pair_count, scratch );
+#if STYX_PHYSICS_ENERGY_CAP || STYX_PHYSICS_ENERGY_TOLD
+        check_energy( w, energy, h, STYX_PHYSICS_ENERGY_CAP != 0, &state, scratch );
+#endif
         fill_hits( w, threads );
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
           avbd_joint &j = with_joints.rows.items[i];

@@ -78,6 +78,8 @@ def read_record(path: pathlib.Path) -> dict:
             at += size
         elif kind == "woken":
             scene["runs"][-1]["woken"] = [float(v) for v in words]
+        elif kind == "rises":
+            scene["runs"][-1]["rises"] = int(words[0])
         else:
             raise ValueError(f"{path}: unknown line {kind!r}")
     return scene
@@ -99,6 +101,18 @@ def report_woken(scenes: list[dict]) -> None:
             if asleep > 0:
                 note = "LOOK AT IT" if furthest > 100 else ""
                 print(f"| {scene['id']} | {made['name']} | {asleep:.0f} | {moved:.0f} | {furthest:.0f} | {note} |")
+    print()
+
+
+def report_rises(scenes: list[dict]) -> None:
+    """The runs with a step that gave bodies far more energy than they could have."""
+    print("Rises: how often a step gave bodies that touch or are joined far more energy than they could")
+    print("have. AVBD takes it back at once. Lower is better, and runs that aren't here had none.\n")
+    print("| scene | run | rises |\n|---|---|---:|")
+    for scene in scenes:
+        for made in scene["runs"]:
+            if made.get("rises", 0) > 0:
+                print(f"| {scene['id']} | {made['name']} | {made['rises']} |")
     print()
 
 
@@ -140,6 +154,7 @@ def main(argv: list[str]) -> int:
             made["times"] = clocked["data"]
         scene["threads"] = times.get("threads", 1)
     report_woken([s for s in scenes if s["id"] in chosen])
+    report_rises([s for s in scenes if s["id"] in chosen])
     template = pathlib.Path(__file__).with_name("playback.html").read_text(encoding="utf-8")
     page = template.replace("/*SCENES*/[]", json.dumps(scenes, separators=(",", ":")))
     PAGE.write_text(page, encoding="utf-8")
