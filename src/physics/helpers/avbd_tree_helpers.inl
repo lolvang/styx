@@ -67,6 +67,7 @@ namespace styx {
         }
         if( j.leans ) {
           out.line[out.count++] = coupled_of( j.lean, none, j.turn[0][3], j.turn[1][3] );
+          out.line[out.count++] = coupled_line{ none, { j.sway_axis, -j.sway_axis }, j.sway_stiff };
         }
         const fp64 rub[3] = { j.rub_stiff.x, j.rub_stiff.y, j.rub_stiff.z };
         for( uint32 i = 0; i < j.rub_count; ++i ) {

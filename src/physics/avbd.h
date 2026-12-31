@@ -86,6 +86,12 @@ namespace styx {
       fp64   joint_kept   = 0.99;
       fp64   joint_closed = 0.95;
       uint32 joint_passes = 20;
+      // Where the stiffnesses that hold a joint's anchors together start, as a multiple of the
+      // mass. They grow with the gap, a few mm at most, so from 1 a level chain, which pulls with
+      // many times its links' weight, falls freely for ten steps and stays stretched. They can
+      // start this high as all that joints hold together is solved at once. Joints with a limit
+      // start at 1: limbs that push off are flung about otherwise.
+      fp64 joint_start = 1000;
       // Where a tree of joints is hit, by a contact or a limit that closes faster than
       // impact_speed, the passes over its contacts, joints and limits that take the impact's speed
       // before the step; 1 or more.

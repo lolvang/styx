@@ -538,6 +538,49 @@ namespace styx {
       }
     }
 
+    // A chain drawn out nearly level pulls with many times its links' weight, from the first step
+    // on: its joints hold at once, and it hangs still instead of falling into a deeper curve.
+    TEST_CASE( "physics_step_level_chain" ) {
+      constexpr uint32 links = 16;
+      for( uint32 i = 0; i < 2; ++i ) {
+        step_scene     s( links + 1 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled    = false;
+        const body_id post   = s.add_ball_at( vec3( 0, 0, 0 ), 0 );
+        body_id       last   = post;
+        // a parabola 0.6 m deep over 16 m, about what a chain hangs in
+        vec3 from( -8, 0, 0 );
+        for( uint32 k = 0; k < links; ++k ) {
+          const fp64    x = k + 1 - 8.0;
+          const vec3    to( x, 0.6 * ( x * x / 64 - 1 ), 0 );
+          const vec3    d = to - from;
+          const quat    q = quat::rotation_z( std::atan2( d.y, d.x ) );
+          const body_id link =
+            s.add( geo::make_box( ( from + to ) * 0.5, q, vec3( 0.4, 0.1, 0.1 ) ), 1000 );
+          add_ball( s.w, last, link, from );
+          last = link;
+          from = to;
+        }
+        add_ball( s.w, last, post, from );
+        fp64 apart = 0, lowest = 0;
+        for( uint32 k = 0; k < 120; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          for( uint32 n = 0; n < s.w.joint_count; ++n ) {
+            const joint &j = s.w.joints[n];
+            apart          = std::fmax( apart, len( anchor_a( s.w, j ) - anchor_b( s.w, j ) ) );
+          }
+          for( uint32 n = 1; n <= links; ++n ) {
+            lowest = std::fmin( lowest, s.w.bodies[n].position.y );
+          }
+        }
+        CAPTURE( i );
+        CHECK( apart < 5e-4 );
+        CHECK( lowest > -0.65 );
+      }
+    }
+
     // An arm of three bars falls until each hangs at the most that its joint lets it tilt, where
     // the first joint carries all three, and comes to rest.
     TEST_CASE( "physics_step_ball_limits_chain" ) {
@@ -578,6 +621,54 @@ namespace styx {
           );
           CHECK( len( s.at( bars[k] ).velocity ) < 0.01 );
         }
+      }
+    }
+
+    // Light links with a heavy one at the end fall until their joints tilt no further, hard, and a
+    // little out of their plane. Sideways along its cone a limit holds as firmly as it is pushed,
+    // which a solver that converges has to know of, or the hose thrashes faster and faster.
+    TEST_CASE( "physics_step_heavy_hose" ) {
+      constexpr uint32 links = 6;
+      for( uint32 i = 0; i < 6; ++i ) {
+        step_scene     s( links + 1 );
+        contact_arenas kept;
+        avbd_state     state = make_avbd_state( s.w, s.memory, kept.a, kept.b, kept.resting );
+        s.o.solver           = i == 0 ? solver_soft : solver_avbd;
+        s.o.sleep.enabled    = false;
+        s.o.avbd.iterations  = i == 5 ? 40 : 6;
+        s.dt                 = i == 3 ? 1 / 30.0 : i == 4 ? 1 / 20.0 : 1 / 60.0;
+        s.w.gravity          = vec3( 0, -9.81, i == 1 ? 1e-4 : 0.02 );
+        const vec3 along( 1, 0, 0 );
+        body_id    last = s.add_ball_at( vec3( 0, 0, 0 ), 0 );
+        for( uint32 k = 0; k < links; ++k ) {
+          const quat    q      = quat::rotation_z( -styx::helpers::pi / 2 );
+          const fp64    radius = k + 1 == links ? 0.25 : 0.1;
+          const body_id link =
+            s.add( geo::make_segment( vec3( 0.6 * k + 0.3, 0, 0 ), q, 0.2, radius ), 3000 );
+          s.at( link ).group = 1;
+          joint &j =
+            *find_joint( s.w, add_ball( s.w, last, link, vec3( 0.6 * k, 0, 0 ), along, along ) );
+          j.limit = j.tilt_limit = true;
+          j.lower                = -0.2;
+          j.upper                = 0.2;
+          j.most_tilt            = 0.35;
+          j.friction             = 20;
+          last                   = link;
+        }
+        fp64 apart = 0, fastest = 0;
+        for( uint32 k = 0; k * s.dt < 4; ++k ) {
+          step( s.w, &state, s.dt, s.o, s.scratch );
+          for( uint32 n = 0; n < s.w.joint_count; ++n ) {
+            const joint &j = s.w.joints[n];
+            apart          = std::fmax( apart, len( anchor_a( s.w, j ) - anchor_b( s.w, j ) ) );
+          }
+          for( uint32 n = 1; n <= links; ++n ) {
+            fastest = std::fmax( fastest, len( s.w.bodies[n].velocity ) );
+          }
+        }
+        CAPTURE( i );
+        CHECK( apart < 0.03 );
+        CHECK( fastest < 9 ); // a free fall by the hose's length ends at 8.4 m/s
       }
     }
 

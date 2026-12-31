@@ -58444,6 +58444,12 @@ namespace styx {
       fp64   joint_kept   = 0.99;
       fp64   joint_closed = 0.95;
       uint32 joint_passes = 20;
+      // Where the stiffnesses that hold a joint's anchors together start, as a multiple of the
+      // mass. They grow with the gap, a few mm at most, so from 1 a level chain, which pulls with
+      // many times its links' weight, falls freely for ten steps and stays stretched. They can
+      // start this high as all that joints hold together is solved at once. Joints with a limit
+      // start at 1: limbs that push off are flung about otherwise.
+      fp64 joint_start = 1000;
       // Where a tree of joints is hit, by a contact or a limit that closes faster than
       // impact_speed, the passes over its contacts, joints and limits that take the impact's speed
       // before the step; 1 or more.
@@ -59748,6 +59754,11 @@ namespace styx {
         // lines' angular Jacobians per side
         vec3 arm[2];
         vec3 turn[2][4];
+        // Where a ball leans on its tilt's limit, turning it sideways along the cone tilts it more
+        // too, by the square of the turn: the axis of that turn, the stiffness it gives for each
+        // Nm of the limit's torque, and what it was at the latest evaluation.
+        vec3 sway_axis;
+        fp64 sway_share, sway_stiff;
         // The lines' values, and the stiffness and the force that both bodies take along x, y and
         // z, each with the pass over the bodies it holds for (from 1): nothing they depend on moved
         // since.
@@ -59815,6 +59826,10 @@ namespace styx {
           c.lean       = j.most_tilt - t.tilt;
           r.turn[0][3] = t.tilt_axis;
           r.turn[1][3] = -t.tilt_axis;
+          r.sway_axis  = cross( t.twist_axis, t.tilt_axis );
+          const fp64 l = len( r.sway_axis );
+          r.sway_axis  = l > 0 ? r.sway_axis / l : r.sway_axis;
+          r.sway_share = t.tilt < pi / 2 ? 1 / std::tan( std::fmax( t.tilt, 1e-3 ) ) : 0;
         }
         return c;
       }
@@ -59830,6 +59845,14 @@ namespace styx {
         c.stop -= j.stop_left;
         c.lean -= j.lean_left;
         return c;
+      }
+
+      // Raises a line's stiffnesses to `start` times those of its bodies' masses, or the most.
+      inline void start_stiffer( avbd_line &l, fp64 start, const avbd_tuning &t ) {
+        for( int side = 0; side < 2; ++side ) {
+          const fp64 least = start * ( l.most[side] / t.most );
+          l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], least ), l.most[side] );
+        }
       }
 
       // Where friction's stiffness starts, times the other lines': from theirs, bars held out on it
@@ -59904,6 +59927,7 @@ namespace styx {
         r.source       = &j;
         r.spring       = j.hertz > 0;
         r.side         = 0;
+        r.sway_stiff   = 0;
         r.pin_seen = r.built = r.turned_seen = 0;
         r.leans                              = j.tilt_limit && !j.hinge;
         r.turns                              = holds_turns( j );
@@ -60005,10 +60029,12 @@ namespace styx {
       ) {
         const body &ba = w.bodies[j.a];
         const body &bb = w.bodies[j.b];
+        // a limit's stiffness starts at the mass, and anchors held far firmer than it make it lag
+        const bool limited = j.source->limit || j.source->tilt_limit;
         for( uint32 i = 0; i < 3; ++i ) {
-          set_line_stiffness(
-            j.pin[i], ba, bb, pin_turn( j, i, 0 ), pin_turn( j, i, 1 ), 1, t, h, share
-          );
+          avbd_line &l = j.pin[i];
+          set_line_stiffness( l, ba, bb, pin_turn( j, i, 0 ), pin_turn( j, i, 1 ), 1, t, h, share );
+          start_stiffer( l, limited ? 1 : t.joint_start, t );
         }
         avbd_line *turning[4] = { &j.align[0], &j.align[1], &j.stop, &j.lean };
         for( uint32 i = 0; i < 4 && j.turns; ++i ) {
@@ -60018,10 +60044,7 @@ namespace styx {
         for( uint32 i = 0; i < j.rub_count; ++i ) {
           avbd_line &l = j.rub[i];
           set_line_stiffness( l, ba, bb, j.rub_axis[i], -j.rub_axis[i], 0, t, h, share );
-          for( int side = 0; side < 2; ++side ) {
-            const fp64 start = rub_start * ( l.most[side] / t.most );
-            l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], start ), l.most[side] );
-          }
+          start_stiffer( l, rub_start, t );
         }
         set_motor( j, w, h, last );
         const fp64 left = closed && !j.spring ? 1 : t.joint_left;
@@ -60079,6 +60102,10 @@ namespace styx {
         if( j.leans ) {
           const fp64 k = stiffness_at( j.lean, side, within );
           sum.add_turn( j.turn[side][3], k, std::fmin( k * v.lean + j.lean.lambda, 0.0 ) );
+          // by the torque that the passes have settled on, as the rest of it jumps about in a long
+          // step
+          j.sway_stiff = -j.lean.lambda * j.sway_share;
+          sum.add_turn( side == 0 ? j.sway_axis : -j.sway_axis, j.sway_stiff, 0 );
         }
       }
 
@@ -60255,6 +60282,7 @@ namespace styx {
         }
         if( j.leans ) {
           out.line[out.count++] = coupled_of( j.lean, none, j.turn[0][3], j.turn[1][3] );
+          out.line[out.count++] = coupled_line{ none, { j.sway_axis, -j.sway_axis }, j.sway_stiff };
         }
         const fp64 rub[3] = { j.rub_stiff.x, j.rub_stiff.y, j.rub_stiff.z };
         for( uint32 i = 0; i < j.rub_count; ++i ) {
