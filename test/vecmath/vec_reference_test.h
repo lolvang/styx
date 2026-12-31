@@ -306,5 +306,47 @@ namespace styx {
     }
 
     TEST_CASE( "float vectors and quatf match the scalar formulas" ) { vecf_match( 2000 ); }
+
+    // emin, emax and clamp of zeros of both signs, against the scalar rule: the least is "a below
+    // b, then a, else b", the most is "a above b, then a, else b", and clamp is the least of
+    // ( the most of lo and a ) and hi. The zeros compare equal, so the second one comes out, at
+    // every level. A level whose minimum and maximum order -0 below +0 gives other bits.
+    template <typename T, typename V, int N> int signed_zero_min_max_wrong() {
+      const T zeros[2] = { T( 0 ), -T( 0 ) };
+      int     wrong    = 0;
+      for( int i = 0; i < 8; ++i ) {
+        T a[4], b[4], c[4];
+        for( int k = 0; k < 4; ++k ) {
+          // every pairing of signs in every lane, in some round
+          a[k] = k < N ? zeros[( i + k ) & 1] : T( 0 );
+          b[k] = k < N ? zeros[( ( i >> 1 ) + k ) & 1] : T( 0 );
+          c[k] = k < N ? zeros[( ( i >> 2 ) + k ) & 1] : T( 0 );
+        }
+        const V va = make( a, (V *)nullptr ), vb = make( b, (V *)nullptr ),
+                vc    = make( c, (V *)nullptr );
+        const V least = emin( va, vb ), most = emax( va, vb ), held = clamp( va, vb, vc );
+        for( int k = 0; k < N; ++k ) {
+          const T l = a[k] < b[k] ? a[k] : b[k];
+          const T m = a[k] > b[k] ? a[k] : b[k];
+          const T t = b[k] > a[k] ? b[k] : a[k];
+          const T h = t < c[k] ? t : c[k];
+          wrong += same_bits( T( least.a[k] ), l ) ? 0 : 1;
+          wrong += same_bits( T( most.a[k] ), m ) ? 0 : 1;
+          wrong += same_bits( T( held.a[k] ), h ) ? 0 : 1;
+        }
+      }
+      return wrong;
+    }
+
+    TEST_CASE( "emin_emax_clamp_of_signed_zeros_match_the_scalar_rule" ) {
+      CHECK( ( signed_zero_min_max_wrong<fp64, vec2, 2>() ) == 0 );
+      CHECK( ( signed_zero_min_max_wrong<fp64, vec3, 3>() ) == 0 );
+      CHECK( ( signed_zero_min_max_wrong<fp64, vec4, 4>() ) == 0 );
+      CHECK( ( signed_zero_min_max_wrong<fp64, quat, 4>() ) == 0 );
+      CHECK( ( signed_zero_min_max_wrong<fp32, vec2f, 2>() ) == 0 );
+      CHECK( ( signed_zero_min_max_wrong<fp32, vec3f, 3>() ) == 0 );
+      CHECK( ( signed_zero_min_max_wrong<fp32, vec4f, 4>() ) == 0 );
+      CHECK( ( signed_zero_min_max_wrong<fp32, quatf, 4>() ) == 0 );
+    }
   } // namespace vec_reference_test
 } // namespace styx

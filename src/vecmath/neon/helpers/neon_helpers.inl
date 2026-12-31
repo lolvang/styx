@@ -100,11 +100,19 @@ namespace styx {
     }
 
     // ---- Scalar-matching min/max: (a < b) ? a : b and (a > b) ? a : b -----------------------
-    // Uses vminq/vmaxq (IEEE-754 min/max on ARM64, fast single instruction, exact for finite values).
-    inline float32x4_t emin_f32( float32x4_t a, float32x4_t b ) { return vminq_f32( a, b ); }
-    inline float32x4_t emax_f32( float32x4_t a, float32x4_t b ) { return vmaxq_f32( a, b ); }
-    inline float64x2_t emin_f64( float64x2_t a, float64x2_t b ) { return vminq_f64( a, b ); }
-    inline float64x2_t emax_f64( float64x2_t a, float64x2_t b ) { return vmaxq_f64( a, b ); }
+    // Not vminq and vmaxq, which order -0 below +0 and let a NaN through from either side.
+    inline float32x4_t emin_f32( float32x4_t a, float32x4_t b ) {
+      return vbslq_f32( vcltq_f32( a, b ), a, b );
+    }
+    inline float32x4_t emax_f32( float32x4_t a, float32x4_t b ) {
+      return vbslq_f32( vcgtq_f32( a, b ), a, b );
+    }
+    inline float64x2_t emin_f64( float64x2_t a, float64x2_t b ) {
+      return vbslq_f64( vcltq_f64( a, b ), a, b );
+    }
+    inline float64x2_t emax_f64( float64x2_t a, float64x2_t b ) {
+      return vbslq_f64( vcgtq_f64( a, b ), a, b );
+    }
 
     // ---- Equality checks (exact IEEE: NaN != NaN) -------------------------------------------
     inline bool all_eq_f32( float32x4_t a, float32x4_t b ) {
