@@ -142,7 +142,8 @@ namespace styx {
       // A chain that hangs nearly still seems to lose more than it has when its gaps change a
       // little, and with all of that back at once it trembled without end. Another step gives back
       // at most `share` of the kinetic energy, as the first step from rest loses as much as it has,
-      // and with all of that back the speed would be sqrt( 2 ) times too high.
+      // and with all of that back the speed would be sqrt( 2 ) times too high. So it is for a whole
+      // group while any of its bodies is new to it: a jerk that sets one going loses energy too.
       //
       // A twist that no joint acts on (free_twist) lost nothing. Scaled with the rest it would only
       // grow, and the steps change it too, a little and always more: the links of a swinging chain
@@ -155,12 +156,19 @@ namespace styx {
         vec3 *spin    = scratch.push_array<vec3>( w.body_count ); // per body, the free part
         fp64 *lost    = scratch.push_array<fp64>( w.body_count );
         fp64 *kinetic = scratch.push_array<fp64>( w.body_count );
+        bool *all     = scratch.push_array<bool>( w.body_count ); // whether it all steps by BDF2
         for( const uint32 i : touched ) {
           lost[i] = kinetic[i] = 0;
+          all[i]               = true;
+        }
+        for( const uint32 i : touched ) {
+          if( s.is_free[i] && !smooth[i] ) {
+            all[s.group[i]] = false;
+          }
         }
         // every body of a group holds what the group is owed
         for( const uint32 i : touched ) {
-          if( s.group[i] == i && s.is_free[i] && smooth[i] ) {
+          if( s.group[i] == i && s.is_free[i] && all[i] ) {
             lost[i] = memory[i].owed;
           }
         }
@@ -187,12 +195,12 @@ namespace styx {
           if( !s.is_free[i] || kinetic[g] <= 0 ) {
             continue;
           }
-          const fp64 most    = smooth[i] ? kinetic[g] : share * kinetic[g];
+          const fp64 most    = all[g] ? kinetic[g] : share * kinetic[g];
           const fp64 gain    = std::fmin( std::fmax( lost[g], -most ), most );
           const fp64 scale   = std::sqrt( std::fmax( kinetic[g] + gain, 0.0 ) / kinetic[g] );
           b.velocity         = b.velocity * scale;
           b.angular_velocity = ( b.angular_velocity - spin[i] ) * scale + spin[i];
-          if( smooth[i] ) {
+          if( all[g] ) {
             memory[i].owed = lost[g] - gain;
           }
         }

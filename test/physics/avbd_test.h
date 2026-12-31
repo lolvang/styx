@@ -813,6 +813,34 @@ namespace styx {
       }
     }
 
+    // A swinging chain picks up a heavy ball that was at rest. The jerk takes energy, as in steps
+    // of 1/15360 s, and must not be given back as what the steps lose is.
+    TEST_CASE( "physics_avbd_chain_picks_up_ball" ) {
+      avbd_scene s( 9 );
+      s.add_chain( vec3( 0, 10, 0 ), 6 );
+      s.run( 60 );
+      const body    end   = s.w.bodies[6];
+      const vec3    at    = end.position - rotate( s.w.joints[5].local_b, end.rotation );
+      const body_id last  = { 6, end.generation };
+      const shape   ball  = geo::make_sphere( at - vec3( 0, 0.5, 0 ), 0.3 );
+      const body_id held  = add_body( s.w, ball, 10000, s.scratch );
+      s.w.bodies[6].group = s.w.bodies[held.slot].group = 1; // they don't touch
+      add_ball( s.w, last, held, at );
+      const fp64 before = s.energy();
+      fp64       moving = 0;
+      for( uint32 i = 1; i < 7; ++i ) {
+        const body &b = s.w.bodies[i];
+        moving += 0.5 * dot( b.velocity, b.velocity ) / b.inverse_mass;
+        moving += physics::helpers::turning_energy( b );
+      }
+      s.run( 1 );
+      CHECK( before - s.energy() > 0.25 * moving );
+      // and from there it swings on without loss
+      const fp64 after = s.energy();
+      s.run( 120 );
+      CHECK( std::fabs( s.energy() - after ) < 0.001 * moving );
+    }
+
     // Links that spin about their own length keep that speed while the chain swings, as nothing
     // twists them: the energy that the swing gets back is not theirs.
     TEST_CASE( "physics_avbd_chain_links_keep_twist" ) {
