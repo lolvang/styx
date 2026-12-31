@@ -4111,6 +4111,7 @@ namespace styx {
       region_layout_differs = 4, // the layout fingerprint or version differs (and was checked)
       region_address_in_use = 5, // something in this process already holds the dump's range
       region_corrupt        = 6, // the header or the arenas' bookkeeping doesn't add up
+      region_out_of_memory  = 7, // the OS refused memory for the head or an arena
     };
 
     enum region_layout_check : uint32 {
@@ -4629,7 +4630,7 @@ namespace styx {
         return restore_failed( nullptr, 0, region_address_in_use, dumped, tracker );
       }
       if( !os::commit( base, usize( d.head_bytes ) ) ) {
-        helpers::fail( "styx: region: restore: the OS refused to commit the region's head" );
+        return restore_failed( base, bytes, region_out_of_memory, dumped, tracker );
       }
       if( !read( context, base, usize( d.head_bytes ) ) ) {
         return restore_failed( base, bytes, region_read_failed, dumped, tracker );
@@ -4643,7 +4644,7 @@ namespace styx {
       for( uint32 i = 0; i < h->arena_count; ++i ) {
         s[i].link = arena_link{ nullptr, nullptr, nullptr };
         if( s[i].end != 0 && !os::commit( s[i].data, helpers::round_up( s[i].end, page ) ) ) {
-          helpers::fail( "styx: region: restore: the OS refused to commit an arena" );
+          return restore_failed( base, bytes, region_out_of_memory, dumped, tracker );
         }
         if( s[i].pos != 0 && !read( context, s[i].data, s[i].pos ) ) {
           return restore_failed( base, bytes, region_read_failed, dumped, tracker );

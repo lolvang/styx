@@ -247,8 +247,8 @@ its free or uncommitted space. A restore reserves the same range at the same add
 bookkeeping against the region's bounds (so a damaged file can't make it write outside the
 region), commits each arena and reads its bytes back. When it can't, the status says why (the
 read failed, not a dump, another pointer or page size, another layout, the address in use, a
-damaged dump) and nothing is left reserved. Restored arenas keep their positions, reset counts
-and peaks, and grow as before.
+damaged dump, memory the OS refused) and nothing is left reserved. Restored arenas keep their
+positions, reset counts and peaks, and grow as before.
 
 ### What survives a restore
 

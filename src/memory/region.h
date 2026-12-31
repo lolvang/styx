@@ -77,6 +77,7 @@ namespace styx {
       region_layout_differs = 4, // the layout fingerprint or version differs (and was checked)
       region_address_in_use = 5, // something in this process already holds the dump's range
       region_corrupt        = 6, // the header or the arenas' bookkeeping doesn't add up
+      region_out_of_memory  = 7, // the OS refused memory for the head or an arena
     };
 
     enum region_layout_check : uint32 {

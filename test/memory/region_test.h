@@ -343,6 +343,33 @@ namespace styx {
       CHECK( region::restore( read_memory, &d, k_layout ).status == region_read_failed );
     }
 
+#if defined( _WIN32 )
+    // A dump that needs more memory than the OS gives is refused like the others. Only on Windows:
+    // Linux hands out address space without counting it against the memory there is.
+    TEST_CASE( "region_restore_out_of_memory" ) {
+      const usize               huge = usize( 1 ) << 44; // 16 TiB
+      typed_growing_arena<char> buffer( 1 << 20, 1 << 20, usize( 1 ) << 30 );
+      memory_dump               d = { buffer.push_array( 1 << 20 ), 0, 1 << 20, 0, SIZE_MAX };
+      region                    r( place_at{ free_address( huge ) }, huge, 1 );
+      char *const               address = r.base();
+      r.add_arena( 4096, 4096, huge / 2 );
+      REQUIRE( r.dump( write_memory, &d, k_layout ) );
+      const usize states =
+        sizeof( region_dump_header ) + usize(
+                                         reinterpret_cast<char *>( mem::helpers::region_states(
+                                           reinterpret_cast<region_header *>( address )
+                                         ) ) -
+                                         address
+                                       );
+      r.release();
+
+      arena_state *s = reinterpret_cast<arena_state *>( d.bytes + states );
+      s->end         = s->cap;
+      CHECK( region::restore( read_memory, &d, k_layout ).status == region_out_of_memory );
+      CHECK( page_state( address ) == page::free );
+    }
+#endif
+
     // The fingerprints are compile-time constants, and each layer's differs from the one below.
     TEST_CASE( "region_layout_fingerprints" ) {
       constexpr uint64 m = mem::layout_fingerprint();
