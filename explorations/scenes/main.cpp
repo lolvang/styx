@@ -9,6 +9,10 @@
 //   threads=N      the steps share their work among N threads (0: one per CPU); all on one without
 //   cores          with threads=N: ties each thread to a core of its own, for steadier times
 //   trees          instead of the table: how good the broad phase's trees are (trees.h)
+//   ladder=N       instead of the table: each scene from N starts on every rung of the ladder of
+//                  cheaper steps, a line of numbers per run for ladder.py
+//   rung=N         with ladder: only that rung, from 0
+//   first=N        with ladder: the first of the starts, 0 if not given
 
 // How often a step gave bodies far more energy than they could have (physics/helpers/hooks.inl).
 static unsigned energy_rises = 0;
@@ -293,7 +297,7 @@ struct woken {
 // body that fell asleep with nothing below it falls. One that something hits in that second counts
 // too.
 static woken wake_all(
-  stage &s, physics::avbd_state &state, fp64 dt, uint32 steps, physics::step_options o
+  stage &s, physics::avbd_state &state, fp64 dt, uint32 per_second, physics::step_options o
 ) {
   physics::world &w     = s.w;
   const uint32    count = w.body_count;
@@ -306,7 +310,7 @@ static woken wake_all(
     r.asleep += slept[i];
   }
   o.sleep.enabled = false; // which wakes them
-  for( uint32 n = 0; n < 60 * steps; ++n ) {
+  for( uint32 n = 0; n < per_second; ++n ) {
     act( s, s.seconds + n * dt, dt );
     physics::step( w, &state, dt, o, s.scratch, s.threads );
   }
@@ -322,26 +326,39 @@ static woken wake_all(
 
 // ---- Running ----
 
-// trees: count those of the first run, and leave out the others.
-static void run_scene( const scene &which, recorder *r, bool trees, thr::worker *threads ) {
-  const usize        room = usize( 1 ) << 32;
-  mem::growing_arena memory( 1 << 20, 1 << 20, room ), scratch( 1 << 20, 1 << 20, room );
-  mem::growing_arena contacts_a( 1 << 20, 1 << 20, room ), contacts_b( 1 << 20, 1 << 20, room );
-  mem::growing_arena resting( 1 << 20, 1 << 20, room ), avbd_resting( 1 << 20, 1 << 20, room );
-  mem::growing_arena avbd_a( 1 << 20, 1 << 20, room ), avbd_b( 1 << 20, 1 << 20, room );
-  mem::growing_arena cells( 1 << 20, 1 << 20, room ), swapped( 1 << 20, 1 << 20, room );
-  for( const run_kind &k : runs ) {
+// What a run lies in.
+struct run_memory {
+  static constexpr usize room = usize( 1 ) << 32;
+  mem::growing_arena     memory, scratch, contacts_a, contacts_b, resting, cells, swapped;
+  mem::growing_arena     avbd_a, avbd_b, avbd_resting;
+
+  run_memory()
+  : memory( 1 << 20, 1 << 20, room ), scratch( 1 << 20, 1 << 20, room ),
+    contacts_a( 1 << 20, 1 << 20, room ), contacts_b( 1 << 20, 1 << 20, room ),
+    resting( 1 << 20, 1 << 20, room ), cells( 1 << 20, 1 << 20, room ),
+    swapped( 1 << 20, 1 << 20, room ), avbd_a( 1 << 20, 1 << 20, room ),
+    avbd_b( 1 << 20, 1 << 20, room ), avbd_resting( 1 << 20, 1 << 20, room ) {}
+
+  void reset() {
     memory.reset();
     scratch.reset();
     contacts_a.reset();
     contacts_b.reset();
     resting.reset();
-    avbd_resting.reset();
-    avbd_a.reset();
-    avbd_b.reset();
     cells.reset();
     swapped.reset();
-    stage s( memory, scratch, contacts_a, contacts_b, resting, cells, swapped );
+    avbd_a.reset();
+    avbd_b.reset();
+    avbd_resting.reset();
+  }
+};
+
+// trees: count those of the first run, and leave out the others.
+static void run_scene( const scene &which, recorder *r, bool trees, thr::worker *threads ) {
+  run_memory m;
+  for( const run_kind &k : runs ) {
+    m.reset();
+    stage s( m.memory, m.scratch, m.contacts_a, m.contacts_b, m.resting, m.cells, m.swapped );
     energy_rises = 0;
     s.threads    = threads;
     which.build( s );
@@ -350,7 +367,7 @@ static void run_scene( const scene &which, recorder *r, bool trees, thr::worker 
     }
     const uint32        frames = uint32( s.seconds * 60 ), steps = k.per_frame;
     physics::avbd_state state =
-      physics::make_avbd_state( s.w, memory, avbd_a, avbd_b, avbd_resting );
+      physics::make_avbd_state( s.w, m.memory, m.avbd_a, m.avbd_b, m.avbd_resting );
     physics::step_options o;
     o.solver         = k.solver;
     o.sleep.enabled  = s.sleep;
@@ -415,7 +432,7 @@ static void run_scene( const scene &which, recorder *r, bool trees, thr::worker 
     }
     if( r == nullptr || motion ) {
       const unsigned rises = energy_rises;
-      const woken    after = wake_all( s, state, dt, steps, o );
+      const woken    after = wake_all( s, state, dt, 60 * steps, o );
       if( motion ) {
         std::fprintf( r->file, "woken %u %u %.1f\n", after.asleep, after.moved, after.furthest );
         std::fprintf( r->file, "rises %u\n", rises );
@@ -439,9 +456,98 @@ static void run_scene( const scene &which, recorder *r, bool trees, thr::worker 
   }
 }
 
+// ---- The ladder ----
+
+// What a game gives up, one rung at a time, when its steps take too long: passes over the contacts
+// (the soft step's substeps, AVBD's iterations), then steps. The first of each solver is the
+// default. AVBD's last is no rung, as piles then don't come to rest: it shows what goes wrong first
+// when too few iterations are left.
+struct rung {
+  physics::solver_kind solver;
+  uint32               passes, per_second;
+};
+static const rung ladder[] = {
+  { physics::solver_soft, 22, 60 }, { physics::solver_soft, 16, 60 },
+  { physics::solver_soft, 11, 60 }, { physics::solver_soft, 22, 45 },
+  { physics::solver_soft, 22, 30 }, { physics::solver_soft, 16, 30 },
+  { physics::solver_soft, 11, 30 }, { physics::solver_avbd, 6, 60 },
+  { physics::solver_avbd, 6, 45 },  { physics::solver_avbd, 6, 30 },
+  { physics::solver_avbd, 6, 20 },  { physics::solver_avbd, 3, 60 },
+};
+
+constexpr uint32 all_rungs = 0xFFFFFFFFu;
+
+// One run on a rung. The starts differ by a push to a side of up to 0.5 % of gravity,
+// enough for two runs to go different ways. Prints: scene, solver, passes, steps a second, start;
+// bodies lost, rises, the widest gap and the deepest overlap, mm, the fastest body, m/s, the bodies
+// awake at the end, those that slept and moved when woken, the furthest, mm, the scene's count, and
+// the mean ms for 1/60 s.
+static void run_rung( const scene &which, const rung &on, uint32 start, run_memory &m ) {
+  m.reset();
+  stage s( m.memory, m.scratch, m.contacts_a, m.contacts_b, m.resting, m.cells, m.swapped );
+  which.build( s );
+  for( uint32 i = 0; i < s.w.body_count; ++i ) {
+    s.start[i] = s.w.bodies[i].position;
+  }
+  const fp64 push = start == 0 ? 0 : 0.01 + 0.04 * std::fmod( 0.618 * start, 1.0 );
+  s.w.gravity.x += push * std::cos( 2.4 * start );
+  s.w.gravity.z += push * std::sin( 2.4 * start );
+  energy_rises = 0;
+  physics::avbd_state state =
+    physics::make_avbd_state( s.w, m.memory, m.avbd_a, m.avbd_b, m.avbd_resting );
+  physics::step_options o;
+  o.solver           = on.solver;
+  o.sleep.enabled    = s.sleep;
+  o.soft.substeps    = on.passes;
+  o.avbd.iterations  = on.passes;
+  const fp64   dt    = 1.0 / on.per_second;
+  const uint32 steps = uint32( s.seconds * on.per_second );
+  readings     now   = {};
+  fp64         gap = 0, overlap = 0, fastest = 0, ms = 0;
+  bool         lost = false;
+  for( uint32 n = 0; n < steps && !lost; ++n ) {
+    act( s, n * dt, dt );
+    const step_times t = timed_step( s, state, dt, o );
+    for( const fp64 part : t.ms ) {
+      ms += part;
+    }
+    now     = read_stage( s );
+    gap     = std::fmax( gap, now.gap );
+    overlap = std::fmax( overlap, now.overlap );
+    lost    = now.lost;
+    for( uint32 i = 0; i < s.w.body_count; ++i ) {
+      fastest = std::fmax( fastest, s.w.bodies[i].used ? len( s.w.bodies[i].velocity ) : 0 );
+    }
+  }
+  const unsigned rises = energy_rises;
+  const woken    after = lost ? woken{} : wake_all( s, state, dt, on.per_second, o );
+  std::printf(
+    "%s %s %u %u %u %d %u %.3f %.3f %.3f %u %u %.2f %.3f %.4f\n", which.name,
+    on.solver == physics::solver_soft ? "soft" : "avbd", on.passes, on.per_second, start,
+    lost ? 1 : 0, rises, gap, overlap, fastest, now.awake, after.moved, after.furthest, now.done,
+    ms / ( s.seconds * 60 )
+  );
+  std::fflush( stdout );
+}
+
+static void run_ladder( const scene &which, uint32 first, uint32 starts, uint32 only ) {
+  run_memory m;
+  for( const rung &on : ladder ) {
+    if( only != all_rungs && &on != ladder + only ) {
+      continue;
+    }
+    for( uint32 start = first; start < first + starts; ++start ) {
+      run_rung( which, on, start, m );
+    }
+  }
+}
+
 int main( int argc, char **argv ) {
   const char       *path  = nullptr;
   bool              clock = false, named = false, shared = false, trees = false;
+  uint32            starts = 0; // of the ladder, 0 for the table
+  uint32            first  = 0;
+  uint32            only   = all_rungs;
   thr::pool_options on;
   for( int i = 1; i < argc; ++i ) {
     if( std::strcmp( argv[i], "list" ) == 0 ) {
@@ -458,6 +564,12 @@ int main( int argc, char **argv ) {
       on.own_cores = true;
     } else if( std::strcmp( argv[i], "trees" ) == 0 ) {
       trees = true;
+    } else if( std::strncmp( argv[i], "ladder=", 7 ) == 0 ) {
+      starts = uint32( std::strtoul( argv[i] + 7, nullptr, 10 ) );
+    } else if( std::strncmp( argv[i], "first=", 6 ) == 0 ) {
+      first = uint32( std::strtoul( argv[i] + 6, nullptr, 10 ) );
+    } else if( std::strncmp( argv[i], "rung=", 5 ) == 0 ) {
+      only = uint32( std::strtoul( argv[i] + 5, nullptr, 10 ) );
     } else if( std::strncmp( argv[i], "threads=", 8 ) == 0 ) {
       shared     = true;
       on.threads = uint32( std::strtoul( argv[i] + 8, nullptr, 10 ) );
@@ -493,7 +605,7 @@ int main( int argc, char **argv ) {
     r.out    = memory.push_array<int32>( r.room );
   } else if( trees ) {
     print_trees_head();
-  } else {
+  } else if( starts == 0 ) {
     std::printf(
       "ms per frame of 1/60 s, the mean of each part, and all together the mean and the worst; the "
       "widest joint gap and the deepest overlap of the run, mm. Lower is better. Woken: how many "
@@ -519,7 +631,9 @@ int main( int argc, char **argv ) {
     for( int i = 1; i < argc; ++i ) {
       run = run || std::strcmp( argv[i], s.name ) == 0;
     }
-    if( run ) {
+    if( run && starts > 0 ) {
+      run_ladder( s, first, starts, only );
+    } else if( run ) {
       run_scene( s, path != nullptr ? &r : nullptr, trees, shared ? &pool.outside : nullptr );
     }
   }

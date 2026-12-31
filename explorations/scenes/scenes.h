@@ -209,6 +209,21 @@ namespace scenes {
     }
     return count;
   }
+  // How far the two sides of all joints are apart, in all; springs are meant to be.
+  inline fp64 mm_of_gaps( stage &s ) {
+    fp64 sum = 0;
+    for( uint32 i = 0; i < s.w.joint_count; ++i ) {
+      const physics::joint &j = s.w.joints[i];
+      if( j.used && !( j.hertz > 0 ) ) {
+        const physics::body &a = s.w.bodies[j.a], &b = s.w.bodies[j.b];
+        sum += 1000 * len(
+                        a.position + rotate( j.local_a, a.rotation ) - b.position -
+                        rotate( j.local_b, b.rotation )
+                      );
+      }
+    }
+    return sum;
+  }
   inline fp64 metres_out( stage &s ) {
     fp64   sum   = 0;
     uint32 count = 0;
@@ -1380,6 +1395,188 @@ namespace scenes {
     s.seconds = 40;
   }
 
+  // ---- Things that hang ----
+
+  // A chain of `count` links from one point to another, the first on the body `from`. Its bodies
+  // don't touch each other. Returns the last link, for what hangs from it.
+  inline physics::body_id chain(
+    stage &s, physics::body_id from, const vec3 &a, const vec3 &b, uint32 count, uint32 group
+  ) {
+    const vec3 step = ( b - a ) / fp64( count ), along = norm( step );
+    // the turn that takes y along the chain, about what lies across both
+    const vec3 across( along.z, 0, -along.x );
+    const fp64 sine = len( across ), angle = std::atan2( sine, along.y );
+    const quat turn = quat::rotation( sine > 1e-6 ? across / sine : vec3( 1, 0, 0 ), angle );
+    for( uint32 i = 0; i < count; ++i ) {
+      const physics::body_id link = s.add(
+        geometric::make_segment( a + step * ( i + 0.5 ), turn, 0.4 * len( step ), 0.05 ), 7800, 4
+      );
+      s.at( link ).group = group;
+      physics::add_ball( s.w, from, link, a + step * fp64( i ) );
+      from = link;
+    }
+    return from;
+  }
+
+  // An iron ball of 6 tonnes on a chain whose links weigh 25 kg.
+  inline void hang_ball( stage &s, physics::body_id rail, const vec3 &top ) {
+    const vec3             end = top + vec3( 0, -3.2, 3.2 );
+    const physics::body_id ball =
+      s.add( geometric::make_sphere( end + vec3( 0, -0.4, 0.4 ), 0.57 ), 7800, 3 );
+    s.at( ball ).group = 1;
+    physics::add_ball( s.w, chain( s, rail, top, end, 9, 1 ), ball, end );
+  }
+
+  // A shelf on four chains with crates on it, let go askew.
+  inline void hang_shelf( stage &s, physics::body_id rail, const vec3 &top ) {
+    const vec3             middle = top + vec3( 0.8, -4.5, 0 );
+    const physics::body_id shelf  = s.box( middle, vec3( 1.3, 0.08, 1.2 ), 700, 1 );
+    s.at( shelf ).group           = 2;
+    for( uint32 i = 0; i < 4; ++i ) {
+      const vec3 corner( i % 2 == 0 ? 1.2 : -1.2, 0, i < 2 ? 1.1 : -1.1 );
+      const vec3 end = middle + corner + vec3( 0, 0.08, 0 );
+      physics::add_ball( s.w, chain( s, rail, top + corner, end, 8, 2 ), shelf, end );
+    }
+    for( uint32 i = 0; i < 12; ++i ) {
+      const vec3 p( 0.65 * ( i % 3 ) - 0.65, 0.34 + 0.52 * ( i / 6 ), i / 3 % 2 ? 0.35 : -0.35 );
+      s.box( middle + p, vec3( 0.25 ), 600, i % 3 );
+    }
+  }
+
+  // A chain drawn out nearly level, which pulls with many times its weight, with a crate hung in
+  // its middle. A heavier one falls on it when the gate below that opens.
+  inline void hang_level(
+    stage &s, physics::body_id rail, physics::body_id other, const vec3 &top
+  ) {
+    const vec3             low = top + vec3( 0, -0.7, 0 ), out( 2.4, 0, 0 );
+    const physics::body_id mid = chain( s, rail, top - out, low, 8, 3 );
+    const physics::body_id end = chain( s, mid, low, top + out, 8, 3 );
+    physics::add_ball( s.w, end, other, top + out );
+    const vec3             below = low + vec3( 0, -1.2, 0 );
+    const physics::body_id crate = s.box( below + vec3( 0, -0.4, 0 ), vec3( 0.4 ), 1000, 0 );
+    s.at( crate ).group          = 3;
+    physics::add_ball( s.w, chain( s, mid, low, below, 3, 3 ), crate, below );
+    const vec3 over = top + vec3( 0.1, 2.5, 0 );
+    s.gate          = s.box( over, vec3( 0.8, 0.05, 0.8 ), 0, 3 ).slot;
+    s.gate_time     = 6;
+    s.box( over + vec3( 0, 0.56, 0 ), vec3( 0.5 ), 1500, 2 );
+  }
+
+  // A mobile: bars that hang from the ends of bars, with balls that keep them level.
+  inline void hang_mobile(
+    stage &s, physics::body_id from, const vec3 &top, fp64 half, uint32 levels
+  ) {
+    const vec3             end = top + vec3( 0, -1, 0 );
+    const physics::body_id bar = s.box( end, vec3( half, 0.05, 0.05 ), 7800, 1 );
+    s.at( bar ).group          = 4;
+    physics::add_ball( s.w, chain( s, from, top, end, 3, 4 ), bar, end );
+    for( fp64 side = -1; side < 2; side += 2 ) {
+      const vec3 tip = end + vec3( side * ( half - 0.05 ), 0, 0 );
+      if( levels > 1 ) {
+        hang_mobile( s, bar, tip, half / 2, levels - 1 );
+        continue;
+      }
+      const vec3             under = tip + vec3( 0, -0.8, 0 );
+      const physics::body_id ball =
+        s.add( geometric::make_sphere( under + vec3( 0, -0.25, 0 ), 0.25 ), 1000, 2 );
+      s.at( ball ).group = 4;
+      physics::add_ball( s.w, chain( s, bar, tip, under, 2, 4 ), ball, under );
+    }
+  }
+
+  // A disc on an upright shaft that a motor turns, with weights that swing out on chains.
+  inline void hang_carousel( stage &s, physics::body_id rail, const vec3 &top ) {
+    const vec3             middle = top + vec3( 0, -0.8, 0 );
+    const physics::body_id disc =
+      s.add( geometric::make_cylinder( middle, quat::identity(), 0.1, 1 ), 2000, 3 );
+    s.at( disc ).group = 5;
+    s.turn( physics::add_hinge( s.w, rail, disc, middle, vec3( 0, 1, 0 ) ), 2.2, 4 );
+    for( uint32 i = 0; i < 6; ++i ) {
+      const fp64             angle = i * pi / 3;
+      const vec3             from = middle + vec3( std::cos( angle ), 0, std::sin( angle ) ) * 0.95;
+      const vec3             end  = from + vec3( 0, -2, 0 );
+      const physics::body_id seat = s.box( end + vec3( 0, -0.2, 0 ), vec3( 0.2 ), 1000, i % 3 );
+      s.at( seat ).group          = 5;
+      physics::add_ball( s.w, chain( s, disc, from, end, 5, 5 ), seat, end );
+    }
+  }
+
+  // Plates on hinges that fold only so far, held out level, with a weight on the last.
+  inline void hang_shutter( stage &s, physics::body_id rail, const vec3 &top ) {
+    physics::body_id last = rail;
+    for( uint32 i = 0; i < 7; ++i ) {
+      const vec3             from  = top + vec3( 0, 0, 0.6 * i );
+      const bool             heavy = i == 6;
+      const physics::body_id plate =
+        s.box( from + vec3( 0, 0, 0.3 ), vec3( 0.7, heavy ? 0.3 : 0.05, 0.27 ), 2000, i % 2 );
+      s.at( plate ).group = 6;
+      const fp64 most     = i == 0 ? 3 : 0.5;
+      s.hinge( last, plate, from, vec3( 1, 0, 0 ), -most, most );
+      last = plate;
+    }
+  }
+
+  // A crate on a spring, and a ring of links that hangs from the crate.
+  inline void hang_spring( stage &s, physics::body_id rail, const vec3 &top ) {
+    const physics::body_id crate = s.box( top + vec3( 0, -1, 0 ), vec3( 0.35 ), 1000, 2 );
+    s.at( crate ).group          = 7;
+    const physics::joint_id id =
+      physics::add_spring( s.w, rail, crate, top + vec3( 0, -0.65, 0 ), 0.6, 0.05 );
+    physics::find_joint( s.w, id )->local_a = top - s.at( rail ).position;
+    const vec3       hold                   = top + vec3( 0, -1.35, 0 );
+    const vec3       left = hold + vec3( -0.8, -1, 0 ), right = hold + vec3( 0.8, -1, 0 );
+    const vec3       foot = hold + vec3( 0, -2, 0 );
+    const uint32     g    = 7;
+    physics::body_id last = chain( s, crate, hold, left, 3, g );
+    last                  = chain( s, last, left, foot, 3, g );
+    last                  = chain( s, last, foot, right, 3, g );
+    last                  = chain( s, last, right, hold, 3, g );
+    physics::add_ball( s.w, last, crate, hold );
+  }
+
+  // A stiff hose: ball joints that bend and twist only so far, and drag, with a weight at the end.
+  inline void hang_hose( stage &s, physics::body_id post, const vec3 &top ) {
+    physics::body_id last = post;
+    const vec3       out( 1, 0, 0 );
+    for( uint32 i = 0; i < 6; ++i ) {
+      const vec3             from  = top + out * ( 0.6 * i );
+      const bool             heavy = i == 5;
+      const physics::body_id piece = s.add(
+        geometric::make_segment(
+          from + out * 0.3, quat::rotation_z( -pi / 2 ), 0.2, heavy ? 0.25 : 0.1
+        ),
+        3000, heavy ? 3 : 0
+      );
+      s.at( piece ).group = 8;
+      s.ball( last, piece, from, out, out, 0.35, 0.2, 20 );
+      last = piece;
+    }
+  }
+
+  // One of each under a frame, for the joints: a heavy ball, a loaded shelf, a chain drawn out
+  // level, a mobile, a carousel, a folding shutter, a spring with a ring of links, and a hose.
+  inline void hanging( stage &s ) {
+    s.ground();
+    const fp64 high = 9;
+    // with an opening over the level chain, for what falls on it
+    const physics::body_id rail =
+      s.box( vec3( 6.45, high + 0.15, 0 ), vec3( 10.05, 0.15, 1.3 ), 0 );
+    const physics::body_id other =
+      s.box( vec3( -12.45, high + 0.15, 0 ), vec3( 4.05, 0.15, 1.3 ), 0 );
+    const vec3 top( 0, high, 0 );
+    hang_ball( s, other, top + vec3( -15, 0, 0 ) );
+    hang_shelf( s, other, top + vec3( -11.5, 0, 0 ) );
+    hang_level( s, other, rail, top + vec3( -6, 0, 0 ) );
+    hang_mobile( s, rail, top, 2, 3 );
+    hang_carousel( s, rail, top + vec3( 7, 0, 0 ) );
+    hang_shutter( s, rail, top + vec3( 12, 0, 0 ) );
+    hang_spring( s, rail, top + vec3( 14.5, 0, 0 ) );
+    hang_hose( s, rail, top + vec3( 16.5, 0.15, 0 ) );
+    s.done    = progress{ "mm of gaps", mm_of_gaps };
+    s.view    = camera{ vec3( 0, 5, 0 ), 32, 0.25, 0.1 };
+    s.seconds = 16;
+  }
+
   struct scene {
     const char *name, *title;
     void ( *build )( stage & );
@@ -1389,6 +1586,7 @@ namespace scenes {
     { "dominoes", "Dominoes in a spiral", dominoes },
     { "hills", "Trucks over hills of 1408 pieces", hills },
     { "bridge", "Trucks over a hanging bridge", bridge },
+    { "hanging", "Things that hang from chains, hinges and springs", hanging },
     { "landslide", "Landslide of 500 rocks", landslide },
     { "stairs", "Figures down a flight of stairs", stairs },
     { "dance", "Two figures dance a waltz", dance },

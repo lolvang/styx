@@ -1,8 +1,8 @@
 # Scenes
 
-Twelve larger scenes on the physics layer, each run by the soft step and by AVBD, and by both again
-with fine steps of 1/960 s to compare with. They are there to look at: a page plays the runs side by
-side.
+Thirteen larger scenes on the physics layer, each run by the soft step and by AVBD, and by both
+again with fine steps of 1/960 s to compare with. They are there to look at: a page plays the runs
+side by side.
 
 Everything goes through the library as a caller would use it, with the default options, but that
 AVBD's fine run never stops its iterations early. The solver exploration's scenes are small and ask
@@ -39,6 +39,43 @@ Visits are what to compare two ways of making the trees by. The load says why on
 fuller nodes can also have larger boxes that are visited more. With another size of nodes a visit
 costs something else, so then only times will do.
 
+## The ladder
+
+A game that has too little time for its steps gives up quality: fewer passes over the contacts, then
+longer steps. A solver that converges with the default options may not do so then, and a change that
+is better with the defaults, such as a stiffer joint, can make it fail badly there.
+
+```
+python explorations/scenes/ladder.py
+```
+
+So this runs every scene on each rung of such a ladder, with the working tree's `src/` and with the
+last commit's, and compares them. Do it for every change to how a solver works.
+
+| Solver | Rungs, passes at steps a second |
+|---|---|
+| Soft step, by its substeps | 22, 16 and 11 at 60, 22 at 45, then 22, 16 and 11 at 30 |
+| AVBD, by its iterations | 6 at 60, 45, 30 and 20, and 3 at 60 |
+
+AVBD's 3 iterations are fewer than a game should take, as piles then don't come to rest. They are
+there to show early what breaks when it doesn't converge.
+
+It tells failures and quality apart. Failures are scenes that blow up, bodies flung off, steps that
+gave bodies energy, also when the energy cap took it back, and joints torn apart. A change must not
+cause more of them on any rung. Quality is the joints' gaps, the overlaps and how things come to
+rest. It should get better everywhere, but a little worse on a low rung can be worth it.
+
+Failures are rare, and each scene has only five starts. Before believing a few more or fewer, run
+that scene and rung with many:
+
+```
+python explorations/scenes/ladder.py --only stairs --rungs 10 --starts 200
+```
+
+The scene `hanging` always has some steps that seem to give energy. The hose there falls on the
+limits of its joints, which stop it and then spring back, and the check knows only of speeds and not
+of what a joint has stored. Only more of them than before means something.
+
 ## The scenes
 
 | Name | Moving bodies | What happens |
@@ -47,6 +84,7 @@ costs something else, so then only times will do.
 | `dominoes` | 320 | two spirals of dominoes fall towards ten pins each |
 | `hills` | 55 | three sprung trucks, two with crates, drive over hills of 1408 static hulls |
 | `bridge` | 70 | two trucks with plows cross a hanging bridge of planks with crates on it |
+| `hanging` | 191 | what joints hold: a heavy ball, a loaded shelf, a mobile and more, on chains |
 | `landslide` | 549 | 500 rocks and balls slide down between posts, into a wall of crates |
 | `stairs` | 220 | 20 figures of 11 capsules and balls fall down a flight of stairs |
 | `dance` | 37 | two of the same figures waltz, jump and lift, pulled by springs after scripted points |
@@ -67,6 +105,12 @@ velocities: every body pulls every other, summed directly.
 In `wrecking` the ball hits once. As it first swings back, the hook that it hangs from is drawn away
 from the house at about the same pace. Otherwise it would swing into the rubble every six seconds and
 wake it, and the time a run takes would say more about that than about the solver.
+
+`hanging` has one of each thing that joints can do, under a frame: a ball 250 times as heavy as the
+links of its chain, a shelf with crates on four chains, a chain drawn out nearly level that a heavy
+crate falls on, a mobile whose chains branch, a carousel on a motor, plates on hinges that fold only
+so far, a ring of links on a crate on a spring, and a stiff hose of ball joints with limits and
+friction. Its count is how far the two sides of all 183 joints are apart, in all.
 
 In `dance` only seven points of each figure are scripted (`dance.h`): the ends of the hips, the head,
 the hands and the feet. A spring pulls each of them after its point, and the joints find where the
@@ -120,9 +164,10 @@ has the store, and shows what a caller of the grid has to do.
 Each scene has a count that says how far it has got, to compare the runs by: bricks moved by more
 than 0.5 m, dominoes and pins fallen, how far the trucks have driven, rocks and figures at the
 bottom, how far the blocks lie from the cross and the boxes or furniture from the blast, how far the
-dancers are from their moves, clumps of five rocks or more, and things moved by more than 0.5 m, in
-memory or not. The clumps first grow in number and then fall, as they swallow each other. The
-dancers' count rises in the jumps, where they only aim for the script's points.
+dancers are from their moves, how far joints have opened, clumps of five rocks or more, and things
+moved by more than 0.5 m, in memory or not. The clumps first grow in number and then fall, as they
+swallow each other. The dancers' count rises in the jumps, where they only aim for the script's
+points.
 
 The page draws the count over the graph of times, with the same solver's fine run dashed beside it.
 Where the two part, the steps are too long. Under a fine run the dashed line is the other solver's.
