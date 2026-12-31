@@ -40,7 +40,8 @@ namespace styx {
       vec3 ac = c - a;
       vec3 n  = cross( d, ac );
       fp64 g  = dot( ab, n );
-      if( close( g, 0.0 ) ) {
+      // g goes by the lengths of all three: compared with them, the triangle's size doesn't matter
+      if( g * g <= DEPS * DEPS * ( dot( ab, ab ) * dot( ac, ac ) * dot( d, d ) ) ) {
         return res; // line parallel to the triangle
       }
       fp64 f = 1.0 / g;
