@@ -15028,13 +15028,16 @@ namespace styx {
 
   inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
 
+  // The compares of one lane keep a's w above it, which must not count.
   inline bool operator==( const vec3 &a, const vec3 &b ) {
-    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_sd( a.h[1], b.h[1] ) );
+    const __m128d z = helpers::zero_hi_pd( _mm_cmpneq_sd( a.h[1], b.h[1] ) );
+    const __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), z );
     return _mm_movemask_pd( t ) == 0;
   }
 
   inline bool operator!=( const vec3 &a, const vec3 &b ) {
-    __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), _mm_cmpneq_sd( a.h[1], b.h[1] ) );
+    const __m128d z = helpers::zero_hi_pd( _mm_cmpneq_sd( a.h[1], b.h[1] ) );
+    const __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), z );
     return _mm_movemask_pd( t ) != 0;
   }
 
@@ -15164,9 +15167,8 @@ namespace styx {
     );
   }
   inline bool all_at_most( const vec3 &a, const vec3 &b ) {
-    const __m128d over =
-      _mm_or_pd( _mm_cmpnle_pd( a.h[0], b.h[0] ), _mm_cmpnle_sd( a.h[1], b.h[1] ) );
-    return ( _mm_movemask_pd( over ) & 3 ) == 0;
+    const __m128d z = helpers::zero_hi_pd( _mm_cmpnle_sd( a.h[1], b.h[1] ) );
+    return _mm_movemask_pd( _mm_or_pd( _mm_cmpnle_pd( a.h[0], b.h[0] ), z ) ) == 0;
   }
   inline vec3f float_below( const vec3 &x ) {
     const __m128  r0 = _mm_cvtpd_ps( x.h[0] ), r1 = _mm_cvtpd_ps( x.h[1] );

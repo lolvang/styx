@@ -496,6 +496,21 @@ namespace styx {
       CHECK( clamp_len( vec3( 0, 0, 0 ), 0 ) == vec3( 0, 0, 0 ) );
     }
 
+    // The compares look at x, y and z alone, whatever w holds.
+    TEST_CASE( "vec3_compares_ignore_the_unused_lane" ) {
+      const fp64 lanes[4] = { -0.0, -1, 1, std::numeric_limits<fp64>::quiet_NaN() };
+      for( fp64 w : lanes ) {
+        CAPTURE( w );
+        const vec3 a( 1, -2, 3 );
+        vec3       b = a, more( 1, -2, 4 );
+        b.w = more.w = w;
+        CHECK( ( a == b && b == a && b == b ) );
+        CHECK_FALSE( ( a != b || b != a || b != b ) );
+        CHECK( ( all_at_most( a, b ) && all_at_most( b, a ) && all_at_most( b, more ) ) );
+        CHECK( ( b != more && more != b && !all_at_most( more, b ) ) );
+      }
+    }
+
     // Assignment overwrites all four lanes, whatever w held before: vec3 doesn't use w, but it
     // must stay +0 (see vec2_unused_lanes_stay_zero).
     TEST_CASE( "vec3_assignment_clears_unused_lane" ) {
