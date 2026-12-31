@@ -196,5 +196,44 @@ namespace styx {
       const char *wrong = "styx-scene 1\npolygon_hull_data 0 1 0 0 0\nhull 0 0 0 0 0 0 1 0 0\n";
       CHECK( read_scene_file( wrong, scratch ).line == 3 );
     }
+
+    // A camera without an eye or a target isn't one: there is nothing to give for it.
+    TEST_CASE( "scene_file: a camera needs an eye and a target" ) {
+      mem::growing_arena scratch( 1 << 20, 1 << 20, 1 << 28 );
+      const char        *bad[3] =
+        { "styx-scene 1\ncamera fov 30\n", "styx-scene 1\ncamera eye 1 2 3\n",
+          "styx-scene 1\nframe\ncamera target 1 2 3 fov 30\n" };
+      for( int i = 0; i < 3; ++i ) {
+        INFO( bad[i] );
+        CHECK( read_scene_file( bad[i], scratch ).error != nullptr );
+      }
+      const scene_file_read_res r =
+        read_scene_file( "styx-scene 1\ncamera target 1 2 3 eye 4 5 6\n", scratch );
+      CHECK( r.error == nullptr );
+      CHECK( r.file.camera.eye == vec3( 4, 5, 6 ) );
+      CHECK( r.file.camera.fov_degrees == 40 );
+    }
+
+    // A hull line that says it has more vertices than there is memory for is an error with its
+    // line number, as every other line that can't be read: no room is taken for more than the line
+    // holds (the tests' full arena throws).
+    TEST_CASE( "scene_file: a vertex count beyond memory is an error" ) {
+      mem::growing_arena scratch( 1 << 20, 1 << 20, 1 << 28 );
+      const char        *texts[2] =
+        { "styx-scene 1\nhull_data 0 4000000000 0 0 0\n",
+          "styx-scene 1\n\npolygon_hull_data 7 4000000000 1 2 3 4 5 6\n" };
+      for( int i = 0; i < 2; ++i ) {
+        INFO( texts[i] );
+        bool full = false;
+        try {
+          const scene_file_read_res r = read_scene_file( texts[i], scratch );
+          CHECK( r.error != nullptr );
+          CHECK( r.line == uint32( 2 + i ) );
+        } catch( const styx_test_mem_fail & ) {
+          full = true;
+        }
+        CHECK( !full );
+      }
+    }
   } // namespace scene_file_test
 } // namespace styx

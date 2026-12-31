@@ -54679,10 +54679,14 @@ namespace styx {
       inline read_hull_res read_hull(
         line_reader &r, bool polygon, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        read_hull_res res    = { nullptr, nullptr };
-        const uint32  count  = r.count();
-        const usize   before = scratch.pos();
-        vec3         *points = scratch.push_array<vec3>( count );
+        read_hull_res res   = { nullptr, nullptr };
+        uint32        count = r.count();
+        if( usize( count ) > r.rest.size / 6 ) { // three numbers, each after a space
+          r.failed = r.failed != nullptr ? r.failed : "the line ends before the hull's vertices do";
+          count    = 0;
+        }
+        const usize before = scratch.pos();
+        vec3       *points = scratch.push_array<vec3>( count );
         for( uint32 i = 0; i < count; ++i ) {
           points[i] = r.vector();
         }
@@ -54925,18 +54929,25 @@ namespace styx {
           versioned = true;
         } else if( key == col::str_slice( "camera" ) ) {
           // Before the first frame line, every frame's; after one, that frame's alone.
-          scene_camera &c = in_frames ? f.frames.last()->camera : f.camera;
+          scene_camera &c      = in_frames ? f.frames.last()->camera : f.camera;
+          bool          eye    = c.set;
+          bool          target = c.set;
           while( !r.done() && r.failed == nullptr ) {
             const col::str_slice w = r.word();
             if( w == col::str_slice( "eye" ) ) {
               c.eye = r.vector();
+              eye = true;
             } else if( w == col::str_slice( "target" ) ) {
               c.target = r.vector();
+              target = true;
             } else if( w == col::str_slice( "fov" ) ) {
               c.fov_degrees = r.number();
             } else {
               r.failed = "a camera takes eye, target and fov";
             }
+          }
+          if( r.failed == nullptr && !( eye && target ) ) {
+            r.failed = "a camera needs an eye and a target";
           }
           c.set = true;
         } else if( key == col::str_slice( "sun" ) ) {
