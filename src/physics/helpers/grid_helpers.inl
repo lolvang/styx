@@ -438,7 +438,8 @@ namespace styx {
         place_id   *wanted = out.push_array<place_id>( g.place_count );
         usize       n      = 0;
         const int64 reach = 2 * int64( g.options.around ) + 1, up = g.options.cubes ? reach : 0;
-        const int64 x = 2 * g.middle.at[0], y = 2 * g.middle.at[1], z = 2 * g.middle.at[2];
+        const int64 x = 2 * g.middle.at[0], z = 2 * g.middle.at[2];
+        const int64 y   = has_axis( g, 1 ) ? 2 * g.middle.at[1] : 0; // as place_of has it
         grid_place &all = place_at( g, place_everywhere );
         if( all.state == place_absent ) {
           all         = grid_place{ place_everywhere, place_wanted, { nullptr, 0 } };

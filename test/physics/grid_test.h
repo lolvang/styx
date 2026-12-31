@@ -541,5 +541,34 @@ namespace styx {
       CHECK( b.g.middle.at[2] - a.g.middle.at[2] == -out );
       CHECK( a.store.count > 20 );
     }
+
+    // A grid of squares that starts at a cell off 0 along the axis it doesn't have, as one made
+    // with the middle of a saved game: what leaves comes back when the focus does, as
+    // a body leaves under the place that is asked for later.
+    TEST_CASE( "physics_grid_start_off_the_missing_axis" ) {
+      grid_options options;
+      options.side  = 6;
+      options.start = grid_cell{ { 0, 5, 0 } };
+      grid_scene s( 20, 0, options );
+      s.late      = 0;
+      s.w.gravity = vec3( 0, 0, 0 );
+      const vec3 at( 30, 1, 0 ), home( 0, 1, 0 ), up( 0, 5 * options.side, 0 ); // move takes it off
+      s.add( geo::make_sphere( at, 0.2 ), 1000 ).lasting_id = 1;
+      s.settle( home + up );
+      REQUIRE( s.bodies_in() == 0 );
+      REQUIRE( s.store.count == 1 );
+      // the place that it was stored under is one that is asked for there
+      const place_id stored = s.store.items[0].place;
+      s.move( at + up );
+      uint32 asked = 0;
+      for( usize i = 0; i < s.last.wanted.count; ++i ) {
+        asked += s.last.wanted.data[i] == stored ? 1 : 0;
+      }
+      CAPTURE( stored.x, stored.y, stored.z );
+      CHECK( asked == 1 );
+      s.settle( at + up );
+      CHECK( s.bodies_in() == 1 );
+      CHECK( s.lasting( 1 ) != nullptr );
+    }
   } // namespace physics_test
 } // namespace styx
