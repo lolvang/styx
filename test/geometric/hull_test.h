@@ -1049,7 +1049,13 @@ namespace styx {
         CAPTURE( set );
         CHECK( l.dimension == h.dimension );
         if( l.dimension == 3 ) {
-          CHECK( 2 * ( l.vertex_count + l.face_count ) == l.vertex_first[l.vertex_count] + 4 );
+          CHECK( hull_closed( l ) );
+          vec3f pf[340];
+          for( usize i = 0; i < n; ++i ) {
+            pf[i] = vec3f( fp32( p[i].x ), fp32( p[i].y ), fp32( p[i].z ) );
+          }
+          const hull_data &w = *convert_hull_data( *make_hull_dataf( pf, n, a, a, o ).hull, a );
+          CHECK( ( w.dimension < 3 || hull_closed( w ) ) );
         }
         a.reset();
       }

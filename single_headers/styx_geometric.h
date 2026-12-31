@@ -38432,9 +38432,9 @@ namespace styx {
         static constexpr uint32 fm_forced_room = 16;
         uint32                  forced[fm_forced_room];
         uint32                  forced_count = 0;
-        bool level = false; // whether an eye was within rounding (64 eps) of a face's plane
-        // Whether an eye saw no edge to build a fan on. Without rounding there are always three:
-        // the faces have folded over each other, and the build can't go on.
+        // Whether the last horizon wasn't one simple loop of three edges or more, as it always is
+        // without rounding: the faces have folded over each other, and the build can't go on. While
+        // it is one, the triangles close, however they lie.
         bool broken = false;
         uint32                  search; // the current search's mark
         uint32                  born;   // faces made so far
@@ -38547,7 +38547,6 @@ namespace styx {
               more = force_islands();
             }
             if( !more ) {
-              broken = horizon.count < 3;
               return !broken;
             }
           }
@@ -38557,12 +38556,17 @@ namespace styx {
         // the ones it sees, an island (impossible exactly: both sides of the horizon are one
         // piece each). The search's order then splices the island's loop in where it touches,
         // so a vertex starts two edges: the faces beyond the shorter stretch between them go
-        // with the seen ones. True if any did.
+        // with the seen ones. True if any did. Else `broken` says whether the horizon still isn't
+        // one simple loop: an island that touches nowhere is a jump from one edge to the next.
         bool force_islands() {
           const usize h = horizon.count;
           usize       i = 0, j = h;
+          broken        = h < 3;
+          uint32 end    = h > 0 ? end_of( horizon[h - 1] ) : 0;
           for( usize k = 0; k < h; ++k ) {
             const uint32 v = start_of( horizon[k] );
+            broken         = broken || v != end;
+            end            = end_of( horizon[k] );
             if( seen_at[v] == search ) {
               j = k;
               break;
@@ -38572,6 +38576,7 @@ namespace styx {
           if( j == h ) {
             return false;
           }
+          broken         = true;
           const uint32 v = start_of( horizon[j] );
           while( start_of( horizon[i] ) != v ) {
             ++i;
@@ -38629,7 +38634,6 @@ namespace styx {
               continue;
             }
             const fp64 d = distance( g, eye );
-            level |= fabs( d ) < 64 * eps;
             if( d > eps || ( forced_count > 0 && is_forced( g ) ) ) {
               faces[g].mark = search;
               visible.push( g );
@@ -39078,6 +39082,7 @@ namespace styx {
       struct hull_neighbours {
         uint32 *first;
         uint32 *neighbours;
+        bool    rings; // walked: whether each vertex's neighbours made one ring, each in it once
       };
 
       inline hull_neighbours hull_form_neighbours(
@@ -39102,8 +39107,9 @@ namespace styx {
         for( uint32 v = 0; v < nv; ++v ) {
           vfirst[v + 1] += vfirst[v];
         }
-        uint32 *vn   = out.push_array<uint32>( vfirst[nv] );
-        uint32 *fill = scratch.push_array<uint32>( nv + 1 );
+        uint32 *vn    = out.push_array<uint32>( vfirst[nv] );
+        uint32 *fill  = scratch.push_array<uint32>( nv + 1 );
+        bool    rings = true;
         for( uint32 v = 0; v <= nv; ++v ) {
           fill[v] = vfirst[v];
         }
@@ -39128,11 +39134,15 @@ namespace styx {
             for( uint32 k = b; k < e; ++k ) {
               next[vn[k]] = after[k];
             }
-            uint32 cur = vn[b];
+            const uint32 start = vn[b];
+            uint32       cur   = start;
+            uint32       back  = 0; // how often the walk came back to its start
             for( uint32 k = b; k < e; ++k ) {
               vn[k] = cur;
               cur   = next[cur];
+              back += cur == start ? 1 : 0;
             }
+            rings = rings && back == 1 && cur == start;
           }
         } else {
           for( uint32 f = 0; f < scan; ++f ) {
@@ -39151,7 +39161,7 @@ namespace styx {
           vn[0] = 1;
           vn[1] = 0;
         }
-        return hull_neighbours{ vfirst, vn };
+        return hull_neighbours{ vfirst, vn, rings };
       }
 
       // Each face's gap (hull_data's face_gap) into out. The nearest corner to a face's plane is a
@@ -39610,13 +39620,19 @@ namespace styx {
       // The lean hull (hull_data) from the form: the neighbours in turn round each vertex, each
       // face's first edge, and the start table (26 scans, a few percent of the build at the
       // smallest sizes).
+      //
+      // Two faces that rounding left in nearly one plane can share corners that aren't next to each
+      // other, and the cuts of one then fall on an edge or a cut that is there already. A vertex
+      // would list a neighbour twice, so the hull is written again with its faces whole.
       inline const hull_data *hull_form_lean(
-        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
+        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch, bool split = true
       ) {
-        const hull_measured mz = hull_form_measure( form );
+        const usize         mark = out.pos();
+        const hull_measured mz   = hull_form_measure( form );
         STYX_HOOK_LEAN_PHASE( 0 );
-        const hull_split    s  = STYX_HOOK_SPLIT_FACES() ? hull_split_form( form, scratch ) :
-                                                    hull_split{ form, nullptr, nullptr, 0 };
+        const hull_split    s    = split && STYX_HOOK_SPLIT_FACES() ?
+                                     hull_split_form( form, scratch ) :
+                                     hull_split{ form, nullptr, nullptr, 0 };
         STYX_HOOK_LEAN_PHASE( 1 );
         const hull_form &h = s.form;
         hull_copied      c = hull_form_copy( h, out );
@@ -39627,6 +39643,10 @@ namespace styx {
         STYX_HOOK_LEAN_PHASE( 3 );
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
+        if( !nb.rings && s.piece_first != 0 ) {
+          out.pop( out.pos() - mark );
+          return hull_form_lean( form, out, scratch, false );
+        }
         uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
         for( uint32 f = 0; f < nf; ++f ) {
           edges[2 * f]     = h.corners[h.face_first[f]];
@@ -39808,18 +39828,24 @@ namespace styx {
       };
 
       inline hull_leanf_written hull_form_leanf(
-        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
+        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch, bool split = true
       ) {
-        const hull_measured mz = hull_form_measure( form );
-        const hull_split    s  = STYX_HOOK_SPLIT_FACES() ? hull_split_form( form, scratch ) :
-                                                    hull_split{ form, nullptr, nullptr, 0 };
-        const hull_form    &h  = s.form;
-        hull_copied         c  = hull_form_copy( h, scratch );
+        const usize         mark = out.pos();
+        const hull_measured mz   = hull_form_measure( form );
+        const hull_split    s    = split && STYX_HOOK_SPLIT_FACES() ?
+                                     hull_split_form( form, scratch ) :
+                                     hull_split{ form, nullptr, nullptr, 0 };
+        const hull_form    &h    = s.form;
+        hull_copied         c    = hull_form_copy( h, scratch );
         if( s.piece_first != 0 ) {
           hull_lower_pieces( s, c );
         }
         const uint32          nf    = h.face_count;
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
+        if( !nb.rings && s.piece_first != 0 ) {
+          out.pop( out.pos() - mark );
+          return hull_form_leanf( form, out, scratch, false );
+        }
         uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
         for( uint32 f = 0; f < nf; ++f ) {
           edges[2 * f]     = h.corners[h.face_first[f]];
@@ -41973,7 +41999,7 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
         const qh_groups g     = qh_merge_coplanar( m, points, lf, eps, scratch );
         const qh_polys  polys = qh_polygons( m, points, n, lf, g, eps, scratch );
-        if( ( m.level || polys.count() < lf.count ) && !qh_closed( polys, n, scratch ) ) {
+        if( polys.count() < lf.count && !qh_closed( polys, n, scratch ) ) {
           return again;
         }
         const qh_mass mass = qh_mass_of( points, polys );
@@ -42922,7 +42948,6 @@ namespace styx {
         const vec3    *p;
         fp64           eps; // the rounding: an eye this far above a face sees it
         fp64           tol; // a point this far above every face is inside
-        bool           level; // whether an eye was within rounding (64 eps) of a face's plane
         qh_plain_face *faces;
         qh_plain_rim  *rim;
         uint32        *spare, *next, *work, *stack, *seen, *opened, *loose, *fresh;
@@ -42974,8 +42999,8 @@ namespace styx {
       // Adds each queued face's highest point until no face has points above it. False when the
       // rounding leaves a horizon that new faces can't be put on: with points in one plane, the eye
       // may see one of two faces there and not the other. The new face then folds over, or the
-      // horizon passes a vertex twice, and what is built on it is broken. The lean build mends
-      // both (find_horizon).
+      // horizon passes a vertex twice or is more than one loop, and what is built on it is broken.
+      // The lean build mends the first two (find_horizon), and is tried again after the last.
       inline bool qh_plain_expand( qh_plain_state &b ) {
         while( b.works > 0 ) {
           const uint32 f0    = b.work[--b.works];
@@ -42996,7 +43021,7 @@ namespace styx {
           // a face it stands more than the rounding above, so a neighbour in one plane stays.
           const uint32 s    = ++b.search;
           uint32       tops = 0, seens = 0, rims = 0;
-          bool         level = false; // qh_plain_state::level, for this eye
+          bool         level = false; // whether the eye is within 64 eps of a face's plane
           b.faces[f0].mark = 2 * s;
           b.stack[tops++]  = f0;
           while( tops > 0 ) {
@@ -43025,7 +43050,9 @@ namespace styx {
               b.rim[rims++] = qh_plain_rim{ u, w, g, ge };
             }
           }
-          b.level |= level;
+          if( rims < 3 ) {
+            return false;
+          }
           for( uint32 k = 0; k < rims && level; ++k ) {
             if( qh_plain_folds( b, b.rim[k], eye ) ) {
               return false;
@@ -43073,6 +43100,14 @@ namespace styx {
             }
             b.faces[f].adj[1] = g; // b -> eye, against g's eye -> b
             b.faces[g].adj[2] = f;
+          }
+          uint32 round = b.fresh[0], rounded = 0;
+          do {
+            round = b.faces[round].adj[1];
+            ++rounded;
+          } while( round != b.fresh[0] );
+          if( rounded != rims ) {
+            return false; // the horizon was more than one loop
           }
           for( uint32 k = 0; k < looses; ++k ) {
             qh_plain_assign( b, b.loose[k], b.fresh, rims );
@@ -43186,7 +43221,6 @@ namespace styx {
         b.used                 = 0;
         b.works                = 0;
         b.search               = 1;
-        b.level                = false;
 
         // The tetrahedron, its faces turned outward against the fourth corner.
         const uint32 tv[4][3] =
@@ -43320,7 +43354,7 @@ namespace styx {
           }
           polys.close( sum / len( sum ) );
         }
-        if( ( b.level || polys.count() < alive ) && !qh_closed( polys, n, scratch ) ) {
+        if( polys.count() < alive && !qh_closed( polys, n, scratch ) ) {
           scratch.pop( scratch.pos() - mark );
           return r;
         }
