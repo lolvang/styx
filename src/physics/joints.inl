@@ -107,7 +107,7 @@ namespace styx {
       const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
       const vec3 n  = rotate( j.axis_a, qa );
       const vec3 ra = rotate( j.ref_a, qa ), rb = rotate( j.ref_b, qb );
-      return std::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
+      return styx::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
     }
 
     inline fp64 tilt_angle( const world &w, const joint &j ) {

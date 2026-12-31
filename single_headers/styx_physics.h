@@ -28052,7 +28052,8 @@ namespace styx {
 } // namespace styx
 
 // Operations on vec3, quat and quatf that are the same at every level, written with the level's
-// own.
+// own. The angles go through styx's atan2 and sin_cos, not the C library's, whose last bits differ
+// between compilers and machines.
 
 namespace styx {
   inline bool is_finite( const vec3 &v ) {
@@ -28090,7 +28091,7 @@ namespace styx {
       return v * ( 2 + q * ( 1.0 / 3 + q * ( 3.0 / 20 + q * ( 5.0 / 56 + q * ( 35.0 / 576 ) ) ) ) );
     }
     const fp64 sn = std::sqrt( q );
-    return v * ( 2 * std::atan2( sn, d.w * sign ) / sn );
+    return v * ( 2 * atan2( sn, d.w * sign ) / sn );
   }
 
   inline quat rotation_step( const quat &q, const vec3 &w, fp64 h ) {
@@ -28106,9 +28107,9 @@ namespace styx {
         1 - ( turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w );
       return std::fabs( off ) < 1e-8 ? turn * ( 1 + 0.5 * off ) : norm( turn );
     }
-    const fp64 a    = std::sqrt( a2 );
-    const vec3 axis = w * ( std::sin( 0.5 * a ) / ( a / h ) );
-    return norm( quat( axis, std::cos( 0.5 * a ) ) * q );
+    const fp64         a    = std::sqrt( a2 );
+    const sincos_res64 half = sin_cos( 0.5 * a );
+    return norm( quat( w * ( half.sin / ( a / h ) ), half.cos ) * q );
   }
 } // namespace styx
 
@@ -50347,7 +50348,7 @@ namespace styx {
         const quat turn   = conj( b.rotation ) * a.rotation;
         if(
           len( offset - history.found_offset ) > move * margin ||
-          std::fabs( dot( turn, history.found_turn ) ) < std::cos( 0.5 * angle )
+          std::fabs( dot( turn, history.found_turn ) ) < sin_cos( 0.5 * angle ).cos
         ) {
           return false;
         }
@@ -57029,8 +57030,8 @@ namespace styx {
         const fp64 l = len( side ), along = dot( a, b );
         const vec3 ra = rotate_between( rotate( j.ref_a, qa ), a, b ), rb = rotate( j.ref_b, qb );
         ball_turn  t;
-        t.tilt       = std::atan2( l, along );
-        t.twist      = std::atan2( dot( cross( ra, rb ), b ), dot( ra, rb ) );
+        t.tilt       = styx::atan2( l, along );
+        t.twist      = styx::atan2( dot( cross( ra, rb ), b ), dot( ra, rb ) );
         t.tilt_axis  = l > 1e-9 ? side / l : rotate( j.ref_a, qa );
         t.twist_axis = 1 + along > 1e-9 ? ( a + b ) / ( 1 + along ) : vec3( 0, 0, 0 );
         return t;
@@ -58880,7 +58881,7 @@ namespace styx {
       const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;
       const vec3 n  = rotate( j.axis_a, qa );
       const vec3 ra = rotate( j.ref_a, qa ), rb = rotate( j.ref_b, qb );
-      return std::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
+      return styx::atan2( dot( cross( ra, rb ), n ), dot( ra, rb ) );
     }
 
     inline fp64 tilt_angle( const world &w, const joint &j ) {
@@ -59929,13 +59930,14 @@ namespace styx {
           r.turn[1][2] = t.twist_axis * r.side;
         }
         if( r.leans ) {
-          c.lean       = j.most_tilt - t.tilt;
-          r.turn[0][3] = t.tilt_axis;
-          r.turn[1][3] = -t.tilt_axis;
-          r.sway_axis  = cross( t.twist_axis, t.tilt_axis );
-          const fp64 l = len( r.sway_axis );
-          r.sway_axis  = l > 0 ? r.sway_axis / l : r.sway_axis;
-          r.sway_share = t.tilt < pi / 2 ? 1 / std::tan( std::fmax( t.tilt, 1e-3 ) ) : 0;
+          c.lean                  = j.most_tilt - t.tilt;
+          r.turn[0][3]            = t.tilt_axis;
+          r.turn[1][3]            = -t.tilt_axis;
+          r.sway_axis             = cross( t.twist_axis, t.tilt_axis );
+          const fp64 l            = len( r.sway_axis );
+          r.sway_axis             = l > 0 ? r.sway_axis / l : r.sway_axis;
+          const sincos_res64 tilt = sin_cos( std::fmax( t.tilt, 1e-3 ) );
+          r.sway_share            = t.tilt < pi / 2 ? tilt.cos / tilt.sin : 0;
         }
         return c;
       }

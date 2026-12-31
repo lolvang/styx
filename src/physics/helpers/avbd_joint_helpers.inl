@@ -117,13 +117,14 @@ namespace styx {
           r.turn[1][2] = t.twist_axis * r.side;
         }
         if( r.leans ) {
-          c.lean       = j.most_tilt - t.tilt;
-          r.turn[0][3] = t.tilt_axis;
-          r.turn[1][3] = -t.tilt_axis;
-          r.sway_axis  = cross( t.twist_axis, t.tilt_axis );
-          const fp64 l = len( r.sway_axis );
-          r.sway_axis  = l > 0 ? r.sway_axis / l : r.sway_axis;
-          r.sway_share = t.tilt < pi / 2 ? 1 / std::tan( std::fmax( t.tilt, 1e-3 ) ) : 0;
+          c.lean                  = j.most_tilt - t.tilt;
+          r.turn[0][3]            = t.tilt_axis;
+          r.turn[1][3]            = -t.tilt_axis;
+          r.sway_axis             = cross( t.twist_axis, t.tilt_axis );
+          const fp64 l            = len( r.sway_axis );
+          r.sway_axis             = l > 0 ? r.sway_axis / l : r.sway_axis;
+          const sincos_res64 tilt = sin_cos( std::fmax( t.tilt, 1e-3 ) );
+          r.sway_share            = t.tilt < pi / 2 ? tilt.cos / tilt.sin : 0;
         }
         return c;
       }

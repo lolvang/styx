@@ -65,7 +65,7 @@ namespace styx {
         const quat turn   = conj( b.rotation ) * a.rotation;
         if(
           len( offset - history.found_offset ) > move * margin ||
-          std::fabs( dot( turn, history.found_turn ) ) < std::cos( 0.5 * angle )
+          std::fabs( dot( turn, history.found_turn ) ) < sin_cos( 0.5 * angle ).cos
         ) {
           return false;
         }

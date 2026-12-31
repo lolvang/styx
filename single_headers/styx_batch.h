@@ -19090,7 +19090,8 @@ namespace styx {
 } // namespace styx
 
 // Operations on vec3, quat and quatf that are the same at every level, written with the level's
-// own.
+// own. The angles go through styx's atan2 and sin_cos, not the C library's, whose last bits differ
+// between compilers and machines.
 
 namespace styx {
   inline bool is_finite( const vec3 &v ) {
@@ -19128,7 +19129,7 @@ namespace styx {
       return v * ( 2 + q * ( 1.0 / 3 + q * ( 3.0 / 20 + q * ( 5.0 / 56 + q * ( 35.0 / 576 ) ) ) ) );
     }
     const fp64 sn = std::sqrt( q );
-    return v * ( 2 * std::atan2( sn, d.w * sign ) / sn );
+    return v * ( 2 * atan2( sn, d.w * sign ) / sn );
   }
 
   inline quat rotation_step( const quat &q, const vec3 &w, fp64 h ) {
@@ -19144,9 +19145,9 @@ namespace styx {
         1 - ( turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w );
       return std::fabs( off ) < 1e-8 ? turn * ( 1 + 0.5 * off ) : norm( turn );
     }
-    const fp64 a    = std::sqrt( a2 );
-    const vec3 axis = w * ( std::sin( 0.5 * a ) / ( a / h ) );
-    return norm( quat( axis, std::cos( 0.5 * a ) ) * q );
+    const fp64         a    = std::sqrt( a2 );
+    const sincos_res64 half = sin_cos( 0.5 * a );
+    return norm( quat( w * ( half.sin / ( a / h ) ), half.cos ) * q );
   }
 } // namespace styx
 

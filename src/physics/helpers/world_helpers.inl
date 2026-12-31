@@ -173,8 +173,8 @@ namespace styx {
         const fp64 l = len( side ), along = dot( a, b );
         const vec3 ra = rotate_between( rotate( j.ref_a, qa ), a, b ), rb = rotate( j.ref_b, qb );
         ball_turn  t;
-        t.tilt       = std::atan2( l, along );
-        t.twist      = std::atan2( dot( cross( ra, rb ), b ), dot( ra, rb ) );
+        t.tilt       = styx::atan2( l, along );
+        t.twist      = styx::atan2( dot( cross( ra, rb ), b ), dot( ra, rb ) );
         t.tilt_axis  = l > 1e-9 ? side / l : rotate( j.ref_a, qa );
         t.twist_axis = 1 + along > 1e-9 ? ( a + b ) / ( 1 + along ) : vec3( 0, 0, 0 );
         return t;

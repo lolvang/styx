@@ -234,6 +234,31 @@ namespace styx {
       CHECK( len( rotation_step( q, vec3( 0, 0, 0 ), 1 ) - q ) < 1e-15 );
     }
 
+    // The physics step turns bodies with these two, and gives the same bits at every level, on
+    // every compiler and machine, with FMA and without it.
+    TEST_CASE( "quat_rotation_step_and_delta_give_the_same_bits_everywhere" ) {
+      xor_shift::Rng32 rng( 11 );
+      uint64           hash = 14695981039346656037ull; // FNV-1a over 64 bits at a time
+      for( uint32 i = 0; i < 4000; ++i ) {
+        const fp64 x = rng.drand( -1, 1 ), y = rng.drand( -1, 1 ), z = rng.drand( -1, 1 );
+        const vec3 w      = vec3( x, y, z ) * ( i % 4 == 0 ? 0.05 : 4 );
+        const quat q      = norm( quat( y, z, x, 0.5 ) );
+        const quat to     = rotation_step( q, w, 0.7 );
+        const vec3 back   = rotation_delta( to, q );
+        const fp64 all[7] = { to.x, to.y, to.z, to.w, back.x, back.y, back.z };
+        for( uint32 k = 0; k < 7; ++k ) {
+          uint64 bits = 0;
+          std::memcpy( &bits, &all[k], 8 );
+          hash = ( hash ^ bits ) * 1099511628211ull;
+        }
+      }
+#if defined( VECMATH_HAS_FMA )
+      CHECK( hash == 0xcd12022a6bdac633ull );
+#else
+      CHECK( hash == 0x249df37fd0574386ull );
+#endif
+    }
+
     // Against an even turn about the axis from a to b, which half way it meets.
     TEST_CASE( "quat_nlerp" ) {
       xor_shift::Rng32 rng( 7 );
