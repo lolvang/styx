@@ -495,5 +495,25 @@ namespace styx {
       CHECK( len( clamp_len( vec3( 3, 0, 4 ), 2.5 ) - vec3( 1.5, 0, 2 ) ) < 1e-15 );
       CHECK( clamp_len( vec3( 0, 0, 0 ), 0 ) == vec3( 0, 0, 0 ) );
     }
+
+    // Assignment overwrites all four lanes, whatever w held before: vec3 doesn't use w, but it
+    // must stay +0 (see vec2_unused_lanes_stay_zero).
+    TEST_CASE( "vec3_assignment_clears_unused_lane" ) {
+      const vec3 a( 1, -2, 3 );
+      vec3       c( 7, 7, 7 );
+      std::memset( static_cast<void *>( &c ), 0xFF, sizeof( c ) );
+      c = a;
+      CHECK( c == a );
+      CHECK( !( c != a ) );
+      CHECK( c.w == 0 );
+      CHECK( !std::signbit( c.w ) );
+      CHECK( std::memcmp( static_cast<const void *>( &c ), &a, sizeof( c ) ) == 0 );
+
+      // What is built from it has a clean lane too.
+      const vec_union u = c.to256d();
+      CHECK( ( u.a[3] == 0 && !std::signbit( u.a[3] ) ) );
+      const vec3 d = c + a;
+      CHECK( ( d.w == 0 && !std::signbit( d.w ) ) );
+    }
   } // namespace vec3_test
 } // namespace styx

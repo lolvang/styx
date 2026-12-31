@@ -3052,5 +3052,47 @@ namespace styx {
       CHECK( r.file.objects[0].body.core.params.hull.data->vertex_count == hf->vertex_count );
     }
 
+
+    // The shared form names each vertex's input point, also after the filter of inside points
+    // and whatever the scratch arena held before. The build finds the input point by comparing all
+    // the bytes of two points, so the filter's copies must have the unused fourth number too.
+    TEST_CASE( "hull: the form's input points after the filter in a used arena" ) {
+      mem::growing_arena o( 1 << 20, 1 << 20, 1 << 28 ), s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 11 );
+      constexpr usize    n = 600;
+      // bytes that differ from place to place, then given back
+      const usize dirt  = usize( 1 ) << 20;
+      uint8      *bytes = static_cast<uint8 *>( s.push_bytes( dirt, 32 ) );
+      for( usize i = 0; i < dirt; ++i ) {
+        bytes[i] = uint8( rng.next() | 1 );
+      }
+      s.pop( dirt );
+      vec3 *cloud = s.push_array<vec3>( n );
+      for( usize i = 0; i < n; ++i ) {
+        vec3 d;
+        do {
+          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        } while( len( d ) > 1 || len( d ) < 0.1 );
+        cloud[i] = i % 2 == 0 ? d * 0.5 : norm( d ); // half well inside, half on the sphere
+      }
+      quickhull_options opt;
+      opt.filter_points = 100;
+      const geometric::helpers::qh_build b =
+        geometric::helpers::quickhull( cloud, n, o, false, opt, s, true );
+      const geometric::helpers::hull_form &f = b.hull.form;
+      CHECK( b.build_points < n ); // the filter dropped some
+      REQUIRE( f.dimension == 3 );
+      uint32 beyond = 0, other = 0;
+      for( uint32 v = 0; v < f.vertex_count; ++v ) {
+        if( f.input[v] >= n ) {
+          ++beyond;
+          continue;
+        }
+        const vec3 p = vec3( f.x[v], f.y[v], f.z[v] ) + f.centroid;
+        other += len( p - cloud[f.input[v]] ) < 1e-12 * ( 1 + len( p ) ) ? 0 : 1;
+      }
+      CHECK( beyond == 0 );
+      CHECK( other == 0 );
+    }
   } // namespace hull_test
 } // namespace styx

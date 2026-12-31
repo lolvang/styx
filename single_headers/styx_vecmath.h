@@ -10139,9 +10139,7 @@ namespace styx {
 
   inline vec3f &vec3f::operator=( const vec3f &o ) {
     VECMATH_CHECK_ALIGN( vec3f );
-    x = o.x;
-    y = o.y;
-    z = o.z;
+    vec_union_f::operator=( o ); // all four lanes: w is 0 in o
     return *this;
   }
   inline vec3f &vec3f::operator+=( const vec3f &o ) {
@@ -18369,9 +18367,7 @@ namespace styx {
 
   inline vec3 &vec3::operator=( const vec3 &o ) {
     VECMATH_CHECK_ALIGN( vec3 );
-    x = o.x;
-    y = o.y;
-    z = o.z;
+    vec_union::operator=( o ); // all four lanes: w is 0 in o
     return *this;
   }
   inline vec3 &vec3::operator+=( const vec3 &o ) {

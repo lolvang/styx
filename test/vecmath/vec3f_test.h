@@ -175,5 +175,25 @@ namespace styx {
         CHECK( !all_at_most( c, a ) );
       }
     }
+
+    // Assignment overwrites all four lanes, whatever w held before: vec3f doesn't use w, but it
+    // must stay +0 (see vec2f_unused_lanes_stay_zero).
+    TEST_CASE( "vec3f_assignment_clears_unused_lane" ) {
+      const vec3f a( 1, -2, 3 );
+      vec3f       c( 7, 7, 7 );
+      std::memset( static_cast<void *>( &c ), 0xFF, sizeof( c ) );
+      c = a;
+      CHECK( c == a );
+      CHECK( !( c != a ) );
+      CHECK( c.w == 0 );
+      CHECK( !std::signbit( c.w ) );
+      CHECK( std::memcmp( static_cast<const void *>( &c ), &a, sizeof( c ) ) == 0 );
+
+      // What is built from it has a clean lane too.
+      const vec_union_f u = c.to128();
+      CHECK( ( u.a[3] == 0 && !std::signbit( u.a[3] ) ) );
+      const vec3f d = c + a;
+      CHECK( ( d.w == 0 && !std::signbit( d.w ) ) );
+    }
   } // namespace vec3f_test
 } // namespace styx
