@@ -50303,6 +50303,8 @@ namespace styx {
         res.contact.point_a        = res.points[deepest].point_a;
         res.contact.point_b        = res.points[deepest].point_b;
         res.contact.normal         = n;
+        res.contact.part_a         = 0;
+        res.contact.part_b         = 0;
         res.found_offset           = history.found_offset;
         res.found_turn             = history.found_turn;
         res.still_frames           = history.still_frames + 1;

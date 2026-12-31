@@ -1401,5 +1401,55 @@ namespace styx {
       CHECK( ( manifold_point_room == 4 || more > 20 ) );
       CHECK( scratch.pos() == 0 );
     }
+
+    // Fills the stack below the caller with a value that is no part number, so that what a
+    // function called next leaves unset doesn't happen to be zero.
+    STYX_NOINLINE inline uint32 dirty_stack() {
+      volatile uint8 bytes[1 << 15];
+      for( uint32 i = 0; i < sizeof( bytes ); ++i ) {
+        bytes[i] = 0xAB;
+      }
+      return bytes[1234];
+    }
+
+    STYX_NOINLINE inline uint32 still_parts(
+      int which, const shape &a, const shape &b, mem::arena_ref scratch, const manifold_history &h,
+      uint32 &still_frames
+    ) {
+      manifold_options     face;
+      cap_manifold_options cap;
+      face.still_move  = 0.1;
+      face.still_angle = 0.01;
+      cap.still_move   = 0.1;
+      cap.still_angle  = 0.01;
+      const vec3         at( 0, 0, 0 );
+      const manifold_res r = which == 0 ? convex_manifold( a, b, scratch, 0.01, at, h, face ) :
+                                          convex_cap_manifold( a, b, scratch, 0.01, at, h, cap );
+      still_frames         = r.still_frames;
+      return uint32( r.contact.part_a ) | uint32( r.contact.part_b ) << 16;
+    }
+
+    // The contact of two convex shapes has part numbers 0, also when the pose shortcut gives last
+    // frame's points back.
+    TEST_CASE( "manifold: the pose shortcut sets the contact's parts" ) {
+      mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 24 );
+      const quat         id( 0, 0, 0, 1 );
+      const shape        ground = make_box( vec3( 0, -1, 0 ), id, vec3( 2, 1, 2 ) );
+      const shape        top    = make_box( vec3( 0, 0.498, 0 ), id, vec3( 0.5, 0.5, 0.5 ) );
+      for( int which = 0; which < 2; ++which ) {
+        INFO( "which " << which );
+        uint32 still = 0;
+        CHECK( dirty_stack() == 0xAB );
+        CHECK( still_parts( which, top, ground, scratch, manifold_history(), still ) == 0 );
+        CHECK( still == 0 );
+        const manifold_res     m = which == 0 ? convex_manifold( top, ground, scratch ) :
+                                                convex_cap_manifold( top, ground, scratch );
+        const manifold_history h = manifold_history_of( m, top, ground );
+        CHECK( dirty_stack() == 0xAB );
+        const uint32 parts = still_parts( which, top, ground, scratch, h, still );
+        CHECK( still == 1 ); // the shortcut was taken
+        CHECK( parts == 0 );
+      }
+    }
   } // namespace manifold_test
 } // namespace styx
