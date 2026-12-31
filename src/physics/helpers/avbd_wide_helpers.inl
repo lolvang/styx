@@ -823,6 +823,13 @@ namespace styx {
 
       static_assert( sizeof( avbd_point_memory ) == 4 * sizeof( fp64 ), "set_rows reads it so" );
       static_assert(
+        offsetof( avbd_line, penalty ) == 2 * sizeof( fp64 ) &&
+          offsetof( avbd_line, ramp ) == 4 * sizeof( fp64 ) &&
+          offsetof( avbd_line, most ) == 6 * sizeof( fp64 ),
+        "lines are read and written four numbers at a time"
+      );
+      static_assert( sizeof( mat3::_r ) == 3 * sizeof( vec3 ), "its rows are read as vec3s" );
+      static_assert(
         offsetof( avbd_friction_memory, rolling_penalty ) ==
           offsetof( avbd_friction_memory, penalty ) + 6 * sizeof( fp64 ),
         "set_rows reads them as ten in a row"

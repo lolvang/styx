@@ -64080,6 +64080,13 @@ namespace styx {
 
       static_assert( sizeof( avbd_point_memory ) == 4 * sizeof( fp64 ), "set_rows reads it so" );
       static_assert(
+        offsetof( avbd_line, penalty ) == 2 * sizeof( fp64 ) &&
+          offsetof( avbd_line, ramp ) == 4 * sizeof( fp64 ) &&
+          offsetof( avbd_line, most ) == 6 * sizeof( fp64 ),
+        "lines are read and written four numbers at a time"
+      );
+      static_assert( sizeof( mat3::_r ) == 3 * sizeof( vec3 ), "its rows are read as vec3s" );
+      static_assert(
         offsetof( avbd_friction_memory, rolling_penalty ) ==
           offsetof( avbd_friction_memory, penalty ) + 6 * sizeof( fp64 ),
         "set_rows reads them as ten in a row"
@@ -73057,6 +73064,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_phase_options, enabled );
       STYX_LAYOUT_FIELD( h, broad_phase_options, margin );
       STYX_LAYOUT_FIELD( h, broad_phase_options, ahead );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, turning );
       STYX_LAYOUT_FIELD( h, broad_phase_options, pairs_per_body );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_grown );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_steps );
@@ -73133,7 +73141,11 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, penalty );
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, side );
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, search );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, friction );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, held );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, friction_penalty );
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, generation );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, holds );
       STYX_LAYOUT_TYPE( h, avbd_body_memory );
       STYX_LAYOUT_FIELD( h, avbd_body_memory, previous_velocity );
       STYX_LAYOUT_FIELD( h, avbd_body_memory, previous_angular );

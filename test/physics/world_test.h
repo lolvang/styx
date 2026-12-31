@@ -1,6 +1,10 @@
 #pragma once
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
 
 #include "../memory/region_helpers.h" // free_address, k_region, memory_dump
 
@@ -252,6 +256,83 @@ namespace styx {
       CHECK( next.generation == gone.generation + 1 );
       CHECK( remove_body( w, ball ) );
       CHECK( find_joint( w, hinge ) == nullptr );
+    }
+
+    // The text of one of the library's files, by its path from the repository's root, where the
+    // tests are run, or else from where this file was compiled. Empty when there is none.
+    inline std::string source_text( const std::string &path ) {
+      const std::string here     = __FILE__;
+      const usize       slash    = here.find_last_of( "/\\" );
+      const std::string up       = slash == std::string::npos ? "" : here.substr( 0, slash + 1 );
+      const std::string tries[2] = { path, up + "../../" + path };
+      for( const std::string &name : tries ) {
+        std::ifstream in( name, std::ios::binary );
+        if( in ) {
+          return std::string(
+            std::istreambuf_iterator<char>( in ), std::istreambuf_iterator<char>()
+          );
+        }
+      }
+      return std::string();
+    }
+
+    // The names of the members that the text declares in a struct of plain members: each statement
+    // a type of one word and then the names, which may be arrays or have a value.
+    inline std::vector<std::string> members_declared(
+      const std::string &text, const std::string &name
+    ) {
+      std::vector<std::string> names;
+      const usize              from = text.find( "struct " + name + " {" );
+      const usize              end  = from == std::string::npos ? from : text.find( "};", from );
+      if( end == std::string::npos ) {
+        return names;
+      }
+      std::string body = text.substr( from, end - from );
+      body             = body.substr( body.find( '{' ) + 1 );
+      for( usize at = body.find( "//" ); at != std::string::npos; at = body.find( "//", at ) ) {
+        const usize line = body.find( '\n', at );
+        body.erase( at, line == std::string::npos ? line : line - at );
+      }
+      const auto        least = []( usize a, usize b ) { return a < b ? a : b; };
+      const char *const space = " \t\r\n";
+      for( usize at = 0; at < body.size(); ) {
+        const usize stop  = least( body.find( ';', at ), body.size() );
+        const usize first = body.find_first_not_of( space, at );
+        const usize type  = first < stop ? body.find_first_of( space, first ) : stop;
+        for( usize n = type; n < stop; ) {
+          const usize comma = least( body.find( ',', n ), stop );
+          const usize begin = body.find_first_not_of( space, n );
+          const usize last  = least( body.find_first_of( "[= \t\r\n", begin ), comma );
+          if( begin < last ) {
+            names.push_back( body.substr( begin, last - begin ) );
+          }
+          n = comma + 1;
+        }
+        at = stop + 1;
+      }
+      return names;
+    }
+
+    // The layout fingerprint lists every member of the structs it covers, so that one that moves
+    // or changes size gives another fingerprint. It is kept by hand: a new member goes there too.
+    TEST_CASE( "physics_layout_lists_every_member" ) {
+      const std::string layout = source_text( "src/physics/layout.h" );
+      const char *const types[2][2] =
+        { { "broad_phase_options", "src/physics/broad_phase.h" },
+          { "avbd_joint_memory", "src/physics/avbd.h" } };
+      REQUIRE( !layout.empty() );
+      for( const char *const *type : types ) {
+        const std::string              name    = type[0];
+        const std::vector<std::string> members = members_declared( source_text( type[1] ), name );
+        REQUIRE( members.size() > 1 );
+        for( const std::string &member : members ) {
+          CAPTURE( name, member );
+          CHECK(
+            layout.find( "STYX_LAYOUT_FIELD( h, " + name + ", " + member + " )" ) !=
+            std::string::npos
+          );
+        }
+      }
     }
   } // namespace physics_test
 } // namespace styx

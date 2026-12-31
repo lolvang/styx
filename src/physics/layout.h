@@ -185,6 +185,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, broad_phase_options, enabled );
       STYX_LAYOUT_FIELD( h, broad_phase_options, margin );
       STYX_LAYOUT_FIELD( h, broad_phase_options, ahead );
+      STYX_LAYOUT_FIELD( h, broad_phase_options, turning );
       STYX_LAYOUT_FIELD( h, broad_phase_options, pairs_per_body );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_grown );
       STYX_LAYOUT_FIELD( h, broad_phase_options, rebuild_steps );
@@ -261,7 +262,11 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, penalty );
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, side );
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, search );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, friction );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, held );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, friction_penalty );
       STYX_LAYOUT_FIELD( h, avbd_joint_memory, generation );
+      STYX_LAYOUT_FIELD( h, avbd_joint_memory, holds );
       STYX_LAYOUT_TYPE( h, avbd_body_memory );
       STYX_LAYOUT_FIELD( h, avbd_body_memory, previous_velocity );
       STYX_LAYOUT_FIELD( h, avbd_body_memory, previous_angular );
