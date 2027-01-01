@@ -43,11 +43,11 @@ At the levels with FMA (v3, v4) each element is `fmadd( x2, y2, fmadd( x0, y0, x
 the scalar code says so with `fmadd`. `v * m` multiply-adds the broadcast elements of v into whole
 rows, as before. `m * v` needs the factors in the transposed layout, not the products: the float
 version transposes m and multiply-adds its columns by the elements of v broadcast from memory
-(the same shuffles, no cost); the double one takes columns 0 and 2 of m and the products
-m[i].y v.y from the rows times v. w is cleared, as in `v * m`. The double `m * v` is slower with
-clang (0.60 → 0.84 ns at v3 and v4; MSVC 0.65 → 0.66-0.69): clang reloads the rows for the column
-shuffles and the loads limit it; to be replaced or improved (`explorations/fma` lists what was
-tried). 0 differing elements and 0 bad w at every level, clang and MSVC.
+(the same shuffles, no cost). The double one first took columns 0 and 2 of m and the products
+m[i].y v.y from the rows times v, which was slower than without FMA with clang (0.60 → 0.84 ns;
+MSVC 0.65 → 0.66-0.69). Since 2027-01-01 it takes all three columns too, with 5 shuffles instead
+of 7, and the same bits (`explorations/fma` has the times and what else was tried). w is cleared,
+as in `v * m`. 0 differing elements and 0 bad w at every level, clang and MSVC.
 
 ## What it showed (2026-12-04)
 

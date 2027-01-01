@@ -210,7 +210,24 @@ x and y are a row of the left factor and a column of the right one. The mat3 det
   be hoisted. Tried: all three columns (0.92 ns in a micro benchmark), columns by `permute4x64`
   (0.87), fusing inside each row then gathering (1.14), and vec3's dot form
   `fmadd( x, vx, y vy ) + z vz` (clang 0.72, MSVC 0.77 ns). The chain, the form of the other
-  operations, stays for now (2026-12-05); it is to be replaced or improved.
+  operations, stayed.
+  Replaced 2027-01-01, same bits: all three columns with 5 shuffles. Rows 0 and 2 share a
+  register first (`permute2f128`), so one `unpacklo` and one `unpackhi` with row 1 give columns 0
+  and 1, and column 2 takes an `unpacklo` of rows 0 and 1 and a `permute2f128`. In a micro
+  benchmark:
+
+  | Case | clang | MSVC |
+  |---|---|---|
+  | a new matrix per product | 0.80 → 0.56 | 0.65 → 0.57 |
+  | one matrix, many vectors | 0.46 → 0.36 | 0.53 → 0.35 |
+  | a chain, each product times the next matrix | 3.15 → 2.91 | 3.34 → 2.95 |
+  | the matrix just computed | 0.83 → 0.82 | 0.88 → 0.84 |
+
+  Legend: ns per product at v4, the fastest of 300 runs; lower is better. v3 is the same within
+  0.04 ns. Also tried: `permutex2var` at v4 (0.82 with clang), the columns from single elements
+  (1.09) and row 2's low half in both lanes (0.95, or 0.62 with the blends before the unpacks).
+  Without FMA the columns are slower in a chain with MSVC (2.6 → 3.3), so the avx level keeps
+  transposing the products.
 - **The mat3 `inverse` fuses as the scalar code's `cross` and `dot`**, which fuse since the
   vectors' step: until now the scalar level on an FMA target gave other bits than v3 and v4 there
   (MSVC `/arch:AVX2`: `double_sse` reported 1 636 104 differences), now none. The AVX2 branch of

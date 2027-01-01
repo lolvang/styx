@@ -11279,39 +11279,29 @@ namespace styx {
 
 #if defined( VECMATH_HAS_FMA )
   // Element i of m * v is fmadd( m[i].z, v.z, fmadd( m[i].x, v.x, m[i].y v.y ) ), as in the scalar
-  // version. An FMA needs its factors in the transposed layout, a plain product can be transposed
-  // after the multiply: columns 0 and 2 of m (one unpack pair gives both) are multiply-added with
-  // the broadcast v.x and v.z into the products m[i].y v.y, taken from the rows times v. 7
-  // shuffles, as transposing all three products. w is 0 v.x + .., -0 or NaN for negative or
-  // infinite elements, so it is cleared to +0.
-  // Slower than the plain version before FMA with clang (2026-12-05, simd_paths single mode:
-  // 0.60 -> 0.84 ns; MSVC 0.65 -> 0.68 ns): clang reloads the rows for the column shuffles and the
-  // loads limit it. The bench takes a new matrix per call; with one matrix for many vectors the
-  // transpose can be hoisted. The vec3 dot form, fmadd( x, vx, y vy ) + z vz, was 0.72 ns on clang
-  // and 0.77 ns on MSVC. To be replaced or improved.
+  // version. An FMA needs its factors transposed, so these are the columns of m times the elements
+  // of v. Rows 0 and 2 share a register first, and then one unpack with row 1 gives each of the
+  // first two columns: 5 shuffles, against 7 to transpose the matrix or the products. Lanes named
+  // `.` hold something else, which the blend at the end replaces.
   inline vec3 operator*( const mat3 &m, const vec3 &v ) {
-    __m256d zero = _mm256_setzero_pd();
-    __m256d p0   = _mm256_mul_pd( m._r[0].s, v.s );            // [ p0x p0y p0z 0 ]
-    __m256d p1   = _mm256_mul_pd( m._r[1].s, v.s );            // [ p1x p1y p1z 0 ]
-    __m256d p2   = _mm256_mul_pd( m._r[2].s, v.s );            // [ p2x p2y p2z 0 ]
-    __m256d p01h = _mm256_unpackhi_pd( p0, p1 );               // [ p0y p1y 0 0 ]
-    __m256d p2h  = _mm256_unpackhi_pd( p2, zero );             // [ p2y 0 0 0 ]
-    __m256d y    = _mm256_permute2f128_pd( p01h, p2h, 0x20 );  // [ p0y p1y p2y 0 ]
-    __m256d m01l = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s ); // [ m00 m10 m02 m12 ]
-    __m256d m2l  = _mm256_unpacklo_pd( m._r[2].s, zero );      // [ m20 0 m22 0 ]
-    __m256d c0   = _mm256_permute2f128_pd( m01l, m2l, 0x20 );  // [ m00 m10 m20 0 ]
-    __m256d c2   = _mm256_permute2f128_pd( m01l, m2l, 0x31 );  // [ m02 m12 m22 0 ]
-    __m256d vx   = _mm256_broadcast_sd( &v.a[0] );             // [ v0 v0 v0 v0 ]
-    __m256d vz   = _mm256_broadcast_sd( &v.a[2] );             // [ v2 v2 v2 v2 ]
-    __m256d sum  = _mm256_fmadd_pd( c2, vz, _mm256_fmadd_pd( c0, vx, y ) );
+    __m256d r02 = _mm256_permute2f128_pd( m._r[0].s, m._r[2].s, 0x20 ); // [ m00 m01 m20 m21 ]
+    __m256d z01 = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s );           // [ m00 m10 m02 m12 ]
+    __m256d c0  = _mm256_unpacklo_pd( r02, m._r[1].s );                 // [ m00 m10 m20 . ]
+    __m256d c1  = _mm256_unpackhi_pd( r02, m._r[1].s );                 // [ m01 m11 m21 . ]
+    __m256d c2  = _mm256_permute2f128_pd( z01, m._r[2].s, 0x31 );       // [ m02 m12 m22 . ]
+    __m256d y   = _mm256_mul_pd( c1, _mm256_broadcast_sd( &v.a[1] ) );
+    __m256d xy  = _mm256_fmadd_pd( c0, _mm256_broadcast_sd( &v.a[0] ), y );
+    __m256d sum = _mm256_fmadd_pd( c2, _mm256_broadcast_sd( &v.a[2] ), xy );
     vec3    r;
-    r.s = _mm256_blend_pd( sum, zero, 0x8 ); // w = +0
+    r.s = _mm256_blend_pd( sum, _mm256_setzero_pd(), 0x8 ); // w = +0
     return r;
   }
 #else
   // Element i of m * v is dot( m[i], v ): multiply every row by v, transpose the three products
   // (with a zero fourth row) and add the transposed rows, so each element is
-  // ( pix + piy ) + piz as in the scalar version, and w is 0. No horizontal sums.
+  // ( pix + piy ) + piz as in the scalar version, and w is 0. No horizontal sums. Columns as
+  // above are faster for one matrix and many vectors, but slower in a chain of products with MSVC
+  // (2.6 against 3.3 ns).
   // Lanes below: pi = m[i] * v = [ pix piy piz 0 ].
   inline vec3 operator*( const mat3 &m, const vec3 &v ) {
     __m256d zero = _mm256_setzero_pd();
