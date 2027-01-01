@@ -562,7 +562,7 @@
     },
     {
       "step": "hull-memory",
-      "description": "Quickhull's scratch high-water mark and build time with the face mesh's lists in blocks from 16 KB down to one element (one instantiation per size), in explorations/hull_memory",
+      "description": "Quickhull's scratch high-water mark per point and build time, in explorations/hull_memory",
       "source": "explorations/hull_memory/main.cpp"
     },
     {

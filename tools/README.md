@@ -289,7 +289,7 @@ on MSVC, so warnings fail them. With clang only `test-headers` does that, with `
 | `arena-string-speed` | an arena string builder and string slices against std::string and `std::string_view`, timed in `explorations/arena_string` | the target CPU |
 | `collision-bench` | GJK and EPA against MPR on the thesis's five shapes over a sweep of the share of intersecting pairs, timed in `explorations/collision` | the target CPU |
 | `collision-hybrid` | A depth query with MPR on the cores first and GJK or EPA from MPR's state only when needed, against `gjk_epa_contact(`) and MPR on the thesis's five shapes, timed in `explorations/collision` | the target CPU |
-| `hull-memory` | Quickhull's scratch high-water mark and build time with the face mesh's lists in blocks from 16 KB down to one element (one instantiation per size), in `explorations/hull_memory` | the target CPU |
+| `hull-memory` | Quickhull's scratch high-water mark per point and build time, in `explorations/hull_memory` | the target CPU |
 | `hull-centre` | A hull's centre of mass from support points over a levelled table of evenly spread directions, against Quickhull's exact centre, with the cost of each, in `explorations/hull_centre` | the target CPU |
 | `hull-points` | A hull kept as its points only (no Quickhull, no faces), with and without an interior-point filter, against `make_hull_data`: creation, support and contact() cost, in `explorations/hull_points` | the target CPU |
 | `hull-features` | Hull manifold features from the support function alone (a cone of support samples round the normal, faces checked exactly by a support call), against `make_hull_data's` faces, in `explorations/hull_features` | the target CPU |

@@ -35,11 +35,8 @@ namespace styx {
         }
       }
 
-      // EPA's mesh: flat, its lists taken at once for the most points EPA can add (the 4 of the
-      // starting tetrahedron and one per iteration), so they index directly and a query touches
-      // only the part it uses, where the block mesh took a 4 KB block per list.
+      // The most points EPA can add: the 4 of the starting tetrahedron and one per iteration.
       constexpr usize epa_max_points = 4 + epa_max_iterations;
-      using epa_mesh                 = fm_mesh_of<fm_flat>;
 
       // What EPA found about the cores' overlap. point_a - point_b == -normal * depth.
       struct epa_res {
@@ -107,7 +104,7 @@ namespace styx {
       // end with a flat tetrahedron, whose sides rounding decides: chosen face by face they came to
       // disagree. Flat, it is still a closed surface, two sides of a polygon, and EPA goes on from
       // there.
-      inline void epa_tetrahedron( epa_mesh &m ) {
+      inline void epa_tetrahedron( fm_mesh &m ) {
         const vec3 &p  = m.points[0];
         const bool  up = dot( cross( m.points[1] - p, m.points[2] - p ), m.points[3] - p ) > 0;
         m.add_face( 0, up ? 2 : 1, up ? 1 : 2 );
@@ -117,7 +114,7 @@ namespace styx {
       }
 
       // Links each face's edges to the face across them (the starting polytope is small).
-      inline void epa_link( epa_mesh &m ) {
+      inline void epa_link( fm_mesh &m ) {
         const uint32 n = uint32( m.faces.count );
         for( uint32 f = 0; f < n; ++f ) {
           for( uint32 e = 0; e < 3; ++e ) {
@@ -137,23 +134,25 @@ namespace styx {
       // EPA's polytope: the face mesh over the points of A - B, with the points of A and B each
       // came from.
       struct epa_polytope {
-        epa_mesh               mesh;
+        col::fixed_array<vec3> points; // those of A - B, the mesh's
+        fm_mesh                mesh;
         col::fixed_array<vec3> pa;
         col::fixed_array<vec3> pb;
 
         explicit epa_polytope( mem::arena_ref a )
-        : mesh( a, epa_max_points ), pa( a, epa_max_points ), pb( a, epa_max_points ) {}
+        : points( a, epa_max_points ), mesh( a, points.data, epa_max_points ),
+          pa( a, epa_max_points ), pb( a, epa_max_points ) {}
 
         uint32 add_point( const gjk_vertex &v ) {
-          mesh.add_point( v.w );
+          points.push( v.w );
           pa.push( v.a );
           pb.push( v.b );
-          return uint32( mesh.points.count - 1 );
+          return uint32( points.count - 1 );
         }
       };
 
       // The live face closest to the origin (the first, on a tie), qh_none if none is left.
-      inline uint32 epa_closest( const epa_mesh &m ) {
+      inline uint32 epa_closest( const fm_mesh &m ) {
         uint32 best = qh_none;
         for( uint32 f = 0; f < uint32( m.faces.count ); ++f ) {
           const fm_face &x = m.faces[f];
@@ -207,7 +206,7 @@ namespace styx {
       inline epa_res epa_at_face(
         const epa_polytope &poly, const fm_face &b, uint32 slot, fp64 eps
       ) {
-        const epa_mesh &m    = poly.mesh;
+        const fm_mesh &m    = poly.mesh;
         const fm_face  *face = &b;
         gjk_sub         w    = epa_weights( poly, b );
         if( w.count < 3 ) {

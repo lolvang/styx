@@ -1,12 +1,12 @@
-# Exploration: how much of Quickhull's scratch is block overhead
+# Exploration: Quickhull's scratch memory
 
-Quickhull's face mesh keeps its lists in block arrays, which take memory a whole block at a time. This exploration builds the same hulls with the blocks set from 16 KB down to one element each, to see how much of the scratch arena's high-water mark is blocks rounded up and how much the build really holds at once.
+How much scratch memory a Quickhull build needs per point, and how long it takes. It is meant to be rerun after changes to Quickhull, to compare against the results below.
+
+It began as a question about blocks: the face mesh once kept its lists in block arrays, which take memory a whole block at a time, and the program built the same hulls with block sizes from 16 KB down to one element. The mesh has since got flat lists, each taken at once with the room the points can need, and the block mesh is gone. What the comparison showed is kept last.
 
 ## Files
 
-`main.cpp` builds hulls of 100 to 100,000 points on a sphere (every point ends up on the hull), on two rings, and in a cube (most points inside). Each block size is its own instantiation of the internal `helpers::quickhull_sized<Large, Small>`, so the sizes are compile-time constants exactly as in the library's build, which is the 4 KB / 1 KB column. Large is the block size of the points, faces, processing queue and polygons; Small that of the search's lists (visible faces, horizon, stack, free slots, the cone being added). Every hull is checked against `make_hull_data`'s, and a mismatch is marked with "!".
-
-It prints two tables, the scratch per point and the build time. It is meant to be rerun after changes to Quickhull, to compare against the results below.
+`main.cpp` builds hulls of 100 to 100,000 points on a sphere (every point ends up on the hull), on two rings, and in a cube (most points inside). It calls the internal build, without the filter that drops inner points first. Every hull's counts of vertices, faces and corners are checked against `make_convex_hull`'s, and a mismatch is marked with "!".
 
 ## Running
 
@@ -19,6 +19,33 @@ python build.py explore hull-memory -Dcompiler=msvc
 ```
 
 ## Results
+
+2027-01-01, clang at the level of the owner's Zen 5 machine, the mesh reading the input points in place.
+
+| points | n | scratch | time |
+|---|---|---|---|
+| sphere | 100 | 800 | 17 |
+| sphere | 1,000 | 751 | 249 |
+| sphere | 10,000 | 746 | 3,158 |
+| sphere | 100,000 | 746 | 50,733 |
+| rings | 100 | 855 | 17 |
+| rings | 1,000 | 806 | 243 |
+| rings | 10,000 | 800 | 3,053 |
+| rings | 100,000 | 800 | 48,645 |
+| cube | 100 | 566 | 5 |
+| cube | 1,000 | 498 | 19 |
+| cube | 10,000 | 506 | 108 |
+| cube | 100,000 | 495 | 800 |
+
+Legend: scratch is bytes per input point (the arena's high-water mark over the point count), time is microseconds per build (the fastest of 7, 3 at 100,000 points); lower is better for both.
+
+The room is taken for the worst case, so a cube's points need two thirds of what a sphere's do although few of them end up on the hull. `make_convex_hull` and `make_hull_data` drop the inner points first on large input, and then need about 60 bytes per point for the cube at 10,000 points.
+
+Before the mesh read the points in place it copied them, which took 32 bytes more per point.
+
+## Earlier: the block mesh
+
+These are from before the flat lists. None of the block sizes can be built any more.
 
 2026-12-13, clang at v3 on the owner's Zen 5 machine. Every hull matched make_hull_data's.
 

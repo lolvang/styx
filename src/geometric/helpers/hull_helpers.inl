@@ -13,7 +13,7 @@ namespace styx {
     namespace helpers {
       using styx::helpers::pi;
 
-      // ---- The face mesh, shared by Quickhull and (later) EPA ----------------------------------
+      // ---- The face mesh, shared by Quickhull and EPA ------------------------------------------
 
       // A point waiting above a face in Quickhull: its coordinates copied next to its index, so
       // that taking a face's points and testing them reads one block in order instead of the
@@ -69,29 +69,7 @@ namespace styx {
         uint32 count; // edges to look across: 3 for the first face, 2 after (not the way in)
       };
 
-      // How the mesh keeps its lists. In blocks (fm_blocks), for EPA, whose polytope's size isn't
-      // known: the lists grow without limit in blocks of Large and Small bytes, as template
-      // arguments so that indexing shifts by constants (explorations/hull_memory builds with
-      // other sizes). Dead faces' slots are reused, so the faces take room for the most alive at
-      // once, not for every face ever made. Flat (fm_flat), for Quickhull: each list one array,
-      // taken at once with the room n points can need, so indexing needs no directory.
-      template <usize Large, usize Small> struct fm_blocks {
-        template <class T> using big    = col::block_array<T, Large>;
-        template <class T> using little = col::block_array<T, Small>;
-        template <class A> static A make( mem::arena_ref a, usize ) { return A( a ); }
-        static constexpr bool       flat = false; // the lists are blocks, not arrays
-      };
-
-      struct fm_flat {
-        template <class T> using big    = col::fixed_array<T>;
-        template <class T> using little = col::fixed_array<T>;
-        template <class A> static A make( mem::arena_ref a, usize room ) {
-          return A( a, room );
-        }
-        static constexpr bool flat = true; // every list is one array
-      };
-
-      // The room a flat mesh takes for n points. Faces: the mesh starts as 4 faces on 4 points
+      // The room the mesh's lists take for n points. Faces: it starts as 4 faces on 4 points
       // and each point added turns k visible faces into one per horizon edge, h of them. The
       // search reaches the k faces across k - 1 of their edges, each one of their 3k edge slots
       // twice, so h <= 3k - 2 ( k - 1 ) = k + 2: a point adds at most 2 faces, and V points have
@@ -104,23 +82,22 @@ namespace styx {
       inline usize fm_face_room( usize n ) { return 2 * n + 8; }
       inline usize fm_edge_room( usize n ) { return n + n / 2 + 8 + batch::pad; }
 
-      template <class Storage> struct fm_mesh_of {
-        template <class T> using big    = typename Storage::template big<T>;
-        template <class T> using little = typename Storage::template little<T>;
-
-        big<vec3>        points;
-        big<fm_face>     faces;
-        little<uint32>   free;    // dead faces' slots, to reuse
-        little<uint32>   visible; // the last search's visible faces
-        little<fm_edge>  horizon; // the last search's horizon, a loop
-        little<fm_frame> stack;
-        little<fm_rim>   rim;     // add_cone's horizon, read up front
-        little<uint32>   cone;    // the last add_cone's faces, in order
-        big<uint32>      seen_at; // per point: the last search whose horizon started an edge there
-        // A flat mesh's fan planes from batch::fan_planes, padded (unused in a block mesh,
-        // whose points aren't one array).
-        little<vec3> fan_normals;
-        little<fp64> fan_offsets;
+      // The points stay the caller's: Quickhull's are its input, EPA's a list it adds to. Each list
+      // is one array, taken at once with the room n points can need, so it indexes directly. Dead
+      // faces' slots are reused, so the faces take room for the most alive at once, not for every
+      // face ever made.
+      struct fm_mesh {
+        const vec3                *points;
+        col::fixed_array<fm_face>  faces;
+        col::fixed_array<uint32>   free;    // dead faces' slots, to reuse
+        col::fixed_array<uint32>   visible; // the last search's visible faces
+        col::fixed_array<fm_edge>  horizon; // the last search's horizon, a loop
+        col::fixed_array<fm_frame> stack;
+        col::fixed_array<fm_rim>   rim;     // add_cone's horizon, read up front
+        col::fixed_array<uint32>   cone;    // the last add_cone's faces, in order
+        uint32 *seen_at; // per point: the last search whose horizon started an edge there
+        vec3   *fan_normals; // the fan's planes from batch::fan_planes, padded
+        fp64   *fan_offsets; //
         // Faces within rounding of the eye's plane that find_horizon took in because a fan face
         // would fold over them, for the eye being added (few; at most fm_forced_room).
         static constexpr uint32 fm_forced_room = 16;
@@ -135,28 +112,18 @@ namespace styx {
         fp64                    eps;    // a point further than this above a face sees it
         fp64 outside; // Quickhull: a point further than this above a face is outside
 
-        // n: the points the mesh will hold, which sizes a flat mesh's lists (blocks ignore it).
-        explicit fm_mesh_of( mem::arena_ref a, usize n = 0 )
-        : points( Storage::template make<big<vec3>>( a, n ) ),
-          faces( Storage::template make<big<fm_face>>( a, fm_face_room( n ) ) ),
-          free( Storage::template make<little<uint32>>( a, fm_face_room( n ) ) ),
-          visible( Storage::template make<little<uint32>>( a, fm_face_room( n ) ) ),
-          horizon( Storage::template make<little<fm_edge>>( a, fm_edge_room( n ) ) ),
-          stack( Storage::template make<little<fm_frame>>( a, fm_face_room( n ) ) ),
-          rim( Storage::template make<little<fm_rim>>( a, fm_edge_room( n ) ) ),
-          cone( Storage::template make<little<uint32>>( a, fm_edge_room( n ) ) ),
-          seen_at( Storage::template make<big<uint32>>( a, n ) ),
-          fan_normals( Storage::template make<little<vec3>>( a, fm_edge_room( n ) ) ),
-          fan_offsets( Storage::template make<little<fp64>>( a, fm_edge_room( n ) ) ), search( 0 ),
-          born( 0 ), eps( 0 ), outside( 0 ) {}
+        // p: where the points are, or will be before a face uses them; n: the most there can be.
+        fm_mesh( mem::arena_ref a, const vec3 *p, usize n )
+        : points( p ), faces( a, fm_face_room( n ) ), free( a, fm_face_room( n ) ),
+          visible( a, fm_face_room( n ) ), horizon( a, fm_edge_room( n ) ),
+          stack( a, fm_face_room( n ) ), rim( a, fm_edge_room( n ) ), cone( a, fm_edge_room( n ) ),
+          seen_at( a.push_array_zeroed<uint32>( n ) ),
+          fan_normals( a.push_array<vec3>( fm_edge_room( n ) ) ),
+          fan_offsets( a.push_array<fp64>( fm_edge_room( n ) ) ), search( 0 ), born( 0 ), eps( 0 ),
+          outside( 0 ) {}
 
         fp64 distance( uint32 f, const vec3 &p ) const {
           return dot( faces[f].normal, p ) - faces[f].offset;
-        }
-
-        void add_point( const vec3 &p ) {
-          points.push( p );
-          seen_at.push( 0 );
         }
 
         uint32 add_face( uint32 a, uint32 b, uint32 c ) {
@@ -355,33 +322,21 @@ namespace styx {
           }
           cone.clear();
           const usize h = rim.count;
-          if constexpr( Storage::flat ) {
-            // The fan's planes lanes at a time, from the rim's edges and the points in place. The
-            // rim is padded by repeating its last edge (fm_edge_room has room for the padding).
-            static_assert(
-              sizeof( fm_rim ) == 4 * sizeof( uint32 ), "each rim record starts with its edge"
-            );
-            for( usize k = 0; k < batch::pad - 1; ++k ) {
-              rim.data[h + k] = rim.data[h - 1];
-            }
-            batch::fan_planes(
-              points.data, &rim.data[0].a, 4, eye, h, fan_normals.data, fan_offsets.data
-            );
-            for( usize i = 0; i < h; ++i ) {
-              const fm_rim &r = rim[i];
-              const uint32 nf = add_face( r.a, r.b, eye, fan_normals.data[i], fan_offsets.data[i] );
-              faces[nf].n[0]  = r.g;
-              faces[r.g].n[r.ge] = nf;
-              cone.push( nf );
-            }
-          } else {
-            for( usize i = 0; i < h; ++i ) {
-              const fm_rim &r    = rim[i];
-              const uint32  nf   = add_face( r.a, r.b, eye );
-              faces[nf].n[0]     = r.g;
-              faces[r.g].n[r.ge] = nf;
-              cone.push( nf );
-            }
+          // The fan's planes lanes at a time, from the rim's edges and the points in place. The
+          // rim is padded by repeating its last edge (fm_edge_room has room for the padding).
+          static_assert(
+            sizeof( fm_rim ) == 4 * sizeof( uint32 ), "each rim record starts with its edge"
+          );
+          for( usize k = 0; k < batch::pad - 1; ++k ) {
+            rim.data[h + k] = rim.data[h - 1];
+          }
+          batch::fan_planes( points, &rim.data[0].a, 4, eye, h, fan_normals, fan_offsets );
+          for( usize i = 0; i < h; ++i ) {
+            const fm_rim &r    = rim[i];
+            const uint32  nf   = add_face( r.a, r.b, eye, fan_normals[i], fan_offsets[i] );
+            faces[nf].n[0]     = r.g;
+            faces[r.g].n[r.ge] = nf;
+            cone.push( nf );
           }
           // Each fan face's neighbours along the fan, the previous and next carried along (two
           // divisions by h per face, as % h, cost more than the rest of this loop).
@@ -395,10 +350,8 @@ namespace styx {
         }
       };
 
-      // The mesh with the library's block sizes.
-      template <usize Large, usize Small>
-      using fm_mesh_sized = fm_mesh_of<fm_blocks<Large, Small>>;
-      using fm_mesh       = fm_mesh_sized<4096, 1024>;
+      // Quickhull's faces in creation order; an entry whose slot was reused is stale.
+      using qh_order = col::block_array<fm_born, 4096>;
 
       // ---- Small helpers ----------------------------------------------------------------------
 
@@ -436,8 +389,7 @@ namespace styx {
 
       // How well a face's three corners define its plane, squared: twice its area over its longest
       // edge squared, the sine of its smallest angle or more (0 for a sliver).
-      template <typename Mesh>
-      inline fp64 qh_shape_sqr( const Mesh &m, const vec3 *points, uint32 f ) {
+      inline fp64 qh_shape_sqr( const fm_mesh &m, const vec3 *points, uint32 f ) {
         const vec3 a = points[m.faces[f].v[0]], b = points[m.faces[f].v[1]],
                    c = points[m.faces[f].v[2]];
         const fp64 e =
@@ -2465,7 +2417,7 @@ namespace styx {
 
       // Whether q lies over face f's triangle and at most m.outside off its plane, so within
       // m.outside of the hull.
-      template <typename Mesh> bool qh_over_face( const Mesh &m, uint32 f, const vec3 &q ) {
+      inline bool qh_over_face( const fm_mesh &m, uint32 f, const vec3 &q ) {
         const fm_face &F = m.faces[f];
         const vec3    &a = m.points[F.v[0]], &b = m.points[F.v[1]], &c = m.points[F.v[2]];
         return fabs( dot( F.normal, q ) - F.offset ) <= m.outside &&
@@ -2475,7 +2427,7 @@ namespace styx {
       }
 
       // Whether q lies within m.outside of an edge of face f.
-      template <typename Mesh> bool qh_near_edge( const Mesh &m, uint32 f, const vec3 &q ) {
+      inline bool qh_near_edge( const fm_mesh &m, uint32 f, const vec3 &q ) {
         const fm_face &F = m.faces[f];
         const vec3    &a = m.points[F.v[0]], &b = m.points[F.v[1]], &c = m.points[F.v[2]];
         const fp64     reach = m.outside * m.outside;
@@ -2493,9 +2445,8 @@ namespace styx {
       //
       // The furthest face, kept without branches, rather than the first one above: the first
       // stops early but at an unpredictable face, and leaves points on faces that die sooner.
-      template <typename Mesh>
-      void qh_distribute(
-        Mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
+      inline void qh_distribute(
+        fm_mesh &m, uint32 nf, const qh_point *from, const vec3 *input, const uint32 *skip,
         uint32 skips, uint32 count, bool inside_mostly, qh_work &w, qh_ring &ring, usize done,
         uint32 until, mem::arena_ref scratch
       ) {
@@ -2602,10 +2553,7 @@ namespace styx {
 #endif
       constexpr int qh_pairs = QH_DIRECTION_PAIRS;
 
-      // Quickhull with the face mesh's lists, the processing queue and the polygons in blocks of
-      // Large bytes and the search's lists in blocks of Small bytes.
-      template <usize Large, usize Small, class Storage>
-      qh_result quickhull_solid(
+      inline qh_result quickhull_solid(
         const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
         const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
@@ -2830,8 +2778,7 @@ namespace styx {
         return r;
       }
 
-      template <usize Large, usize Small, class Storage = fm_blocks<Large, Small>>
-      qh_result quickhull_sized(
+      inline qh_result quickhull_once(
         const vec3 *points, usize n, const qh_spread &spread, qh_target out,
         mem::arena_ref scratch, bool prune, usize broad_points
       ) {
@@ -2885,7 +2832,7 @@ namespace styx {
           spread.off_plane > eps * ( 1 + 2 * size / spread.off_line ) &&
           spread.corner[3] != i0 && spread.corner[3] != i1 && spread.corner[3] != spread.corner[2]
         ) {
-          return quickhull_solid<Large, Small, Storage>(
+          return quickhull_solid(
             points, n, i0, i1, spread.corner[2], spread.corner[3], spread.normal, eps, size,
             spread.point, spread.count, out, scratch
           );
@@ -2940,13 +2887,13 @@ namespace styx {
             qh_lean_start( points, n, box.at, range, out.tolerance * size, eps, size, scan );
           scratch.pop( scratch.pos() - mark );
           if( st.ok ) {
-            return quickhull_solid<Large, Small, Storage>(
+            return quickhull_solid(
               points, n, st.i[0], st.i[1], st.i[2], st.i[3], st.nrm, eps, size, nullptr, 0,
               out, scratch
             );
           }
         }
-        return quickhull_solid<Large, Small, Storage>(
+        return quickhull_solid(
           points, n, i0, i1, i2, i3, nrm, eps, size, spread.point, broad ? spread.count : 0, out,
           scratch
         );
@@ -2961,9 +2908,8 @@ namespace styx {
         uint32 face[4];
       };
 
-      template <class Mesh, class Order>
       STYX_FORCE_INLINE qh_tet qh_tetrahedron(
-        Mesh &m, uint32 i0, uint32 i1, uint32 i2, uint32 i3, const vec3 &nrm, Order &order
+        fm_mesh &m, uint32 i0, uint32 i1, uint32 i2, uint32 i3, const vec3 &nrm, qh_order &order
       ) {
         if( dot( m.points[i3] - m.points[i0], nrm ) > 0 ) {
           util::swap( i1, i2 );
@@ -3004,10 +2950,9 @@ namespace styx {
       // furthest first, as Quickhull picks its points; each keeps the face it lies furthest
       // above, rechecked against the new faces after each addition (or all of them when its
       // face died). One a face doesn't see by more than eps is inside for good.
-      template <class Mesh, class Order>
       STYX_FORCE_INLINE qh_added qh_insert_extremes(
-        Mesh &m, const vec3 *points, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
-        const qh_tet &tetra, const uint32 *extreme, uint32 extremes, fp64 eps, Order &order
+        fm_mesh &m, const vec3 *points, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
+        const qh_tet &tetra, const uint32 *extreme, uint32 extremes, fp64 eps, qh_order &order
       ) {
         const uint32 *tet   = tetra.face;
         qh_added      added = { { i0, i1, i2, i3 }, 4 };
@@ -3083,10 +3028,9 @@ namespace styx {
 
       // The first hand-out: each point to the polytope's face it lies furthest above, if any
       // (the points already in it skipped).
-      template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_first_handout(
-        Mesh &m, const vec3 *points, usize n, const qh_added &added, bool inside_mostly,
-        const Order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
+        fm_mesh &m, const vec3 *points, usize n, const qh_added &added, bool inside_mostly,
+        const qh_order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
       ) {
         uint32 nf0 = 0;
         qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
@@ -3105,9 +3049,8 @@ namespace styx {
       // The expansion: each face with points, in creation order, gives a step: its furthest
       // point (the eye), the faces the eye sees and their horizon, the fan from the horizon to
       // the eye in their place, and their points handed to the fan.
-      template <class Mesh, class Order>
       STYX_FORCE_INLINE void qh_expand(
-        Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
+        fm_mesh &m, const vec3 *points, usize n, qh_order &order, qh_work &work, qh_ring &ring,
         mem::arena_ref scratch
       ) {
         qh_point *taken = scratch.push_array<qh_point>( n ); // a step's points to hand on
@@ -3124,7 +3067,9 @@ namespace styx {
             return;
           }
 
-          // The seen faces' points, apart from the eye, need new faces.
+          // The seen faces' points, apart from the eye, need new faces. They are copied together
+          // first: handed on straight from their blocks, many of them short, the build took up to
+          // 13% longer (Zen 5, 2027-01-01).
           uint32 nt = 0;
           for( usize v = 0; v < m.visible.count; ++v ) {
             fm_face &vf = m.faces[m.visible[v]];
@@ -3162,7 +3107,7 @@ namespace styx {
         bool before( const qh_waiting &a, const qh_waiting &b ) const { return a.dist > b.dist; }
       };
 
-      template <class Mesh, class Heap> void qh_wait( const Mesh &m, uint32 f, Heap &heap ) {
+      template <class Heap> void qh_wait( const fm_mesh &m, uint32 f, Heap &heap ) {
         const fm_face &ff = m.faces[f];
         if( ff.bucket_count > 0 ) {
           const fp64 d = dot( ff.normal, m.points[ff.eye] ) - ff.offset;
@@ -3177,9 +3122,8 @@ namespace styx {
       // and the build ends there; returns whether it did. The faces are not handled in creation
       // order, so the ring's blocks are never given back (until 0): a block that doesn't fit goes
       // to the arena.
-      template <class Mesh, class Order>
-      bool qh_expand_budget(
-        Mesh &m, const vec3 *points, usize n, Order &order, qh_work &work, qh_ring &ring,
+      inline bool qh_expand_budget(
+        fm_mesh &m, const vec3 *points, usize n, qh_order &order, qh_work &work, qh_ring &ring,
         const qh_target &out, mem::arena_ref scratch
       ) {
         typedef col::block_array<qh_waiting, 1024> waiting;
@@ -3249,9 +3193,8 @@ namespace styx {
       };
 
       // live and number have room for every face slot.
-      template <class Mesh, class Order>
       STYX_FORCE_INLINE qh_live
-        qh_live_faces( const Mesh &m, const Order &order, uint32 *live, uint32 *number ) {
+        qh_live_faces( const fm_mesh &m, const qh_order &order, uint32 *live, uint32 *number ) {
         qh_live r = { live, number, 0 };
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
@@ -3293,9 +3236,8 @@ namespace styx {
       // Whether face f (slot s) is a sliver for the exact merge: under 1024 eps high over its
       // longest edge, so that its plane is good to only about 1e-3. Worked out once per face,
       // when an edge of it merges, and kept in `slim`.
-      template <class Mesh>
       STYX_FORCE_INLINE bool qh_slim(
-        const Mesh &m, const vec3 *points, uint32 s, uint8 *slim, uint32 f, fp64 eps
+        const fm_mesh &m, const vec3 *points, uint32 s, uint8 *slim, uint32 f, fp64 eps
       ) {
         if( slim[f] == 0 ) {
           const fm_face &x = m.faces[s];
@@ -3306,9 +3248,8 @@ namespace styx {
         return slim[f] == 2;
       }
 
-      template <class Mesh>
       STYX_FORCE_INLINE qh_groups qh_merge_coplanar(
-        const Mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
+        const fm_mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
       ) {
         const uint32  nf         = lf.count;
         const uint32 *live       = lf.live;
@@ -3452,9 +3393,8 @@ namespace styx {
       // found; collinear corners dropped. The normal sums the triangles' area vectors. From a
       // boundary edge the next one starts at its end: turn around that corner through the
       // group's faces until an edge leaves the group.
-      template <class Mesh>
       STYX_FORCE_INLINE qh_polys qh_polygons(
-        const Mesh &m, const vec3 *points, usize n, const qh_live &lf,
+        const fm_mesh &m, const vec3 *points, usize n, const qh_live &lf,
         const qh_groups &groups, fp64 eps, mem::arena_ref scratch
       ) {
         const uint32  nf     = lf.count;
@@ -3707,13 +3647,12 @@ namespace styx {
 
       // Quickhull from a tetrahedron i0, i1, i2, i3 whose first three corners span a plane with
       // normal nrm, the fourth off it by more than eps.
-      template <usize Large, usize Small, class Storage>
-      qh_result quickhull_solid(
+      inline qh_result quickhull_solid(
         const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
         const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
         mem::arena_ref scratch
       ) {
-        fm_mesh_of<Storage> m( scratch, n );
+        fm_mesh m( scratch, points, n );
         // The lean hull's tolerance: a point less than it above the hull so far is inside, so
         // most points of a noisy flat side are never added (the hull only grows, so such a point
         // stays within the tolerance of the final hull). What is left is an exact hull of the
@@ -3723,12 +3662,8 @@ namespace styx {
         const fp64 tol  = lean ? out.tolerance * size : 0;
         m.eps           = eps;
         m.outside       = tol > eps ? tol : eps;
-        for( usize i = 0; i < n; ++i ) {
-          m.add_point( points[i] );
-        }
-        // Every face in creation order; an entry whose slot was reused is stale.
-        col::block_array<fm_born, Large> order( scratch );
-        const qh_tet                     t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
+        qh_order     order( scratch );
+        const qh_tet t = qh_tetrahedron( m, i0, i1, i2, i3, nrm, order );
         STYX_HOOK_QUICKHULL_PHASE( 1 );
         qh_result again;
         again.unclosed = true;
@@ -3741,8 +3676,7 @@ namespace styx {
         // The memory the expansion uses is dead once the live faces are listed: everything pushed
         // after the mark (the ring, the work lists, the order's later blocks) is given back
         // then, and the stages after reuse it while it is still in the caches. The live faces'
-        // lists come first, below the mark, sized for every face slot the flat mesh has.
-        static_assert( Storage::flat, "nothing of the mesh is pushed after the mark" );
+        // lists come first, below the mark, sized for every face slot the mesh has.
         uint32           *live   = scratch.push_array<uint32>( fm_face_room( n ) );
         uint32           *number = scratch.push_array<uint32>( fm_face_room( n ) );
         const usize mark   = scratch.pos();
@@ -5109,7 +5043,7 @@ namespace styx {
         return r;
       }
 
-      // quickhull_sized, and again with a margin 16 times larger while the faces don't close
+      // quickhull_once, and again with a margin 16 times larger while the faces don't close
       // (qh_closed): what was near one plane is then well within the margin of it, and where the
       // rounding fell no longer decides. Points off by rounding close with the first few. Those off
       // by more, such as 1e-10, have noise about as large as one of these margins, and close with a
@@ -5121,7 +5055,7 @@ namespace styx {
       ) {
         for( ;; ) {
           const usize     mark = scratch.pos();
-          const qh_result r    = quickhull_sized<4096, 1024, fm_flat>(
+          const qh_result r    = quickhull_once(
             points, n, spread, out, scratch, prune, broad_points
           );
           if( !r.unclosed ) {

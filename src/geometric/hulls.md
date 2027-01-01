@@ -298,5 +298,6 @@ tolerance, which cost more than they saved.
 For n points, `out` gets at most 164 · n + 352 bytes for the full hull and 148 · n + 360 for the
 lean one, reached when every point ends up on the hull. `scratch` has no bound as tight, since it
 grows with the faces Quickhull keeps alive on the way (dead faces' slots are reused). Measured, it
-needs about 25 KB at least, then about 490 bytes per point when every point ends up on the hull and
-50 bytes per point when most lie inside. A growing arena is the safe choice for it.
+needs 12 KB for 4 points, then about 750 bytes per point when every point ends up on the hull. When
+most lie inside it needs about 500, and 60 to 150 from 1,000 points up (at v4), where a pass drops
+them first. A growing arena is the safe choice for it.
