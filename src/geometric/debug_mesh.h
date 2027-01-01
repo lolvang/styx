@@ -26,7 +26,8 @@ namespace styx {
     // direction as their normal. At sharp points (edges, corners, flat faces, rims) each
     // triangle's corner gets the mean of the normals of the triangles there within 30 degrees
     // of its own, weighted by their angles: a box's faces keep their own normals, and the side
-    // of a cylinder or cone, between two sharp rims, is smooth round the axis.
+    // of a cylinder or cone, between two sharp rims, is smooth round the axis. At the tip of an
+    // unrounded cone each triangle keeps its own normal.
     //
     // A combined core has no mesh of its own (it stops through STYX_MEM_FAIL): draw its parts.
     //
@@ -39,7 +40,7 @@ namespace styx {
     // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
     // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
     // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
-    // measured: about 25 KB at least (its lists grow in 4 KB blocks), then up to about 325
+    // measured: about 25 KB at least (its lists grow in 4 KB blocks), then up to about 350
     // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,

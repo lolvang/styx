@@ -143,7 +143,7 @@ namespace styx {
 
     // The sides of an unrounded cylinder and cone are smooth round the axis though every vertex
     // lies on a sharp rim: each side corner gets the surface's normal there, not its triangle's,
-    // and the caps keep theirs.
+    // and the caps keep theirs. At a cone's tip each triangle keeps its own too.
     TEST_CASE( "debug_mesh: smooth sides between sharp rims" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena work( 1 << 20, 1 << 20, 1 << 28 ); // the scratch, apart from a
@@ -157,11 +157,13 @@ namespace styx {
       } cases[] = {
         { make_cylinder( o, q, 1.5, 1 ), 0 },
         { make_frustum( o, q, 2, 1, 0 ), 0.5 },
+        { make_frustum( o, q, 0.5, 1, 0 ), 2 }, // nearly flat
       };
       for( const auto &c : cases ) {
         const debug_mesh m       = make_debug_mesh( c.s.core, 0.002, a, work );
         fp64             worst   = 1; // the smallest cosine between a side normal and the true one
         bool             caps    = true;
+        bool             tips    = true;
         int              corners = 0;
         for( usize i = 0; i + 2 < m.indices.count; i += 3 ) {
           const vec3 p0 = to_d( m.positions[m.indices[i]] );
@@ -177,7 +179,8 @@ namespace styx {
             }
             const fp64 r = sqrt( p.x * p.x + p.z * p.z );
             if( r < 1e-6 ) {
-              continue; // a cone's tip has no one normal
+              tips = tips && dot( n, fn ) > 1 - 1e-6; // a cone's tip has no one normal
+              continue;
             }
             const vec3 truth  = norm( vec3( p.x / r, c.slope, p.z / r ) );
             const fp64 cosine = dot( n, truth );
@@ -187,6 +190,7 @@ namespace styx {
         }
         CHECK( corners > 0 );
         CHECK( caps );
+        CHECK( tips );
         CHECK( worst > 0.9999 );
       }
     }

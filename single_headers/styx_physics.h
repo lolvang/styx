@@ -53029,7 +53029,8 @@ namespace styx {
     // direction as their normal. At sharp points (edges, corners, flat faces, rims) each
     // triangle's corner gets the mean of the normals of the triangles there within 30 degrees
     // of its own, weighted by their angles: a box's faces keep their own normals, and the side
-    // of a cylinder or cone, between two sharp rims, is smooth round the axis.
+    // of a cylinder or cone, between two sharp rims, is smooth round the axis. At the tip of an
+    // unrounded cone each triangle keeps its own normal.
     //
     // A combined core has no mesh of its own (it stops through STYX_MEM_FAIL): draw its parts.
     //
@@ -53042,7 +53043,7 @@ namespace styx {
     // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
     // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
     // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
-    // measured: about 25 KB at least (its lists grow in 4 KB blocks), then up to about 325
+    // measured: about 25 KB at least (its lists grow in 4 KB blocks), then up to about 350
     // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
@@ -53559,6 +53560,8 @@ namespace styx {
         for( usize i = 0; i < nv; ++i ) {
           shared[i] = dm_none;
         }
+        // The angles at by_point's corners, filled in for a point when it gets its first vertex.
+        fp64 *angles = scratch.push_array<fp64>( 3 * nk );
         // The vertices made for a merged point's sharp corners, by normal: a list per point.
         uint32 *sharp_head = scratch.push_array<uint32>( nv );
         uint32 *sharp_next = scratch.push_array<uint32>( 3 * nk );
@@ -53574,11 +53577,32 @@ namespace styx {
         // faces, 90 degrees apart, keep their own normals, and the side of a cylinder or cone,
         // whose points all lie on the rims, is smooth round the axis. Sharp corners of a point
         // with the same normal share a vertex.
+        //
+        // On the axis of an unrounded shape built round it, in the middle of a flat cap or at a
+        // cone's tip, each triangle keeps its own normal: that is the surface's there, which a mean
+        // of the triangles round a tip would lean towards the axis.
         const fp64 smooth_cos = 0.866; // within 30 degrees
+        const bool flat_poles = s.core->radius == 0 && dm_start_for( *s.core ) == dm_start_grid;
         for( usize i = 0; i < nk; ++i ) {
           const vec3 &fn = fns[i];
           for( int c = 0; c < 3; ++c ) {
             const uint32 v = kept[3 * i + c];
+            if( flat_poles && s.pts[v].x == 0 && s.pts[v].z == 0 ) {
+              // A cap's middle or a cone's tip. The cap's triangles all face the same way and
+              // follow each other: they share a vertex.
+              const vec3f  n = dm_float( fn );
+              const uint32 w = sharp_head[v];
+              if(
+                w != dm_none && o.nor.data[w].x == n.x && o.nor.data[w].y == n.y &&
+                o.nor.data[w].z == n.z
+              ) {
+                o.idx.push( w );
+              } else {
+                sharp_head[v] = o.vertex( s.pts[v], fn );
+                o.idx.push( sharp_head[v] );
+              }
+              continue;
+            }
             if( mult[v] == 1 && dot( s.dirs[v], fn ) > smooth_cos ) {
               if( shared[v] == dm_none ) {
                 shared[v] = o.vertex( s.pts[v], s.dirs[v] );
@@ -53586,21 +53610,24 @@ namespace styx {
               o.idx.push( shared[v] );
               continue;
             }
+            const uint32 from = by_point.first[v], to = by_point.first[v + 1];
+            if( sharp_head[v] == dm_none ) {
+              // The point's first: its triangles' angles there (styx's atan2: the same bits on
+              // every machine).
+              for( uint32 k = from; k < to; ++k ) {
+                const uint32 t = by_point.index[k] / 3, at = by_point.index[k] % 3;
+                const vec3   p  = s.pts[v];
+                const vec3   e1 = s.pts[kept[3 * t + ( at + 1 ) % 3]] - p;
+                const vec3   e2 = s.pts[kept[3 * t + ( at + 2 ) % 3]] - p;
+                angles[k]       = styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
+              }
+            }
             vec3 sum( 0, 0, 0 );
-            for( uint32 k = by_point.first[v]; k < by_point.first[v + 1]; ++k ) {
+            for( uint32 k = from; k < to; ++k ) {
               const uint32 t = by_point.index[k] / 3;
-              if( dot( fns[t], fn ) <= smooth_cos ) {
-                continue;
+              if( dot( fns[t], fn ) > smooth_cos ) {
+                sum = sum + fns[t] * angles[k];
               }
-              // The triangle's angle at v (styx's atan2: the same bits on every machine).
-              uint32 at = 0;
-              while( kept[3 * t + at] != v ) {
-                ++at;
-              }
-              const vec3 p  = s.pts[v];
-              const vec3 e1 = s.pts[kept[3 * t + ( at + 1 ) % 3]] - p;
-              const vec3 e2 = s.pts[kept[3 * t + ( at + 2 ) % 3]] - p;
-              sum           = sum + fns[t] * styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
             }
             const fp64  sl = len( sum );
             const vec3f n  = dm_float( sl > 0 ? sum / sl : fn );
