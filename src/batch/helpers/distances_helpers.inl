@@ -260,8 +260,8 @@ namespace styx {
       }
 
       // The largest squared distance from c per side and lane, as furthest_measured. A group with
-      // no point at a side, the common one, is passed over after one test. Not inlined, as
-      // direction_extremes_lanes.
+      // no point at a side, the common one, is passed over after one test. Its indices count on
+      // past the end and it is not inlined, both as in direction_extremes_lanes.
       template <class Points>
       STYX_NOINLINE side_points furthest_at_sides_lanes(
         const Points &pts, usize n, const vec3 &c, const fp64 *side, const uint32 *from
@@ -270,9 +270,10 @@ namespace styx {
         typedef L::reg  reg;
         constexpr usize W  = L::width;
         const reg       cx = L::set1( c.x ), cy = L::set1( c.y ), cz = L::set1( c.z );
-        const reg       none = L::set1( -1 ), zero = L::zero();
+        const reg       none = L::set1( -1 ), zero = L::zero(), step = L::set1( fp64( W ) );
         const uint32    full = ( 1u << W ) - 1;
         reg             s[6], best[6], best_at[6];
+        reg             at = L::indices( 0, W );
         fp64            start[6];
         for( int k = 0; k < 6; ++k ) {
           const vec3 d = pts.at( from[k] ) - c;
@@ -281,7 +282,7 @@ namespace styx {
           best[k]      = L::set1( start[k] );
           best_at[k]   = L::set1( fp64( from[k] ) );
         }
-        for( usize i = 0; i < n; i += W ) {
+        for( usize i = 0; i < n; i += W, at = L::add( at, step ) ) {
           reg x, y, z;
           if( i + W <= n ) {
             pts.full( i, x, y, z );
@@ -298,8 +299,7 @@ namespace styx {
             continue;
           }
           const reg dx = L::sub( x, cx ), dy = L::sub( y, cy ), dz = L::sub( z, cz );
-          const reg v  = dot_lanes( dx, dy, dz, dx, dy, dz );
-          const reg at = L::indices( i, n );
+          const reg v = dot_lanes( dx, dy, dz, dx, dy, dz );
           for( int k = 0; k < 6; ++k ) {
             const reg     w  = L::select( L::gt( in[k], zero ), none, v );
             const L::mask up = L::gt( w, best[k] );

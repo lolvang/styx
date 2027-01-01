@@ -119,18 +119,21 @@ namespace styx {
       // For few points: lanes::width points at a time, each lane keeping its largest and smallest
       // value per direction with the index of the first point that reached it (strictly greater or
       // smaller replaces); then of the lanes that reach the overall largest (smallest), the
-      // lowest index. A short last group repeats its first point under that point's own index.
+      // lowest index. A short last group repeats its first point, whose copies count on with
+      // indices past the end: they never win, since the first lane holds as large a value at a
+      // lower index.
       //
       // Not inlined: it fills the registers, and inlined in a hull build at v2 (clang) the build's
       // speed changed with the code around it, by 8 to 15 % for a budget build of 1,024 points.
       template <int Pairs, class Points>
       STYX_NOINLINE direction_extremes_res direction_extremes_lanes( const Points &pts, usize n ) {
-        lanes::reg hi[Pairs], lo[Pairs], hi_at[Pairs], lo_at[Pairs];
+        const lanes::reg step = lanes::set1( fp64( lanes::width ) );
+        lanes::reg       at   = lanes::indices( 0, lanes::width );
+        lanes::reg       hi[Pairs], lo[Pairs], hi_at[Pairs], lo_at[Pairs];
         {
           lanes::reg x, y, z;
           pts.load( 0, n, x, y, z );
           pair_sums<Pairs, lanes>( x, y, z, hi );
-          const lanes::reg at = lanes::indices( 0, n );
           for( int k = 0; k < Pairs; ++k ) {
             lo[k]    = no_more<lanes>( hi[k] );
             hi[k]    = no_less<lanes>( hi[k] );
@@ -141,7 +144,7 @@ namespace styx {
           lanes::reg x, y, z, v[direction_pairs];
           pts.load( i, n, x, y, z );
           pair_sums<Pairs, lanes>( x, y, z, v );
-          const lanes::reg at = lanes::indices( i, n );
+          at = lanes::add( at, step );
           for( int k = 0; k < Pairs; ++k ) {
             const lanes::mask up = lanes::gt( v[k], hi[k] ), down = lanes::lt( v[k], lo[k] );
             hi[k]    = lanes::select( up, v[k], hi[k] );
