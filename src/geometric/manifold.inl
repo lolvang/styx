@@ -44,21 +44,23 @@ namespace styx {
       }
 
       // The pose shortcut: when A has moved less than move times the margin and turned less than
-      // angle in B's space since the history's points were found, res is those points back in
+      // angle in B's space since the history's points were found, those points back in
       // world space, each A point moved onto the old normal through its B point; the points the
       // move took more than the margin apart (by more than the move allowed, as the cap keeps
-      // points at the margin's edge) dropped. The contact is the deepest point's. False when off,
-      // when the history has been reused limit frames in a row (limit above 0), when the pose
+      // points at the margin's edge) dropped. The contact is the deepest point's. No points when
+      // off, when the history has been reused limit frames in a row (limit above 0), when the pose
       // moved further, or when no point is left or none overlaps.
-      inline bool still_points(
-        manifold_res &res, const shape &a, const shape &b, fp64 margin,
-        const manifold_history &history, fp64 move, fp64 angle, uint32 limit
+      inline manifold_res still_points(
+        const shape &a, const shape &b, fp64 margin, const manifold_history &history, fp64 move,
+        fp64 angle, uint32 limit
       ) {
+        manifold_res res;
+        res.count = 0;
         if(
           move <= 0 || history.count == 0 || history.refine_rising ||
           ( limit > 0 && history.still_frames >= limit )
         ) {
-          return false;
+          return res;
         }
         const vec3 offset = rotate( a.position - b.position, conj( b.rotation ) );
         const quat turn   = conj( b.rotation ) * a.rotation;
@@ -66,7 +68,7 @@ namespace styx {
           len( offset - history.found_offset ) > move * margin ||
           std::fabs( dot( turn, history.found_turn ) ) < sin_cos( 0.5 * angle ).cos
         ) {
-          return false;
+          return res;
         }
         const vec3 n     = rotate( history.normal_b, b.rotation );
         uint32     count = 0, deepest = 0;
@@ -86,7 +88,7 @@ namespace styx {
           ++count;
         }
         if( count == 0 || res.points[deepest].distance > 0 ) {
-          return false;
+          return res;
         }
         res.count                  = count;
         res.normal                 = n;
@@ -108,7 +110,7 @@ namespace styx {
         res.refine_depth[0]        = history.refine_depth[0];
         res.refine_depth[1]        = history.refine_depth[1];
         res.refine_rising          = false;
-        return true;
+        return res;
       }
     } // namespace helpers
 
@@ -117,13 +119,10 @@ namespace styx {
       const manifold_history &history, const manifold_options &options, const contact_motion *motion
     ) {
       {
-        manifold_res still;
-        if(
-          helpers::still_points(
-            still, a, b, margin, history, options.still_move, options.still_angle,
-            options.still_limit
-          )
-        ) {
+        const manifold_res still = helpers::still_points(
+          a, b, margin, history, options.still_move, options.still_angle, options.still_limit
+        );
+        if( still.count > 0 ) {
           return still;
         }
       }
@@ -414,13 +413,10 @@ namespace styx {
       const contact_motion *motion
     ) {
       {
-        manifold_res still;
-        if(
-          helpers::still_points(
-            still, a, b, margin, history, options.still_move, options.still_angle,
-            options.still_limit
-          )
-        ) {
+        const manifold_res still = helpers::still_points(
+          a, b, margin, history, options.still_move, options.still_angle, options.still_limit
+        );
+        if( still.count > 0 ) {
           return still;
         }
       }

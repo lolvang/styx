@@ -1096,27 +1096,25 @@ namespace styx {
       }
 
       // Appends to r c's corners met going counter-clockwise round c from x on its edge e to y on
-      // its edge f: none when e == f and y lies ahead of x along that edge. r's new count.
-      inline uint32 corners_between(
+      // its edge f: none when e == f and y lies ahead of x along that edge.
+      inline void corners_between(
         const fp64 *cu, const fp64 *cv, uint32 nc, uint32 e, const vec3 &x, uint32 f, const vec3 &y,
         cap_region &r
       ) {
-        uint32 count = r.count;
         if( e == f ) {
           const uint32 l  = e + 1 < nc ? e + 1 : 0;
           const fp64   du = cu[l] - cu[e], dv = cv[l] - cv[e];
           if( ( y.x - x.x ) * du + ( y.y - x.y ) * dv >= 0 ) {
-            return count;
+            return;
           }
         }
         for( uint32 k = e + 1 < nc ? e + 1 : 0;; k = k + 1 < nc ? k + 1 : 0 ) {
-          r.point[count] = vec3( cu[k], cv[k], 0 );
-          r.own[count++] = false;
+          r.point[r.count] = vec3( cu[k], cv[k], 0 );
+          r.own[r.count++] = false;
           if( k == f ) {
             break;
           }
         }
-        return count;
       }
 
       // The intersection of two counter-clockwise convex outlines s and c (at least 3 corners
@@ -1124,8 +1122,8 @@ namespace styx {
       // c's edge lines at once as an interval of its length, giving its start when inside, the
       // point where it enters c and the point where it leaves; between a leaving and the next
       // entry, c's corners in between follow. s's corners are marked as the cap's own, the rest
-      // not, as clip_region marks them. r needs room for ns + nc points; its count.
-      inline uint32 interval_region(
+      // not, as clip_region marks them. r needs room for ns + nc points.
+      inline void interval_region(
         const fp64 *su, const fp64 *sv, uint32 ns, const fp64 *cu, const fp64 *cv, uint32 nc,
         cap_region &r, mem::arena_ref scratch
       ) {
@@ -1189,7 +1187,7 @@ namespace styx {
             }
           }
           scratch.pop( scratch.pos() - mark );
-          return r.count;
+          return;
         }
         if( start == ns ) {
           start = first;
@@ -1212,7 +1210,7 @@ namespace styx {
           } else {
             const vec3 at( su[i] + du * t0[i], sv[i] + dv * t0[i], 0 );
             if( pending < nc ) {
-              r.count = corners_between( cu, cv, nc, pending, left, in_e[i], at, r );
+              corners_between( cu, cv, nc, pending, left, in_e[i], at, r );
               pending = nc;
             } else if( first_in == nc ) {
               first_in = in_e[i];
@@ -1229,10 +1227,9 @@ namespace styx {
           }
         }
         if( pending < nc && first_in < nc ) {
-          r.count = corners_between( cu, cv, nc, pending, left, first_in, first_at, r );
+          corners_between( cu, cv, nc, pending, left, first_in, first_at, r );
         }
         scratch.pop( scratch.pos() - mark );
-        return r.count;
       }
 
       // The face manifold's clip by interval_region: the incident face inc cut to the prism the

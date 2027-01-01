@@ -161,13 +161,14 @@ namespace styx {
         stored_place *stored;
         done_place   *done;
         uint32        stored_count, done_count;
+        body_id       unstored; // the last that couldn't be saved
       };
 
       // Saves the next of the bodies that leave: up to `most` of one place, or more when they are
       // joined. How many.
       inline uint32 save_next(
         const world &w, cell_grid &g, uint32 most, col::slice<const geometric::named_hull> hulls,
-        work_lists &lists, body_id &unstored, mem::arena_ref out, mem::arena_ref scratch
+        work_lists &lists, mem::arena_ref out, mem::arena_ref scratch
       ) {
         const uint32 from = g.saved;
         uint32       end  = from;
@@ -195,7 +196,7 @@ namespace styx {
         while( bad < end && g.leaving[bad].slot != s.at.slot ) {
           ++bad;
         }
-        unstored           = s.at;
+        lists.unstored     = s.at;
         const uint32 first = g.leaving_group[bad];
         uint32       last  = bad + 1;
         while( last < end && g.leaving_group[last] == first ) {
@@ -214,10 +215,10 @@ namespace styx {
       // Saves and removes what leaves. How many bodies it still may handle.
       inline uint32 go_on_leaving(
         world &w, cell_grid &g, uint32 left, col::slice<const geometric::named_hull> hulls,
-        work_lists &lists, body_id &unstored, mem::arena_ref out, mem::arena_ref scratch
+        work_lists &lists, mem::arena_ref out, mem::arena_ref scratch
       ) {
         while( left > 0 && g.saved < g.leaving_count ) {
-          const uint32 n = save_next( w, g, left, hulls, lists, unstored, out, scratch );
+          const uint32 n = save_next( w, g, left, hulls, lists, out, scratch );
           left -= n < left ? n : left;
         }
         if( g.saved == g.leaving_count && left > 0 ) {

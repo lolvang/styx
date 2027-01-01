@@ -230,14 +230,19 @@ namespace styx {
         vec6 *joints_rhs;
       };
 
-      // The points against machine t's bodies that may have to move for them, in `work.points`;
-      // returns how many. In a contact the lower body stands still. Of two at a level the first
-      // moves its part by mass, and that of a later machine, or of none, what is left.
-      inline uint32 points_against(
-        const world &w, const joint_machines &m, uint32 t, const machine_work &work, fp64 &worst
+      struct points_found {
+        uint32 count;
+        fp64   worst; // the largest miss, 0 when none pushes
+      };
+
+      // The points against machine t's bodies that may have to move for them, in `work.points`. In
+      // a contact the lower body stands still. Of two at a level the first moves its part by mass,
+      // and that of a later machine, or of none, what is left.
+      inline points_found points_against(
+        const world &w, const joint_machines &m, uint32 t, const machine_work &work
       ) {
         const contact_set &cs    = w.contacts;
-        uint32             count = 0;
+        points_found       found = { 0, 0 };
         for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
           const uint32 i = m.body[q];
           for( uint32 k = m.touching.first[i]; k < m.touching.first[i + 1]; ++k ) {
@@ -263,8 +268,8 @@ namespace styx {
               const fp64 miss = work.target[geometric::manifold_point_room * at + p] - apart;
               const vec3 u    = is_a ? n : -n;
               const vec3 l    = cross( is_a ? ra : rb, u );
-              worst           = std::fmax( worst, miss );
-              machine_work::point &to = work.points[count++];
+              found.worst     = std::fmax( found.worst, miss );
+              machine_work::point &to = work.points[found.count++];
               to.at                   = q;
               to.pushes               = miss > 0;
               to.miss                 = shares && miss > 0 ? miss * part : miss;
@@ -272,7 +277,7 @@ namespace styx {
             }
           }
         }
-        return count;
+        return found;
       }
 
       // How far the worst of machine t's joints is from its targets.
@@ -417,9 +422,8 @@ namespace styx {
         fp64             last = 0, share = 1;
         constexpr uint32 passes = 6; // the last only looks at what the one before did
         for( uint32 pass = 0; pass < passes; ++pass ) {
-          fp64         worst = 0;
-          const uint32 count = points_against( w, m, t, work, worst );
-          worst              = std::fmax( worst, worst_joint_miss( w, m, t, work ) );
+          const points_found found = points_against( w, m, t, work );
+          const fp64         worst = std::fmax( found.worst, worst_joint_miss( w, m, t, work ) );
           if( pass == 0 ) {
             first        = worst;
             work.room[t] = work.room[t] < 0 ? machine_reach * worst : work.room[t];
@@ -443,7 +447,7 @@ namespace styx {
               work.over[q] = work.joints_over[q];
               work.rhs[q]  = work.joints_rhs[q];
             }
-            for( uint32 i = 0; i < count; ++i ) {
+            for( uint32 i = 0; i < found.count; ++i ) {
               const machine_work::point &p = work.points[i];
               for( int r = 0; r < 6 && p.pushes; ++r ) {
                 for( int c = 0; c < 6; ++c ) {
@@ -454,7 +458,7 @@ namespace styx {
             }
             solve_machine( m, t, work );
             bool changed = false;
-            for( uint32 i = 0; i < count; ++i ) {
+            for( uint32 i = 0; i < found.count; ++i ) {
               machine_work::point &p    = work.points[i];
               fp64                 left = p.miss;
               for( int r = 0; r < 6; ++r ) {

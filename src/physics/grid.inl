@@ -22,14 +22,13 @@ namespace styx {
       const contact_options &o, mem::arena_ref out, mem::arena_ref scratch
     ) {
       const usize         mark = scratch.pos();
-      helpers::work_lists lists{ nullptr, nullptr, 0, 0 };
+      helpers::work_lists lists{ nullptr, nullptr, 0, 0, body_id{ 0, 0 } };
       grid_work           r;
       r.stored   = col::slice<stored_place>{ nullptr, 0 };
       r.wanted   = col::slice<place_id>{ nullptr, 0 };
       r.done     = col::slice<done_place>{ nullptr, 0 };
       r.shift    = vec3( 0, 0, 0 );
       r.full     = false;
-      r.unstored = body_id{ 0, 0 };
       lists.done = scratch.push_array<done_place>( 2 * usize( g.place_count ) );
 
       // The grid moves only between places and after what left the last time
@@ -53,7 +52,7 @@ namespace styx {
       lists.stored        = scratch.push_array<stored_place>( rest < budget ? rest : budget );
       uint32 left         = budget;
       if( g.leaving_count > 0 ) {
-        left = helpers::go_on_leaving( w, g, left, hulls, lists, r.unstored, out, scratch );
+        left = helpers::go_on_leaving( w, g, left, hulls, lists, out, scratch );
       }
       if( g.leaving_count == 0 && g.open ) {
         r.full = helpers::go_on_loading( w, g, left, hulls, o, lists, scratch );
@@ -63,7 +62,8 @@ namespace styx {
       }
       helpers::grow_loaded( w, g );
 
-      r.stored = col::slice<stored_place>{
+      r.unstored = lists.unstored;
+      r.stored   = col::slice<stored_place>{
         out.push_array<stored_place>( lists.stored, lists.stored_count ), lists.stored_count
       };
       r.done = col::slice<done_place>{

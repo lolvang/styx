@@ -509,7 +509,9 @@ namespace styx {
         for( usize i = 0; i < last.count; ++i ) {
           const manifold_history &h  = last.data[i];
           const shape             pa = part_of( a, h.part_a ), pb = part_of( b, h.part_b );
-          if( !still_points( list[i], pa, pb, margin, h, move, angle, limit ) ) {
+          // made where it lies: assigned, its kilobyte would be copied
+          new( list + i ) manifold_res( still_points( pa, pb, margin, h, move, angle, limit ) );
+          if( list[i].count == 0 ) {
             arena.pop( last.count * sizeof( manifold_res ) );
             return nullptr;
           }

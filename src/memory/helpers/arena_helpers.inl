@@ -239,21 +239,13 @@ namespace styx {
         return ( s.pos + mask ) & ~mask;
       }
 
-      // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
-      // now: true and `start` set, or false.
-      inline bool fits( const arena_state &s, usize size, usize align, usize &start ) {
-        start = aligned_pos( s, align );
-        return start <= s.end && size <= s.end - start;
+      // Whether `size` bytes from `start` on end at or below `end`: an arena's `end` for what is
+      // usable now, its `cap` for what would be if it grew all the way.
+      inline bool fits( usize start, usize size, usize end ) {
+        return start <= end && size <= end - start;
       }
 
       inline usize round_up( usize n, usize to ) { return ( n + to - 1 ) / to * to; }
-
-      // Whether a push of `size` bytes aligned to `align` would fit below `cap` if the arena
-      // grew all the way: true and `start` set, or false.
-      inline bool fits_cap( const arena_state &s, usize size, usize align, usize &start ) {
-        start = aligned_pos( s, align );
-        return start <= s.cap && size <= s.cap - start;
-      }
 
       // Commits more of the reserve so that `end` reaches at least `needed`: a whole `step` at
       // least, or what the push needs if that is more, never past `cap`. `end` is a whole number
@@ -280,8 +272,8 @@ namespace styx {
       // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
       // cap or the OS refuses the commit.
       STYX_NOINLINE inline void *push_slow( arena_state &s, usize size, usize align ) {
-        usize start;
-        if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
+        const usize start = aligned_pos( s, align );
+        if( s.end == s.cap || !fits( start, size, s.cap ) || !grow( s, start + size ) ) {
           return nullptr;
         }
         store_relaxed( s.pos, start + size );
@@ -292,9 +284,8 @@ namespace styx {
       [[noreturn]] STYX_NOINLINE inline void push_fail(
         const arena_state &s, usize size, usize align, const char *kind
       ) {
-        char  msg[256];
-        usize start;
-        if( s.end < s.cap && fits_cap( s, size, align, start ) ) {
+        char msg[256];
+        if( s.end < s.cap && fits( aligned_pos( s, align ), size, s.cap ) ) {
           std::snprintf(
             msg, sizeof msg,
             "styx: %s: the OS refused to commit memory for a push of %zu bytes (align %zu) at "
@@ -313,8 +304,8 @@ namespace styx {
 
       // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
       inline void *try_push( arena_state &s, usize size, usize align ) {
-        usize start;
-        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
+        const usize start = aligned_pos( s, align );
+        if( STYX_LIKELY( fits( start, size, s.end ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -324,8 +315,8 @@ namespace styx {
 
       // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
       inline void *push( arena_state &s, usize size, usize align, const char *kind ) {
-        usize start;
-        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
+        const usize start = aligned_pos( s, align );
+        if( STYX_LIKELY( fits( start, size, s.end ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -422,38 +413,38 @@ namespace styx {
         return true;
       }
 
+      struct aligned_reserve {
+        char *data; // null when the OS refuses
+        usize reserved;
+        usize lead; // from the reservation's start to data
+      };
+
       // Reserves address space for `bytes` (a whole number of pages) of data starting at a
       // multiple of `align`. A reservation starts on the reserve granularity (64 KiB on Windows,
-      // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
-      // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
-      inline char *reserve_aligned(
-        usize bytes, usize align, usize &reserved, usize &lead, void *address
-      ) {
+      // a page elsewhere); a larger alignment reserves `align` more and starts the data inside.
+      inline aligned_reserve reserve_aligned( usize bytes, usize align, void *address ) {
+        const aligned_reserve refused = { nullptr, 0, 0 };
         if( address != nullptr ) {
           // Exactly there, data at the reservation's start, or nothing (os::reserve_at refuses
           // an address that isn't a multiple of the reserve granularity).
           if( reinterpret_cast<uintptr>( address ) % align != 0 ) {
-            return nullptr;
+            return refused;
           }
-          reserved = bytes;
-          lead     = 0;
-          return static_cast<char *>( os::reserve_at( address, bytes ) );
+          return { static_cast<char *>( os::reserve_at( address, bytes ) ), bytes, 0 };
         }
         const usize granularity = os::info().reserve_granularity;
         const usize extra       = align > granularity ? align : 0;
         if( bytes > SIZE_MAX / 2 - extra ) {
-          return nullptr; // no address space is that large
+          return refused; // no address space is that large
         }
-        reserved   = bytes + extra;
-        char *base = static_cast<char *>( os::reserve( reserved ) );
+        char *base = static_cast<char *>( os::reserve( bytes + extra ) );
         if( base == nullptr ) {
-          return nullptr;
+          return refused;
         }
         const uintptr mask = uintptr( align - 1 );
         char         *data =
           reinterpret_cast<char *>( ( reinterpret_cast<uintptr>( base ) + mask ) & ~mask );
-        lead = usize( data - base );
-        return data;
+        return { data, bytes + extra, usize( data - base ) };
       }
 
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
@@ -491,12 +482,12 @@ namespace styx {
         if( bytes == 0 ) {
           return empty_state();
         }
-        const usize page     = os::info().page_size;
-        const usize body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
-        usize       reserved = 0, lead = 0;
-        char       *data = reserve_aligned( body, align, reserved, lead, address );
+        const usize           page  = os::info().page_size;
+        const usize           body  = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
+        const aligned_reserve space = reserve_aligned( body, align, address );
+        char                 *data  = space.data;
         if( data != nullptr && !os::commit( data, body ) ) {
-          os::release( data - lead, reserved );
+          os::release( data - space.lead, space.reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
@@ -518,8 +509,8 @@ namespace styx {
         s.data        = data;
         s.end         = bytes;
         s.cap         = bytes;
-        s.reserved    = reserved;
-        s.lead        = lead;
+        s.reserved    = space.reserved;
+        s.lead        = space.lead;
         s.data_align  = address_align( data );
         return s;
       }
@@ -551,10 +542,10 @@ namespace styx {
         if( first > cap ) {
           first = cap; // the whole reserve: commit it all, end == cap
         }
-        usize reserved = 0, lead = 0;
-        char *data = reserve_aligned( body, align, reserved, lead, address );
+        const aligned_reserve space = reserve_aligned( body, align, address );
+        char                 *data  = space.data;
         if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
-          os::release( data - lead, reserved );
+          os::release( data - space.lead, space.reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
@@ -582,8 +573,8 @@ namespace styx {
         s.cap         = cap;
         s.step        = grow_by;
         s.initial     = first;
-        s.reserved    = reserved;
-        s.lead        = lead;
+        s.reserved    = space.reserved;
+        s.lead        = space.lead;
         s.data_align  = address_align( data );
         return s;
       }

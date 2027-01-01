@@ -2320,21 +2320,13 @@ namespace styx {
         return ( s.pos + mask ) & ~mask;
       }
 
-      // Where a push of `size` bytes aligned to `align` would start, if it fits in what is usable
-      // now: true and `start` set, or false.
-      inline bool fits( const arena_state &s, usize size, usize align, usize &start ) {
-        start = aligned_pos( s, align );
-        return start <= s.end && size <= s.end - start;
+      // Whether `size` bytes from `start` on end at or below `end`: an arena's `end` for what is
+      // usable now, its `cap` for what would be if it grew all the way.
+      inline bool fits( usize start, usize size, usize end ) {
+        return start <= end && size <= end - start;
       }
 
       inline usize round_up( usize n, usize to ) { return ( n + to - 1 ) / to * to; }
-
-      // Whether a push of `size` bytes aligned to `align` would fit below `cap` if the arena
-      // grew all the way: true and `start` set, or false.
-      inline bool fits_cap( const arena_state &s, usize size, usize align, usize &start ) {
-        start = aligned_pos( s, align );
-        return start <= s.cap && size <= s.cap - start;
-      }
 
       // Commits more of the reserve so that `end` reaches at least `needed`: a whole `step` at
       // least, or what the push needs if that is more, never past `cap`. `end` is a whole number
@@ -2361,8 +2353,8 @@ namespace styx {
       // grows; the fixed kinds (end == cap) are full. nullptr when the push doesn't fit below
       // cap or the OS refuses the commit.
       STYX_NOINLINE inline void *push_slow( arena_state &s, usize size, usize align ) {
-        usize start;
-        if( s.end == s.cap || !fits_cap( s, size, align, start ) || !grow( s, start + size ) ) {
+        const usize start = aligned_pos( s, align );
+        if( s.end == s.cap || !fits( start, size, s.cap ) || !grow( s, start + size ) ) {
           return nullptr;
         }
         store_relaxed( s.pos, start + size );
@@ -2373,9 +2365,8 @@ namespace styx {
       [[noreturn]] STYX_NOINLINE inline void push_fail(
         const arena_state &s, usize size, usize align, const char *kind
       ) {
-        char  msg[256];
-        usize start;
-        if( s.end < s.cap && fits_cap( s, size, align, start ) ) {
+        char msg[256];
+        if( s.end < s.cap && fits( aligned_pos( s, align ), size, s.cap ) ) {
           std::snprintf(
             msg, sizeof msg,
             "styx: %s: the OS refused to commit memory for a push of %zu bytes (align %zu) at "
@@ -2394,8 +2385,8 @@ namespace styx {
 
       // `size` bytes aligned to `align` (a power of two), or nullptr when the arena is full.
       inline void *try_push( arena_state &s, usize size, usize align ) {
-        usize start;
-        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
+        const usize start = aligned_pos( s, align );
+        if( STYX_LIKELY( fits( start, size, s.end ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -2405,8 +2396,8 @@ namespace styx {
 
       // As try_push, but never null: a full arena is reported through STYX_MEM_FAIL, then abort.
       inline void *push( arena_state &s, usize size, usize align, const char *kind ) {
-        usize start;
-        if( STYX_LIKELY( fits( s, size, align, start ) ) ) {
+        const usize start = aligned_pos( s, align );
+        if( STYX_LIKELY( fits( start, size, s.end ) ) ) {
           store_relaxed( s.pos, start + size );
           unpoison( s.data + start, size );
           return s.data + start;
@@ -2503,38 +2494,38 @@ namespace styx {
         return true;
       }
 
+      struct aligned_reserve {
+        char *data; // null when the OS refuses
+        usize reserved;
+        usize lead; // from the reservation's start to data
+      };
+
       // Reserves address space for `bytes` (a whole number of pages) of data starting at a
       // multiple of `align`. A reservation starts on the reserve granularity (64 KiB on Windows,
-      // a page elsewhere); a larger alignment reserves `align` more and starts the data inside,
-      // `lead` bytes in. Returns the data, or nullptr if the OS refuses.
-      inline char *reserve_aligned(
-        usize bytes, usize align, usize &reserved, usize &lead, void *address
-      ) {
+      // a page elsewhere); a larger alignment reserves `align` more and starts the data inside.
+      inline aligned_reserve reserve_aligned( usize bytes, usize align, void *address ) {
+        const aligned_reserve refused = { nullptr, 0, 0 };
         if( address != nullptr ) {
           // Exactly there, data at the reservation's start, or nothing (os::reserve_at refuses
           // an address that isn't a multiple of the reserve granularity).
           if( reinterpret_cast<uintptr>( address ) % align != 0 ) {
-            return nullptr;
+            return refused;
           }
-          reserved = bytes;
-          lead     = 0;
-          return static_cast<char *>( os::reserve_at( address, bytes ) );
+          return { static_cast<char *>( os::reserve_at( address, bytes ) ), bytes, 0 };
         }
         const usize granularity = os::info().reserve_granularity;
         const usize extra       = align > granularity ? align : 0;
         if( bytes > SIZE_MAX / 2 - extra ) {
-          return nullptr; // no address space is that large
+          return refused; // no address space is that large
         }
-        reserved   = bytes + extra;
-        char *base = static_cast<char *>( os::reserve( reserved ) );
+        char *base = static_cast<char *>( os::reserve( bytes + extra ) );
         if( base == nullptr ) {
-          return nullptr;
+          return refused;
         }
         const uintptr mask = uintptr( align - 1 );
         char         *data =
           reinterpret_cast<char *>( ( reinterpret_cast<uintptr>( base ) + mask ) & ~mask );
-        lead = usize( data - base );
-        return data;
+        return { data, bytes + extra, usize( data - base ) };
       }
 
       // The state of an arena over `bytes` of memory the caller owns; all of it usable at once.
@@ -2572,12 +2563,12 @@ namespace styx {
         if( bytes == 0 ) {
           return empty_state();
         }
-        const usize page     = os::info().page_size;
-        const usize body     = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
-        usize       reserved = 0, lead = 0;
-        char       *data = reserve_aligned( body, align, reserved, lead, address );
+        const usize           page  = os::info().page_size;
+        const usize           body  = bytes > SIZE_MAX / 2 ? bytes : round_up( bytes, page );
+        const aligned_reserve space = reserve_aligned( body, align, address );
+        char                 *data  = space.data;
         if( data != nullptr && !os::commit( data, body ) ) {
-          os::release( data - lead, reserved );
+          os::release( data - space.lead, space.reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
@@ -2599,8 +2590,8 @@ namespace styx {
         s.data        = data;
         s.end         = bytes;
         s.cap         = bytes;
-        s.reserved    = reserved;
-        s.lead        = lead;
+        s.reserved    = space.reserved;
+        s.lead        = space.lead;
         s.data_align  = address_align( data );
         return s;
       }
@@ -2632,10 +2623,10 @@ namespace styx {
         if( first > cap ) {
           first = cap; // the whole reserve: commit it all, end == cap
         }
-        usize reserved = 0, lead = 0;
-        char *data = reserve_aligned( body, align, reserved, lead, address );
+        const aligned_reserve space = reserve_aligned( body, align, address );
+        char                 *data  = space.data;
         if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
-          os::release( data - lead, reserved );
+          os::release( data - space.lead, space.reserved );
           data = nullptr;
         }
         if( data == nullptr ) {
@@ -2663,8 +2654,8 @@ namespace styx {
         s.cap         = cap;
         s.step        = grow_by;
         s.initial     = first;
-        s.reserved    = reserved;
-        s.lead        = lead;
+        s.reserved    = space.reserved;
+        s.lead        = space.lead;
         s.data_align  = address_align( data );
         return s;
       }
@@ -49437,27 +49428,25 @@ namespace styx {
       }
 
       // Appends to r c's corners met going counter-clockwise round c from x on its edge e to y on
-      // its edge f: none when e == f and y lies ahead of x along that edge. r's new count.
-      inline uint32 corners_between(
+      // its edge f: none when e == f and y lies ahead of x along that edge.
+      inline void corners_between(
         const fp64 *cu, const fp64 *cv, uint32 nc, uint32 e, const vec3 &x, uint32 f, const vec3 &y,
         cap_region &r
       ) {
-        uint32 count = r.count;
         if( e == f ) {
           const uint32 l  = e + 1 < nc ? e + 1 : 0;
           const fp64   du = cu[l] - cu[e], dv = cv[l] - cv[e];
           if( ( y.x - x.x ) * du + ( y.y - x.y ) * dv >= 0 ) {
-            return count;
+            return;
           }
         }
         for( uint32 k = e + 1 < nc ? e + 1 : 0;; k = k + 1 < nc ? k + 1 : 0 ) {
-          r.point[count] = vec3( cu[k], cv[k], 0 );
-          r.own[count++] = false;
+          r.point[r.count] = vec3( cu[k], cv[k], 0 );
+          r.own[r.count++] = false;
           if( k == f ) {
             break;
           }
         }
-        return count;
       }
 
       // The intersection of two counter-clockwise convex outlines s and c (at least 3 corners
@@ -49465,8 +49454,8 @@ namespace styx {
       // c's edge lines at once as an interval of its length, giving its start when inside, the
       // point where it enters c and the point where it leaves; between a leaving and the next
       // entry, c's corners in between follow. s's corners are marked as the cap's own, the rest
-      // not, as clip_region marks them. r needs room for ns + nc points; its count.
-      inline uint32 interval_region(
+      // not, as clip_region marks them. r needs room for ns + nc points.
+      inline void interval_region(
         const fp64 *su, const fp64 *sv, uint32 ns, const fp64 *cu, const fp64 *cv, uint32 nc,
         cap_region &r, mem::arena_ref scratch
       ) {
@@ -49530,7 +49519,7 @@ namespace styx {
             }
           }
           scratch.pop( scratch.pos() - mark );
-          return r.count;
+          return;
         }
         if( start == ns ) {
           start = first;
@@ -49553,7 +49542,7 @@ namespace styx {
           } else {
             const vec3 at( su[i] + du * t0[i], sv[i] + dv * t0[i], 0 );
             if( pending < nc ) {
-              r.count = corners_between( cu, cv, nc, pending, left, in_e[i], at, r );
+              corners_between( cu, cv, nc, pending, left, in_e[i], at, r );
               pending = nc;
             } else if( first_in == nc ) {
               first_in = in_e[i];
@@ -49570,10 +49559,9 @@ namespace styx {
           }
         }
         if( pending < nc && first_in < nc ) {
-          r.count = corners_between( cu, cv, nc, pending, left, first_in, first_at, r );
+          corners_between( cu, cv, nc, pending, left, first_in, first_at, r );
         }
         scratch.pop( scratch.pos() - mark );
-        return r.count;
       }
 
       // The face manifold's clip by interval_region: the incident face inc cut to the prism the
@@ -50920,21 +50908,23 @@ namespace styx {
       }
 
       // The pose shortcut: when A has moved less than move times the margin and turned less than
-      // angle in B's space since the history's points were found, res is those points back in
+      // angle in B's space since the history's points were found, those points back in
       // world space, each A point moved onto the old normal through its B point; the points the
       // move took more than the margin apart (by more than the move allowed, as the cap keeps
-      // points at the margin's edge) dropped. The contact is the deepest point's. False when off,
-      // when the history has been reused limit frames in a row (limit above 0), when the pose
+      // points at the margin's edge) dropped. The contact is the deepest point's. No points when
+      // off, when the history has been reused limit frames in a row (limit above 0), when the pose
       // moved further, or when no point is left or none overlaps.
-      inline bool still_points(
-        manifold_res &res, const shape &a, const shape &b, fp64 margin,
-        const manifold_history &history, fp64 move, fp64 angle, uint32 limit
+      inline manifold_res still_points(
+        const shape &a, const shape &b, fp64 margin, const manifold_history &history, fp64 move,
+        fp64 angle, uint32 limit
       ) {
+        manifold_res res;
+        res.count = 0;
         if(
           move <= 0 || history.count == 0 || history.refine_rising ||
           ( limit > 0 && history.still_frames >= limit )
         ) {
-          return false;
+          return res;
         }
         const vec3 offset = rotate( a.position - b.position, conj( b.rotation ) );
         const quat turn   = conj( b.rotation ) * a.rotation;
@@ -50942,7 +50932,7 @@ namespace styx {
           len( offset - history.found_offset ) > move * margin ||
           std::fabs( dot( turn, history.found_turn ) ) < sin_cos( 0.5 * angle ).cos
         ) {
-          return false;
+          return res;
         }
         const vec3 n     = rotate( history.normal_b, b.rotation );
         uint32     count = 0, deepest = 0;
@@ -50962,7 +50952,7 @@ namespace styx {
           ++count;
         }
         if( count == 0 || res.points[deepest].distance > 0 ) {
-          return false;
+          return res;
         }
         res.count                  = count;
         res.normal                 = n;
@@ -50984,7 +50974,7 @@ namespace styx {
         res.refine_depth[0]        = history.refine_depth[0];
         res.refine_depth[1]        = history.refine_depth[1];
         res.refine_rising          = false;
-        return true;
+        return res;
       }
     } // namespace helpers
 
@@ -50993,13 +50983,10 @@ namespace styx {
       const manifold_history &history, const manifold_options &options, const contact_motion *motion
     ) {
       {
-        manifold_res still;
-        if(
-          helpers::still_points(
-            still, a, b, margin, history, options.still_move, options.still_angle,
-            options.still_limit
-          )
-        ) {
+        const manifold_res still = helpers::still_points(
+          a, b, margin, history, options.still_move, options.still_angle, options.still_limit
+        );
+        if( still.count > 0 ) {
           return still;
         }
       }
@@ -51290,13 +51277,10 @@ namespace styx {
       const contact_motion *motion
     ) {
       {
-        manifold_res still;
-        if(
-          helpers::still_points(
-            still, a, b, margin, history, options.still_move, options.still_angle,
-            options.still_limit
-          )
-        ) {
+        const manifold_res still = helpers::still_points(
+          a, b, margin, history, options.still_move, options.still_angle, options.still_limit
+        );
+        if( still.count > 0 ) {
           return still;
         }
       }
@@ -52662,7 +52646,9 @@ namespace styx {
         for( usize i = 0; i < last.count; ++i ) {
           const manifold_history &h  = last.data[i];
           const shape             pa = part_of( a, h.part_a ), pb = part_of( b, h.part_b );
-          if( !still_points( list[i], pa, pb, margin, h, move, angle, limit ) ) {
+          // made where it lies: assigned, its kilobyte would be copied
+          new( list + i ) manifold_res( still_points( pa, pb, margin, h, move, angle, limit ) );
+          if( list[i].count == 0 ) {
             arena.pop( last.count * sizeof( manifold_res ) );
             return nullptr;
           }
@@ -62355,14 +62341,19 @@ namespace styx {
         vec6 *joints_rhs;
       };
 
-      // The points against machine t's bodies that may have to move for them, in `work.points`;
-      // returns how many. In a contact the lower body stands still. Of two at a level the first
-      // moves its part by mass, and that of a later machine, or of none, what is left.
-      inline uint32 points_against(
-        const world &w, const joint_machines &m, uint32 t, const machine_work &work, fp64 &worst
+      struct points_found {
+        uint32 count;
+        fp64   worst; // the largest miss, 0 when none pushes
+      };
+
+      // The points against machine t's bodies that may have to move for them, in `work.points`. In
+      // a contact the lower body stands still. Of two at a level the first moves its part by mass,
+      // and that of a later machine, or of none, what is left.
+      inline points_found points_against(
+        const world &w, const joint_machines &m, uint32 t, const machine_work &work
       ) {
         const contact_set &cs    = w.contacts;
-        uint32             count = 0;
+        points_found       found = { 0, 0 };
         for( uint32 q = m.from[t]; q < m.from[t + 1]; ++q ) {
           const uint32 i = m.body[q];
           for( uint32 k = m.touching.first[i]; k < m.touching.first[i + 1]; ++k ) {
@@ -62388,8 +62379,8 @@ namespace styx {
               const fp64 miss = work.target[geometric::manifold_point_room * at + p] - apart;
               const vec3 u    = is_a ? n : -n;
               const vec3 l    = cross( is_a ? ra : rb, u );
-              worst           = std::fmax( worst, miss );
-              machine_work::point &to = work.points[count++];
+              found.worst     = std::fmax( found.worst, miss );
+              machine_work::point &to = work.points[found.count++];
               to.at                   = q;
               to.pushes               = miss > 0;
               to.miss                 = shares && miss > 0 ? miss * part : miss;
@@ -62397,7 +62388,7 @@ namespace styx {
             }
           }
         }
-        return count;
+        return found;
       }
 
       // How far the worst of machine t's joints is from its targets.
@@ -62542,9 +62533,8 @@ namespace styx {
         fp64             last = 0, share = 1;
         constexpr uint32 passes = 6; // the last only looks at what the one before did
         for( uint32 pass = 0; pass < passes; ++pass ) {
-          fp64         worst = 0;
-          const uint32 count = points_against( w, m, t, work, worst );
-          worst              = std::fmax( worst, worst_joint_miss( w, m, t, work ) );
+          const points_found found = points_against( w, m, t, work );
+          const fp64         worst = std::fmax( found.worst, worst_joint_miss( w, m, t, work ) );
           if( pass == 0 ) {
             first        = worst;
             work.room[t] = work.room[t] < 0 ? machine_reach * worst : work.room[t];
@@ -62568,7 +62558,7 @@ namespace styx {
               work.over[q] = work.joints_over[q];
               work.rhs[q]  = work.joints_rhs[q];
             }
-            for( uint32 i = 0; i < count; ++i ) {
+            for( uint32 i = 0; i < found.count; ++i ) {
               const machine_work::point &p = work.points[i];
               for( int r = 0; r < 6 && p.pushes; ++r ) {
                 for( int c = 0; c < 6; ++c ) {
@@ -62579,7 +62569,7 @@ namespace styx {
             }
             solve_machine( m, t, work );
             bool changed = false;
-            for( uint32 i = 0; i < count; ++i ) {
+            for( uint32 i = 0; i < found.count; ++i ) {
               machine_work::point &p    = work.points[i];
               fp64                 left = p.miss;
               for( int r = 0; r < 6; ++r ) {
@@ -70652,13 +70642,14 @@ namespace styx {
         stored_place *stored;
         done_place   *done;
         uint32        stored_count, done_count;
+        body_id       unstored; // the last that couldn't be saved
       };
 
       // Saves the next of the bodies that leave: up to `most` of one place, or more when they are
       // joined. How many.
       inline uint32 save_next(
         const world &w, cell_grid &g, uint32 most, col::slice<const geometric::named_hull> hulls,
-        work_lists &lists, body_id &unstored, mem::arena_ref out, mem::arena_ref scratch
+        work_lists &lists, mem::arena_ref out, mem::arena_ref scratch
       ) {
         const uint32 from = g.saved;
         uint32       end  = from;
@@ -70686,7 +70677,7 @@ namespace styx {
         while( bad < end && g.leaving[bad].slot != s.at.slot ) {
           ++bad;
         }
-        unstored           = s.at;
+        lists.unstored     = s.at;
         const uint32 first = g.leaving_group[bad];
         uint32       last  = bad + 1;
         while( last < end && g.leaving_group[last] == first ) {
@@ -70705,10 +70696,10 @@ namespace styx {
       // Saves and removes what leaves. How many bodies it still may handle.
       inline uint32 go_on_leaving(
         world &w, cell_grid &g, uint32 left, col::slice<const geometric::named_hull> hulls,
-        work_lists &lists, body_id &unstored, mem::arena_ref out, mem::arena_ref scratch
+        work_lists &lists, mem::arena_ref out, mem::arena_ref scratch
       ) {
         while( left > 0 && g.saved < g.leaving_count ) {
-          const uint32 n = save_next( w, g, left, hulls, lists, unstored, out, scratch );
+          const uint32 n = save_next( w, g, left, hulls, lists, out, scratch );
           left -= n < left ? n : left;
         }
         if( g.saved == g.leaving_count && left > 0 ) {
@@ -71037,14 +71028,13 @@ namespace styx {
       const contact_options &o, mem::arena_ref out, mem::arena_ref scratch
     ) {
       const usize         mark = scratch.pos();
-      helpers::work_lists lists{ nullptr, nullptr, 0, 0 };
+      helpers::work_lists lists{ nullptr, nullptr, 0, 0, body_id{ 0, 0 } };
       grid_work           r;
       r.stored   = col::slice<stored_place>{ nullptr, 0 };
       r.wanted   = col::slice<place_id>{ nullptr, 0 };
       r.done     = col::slice<done_place>{ nullptr, 0 };
       r.shift    = vec3( 0, 0, 0 );
       r.full     = false;
-      r.unstored = body_id{ 0, 0 };
       lists.done = scratch.push_array<done_place>( 2 * usize( g.place_count ) );
 
       // The grid moves only between places and after what left the last time
@@ -71068,7 +71058,7 @@ namespace styx {
       lists.stored        = scratch.push_array<stored_place>( rest < budget ? rest : budget );
       uint32 left         = budget;
       if( g.leaving_count > 0 ) {
-        left = helpers::go_on_leaving( w, g, left, hulls, lists, r.unstored, out, scratch );
+        left = helpers::go_on_leaving( w, g, left, hulls, lists, out, scratch );
       }
       if( g.leaving_count == 0 && g.open ) {
         r.full = helpers::go_on_loading( w, g, left, hulls, o, lists, scratch );
@@ -71078,7 +71068,8 @@ namespace styx {
       }
       helpers::grow_loaded( w, g );
 
-      r.stored = col::slice<stored_place>{
+      r.unstored = lists.unstored;
+      r.stored   = col::slice<stored_place>{
         out.push_array<stored_place>( lists.stored, lists.stored_count ), lists.stored_count
       };
       r.done = col::slice<done_place>{
