@@ -185,9 +185,11 @@ namespace styx {
         const seam_limits limits =
           { m.o->seam_step * m.margin + 5e-4 * probe, // over the rounding
             m.o->seam_reach * m.margin, probe };
+        shape    *parts = scratch.push_array<shape>( m.count ); // per manifold, the other's part
         axis_box *boxes = scratch.push_array<axis_box>( m.count );
         for( usize i = 0; i < m.count; ++i ) {
-          boxes[i] = box_of( part_of( other, side_of( m.list[i], of_a ).part ) );
+          parts[i] = part_of( other, side_of( m.list[i], of_a ).part );
+          boxes[i] = box_of( parts[i] );
         }
         for( usize i = 0; i < m.count; ++i ) {
           if( m.way[i] >= m.ways ) {
@@ -212,8 +214,7 @@ namespace styx {
               }
               const vec3 at    = point_on_other( m.list[i], of_a, k, m.o->skin );
               const bool under = is_covered(
-                at, touch, p.normal, q.normal, sides, part_of( other, p.part ),
-                part_of( other, q.part ), boxes[j], limits
+                at, touch, p.normal, q.normal, sides, parts[i], parts[j], boxes[j], limits
               );
               done |= under ? 1u << k : 0;
             }
@@ -597,13 +598,19 @@ namespace styx {
         ++r.count;
       }
 
-      // Whether they have (x, y) between them, or no further out than `room`.
-      inline bool lies_within( const outer_points &r, fp64 x, fp64 y, fp64 room ) {
+      // Whether they have the rectangle that the span covers along the first two axes between them,
+      // or no further out than `room` (0 or more).
+      inline bool lies_within( const outer_points &r, const part_span &e, fp64 room ) {
         for( uint32 k = 0; k < 4; ++k ) {
           const uint32 next = ( k + 1 ) & 3;
           const fp64   ex = r.x[next] - r.x[k], ey = r.y[next] - r.y[k];
-          const fp64   l = std::sqrt( ex * ex + ey * ey );
-          if( l > 1e-9 && ex * ( y - r.y[k] ) - ey * ( x - r.x[k] ) < -room * l ) {
+          // the rectangle's corner furthest out over this side, and how far out it is, negative
+          // there, times the side's length
+          const fp64 x   = ey > 0 ? e.high[0] : e.low[0];
+          const fp64 y   = ex > 0 ? e.low[1] : e.high[1];
+          const fp64 out = ex * ( y - r.y[k] ) - ey * ( x - r.x[k] );
+          const fp64 ll  = ex * ex + ey * ey;
+          if( ll > 1e-18 && out < 0 && out * out > room * room * ll ) {
             return false;
           }
         }
@@ -660,10 +667,7 @@ namespace styx {
         const fp64 wide =
           std::fmax( s.held.most[0] + s.held.most[2], s.held.most[1] + s.held.most[3] );
         const fp64 room = 0.025 * wide + 0.1 * s.q->margin;
-        return lies_within( s.held, e.low[0], e.low[1], room ) &&
-               lies_within( s.held, e.high[0], e.low[1], room ) &&
-               lies_within( s.held, e.high[0], e.high[1], room ) &&
-               lies_within( s.held, e.low[0], e.high[1], room );
+        return lies_within( s.held, e, room );
       }
 
       // Asks also the pairs beside a point of manifold m, as their parts may cover it.
@@ -699,14 +703,15 @@ namespace styx {
       };
 
       inline last_ways ways_of_last( const manifold_question &q, const merge_options &o ) {
-        last_ways r    = { 0, vec3( 0, 0, 0 ), vec3( 0, 0, 0 ) };
-        fp64      most = 1e-8;
+        last_ways  r    = { 0, vec3( 0, 0, 0 ), vec3( 0, 0, 0 ) };
+        fp64       most = 1e-8;
+        const fp64 same = std::cos( o.same_normal );
         for( usize i = 0; i < q.last.count; ++i ) {
           const manifold_history &h    = q.last.data[i];
           const quat              turn = part_of( *q.b, h.part_b ).rotation;
           const vec3              n    = rotate( h.normal_b, turn );
           if( r.count > 0 ) {
-            r.count += dot( n, r.normal ) > std::cos( o.same_normal ) ? 0 : 1;
+            r.count += dot( n, r.normal ) > same ? 0 : 1;
             continue;
           }
           r.count  = 1;

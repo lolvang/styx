@@ -38993,14 +38993,15 @@ namespace styx {
         }
       };
 
-      // How well a face's three corners define its plane: twice its area over its longest edge
-      // squared, the sine of its smallest angle or more (0 for a sliver).
-      template <typename Mesh> inline fp64 qh_shape( const Mesh &m, const vec3 *points, uint32 f ) {
+      // How well a face's three corners define its plane, squared: twice its area over its longest
+      // edge squared, the sine of its smallest angle or more (0 for a sliver).
+      template <typename Mesh>
+      inline fp64 qh_shape_sqr( const Mesh &m, const vec3 *points, uint32 f ) {
         const vec3 a = points[m.faces[f].v[0]], b = points[m.faces[f].v[1]],
                    c = points[m.faces[f].v[2]];
         const fp64 e =
           fmax( dot( b - a, b - a ), fmax( dot( c - b, c - b ), dot( a - c, a - c ) ) );
-        return e > 0 ? len( cross( b - a, c - a ) ) / e : 0;
+        return e > 0 ? len_sqr( cross( b - a, c - a ) ) / ( e * e ) : 0;
       }
 
       // ---- The result, before it is written out -----------------------------------------------
@@ -40132,32 +40133,34 @@ namespace styx {
 
       // ---- The angle merge (quickhull_options::merge_angle) -------------------------------------
 
-      // idx[0 .. n) ordered by key (> 0), largest first to within a factor of 2: a counting sort
-      // on the key's binary exponent, 64 below the largest in the last bucket, equal exponents
-      // in index order. `count` has room for 65.
+      // The binary exponent of a key (>= 0), as its bits hold it: 0 for 0.
+      inline uint32 hull_exponent( fp64 key ) {
+        uint64 bits;
+        mem::copy<8>( &bits, &key );
+        return uint32( bits >> 52 );
+      }
+
+      // idx[0 .. n) ordered by key (>= 0), largest first to within a factor of 2: a counting
+      // sort on the key's binary exponent, 63 or more below the largest in the last bucket, equal
+      // exponents in index order. `count` has room for 65.
       inline void hull_order_down( uint32 *idx, const fp64 *key, uint32 n, uint32 *count ) {
-        int top = -( 1 << 30 );
+        fp64 most = 0;
         for( uint32 i = 0; i < n; ++i ) {
-          int e = 0;
-          std::frexp( key[i], &e );
-          top = e > top ? e : top;
+          most = key[i] > most ? key[i] : most;
         }
+        const uint32 top = hull_exponent( most );
         for( uint32 b = 0; b <= 64; ++b ) {
           count[b] = 0;
         }
         for( uint32 i = 0; i < n; ++i ) {
-          int e = 0;
-          std::frexp( key[i], &e );
-          const int d = key[i] > 0 ? top - e : 63;
+          const uint32 d = top - hull_exponent( key[i] );
           ++count[( d < 63 ? d : 63 ) + 1];
         }
         for( uint32 b = 1; b <= 64; ++b ) {
           count[b] += count[b - 1];
         }
         for( uint32 i = 0; i < n; ++i ) {
-          int e = 0;
-          std::frexp( key[i], &e );
-          const int d                   = key[i] > 0 ? top - e : 63;
+          const uint32 d                = top - hull_exponent( key[i] );
           idx[count[d < 63 ? d : 63]++] = i;
         }
       }
@@ -40858,8 +40861,8 @@ namespace styx {
               uint32 p = chain[k - 2], q = chain[k - 1];
               fp64   ex = pu[q] - pu[p], ey = pw[q] - pw[p];
               fp64   fx = pu[i] - pu[p], fy = pw[i] - pw[p];
-              fp64   l = sqrt( ex * ex + ey * ey );
-              if( l > 0 && ( ex * fy - ey * fx ) / l > eps ) {
+              fp64   turn = ex * fy - ey * fx; // times the line's length
+              if( turn > 0 && turn * turn > eps * eps * ( ex * ex + ey * ey ) ) {
                 break;
               }
               --k;
@@ -41865,7 +41868,7 @@ namespace styx {
         bool          any        = false;
         uint8        *slim       = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
         uint32       *host       = scratch.push_array<uint32>( nf ); // a sliver's group to join
-        fp64         *host_shape = scratch.push_array<fp64>( nf );
+        fp64         *host_shape = scratch.push_array<fp64>( nf ); // squared
         for( usize f = 0; f < nf; ++f ) {
           group[f]  = uint32( f );
           merged[f] = 0;
@@ -41907,7 +41910,7 @@ namespace styx {
           const qh_merge_edge &q = edges[k];
           const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
           // Both planes first: within eps of each other's (every edge of a sphere's hull, far
-          // apart) the shapes, each a square root and a division, aren't needed. A triangle's
+          // apart) the shapes, each a cross product and a division, aren't needed. A triangle's
           // plane is only good to about eps over its shape (the sine of its smallest angle), so
           // near that, judged by the better-shaped triangle's plane, within eps over its shape (at
           // most 64 eps): a thin triangle's plane can reject a coplanar neighbour (a prism's cap,
@@ -41917,9 +41920,11 @@ namespace styx {
           const fp64 df = by_f_dist[k], dg = by_g_dist[k];
           bool       merge = df > -eps && dg > -eps;
           if( !merge && ( df > -64 * eps || dg > -64 * eps ) ) {
-            const fp64 shape_f = qh_shape( m, points, sf ), shape_g = qh_shape( m, points, sg );
-            const fp64 shape = fmax( fmax( shape_f, shape_g ), 1.0 / 64 );
-            merge            = ( shape_f >= shape_g ? df : dg ) > -eps / shape;
+            const fp64 shape_f = qh_shape_sqr( m, points, sf );
+            const fp64 shape_g = qh_shape_sqr( m, points, sg );
+            const fp64 shape   = fmax( fmax( shape_f, shape_g ), 1.0 / ( 64 * 64 ) );
+            const fp64 d       = shape_f >= shape_g ? df : dg;
+            merge              = d >= 0 || d * d * shape < eps * eps;
           }
           // A sliver (a face under 1024 eps high, its plane good to only about 1e-3) can lie
           // within eps of the planes of neighbours that are not coplanar, and join them all
@@ -41929,19 +41934,13 @@ namespace styx {
             const bool slim_f = qh_slim( m, points, sf, slim, f, eps );
             const bool slim_g = qh_slim( m, points, sg, slim, g, eps );
             if( slim_f || slim_g ) {
-              if(
-                slim_f && !slim_g &&
-                ( host[f] == qh_none || qh_shape( m, points, sg ) > host_shape[f] )
-              ) {
-                host[f]       = g;
-                host_shape[f] = qh_shape( m, points, sg );
-              }
-              if(
-                slim_g && !slim_f &&
-                ( host[g] == qh_none || qh_shape( m, points, sf ) > host_shape[g] )
-              ) {
-                host[g]       = f;
-                host_shape[g] = qh_shape( m, points, sf );
+              if( slim_f != slim_g ) {
+                const uint32 sliver = slim_f ? f : g;
+                const fp64   shape  = qh_shape_sqr( m, points, slim_f ? sg : sf );
+                if( host[sliver] == qh_none || shape > host_shape[sliver] ) {
+                  host[sliver]       = slim_f ? g : f;
+                  host_shape[sliver] = shape;
+                }
               }
               continue;
             }
@@ -42974,27 +42973,26 @@ namespace styx {
         return vec3( h.x[v], h.y[v], h.z[v] );
       }
 
-      // The distance from q to face f, a convex polygon: to its plane where q lies over it, else to
-      // its nearest edge.
-      inline fp64 hull_error_face( const hull_error_view &h, uint32 f, const vec3 &q ) {
+      // The squared distance from q to face f, a convex polygon: to its plane where q lies over it,
+      // else to the nearest of the edges that q lies beyond, as no other is nearer.
+      inline fp64 hull_error_face_sqr( const hull_error_view &h, uint32 f, const vec3 &q ) {
         const uint32 b      = h.first[f];
         const uint32 e      = h.first[f + 1];
         const vec3  &nf     = h.normals[f];
-        bool         inside = true;
         fp64         edge   = DBL_MAX;
         for( uint32 k = b; k < e; ++k ) {
           const vec3 p0 = hull_error_vertex( h, h.corners[k] );
           const vec3 p1 = hull_error_vertex( h, h.corners[k + 1 < e ? k + 1 : b] );
           if( dot( cross( p1 - p0, q - p0 ), nf ) < 0 ) {
-            inside = false;
+            const fp64 d = segment_distance_sqr( q, p0, p1 );
+            edge         = d < edge ? d : edge;
           }
-          const fp64 d = segment_distance( q, p0, p1 );
-          edge         = d < edge ? d : edge;
         }
-        if( inside ) {
-          return fabs( dot( nf, q - hull_error_vertex( h, h.corners[b] ) ) );
+        if( edge < DBL_MAX ) {
+          return edge;
         }
-        return edge;
+        const fp64 height = dot( nf, q - hull_error_vertex( h, h.corners[b] ) );
+        return height * height;
       }
 
       // The cell of a cube map round the centre that direction q falls in: 6 sides of
@@ -43042,23 +43040,24 @@ namespace styx {
         }
       }
 
-      // From face `at`, climb over neighbouring faces to the largest dot( normal, q ) / offset;
-      // returns that face, its ratio in *ratio.
+      // From face `at`, climb over neighbouring faces to the largest dot( normal, q ) / offset:
+      // that face and its ratio. `inverse`: 1 / offset per face.
       struct hull_error_exit {
         uint32 face;
         fp64   ratio;
       };
 
       inline hull_error_exit hull_error_climb(
-        const hull_error_view &h, const uint32 *across, const fp64 *offset, uint32 at, const vec3 &q
+        const hull_error_view &h, const uint32 *across, const fp64 *inverse, uint32 at,
+        const vec3 &q
       ) {
-        fp64 best = dot( h.normals[at], q ) / offset[at];
+        fp64 best = dot( h.normals[at], q ) * inverse[at];
         for( ;; ) {
           uint32       next = at;
           const uint32 e    = h.first[at + 1];
           for( uint32 k = h.first[at]; k < e; ++k ) {
             const uint32 g = across[k];
-            const fp64   r = dot( h.normals[g], q ) / offset[g];
+            const fp64   r = dot( h.normals[g], q ) * inverse[g];
             if( r > best ) {
               best = r;
               next = g;
@@ -43089,28 +43088,28 @@ namespace styx {
       inline fp64 hull_error(
         const hull_error_view &h, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
-        fp64 most = 0;
+        fp64 most = 0; // squared
         if( h.dimension != 3 ) {
           for( usize i = 0; i < n; ++i ) {
             const vec3 q = points[i] - h.centroid;
             fp64       d = 0;
             if( h.dimension == 2 ) {
-              d = hull_error_face( h, 0, q );
+              d = hull_error_face_sqr( h, 0, q );
             } else if( h.dimension == 1 ) {
-              d = segment_distance( q, hull_error_vertex( h, 0 ), hull_error_vertex( h, 1 ) );
+              d = segment_distance_sqr( q, hull_error_vertex( h, 0 ), hull_error_vertex( h, 1 ) );
             } else {
-              d = len( q - hull_error_vertex( h, 0 ) );
+              d = len_sqr( q - hull_error_vertex( h, 0 ) );
             }
             most = d > most ? d : most;
           }
-          return most;
+          return sqrt( most );
         }
         const usize mark    = scratch.pos();
         const uint32      faces   = h.face_count;
         const uint32      corners = h.first[faces];
         const uint32      cells   = 6 * hull_error_cells * hull_error_cells;
         uint32           *face_of = scratch.push_array<uint32>( corners ); // each corner's face
-        fp64             *offset  = scratch.push_array<fp64>( faces );
+        fp64             *inverse = scratch.push_array<fp64>( faces ); // 1 / its plane's offset
         uint32           *seen    = scratch.push_array<uint32>( faces ); // the point that saw it
         uint32           *stack   = scratch.push_array<uint32>( faces );
         uint32           *start   = scratch.push_array<uint32>( cells );
@@ -43127,9 +43126,10 @@ namespace styx {
           for( uint32 k = b; k < e; ++k ) {
             face_of[k] = f;
           }
-          offset[f] = dot( h.normals[f], hull_error_vertex( h, h.corners[b] ) );
-          inner     = offset[f] < inner ? offset[f] : inner;
-          seen[f]   = 0;
+          const fp64 offset = dot( h.normals[f], hull_error_vertex( h, h.corners[b] ) );
+          inverse[f]        = 1 / offset;
+          inner             = offset < inner ? offset : inner;
+          seen[f]           = 0;
         }
         // the face across each corner's edge: its twin's
         uint32 *across = hull_corner_twins( h.first, h.corners, faces, h.vertex_count, scratch );
@@ -43138,7 +43138,7 @@ namespace styx {
         }
         uint32 at = 0;
         for( uint32 c = 0; c < cells; ++c ) {
-          at       = hull_error_climb( h, across, offset, at, hull_error_cell_middle( c ) ).face;
+          at       = hull_error_climb( h, across, inverse, at, hull_error_cell_middle( c ) ).face;
           start[c] = at;
         }
         const fp64 inner_sqr = inner * inner;
@@ -43148,8 +43148,8 @@ namespace styx {
             continue; // within every face's plane
           }
           const hull_error_exit x =
-            hull_error_climb( h, across, offset, start[hull_error_cell( q )], q );
-          if( ( x.ratio - 1 ) * offset[x.face] <= rounding ) {
+            hull_error_climb( h, across, inverse, start[hull_error_cell( q )], q );
+          if( x.ratio - 1 <= rounding * inverse[x.face] ) {
             continue; // inside: not beyond the exit face's plane
           }
           // outside: the nearest of the faces q lies above, searched from the exit face
@@ -43160,12 +43160,12 @@ namespace styx {
           seen[x.face]       = stamp;
           while( top > 0 ) {
             const uint32 f  = stack[--top];
-            const fp64   df = hull_error_face( h, f, q );
+            const fp64   df = hull_error_face_sqr( h, f, q );
             d               = df < d ? df : d;
             const uint32 e  = h.first[f + 1];
             for( uint32 k = h.first[f]; k < e; ++k ) {
               const uint32 g = across[k];
-              if( seen[g] != stamp && dot( h.normals[g], q ) > offset[g] ) {
+              if( seen[g] != stamp && dot( h.normals[g], q ) * inverse[g] > 1 ) {
                 seen[g]      = stamp;
                 stack[top++] = g;
               }
@@ -43174,7 +43174,7 @@ namespace styx {
           most = d > most ? d : most;
         }
         scratch.pop( scratch.pos() - mark );
-        return most;
+        return sqrt( most );
       }
 
       inline fp64 hull_error_full(
@@ -52375,9 +52375,11 @@ namespace styx {
         const seam_limits limits =
           { m.o->seam_step * m.margin + 5e-4 * probe, // over the rounding
             m.o->seam_reach * m.margin, probe };
+        shape    *parts = scratch.push_array<shape>( m.count ); // per manifold, the other's part
         axis_box *boxes = scratch.push_array<axis_box>( m.count );
         for( usize i = 0; i < m.count; ++i ) {
-          boxes[i] = box_of( part_of( other, side_of( m.list[i], of_a ).part ) );
+          parts[i] = part_of( other, side_of( m.list[i], of_a ).part );
+          boxes[i] = box_of( parts[i] );
         }
         for( usize i = 0; i < m.count; ++i ) {
           if( m.way[i] >= m.ways ) {
@@ -52402,8 +52404,7 @@ namespace styx {
               }
               const vec3 at    = point_on_other( m.list[i], of_a, k, m.o->skin );
               const bool under = is_covered(
-                at, touch, p.normal, q.normal, sides, part_of( other, p.part ),
-                part_of( other, q.part ), boxes[j], limits
+                at, touch, p.normal, q.normal, sides, parts[i], parts[j], boxes[j], limits
               );
               done |= under ? 1u << k : 0;
             }
@@ -52787,13 +52788,19 @@ namespace styx {
         ++r.count;
       }
 
-      // Whether they have (x, y) between them, or no further out than `room`.
-      inline bool lies_within( const outer_points &r, fp64 x, fp64 y, fp64 room ) {
+      // Whether they have the rectangle that the span covers along the first two axes between them,
+      // or no further out than `room` (0 or more).
+      inline bool lies_within( const outer_points &r, const part_span &e, fp64 room ) {
         for( uint32 k = 0; k < 4; ++k ) {
           const uint32 next = ( k + 1 ) & 3;
           const fp64   ex = r.x[next] - r.x[k], ey = r.y[next] - r.y[k];
-          const fp64   l = std::sqrt( ex * ex + ey * ey );
-          if( l > 1e-9 && ex * ( y - r.y[k] ) - ey * ( x - r.x[k] ) < -room * l ) {
+          // the rectangle's corner furthest out over this side, and how far out it is, negative
+          // there, times the side's length
+          const fp64 x   = ey > 0 ? e.high[0] : e.low[0];
+          const fp64 y   = ex > 0 ? e.low[1] : e.high[1];
+          const fp64 out = ex * ( y - r.y[k] ) - ey * ( x - r.x[k] );
+          const fp64 ll  = ex * ex + ey * ey;
+          if( ll > 1e-18 && out < 0 && out * out > room * room * ll ) {
             return false;
           }
         }
@@ -52850,10 +52857,7 @@ namespace styx {
         const fp64 wide =
           std::fmax( s.held.most[0] + s.held.most[2], s.held.most[1] + s.held.most[3] );
         const fp64 room = 0.025 * wide + 0.1 * s.q->margin;
-        return lies_within( s.held, e.low[0], e.low[1], room ) &&
-               lies_within( s.held, e.high[0], e.low[1], room ) &&
-               lies_within( s.held, e.high[0], e.high[1], room ) &&
-               lies_within( s.held, e.low[0], e.high[1], room );
+        return lies_within( s.held, e, room );
       }
 
       // Asks also the pairs beside a point of manifold m, as their parts may cover it.
@@ -52889,14 +52893,15 @@ namespace styx {
       };
 
       inline last_ways ways_of_last( const manifold_question &q, const merge_options &o ) {
-        last_ways r    = { 0, vec3( 0, 0, 0 ), vec3( 0, 0, 0 ) };
-        fp64      most = 1e-8;
+        last_ways  r    = { 0, vec3( 0, 0, 0 ), vec3( 0, 0, 0 ) };
+        fp64       most = 1e-8;
+        const fp64 same = std::cos( o.same_normal );
         for( usize i = 0; i < q.last.count; ++i ) {
           const manifold_history &h    = q.last.data[i];
           const quat              turn = part_of( *q.b, h.part_b ).rotation;
           const vec3              n    = rotate( h.normal_b, turn );
           if( r.count > 0 ) {
-            r.count += dot( n, r.normal ) > std::cos( o.same_normal ) ? 0 : 1;
+            r.count += dot( n, r.normal ) > same ? 0 : 1;
             continue;
           }
           r.count  = 1;
