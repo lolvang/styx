@@ -54,8 +54,11 @@ namespace styx {
         const world &w, const uint32 *solved, uint32 count, const uint32 *group, const step_rows &s,
         const avbd_start &st, fp64 uneven_calm, fp64 h, mem::arena_ref scratch
       ) {
-        uint8  *moves = scratch.push_array_zeroed<uint8>( w.body_count );
-        uint32 *size  = scratch.push_array_zeroed<uint32>( w.body_count );
+        uint8  *moves = clear_marks( w, scratch );
+        uint32 *size  = scratch.push_array<uint32>( w.body_count );
+        for( uint32 q = 0; q < count; ++q ) {
+          size[group[solved[q]]] = 0;
+        }
         for( uint32 q = 0; q < count; ++q ) {
           ++size[group[solved[q]]];
         }
@@ -137,7 +140,7 @@ namespace styx {
         const world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
         uint32 count, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
-        uint8 *uneven = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *uneven = clear_marks( w, scratch );
         bool   any    = false;
         if( s.hit != nullptr ) {
           for( const uint32 i : touched ) {
@@ -148,7 +151,10 @@ namespace styx {
             }
           }
         }
-        fp64 *carried = scratch.push_array_zeroed<fp64>( w.body_count ); // by light ones, m/s^2
+        fp64 *carried = scratch.push_array<fp64>( w.body_count ); // by light ones, m/s^2
+        for( const uint32 i : touched ) {
+          carried[i] = 0;
+        }
         for( uint32 i = 0; i < count; ++i ) {
           const algo::edge c  = s.ends[i];
           const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
@@ -458,7 +464,7 @@ namespace styx {
         if( uneven == nullptr ) {
           return false;
         }
-        uint8        *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8        *afresh = clear_marks( w, scratch );
         solved_speed *solved = scratch.push_array<solved_speed>( w.body_count );
         for( const uint32 i : touched ) {
           solved[i]         = solved_speed{ w.bodies[i].velocity, w.bodies[i].angular_velocity };

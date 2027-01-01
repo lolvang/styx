@@ -305,7 +305,7 @@ namespace styx {
         t.parent        = scratch.push_array<uint32>( w.body_count );
         t.place         = scratch.push_array<uint32>( w.body_count );
         t.pinned        = scratch.push_array<uint32>( w.body_count );
-        uint8 *visited  = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *visited  = clear_marks( w, scratch );
         uint32 in_trees = 0;
         for( const uint32 i : touched ) {
           t.tree[i]   = no_tree;

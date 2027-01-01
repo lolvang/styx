@@ -49,6 +49,9 @@ A set is named by its root, the lowest index in it, so the names don't depend on
 joins. `find` shortens the way to the root as it goes, so long chains stay cheap. After `flatten`,
 and until the next `join`, `s.root[i]` is the root of `i` for every element.
 
+When only a few elements matter, such as the awake bodies of a large world, `make_disjoint_sets` and
+`flatten` take a list of them and never touch the others. So does `edges_by_node` below.
+
 ## Grouping by key
 
 `group_by_key` groups items by a small key with a counting sort, in time linear in the items and

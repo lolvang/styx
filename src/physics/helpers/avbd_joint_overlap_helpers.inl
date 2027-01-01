@@ -37,7 +37,7 @@ namespace styx {
       ) {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
-        algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets trees = listed_sets( w, scratch );
         for( const uint32 i : touched ) {
           held[i] = 0;
         }
@@ -58,7 +58,7 @@ namespace styx {
             algo::join( trees, j.a, j.b );
           }
         }
-        algo::flatten( trees );
+        algo::flatten( trees, listed_slots( w ) );
         for( const uint32 i : touched ) {
           if( held[i] ) {
             held[trees.root[i]] = 1;
@@ -147,7 +147,8 @@ namespace styx {
           ends[i] = held ? algo::edge{ j.a, j.b } : algo::edge{ algo::no_group, algo::no_group };
         }
         joint_machines m;
-        m.links         = algo::edges_by_node( { ends, w.joint_count }, w.body_count, scratch );
+        m.links =
+          algo::edges_by_node( { ends, w.joint_count }, w.body_count, listed_slots( w ), scratch );
         m.touching      = touching;
         uint32 *from    = scratch.push_array<uint32>( w.body_count + 1 );
         uint32 *body    = scratch.push_array<uint32>( w.body_count + 1 );
@@ -588,7 +589,7 @@ namespace styx {
         uint32             *contacts      = scratch.push_array<uint32>( cs.count + 1 );
         uint32             *links         = scratch.push_array<uint32>( w.joint_count + 1 );
         fp64               *worst         = scratch.push_array<fp64>( w.body_count );
-        algo::disjoint_sets islands       = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets islands       = listed_sets( w, scratch );
         uint32              contact_count = 0, link_count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_key &c = cs.keys[i];
@@ -608,7 +609,7 @@ namespace styx {
             links[link_count++] = i;
           }
         }
-        algo::flatten( islands );
+        algo::flatten( islands, listed_slots( w ) );
         const uint32 *root = islands.root.data;
         // the machines from the ground up, those that hang from no static last
         uint32 *left_key = scratch.push_array<uint32>( machines.count );

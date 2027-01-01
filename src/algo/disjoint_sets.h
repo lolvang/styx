@@ -25,6 +25,13 @@ namespace styx {
     // `count` elements, each a set of its own, 4 bytes each from the arena.
     disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena );
 
+    // The same when only the elements in `of` will be asked for or joined, such as the few awake
+    // bodies of a large world: the others' places are left as they were in the arena, not read or
+    // written. Give flatten the same ones.
+    disjoint_sets make_disjoint_sets(
+      uint32 count, col::slice<const uint32> of, mem::arena_ref arena
+    );
+
     // The root of i's set. Shortens the way there for later calls, so it writes to s.
     uint32 find( disjoint_sets &s, uint32 i );
 
@@ -33,6 +40,9 @@ namespace styx {
 
     // Makes s.root[i] the root of i's set for every i, in one pass.
     void flatten( disjoint_sets &s );
+
+    // The same for the elements in `of`, in rising order.
+    void flatten( disjoint_sets &s, col::slice<const uint32> of );
   } // namespace algo
 } // namespace styx
 

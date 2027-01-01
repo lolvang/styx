@@ -82,5 +82,45 @@ namespace styx {
       }
       CHECK( wrong == 0 );
     }
+
+    // With only some nodes listed, their edges are those that all nodes give.
+    TEST_CASE( "algo_edges_by_node_of_some_nodes" ) {
+      mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 26 );
+      split_mix::Rng32   rng( 23 );
+      uint32             wrong = 0;
+      for( uint32 round = 0; round < 200; ++round ) {
+        const usize  base  = arena.pos();
+        const uint32 nodes = 1 + rng.next() % 40;
+        uint32      *of    = arena.push_array<uint32>( nodes );
+        uint32       some  = 0;
+        for( uint32 i = 0; i < nodes; ++i ) {
+          if( rng.next() % 2 == 0 ) {
+            of[some++] = i;
+          }
+        }
+        const uint32 count = some > 0 ? rng.next() % 80 : 0;
+        algo::edge  *edges = arena.push_array<algo::edge>( count );
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 a = of[rng.next() % some], b = of[rng.next() % some];
+          edges[i] = algo::edge{ rng.next() % 8 == 0 ? algo::no_group : a, b };
+        }
+        const usize mark = arena.pos(), bytes = ( nodes + 1 ) * sizeof( uint32 );
+        std::memset( arena.push_array<uint32>( nodes + 1 ), 0xCD, bytes );
+        arena.pop( arena.pos() - mark );
+        const algo::key_groups part =
+          algo::edges_by_node( { edges, count }, nodes, { of, some }, arena );
+        const algo::key_groups all = algo::edges_by_node( { edges, count }, nodes, arena );
+        REQUIRE( part.index.count == all.index.count );
+        for( uint32 k = 0; k < some; ++k ) {
+          wrong += part.first[of[k]] != all.first[of[k]] ? 1 : 0;
+          wrong += part.first[of[k] + 1] != all.first[of[k] + 1] ? 1 : 0;
+        }
+        for( uint32 k = 0; k < part.index.count; ++k ) {
+          wrong += part.index[k] != all.index[k] ? 1 : 0;
+        }
+        arena.pop( arena.pos() - base );
+      }
+      CHECK( wrong == 0 );
+    }
   } // namespace key_groups_test
 } // namespace styx

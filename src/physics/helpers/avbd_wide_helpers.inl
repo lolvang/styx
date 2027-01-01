@@ -1328,7 +1328,7 @@ namespace styx {
         out.runs           = scratch.push_array<wide_run>( count + 1 );
         out.run_count      = 0;
         out.single         = scratch.push_array<uint32>( count + 1 );
-        out.in_lanes       = scratch.push_array_zeroed<uint8>( w.body_count );
+        out.in_lanes       = clear_marks( w, scratch );
         out.group_count    = 0;
         wide_rank *ranks   = scratch.push_array<wide_rank>( count + 1 );
         uint32    *from    = scratch.push_array<uint32>( count + 2 );

@@ -32145,6 +32145,13 @@ namespace styx {
     // `count` elements, each a set of its own, 4 bytes each from the arena.
     disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena );
 
+    // The same when only the elements in `of` will be asked for or joined, such as the few awake
+    // bodies of a large world: the others' places are left as they were in the arena, not read or
+    // written. Give flatten the same ones.
+    disjoint_sets make_disjoint_sets(
+      uint32 count, col::slice<const uint32> of, mem::arena_ref arena
+    );
+
     // The root of i's set. Shortens the way there for later calls, so it writes to s.
     uint32 find( disjoint_sets &s, uint32 i );
 
@@ -32153,6 +32160,9 @@ namespace styx {
 
     // Makes s.root[i] the root of i's set for every i, in one pass.
     void flatten( disjoint_sets &s );
+
+    // The same for the elements in `of`, in rising order.
+    void flatten( disjoint_sets &s, col::slice<const uint32> of );
   } // namespace algo
 } // namespace styx
 
@@ -32162,6 +32172,16 @@ namespace styx {
     inline disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena ) {
       disjoint_sets s = { { arena.push_array<uint32>( count ), count } };
       for( uint32 i = 0; i < count; ++i ) {
+        s.root[i] = i;
+      }
+      return s;
+    }
+
+    inline disjoint_sets make_disjoint_sets(
+      uint32 count, col::slice<const uint32> of, mem::arena_ref arena
+    ) {
+      disjoint_sets s = { { arena.push_array<uint32>( count ), count } };
+      for( const uint32 i : of ) {
         s.root[i] = i;
       }
       return s;
@@ -32202,6 +32222,13 @@ namespace styx {
         root[i] = root[root[i]];
       }
     }
+
+    inline void flatten( disjoint_sets &s, col::slice<const uint32> of ) {
+      const col::slice<uint32> root = s.root;
+      for( const uint32 i : of ) {
+        root[i] = root[root[i]];
+      }
+    }
   } // namespace algo
 } // namespace styx
 
@@ -32236,6 +32263,12 @@ namespace styx {
     // The edges at each node: every edge is listed at both its ends, twice at a node joined to
     // itself. An end that is no_group is left out, the other one still listed.
     key_groups edges_by_node( col::slice<const edge> edges, uint32 nodes, mem::arena_ref arena );
+
+    // The same when all ends are among `of`, in rising order, such as the few awake bodies of a
+    // large world. Only first[i] and first[i + 1] for those i are set, and the others not read.
+    key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, col::slice<const uint32> of, mem::arena_ref arena
+    );
   } // namespace algo
 } // namespace styx
 
@@ -32301,6 +32334,47 @@ namespace styx {
         }
       }
       return { { counts.data, counts.count - 1 }, index };
+    }
+
+    inline key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, col::slice<const uint32> of, mem::arena_ref arena
+    ) {
+      const usize              places = usize( nodes ) + 1;
+      const col::slice<uint32> first  = { arena.push_array<uint32>( places ), places };
+      // first[i + 1] is i's count, then where its next edge goes, and so at last where i ends
+      for( const uint32 i : of ) {
+        first[usize( i ) + 1] = 0;
+      }
+      for( const edge &e : edges ) {
+        if( e.a != no_group ) {
+          ++first[usize( e.a ) + 1];
+        }
+        if( e.b != no_group ) {
+          ++first[usize( e.b ) + 1];
+        }
+      }
+      uint32 total = 0;
+      for( const uint32 i : of ) {
+        const uint32 count    = first[usize( i ) + 1];
+        first[usize( i ) + 1] = total;
+        total += count;
+      }
+      const col::slice<uint32> index = { arena.push_array<uint32>( total ), total };
+      for( usize k = 0; k < edges.count; ++k ) {
+        const edge e = edges[k];
+        if( e.a != no_group ) {
+          index[first[usize( e.a ) + 1]++] = uint32( k );
+        }
+        if( e.b != no_group ) {
+          index[first[usize( e.b ) + 1]++] = uint32( k );
+        }
+      }
+      uint32 end = 0;
+      for( const uint32 i : of ) {
+        first[i] = end;
+        end      = first[usize( i ) + 1];
+      }
+      return { first, index };
     }
   } // namespace algo
 } // namespace styx
@@ -57642,13 +57716,36 @@ namespace styx {
         sort_active( w, scratch );
       }
 
+      // After list_touched, in rising order: all that the rest of a step may ask for by slot, so
+      // that an array by slot needs to be set only for them. In a large world that mostly sleeps
+      // they are few.
+      inline col::slice<const uint32> listed_slots( const world &w ) {
+        return { w.active.slots, w.active.count };
+      }
+
+      // A mark per slot, 0 for the listed ones and not set for the others. 1 byte per slot from
+      // scratch.
+      inline uint8 *clear_marks( const world &w, mem::arena_ref scratch ) {
+        uint8 *marks = scratch.push_array<uint8>( w.body_count );
+        for( const uint32 i : listed_slots( w ) ) {
+          marks[i] = 0;
+        }
+        return marks;
+      }
+
+      // The listed bodies, each a set of its own, to be joined where they belong together. Flatten
+      // them with listed_slots too. 4 bytes per slot from scratch.
+      inline algo::disjoint_sets listed_sets( const world &w, mem::arena_ref scratch ) {
+        return algo::make_disjoint_sets( w.body_count, listed_slots( w ), scratch );
+      }
+
       // The bodies on a contact, or on a joint with a body that moves, in rising order: most of a
       // step has nothing to do with the others. After list_touched, which has them all among the
       // active ones. 4 bytes for each active one from scratch.
       inline col::slice<const uint32> touched_slots( const world &w, mem::arena_ref scratch ) {
         uint32     *slots = scratch.push_array<uint32>( w.active.count + 1 );
         const usize mark  = scratch.pos();
-        uint8      *on    = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8      *on    = clear_marks( w, scratch );
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
           on[w.contacts.keys[i].a] = on[w.contacts.keys[i].b] = 1;
         }
@@ -57658,16 +57755,10 @@ namespace styx {
             on[j.a] = on[j.b] = 1;
           }
         }
-        // eight at a time, as most of them are clear in a world with few contacts
         uint32 count = 0;
-        for( uint32 from = 0; from < w.body_count; from += 8 ) {
-          const uint32 end   = from + 8 < w.body_count ? from + 8 : w.body_count;
-          uint64       eight = 0;
-          std::memcpy( &eight, on + from, end - from );
-          for( uint32 i = from; i < end && eight != 0; ++i ) {
-            slots[count] = i;
-            count += on[i];
-          }
+        for( const uint32 i : listed_slots( w ) ) {
+          slots[count] = i;
+          count += on[i];
         }
         scratch.pop( scratch.pos() - mark );
         return { slots, count };
@@ -61137,7 +61228,7 @@ namespace styx {
         t.parent        = scratch.push_array<uint32>( w.body_count );
         t.place         = scratch.push_array<uint32>( w.body_count );
         t.pinned        = scratch.push_array<uint32>( w.body_count );
-        uint8 *visited  = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *visited  = clear_marks( w, scratch );
         uint32 in_trees = 0;
         for( const uint32 i : touched ) {
           t.tree[i]   = no_tree;
@@ -61483,9 +61574,9 @@ namespace styx {
         const world &w, col::slice<const uint32> touched, const algo::edge *pairs,
         uint32 pair_count, const joint_rows &js, mem::arena_ref scratch
       ) {
-        algo::disjoint_sets groups = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets groups = listed_sets( w, scratch );
         joint_groups        s;
-        s.is_free    = scratch.push_array_zeroed<uint8>( w.body_count );
+        s.is_free    = clear_marks( w, scratch );
         s.energy     = scratch.push_array<fp64>( w.body_count );
         s.twist      = scratch.push_array<free_twist>( w.body_count );
         uint8 *keeps = scratch.push_array<uint8>( w.body_count );
@@ -61515,7 +61606,7 @@ namespace styx {
             algo::join( groups, j.a, j.b );
           }
         }
-        algo::flatten( groups );
+        algo::flatten( groups, listed_slots( w ) );
         s.group = groups.root.data;
         // a group is free only if all its bodies are
         for( const uint32 i : touched ) {
@@ -61663,8 +61754,11 @@ namespace styx {
         const world &w, const uint32 *solved, uint32 count, const uint32 *group, const step_rows &s,
         const avbd_start &st, fp64 uneven_calm, fp64 h, mem::arena_ref scratch
       ) {
-        uint8  *moves = scratch.push_array_zeroed<uint8>( w.body_count );
-        uint32 *size  = scratch.push_array_zeroed<uint32>( w.body_count );
+        uint8  *moves = clear_marks( w, scratch );
+        uint32 *size  = scratch.push_array<uint32>( w.body_count );
+        for( uint32 q = 0; q < count; ++q ) {
+          size[group[solved[q]]] = 0;
+        }
         for( uint32 q = 0; q < count; ++q ) {
           ++size[group[solved[q]]];
         }
@@ -61746,7 +61840,7 @@ namespace styx {
         const world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
         uint32 count, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
-        uint8 *uneven = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *uneven = clear_marks( w, scratch );
         bool   any    = false;
         if( s.hit != nullptr ) {
           for( const uint32 i : touched ) {
@@ -61757,7 +61851,10 @@ namespace styx {
             }
           }
         }
-        fp64 *carried = scratch.push_array_zeroed<fp64>( w.body_count ); // by light ones, m/s^2
+        fp64 *carried = scratch.push_array<fp64>( w.body_count ); // by light ones, m/s^2
+        for( const uint32 i : touched ) {
+          carried[i] = 0;
+        }
         for( uint32 i = 0; i < count; ++i ) {
           const algo::edge c  = s.ends[i];
           const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
@@ -62067,7 +62164,7 @@ namespace styx {
         if( uneven == nullptr ) {
           return false;
         }
-        uint8        *afresh = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8        *afresh = clear_marks( w, scratch );
         solved_speed *solved = scratch.push_array<solved_speed>( w.body_count );
         for( const uint32 i : touched ) {
           solved[i]         = solved_speed{ w.bodies[i].velocity, w.bodies[i].angular_velocity };
@@ -62156,7 +62253,7 @@ namespace styx {
       ) {
         const contact_set  &cs    = w.contacts;
         uint8              *held  = scratch.push_array<uint8>( w.body_count );
-        algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets trees = listed_sets( w, scratch );
         for( const uint32 i : touched ) {
           held[i] = 0;
         }
@@ -62177,7 +62274,7 @@ namespace styx {
             algo::join( trees, j.a, j.b );
           }
         }
-        algo::flatten( trees );
+        algo::flatten( trees, listed_slots( w ) );
         for( const uint32 i : touched ) {
           if( held[i] ) {
             held[trees.root[i]] = 1;
@@ -62266,7 +62363,8 @@ namespace styx {
           ends[i] = held ? algo::edge{ j.a, j.b } : algo::edge{ algo::no_group, algo::no_group };
         }
         joint_machines m;
-        m.links         = algo::edges_by_node( { ends, w.joint_count }, w.body_count, scratch );
+        m.links =
+          algo::edges_by_node( { ends, w.joint_count }, w.body_count, listed_slots( w ), scratch );
         m.touching      = touching;
         uint32 *from    = scratch.push_array<uint32>( w.body_count + 1 );
         uint32 *body    = scratch.push_array<uint32>( w.body_count + 1 );
@@ -62707,7 +62805,7 @@ namespace styx {
         uint32             *contacts      = scratch.push_array<uint32>( cs.count + 1 );
         uint32             *links         = scratch.push_array<uint32>( w.joint_count + 1 );
         fp64               *worst         = scratch.push_array<fp64>( w.body_count );
-        algo::disjoint_sets islands       = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets islands       = listed_sets( w, scratch );
         uint32              contact_count = 0, link_count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_key &c = cs.keys[i];
@@ -62727,7 +62825,7 @@ namespace styx {
             links[link_count++] = i;
           }
         }
-        algo::flatten( islands );
+        algo::flatten( islands, listed_slots( w ) );
         const uint32 *root = islands.root.data;
         // the machines from the ground up, those that hang from no static last
         uint32 *left_key = scratch.push_array<uint32>( machines.count );
@@ -63054,13 +63152,13 @@ namespace styx {
         const moved_points &points, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set  &cs    = w.contacts;
-        algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets trees = listed_sets( w, scratch );
         for( uint32 i = 0; i < js.count; ++i ) {
           join_moving( trees, w, js.items[i].a, js.items[i].b );
         }
-        algo::flatten( trees );
+        algo::flatten( trees, listed_slots( w ) );
         const uint32 *root = trees.root.data;
-        uint8        *hit  = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8        *hit  = clear_marks( w, scratch );
         bool          any  = false;
         usize         room = 1;
         for( uint32 i = 0; i < cs.count; ++i ) {
@@ -63459,7 +63557,7 @@ namespace styx {
         uint32 count, const uint32 *group, const uint8 *held, mem::arena_ref scratch
       ) {
         free_groups out   = { bodies, count, group, nullptr, false };
-        uint8      *stays = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8      *stays = clear_marks( w, scratch );
         for( uint32 q = 0; q < count; ++q ) {
           stays[group[bodies[q]]] |= held[bodies[q]];
         }
@@ -63744,7 +63842,7 @@ namespace styx {
         const fp64         held = held_overlap( o );
         const usize        mark = scratch.pos();
         // the bodies a joint holds, which are pushed apart with their joints
-        uint8 *joined = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *joined = clear_marks( w, scratch );
         bool   some   = false;
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
@@ -63770,7 +63868,7 @@ namespace styx {
             c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
         }
         const algo::key_groups by_body =
-          algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
+          algo::edges_by_node( { ends, cs.count }, w.body_count, listed_slots( w ), scratch );
         joint_machines machines{};
         if( some ) {
           machines = find_machines( w, touched, by_body, scratch );
@@ -65216,7 +65314,7 @@ namespace styx {
         out.runs           = scratch.push_array<wide_run>( count + 1 );
         out.run_count      = 0;
         out.single         = scratch.push_array<uint32>( count + 1 );
-        out.in_lanes       = scratch.push_array_zeroed<uint8>( w.body_count );
+        out.in_lanes       = clear_marks( w, scratch );
         out.group_count    = 0;
         wide_rank *ranks   = scratch.push_array<wide_rank>( count + 1 );
         uint32    *from    = scratch.push_array<uint32>( count + 2 );
@@ -65495,7 +65593,7 @@ namespace styx {
       // Per slot, the lowest one among the moving bodies that it touches or is joined to, straight
       // or through others. 4 bytes each from scratch, for the caller to pop.
       inline const uint32 *energy_roots( const world &w, mem::arena_ref scratch ) {
-        algo::disjoint_sets sets = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets sets = listed_sets( w, scratch );
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
           const contact_key &c = w.contacts.keys[i];
           if( c.count > 0 && w.bodies[c.a].inverse_mass > 0 && w.bodies[c.b].inverse_mass > 0 ) {
@@ -65508,7 +65606,7 @@ namespace styx {
             algo::join( sets, j.a, j.b );
           }
         }
-        algo::flatten( sets );
+        algo::flatten( sets, listed_slots( w ) );
         return sets.root.data;
       }
 
@@ -65679,7 +65777,7 @@ namespace styx {
           moving[i].a = w.bodies[ends[i].a].inverse_mass > 0 ? ends[i].a : algo::no_group;
           moving[i].b = w.bodies[ends[i].b].inverse_mass > 0 ? ends[i].b : algo::no_group;
         }
-        return algo::edges_by_node( { moving, count }, w.body_count, scratch );
+        return algo::edges_by_node( { moving, count }, w.body_count, listed_slots( w ), scratch );
       }
 
       // What a step with joints has beside the pairs.
@@ -65740,7 +65838,7 @@ namespace styx {
             }
           }
         }
-        j.smooth = scratch.push_array_zeroed<uint8>( w.body_count );
+        j.smooth = clear_marks( w, scratch );
         for( const uint32 i : touched ) {
           j.smooth[i] = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
         }
@@ -65959,13 +66057,13 @@ namespace styx {
       inline const uint32 *touching_groups(
         const world &w, const algo::edge *ends, uint32 count, mem::arena_ref scratch
       ) {
-        algo::disjoint_sets groups = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets groups = listed_sets( w, scratch );
         for( uint32 i = 0; i < count; ++i ) {
           if( w.bodies[ends[i].a].inverse_mass > 0 && w.bodies[ends[i].b].inverse_mass > 0 ) {
             algo::join( groups, ends[i].a, ends[i].b );
           }
         }
-        algo::flatten( groups );
+        algo::flatten( groups, listed_slots( w ) );
         return groups.root.data;
       }
 
@@ -65975,7 +66073,7 @@ namespace styx {
         const world &w, col::slice<const uint32> touched, const algo::edge *ends,
         const uint8 *marks, uint32 count, const uint32 *group, mem::arena_ref scratch
       ) {
-        uint8 *hit = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *hit = clear_marks( w, scratch );
         bool   any = false;
         for( uint32 i = 0; i < count; ++i ) {
           if( ( marks[i] & mark_hit ) != 0 ) {
@@ -66693,8 +66791,8 @@ namespace styx {
         const body_colours colours = colour_bodies(
           w, touched, ends, by_pair, joints != nullptr ? &joints->rows : nullptr, scratch
         );
-        uint8 *on_static = scratch.push_array_zeroed<uint8>( w.body_count );
-        uint8 *is_held   = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *on_static = clear_marks( w, scratch );
+        uint8 *is_held   = clear_marks( w, scratch );
         for( uint32 i = 0; i < s.pair_count + with_joints.rows.count; ++i ) {
           const algo::edge e = i < s.pair_count ? ends[i] : with_joints.rows.ends[i - s.pair_count];
           is_held[e.a] = is_held[e.b] = 1;
@@ -66766,7 +66864,7 @@ namespace styx {
         rows.hit   = mark_hits( w, touched, ends, s.source.marks, s.pair_count, group, scratch );
         rows.noted = nullptr;
         if( o.tuning.uneven_passes > 0 && ( rows.hit != nullptr || o.tuning.uneven_calm > 0 ) ) {
-          rows.noted = scratch.push_array_zeroed<uint8>( w.body_count );
+          rows.noted = clear_marks( w, scratch );
           for( uint32 q = 0; q < s.solved_count; ++q ) {
             rows.noted[s.solved[q]] = rows.hit != nullptr ? rows.hit[s.solved[q]] : 0;
           }

@@ -81,9 +81,9 @@ namespace styx {
         const world &w, col::slice<const uint32> touched, const algo::edge *pairs,
         uint32 pair_count, const joint_rows &js, mem::arena_ref scratch
       ) {
-        algo::disjoint_sets groups = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets groups = listed_sets( w, scratch );
         joint_groups        s;
-        s.is_free    = scratch.push_array_zeroed<uint8>( w.body_count );
+        s.is_free    = clear_marks( w, scratch );
         s.energy     = scratch.push_array<fp64>( w.body_count );
         s.twist      = scratch.push_array<free_twist>( w.body_count );
         uint8 *keeps = scratch.push_array<uint8>( w.body_count );
@@ -113,7 +113,7 @@ namespace styx {
             algo::join( groups, j.a, j.b );
           }
         }
-        algo::flatten( groups );
+        algo::flatten( groups, listed_slots( w ) );
         s.group = groups.root.data;
         // a group is free only if all its bodies are
         for( const uint32 i : touched ) {

@@ -73,6 +73,43 @@ namespace styx {
       CHECK( wrong == 0 );
     }
 
+    // With only some of the elements listed, those are joined as with all of them, and the others'
+    // places are never written.
+    TEST_CASE( "algo_disjoint_sets_of_some_elements" ) {
+      mem::growing_arena arena( 1 << 16, 1 << 16, 1 << 26 );
+      split_mix::Rng32   rng( 19 );
+      uint32             wrong = 0;
+      for( uint32 round = 0; round < 200; ++round ) {
+        const usize  base  = arena.pos();
+        const uint32 count = 1 + rng.next() % 60;
+        uint32      *of    = arena.push_array<uint32>( count );
+        uint32       some  = 0;
+        for( uint32 i = 0; i < count; ++i ) {
+          if( rng.next() % 3 == 0 ) {
+            of[some++] = i;
+          }
+        }
+        const usize mark = arena.pos();
+        std::memset( arena.push_array<uint32>( count ), 0xCD, count * sizeof( uint32 ) );
+        arena.pop( arena.pos() - mark );
+        algo::disjoint_sets part = algo::make_disjoint_sets( count, { of, some }, arena );
+        algo::disjoint_sets all  = algo::make_disjoint_sets( count, arena );
+        for( uint32 k = 0; k < some; ++k ) {
+          const uint32 a = of[rng.next() % some], b = of[rng.next() % some];
+          wrong += algo::join( part, a, b ) != algo::join( all, a, b ) ? 1 : 0;
+        }
+        algo::flatten( part, { of, some } );
+        algo::flatten( all );
+        for( uint32 i = 0, at = 0; i < count; ++i ) {
+          const bool listed = at < some && of[at] == i;
+          wrong += part.root[i] != ( listed ? all.root[i] : 0xCDCDCDCDu ) ? 1 : 0;
+          at += listed ? 1 : 0;
+        }
+        arena.pop( arena.pos() - base );
+      }
+      CHECK( wrong == 0 );
+    }
+
     // Each element pointing at the one before it is the longest way there is. Without shortening
     // it, asking for every root would take 2 * 10^10 steps.
     TEST_CASE( "algo_disjoint_sets_shorten_a_long_chain" ) {

@@ -32145,6 +32145,13 @@ namespace styx {
     // `count` elements, each a set of its own, 4 bytes each from the arena.
     disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena );
 
+    // The same when only the elements in `of` will be asked for or joined, such as the few awake
+    // bodies of a large world: the others' places are left as they were in the arena, not read or
+    // written. Give flatten the same ones.
+    disjoint_sets make_disjoint_sets(
+      uint32 count, col::slice<const uint32> of, mem::arena_ref arena
+    );
+
     // The root of i's set. Shortens the way there for later calls, so it writes to s.
     uint32 find( disjoint_sets &s, uint32 i );
 
@@ -32153,6 +32160,9 @@ namespace styx {
 
     // Makes s.root[i] the root of i's set for every i, in one pass.
     void flatten( disjoint_sets &s );
+
+    // The same for the elements in `of`, in rising order.
+    void flatten( disjoint_sets &s, col::slice<const uint32> of );
   } // namespace algo
 } // namespace styx
 
@@ -32162,6 +32172,16 @@ namespace styx {
     inline disjoint_sets make_disjoint_sets( uint32 count, mem::arena_ref arena ) {
       disjoint_sets s = { { arena.push_array<uint32>( count ), count } };
       for( uint32 i = 0; i < count; ++i ) {
+        s.root[i] = i;
+      }
+      return s;
+    }
+
+    inline disjoint_sets make_disjoint_sets(
+      uint32 count, col::slice<const uint32> of, mem::arena_ref arena
+    ) {
+      disjoint_sets s = { { arena.push_array<uint32>( count ), count } };
+      for( const uint32 i : of ) {
         s.root[i] = i;
       }
       return s;
@@ -32202,6 +32222,13 @@ namespace styx {
         root[i] = root[root[i]];
       }
     }
+
+    inline void flatten( disjoint_sets &s, col::slice<const uint32> of ) {
+      const col::slice<uint32> root = s.root;
+      for( const uint32 i : of ) {
+        root[i] = root[root[i]];
+      }
+    }
   } // namespace algo
 } // namespace styx
 
@@ -32236,6 +32263,12 @@ namespace styx {
     // The edges at each node: every edge is listed at both its ends, twice at a node joined to
     // itself. An end that is no_group is left out, the other one still listed.
     key_groups edges_by_node( col::slice<const edge> edges, uint32 nodes, mem::arena_ref arena );
+
+    // The same when all ends are among `of`, in rising order, such as the few awake bodies of a
+    // large world. Only first[i] and first[i + 1] for those i are set, and the others not read.
+    key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, col::slice<const uint32> of, mem::arena_ref arena
+    );
   } // namespace algo
 } // namespace styx
 
@@ -32301,6 +32334,47 @@ namespace styx {
         }
       }
       return { { counts.data, counts.count - 1 }, index };
+    }
+
+    inline key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, col::slice<const uint32> of, mem::arena_ref arena
+    ) {
+      const usize              places = usize( nodes ) + 1;
+      const col::slice<uint32> first  = { arena.push_array<uint32>( places ), places };
+      // first[i + 1] is i's count, then where its next edge goes, and so at last where i ends
+      for( const uint32 i : of ) {
+        first[usize( i ) + 1] = 0;
+      }
+      for( const edge &e : edges ) {
+        if( e.a != no_group ) {
+          ++first[usize( e.a ) + 1];
+        }
+        if( e.b != no_group ) {
+          ++first[usize( e.b ) + 1];
+        }
+      }
+      uint32 total = 0;
+      for( const uint32 i : of ) {
+        const uint32 count    = first[usize( i ) + 1];
+        first[usize( i ) + 1] = total;
+        total += count;
+      }
+      const col::slice<uint32> index = { arena.push_array<uint32>( total ), total };
+      for( usize k = 0; k < edges.count; ++k ) {
+        const edge e = edges[k];
+        if( e.a != no_group ) {
+          index[first[usize( e.a ) + 1]++] = uint32( k );
+        }
+        if( e.b != no_group ) {
+          index[first[usize( e.b ) + 1]++] = uint32( k );
+        }
+      }
+      uint32 end = 0;
+      for( const uint32 i : of ) {
+        first[i] = end;
+        end      = first[usize( i ) + 1];
+      }
+      return { first, index };
     }
   } // namespace algo
 } // namespace styx

@@ -39,7 +39,7 @@ namespace styx {
         uint32 count, const uint32 *group, const uint8 *held, mem::arena_ref scratch
       ) {
         free_groups out   = { bodies, count, group, nullptr, false };
-        uint8      *stays = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8      *stays = clear_marks( w, scratch );
         for( uint32 q = 0; q < count; ++q ) {
           stays[group[bodies[q]]] |= held[bodies[q]];
         }

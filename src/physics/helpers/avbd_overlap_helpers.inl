@@ -189,7 +189,7 @@ namespace styx {
         const fp64         held = held_overlap( o );
         const usize        mark = scratch.pos();
         // the bodies a joint holds, which are pushed apart with their joints
-        uint8 *joined = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *joined = clear_marks( w, scratch );
         bool   some   = false;
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
@@ -215,7 +215,7 @@ namespace styx {
             c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
         }
         const algo::key_groups by_body =
-          algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
+          algo::edges_by_node( { ends, cs.count }, w.body_count, listed_slots( w ), scratch );
         joint_machines machines{};
         if( some ) {
           machines = find_machines( w, touched, by_body, scratch );

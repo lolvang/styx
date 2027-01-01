@@ -780,6 +780,60 @@ namespace styx {
       CHECK( ended[0].x > 0.1 );
     }
 
+    // The arrays by slot are set only for the bodies that a step looks at. With stacks and chains
+    // that sleep between those that move, what scratch held before doesn't matter.
+    TEST_CASE( "physics_steps_set_what_they_read_beside_sleepers" ) {
+      constexpr uint32 places = 9, room = 9 * places + 1;
+      for( const solver_kind solver : { solver_avbd, solver_soft } ) {
+        vec3 ended[2][room];
+        for( uint32 run = 0; run < 2; ++run ) {
+          avbd_scene s( room );
+          s.add_ground();
+          for( uint32 i = 0; i < places; ++i ) {
+            const vec3 at( 6.0 * i, 0.5, 0 );
+            for( uint32 k = 0; k < 3; ++k ) {
+              s.add_cube( at + vec3( 0, k, 0 ), k == 1 ? 1000 : 100 );
+            }
+            s.add_chain( at + vec3( 0.2, 3.5, 0 ), 5, i % 2 == 0 );
+          }
+          s.o.solver                = solver;
+          s.o.sleep.enabled         = true;
+          const sleep_options usual = s.o.sleep;
+          s.o.sleep.time            = 0; // all at once
+          s.o.sleep.speed           = 1e9;
+          s.run( 1 );
+          s.o.sleep    = usual;
+          uint32 sleep = 0;
+          for( uint32 i = 0; i < s.w.body_count; ++i ) {
+            sleep += s.w.bodies[i].asleep ? 1 : 0;
+          }
+          REQUIRE( sleep == 8 * places );
+          for( uint32 i = 1; i < places; i += 3 ) {
+            const uint32 first = 1 + 9 * i;
+            wake( s.w, id_of_body( s.w, first + 2 ) );
+            wake( s.w, id_of_body( s.w, first + 4 ) );
+            s.w.bodies[first + 2].velocity = vec3( 2, 0, 0 );
+          }
+          const usize mark = s.scratch.pos(), bytes = 1 << 20;
+          for( uint32 i = 0; i < 90; ++i ) {
+            std::memset( s.scratch.push_bytes( bytes, 16 ), run == 0 ? 0 : 0xCD, bytes );
+            s.scratch.pop( s.scratch.pos() - mark );
+            s.run( 1 );
+          }
+          for( uint32 i = 0; i < s.w.body_count; ++i ) {
+            ended[run][i] = s.w.bodies[i].position;
+          }
+          CHECK( s.w.bodies[1].asleep );
+          CHECK_FALSE( s.w.bodies[1 + 9 + 4].asleep );
+        }
+        uint32 differ = 0;
+        for( uint32 i = 0; i < room; ++i ) {
+          differ += len( ended[0][i] - ended[1][i] ) == 0 ? 0 : 1;
+        }
+        CHECK( differ == 0 );
+      }
+    }
+
     TEST_CASE( "physics_avbd_pendulum" ) {
       avbd_scene s( 2 );
       s.add_chain( vec3( 0, 5, 0 ), 1 );

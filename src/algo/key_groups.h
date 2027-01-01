@@ -34,6 +34,12 @@ namespace styx {
     // The edges at each node: every edge is listed at both its ends, twice at a node joined to
     // itself. An end that is no_group is left out, the other one still listed.
     key_groups edges_by_node( col::slice<const edge> edges, uint32 nodes, mem::arena_ref arena );
+
+    // The same when all ends are among `of`, in rising order, such as the few awake bodies of a
+    // large world. Only first[i] and first[i + 1] for those i are set, and the others not read.
+    key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, col::slice<const uint32> of, mem::arena_ref arena
+    );
   } // namespace algo
 } // namespace styx
 

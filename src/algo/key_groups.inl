@@ -62,5 +62,46 @@ namespace styx {
       }
       return { { counts.data, counts.count - 1 }, index };
     }
+
+    inline key_groups edges_by_node(
+      col::slice<const edge> edges, uint32 nodes, col::slice<const uint32> of, mem::arena_ref arena
+    ) {
+      const usize              places = usize( nodes ) + 1;
+      const col::slice<uint32> first  = { arena.push_array<uint32>( places ), places };
+      // first[i + 1] is i's count, then where its next edge goes, and so at last where i ends
+      for( const uint32 i : of ) {
+        first[usize( i ) + 1] = 0;
+      }
+      for( const edge &e : edges ) {
+        if( e.a != no_group ) {
+          ++first[usize( e.a ) + 1];
+        }
+        if( e.b != no_group ) {
+          ++first[usize( e.b ) + 1];
+        }
+      }
+      uint32 total = 0;
+      for( const uint32 i : of ) {
+        const uint32 count    = first[usize( i ) + 1];
+        first[usize( i ) + 1] = total;
+        total += count;
+      }
+      const col::slice<uint32> index = { arena.push_array<uint32>( total ), total };
+      for( usize k = 0; k < edges.count; ++k ) {
+        const edge e = edges[k];
+        if( e.a != no_group ) {
+          index[first[usize( e.a ) + 1]++] = uint32( k );
+        }
+        if( e.b != no_group ) {
+          index[first[usize( e.b ) + 1]++] = uint32( k );
+        }
+      }
+      uint32 end = 0;
+      for( const uint32 i : of ) {
+        first[i] = end;
+        end      = first[usize( i ) + 1];
+      }
+      return { first, index };
+    }
   } // namespace algo
 } // namespace styx

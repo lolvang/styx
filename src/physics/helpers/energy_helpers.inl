@@ -213,7 +213,7 @@ namespace styx {
       // Per slot, the lowest one among the moving bodies that it touches or is joined to, straight
       // or through others. 4 bytes each from scratch, for the caller to pop.
       inline const uint32 *energy_roots( const world &w, mem::arena_ref scratch ) {
-        algo::disjoint_sets sets = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets sets = listed_sets( w, scratch );
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
           const contact_key &c = w.contacts.keys[i];
           if( c.count > 0 && w.bodies[c.a].inverse_mass > 0 && w.bodies[c.b].inverse_mass > 0 ) {
@@ -226,7 +226,7 @@ namespace styx {
             algo::join( sets, j.a, j.b );
           }
         }
-        algo::flatten( sets );
+        algo::flatten( sets, listed_slots( w ) );
         return sets.root.data;
       }
 

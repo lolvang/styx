@@ -34,7 +34,7 @@ namespace styx {
           moving[i].a = w.bodies[ends[i].a].inverse_mass > 0 ? ends[i].a : algo::no_group;
           moving[i].b = w.bodies[ends[i].b].inverse_mass > 0 ? ends[i].b : algo::no_group;
         }
-        return algo::edges_by_node( { moving, count }, w.body_count, scratch );
+        return algo::edges_by_node( { moving, count }, w.body_count, listed_slots( w ), scratch );
       }
 
       // What a step with joints has beside the pairs.
@@ -95,7 +95,7 @@ namespace styx {
             }
           }
         }
-        j.smooth = scratch.push_array_zeroed<uint8>( w.body_count );
+        j.smooth = clear_marks( w, scratch );
         for( const uint32 i : touched ) {
           j.smooth[i] = is_joined( js, i ) && state.bodies[i].has_last ? 1 : 0;
         }
@@ -314,13 +314,13 @@ namespace styx {
       inline const uint32 *touching_groups(
         const world &w, const algo::edge *ends, uint32 count, mem::arena_ref scratch
       ) {
-        algo::disjoint_sets groups = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets groups = listed_sets( w, scratch );
         for( uint32 i = 0; i < count; ++i ) {
           if( w.bodies[ends[i].a].inverse_mass > 0 && w.bodies[ends[i].b].inverse_mass > 0 ) {
             algo::join( groups, ends[i].a, ends[i].b );
           }
         }
-        algo::flatten( groups );
+        algo::flatten( groups, listed_slots( w ) );
         return groups.root.data;
       }
 
@@ -330,7 +330,7 @@ namespace styx {
         const world &w, col::slice<const uint32> touched, const algo::edge *ends,
         const uint8 *marks, uint32 count, const uint32 *group, mem::arena_ref scratch
       ) {
-        uint8 *hit = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *hit = clear_marks( w, scratch );
         bool   any = false;
         for( uint32 i = 0; i < count; ++i ) {
           if( ( marks[i] & mark_hit ) != 0 ) {
@@ -1048,8 +1048,8 @@ namespace styx {
         const body_colours colours = colour_bodies(
           w, touched, ends, by_pair, joints != nullptr ? &joints->rows : nullptr, scratch
         );
-        uint8 *on_static = scratch.push_array_zeroed<uint8>( w.body_count );
-        uint8 *is_held   = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8 *on_static = clear_marks( w, scratch );
+        uint8 *is_held   = clear_marks( w, scratch );
         for( uint32 i = 0; i < s.pair_count + with_joints.rows.count; ++i ) {
           const algo::edge e = i < s.pair_count ? ends[i] : with_joints.rows.ends[i - s.pair_count];
           is_held[e.a] = is_held[e.b] = 1;
@@ -1121,7 +1121,7 @@ namespace styx {
         rows.hit   = mark_hits( w, touched, ends, s.source.marks, s.pair_count, group, scratch );
         rows.noted = nullptr;
         if( o.tuning.uneven_passes > 0 && ( rows.hit != nullptr || o.tuning.uneven_calm > 0 ) ) {
-          rows.noted = scratch.push_array_zeroed<uint8>( w.body_count );
+          rows.noted = clear_marks( w, scratch );
           for( uint32 q = 0; q < s.solved_count; ++q ) {
             rows.noted[s.solved[q]] = rows.hit != nullptr ? rows.hit[s.solved[q]] : 0;
           }

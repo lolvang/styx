@@ -10,6 +10,16 @@ namespace styx {
       return s;
     }
 
+    inline disjoint_sets make_disjoint_sets(
+      uint32 count, col::slice<const uint32> of, mem::arena_ref arena
+    ) {
+      disjoint_sets s = { { arena.push_array<uint32>( count ), count } };
+      for( const uint32 i : of ) {
+        s.root[i] = i;
+      }
+      return s;
+    }
+
     // Path halving: every other element on the way is pointed at its grandparent, which keeps a
     // way of n joins to about log n steps over many calls.
     //
@@ -42,6 +52,13 @@ namespace styx {
     inline void flatten( disjoint_sets &s ) {
       const col::slice<uint32> root = s.root;
       for( uint32 i = 0; i < root.count; ++i ) {
+        root[i] = root[root[i]];
+      }
+    }
+
+    inline void flatten( disjoint_sets &s, col::slice<const uint32> of ) {
+      const col::slice<uint32> root = s.root;
+      for( const uint32 i : of ) {
         root[i] = root[root[i]];
       }
     }

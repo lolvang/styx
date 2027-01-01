@@ -186,13 +186,13 @@ namespace styx {
         const moved_points &points, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
         const contact_set  &cs    = w.contacts;
-        algo::disjoint_sets trees = algo::make_disjoint_sets( w.body_count, scratch );
+        algo::disjoint_sets trees = listed_sets( w, scratch );
         for( uint32 i = 0; i < js.count; ++i ) {
           join_moving( trees, w, js.items[i].a, js.items[i].b );
         }
-        algo::flatten( trees );
+        algo::flatten( trees, listed_slots( w ) );
         const uint32 *root = trees.root.data;
-        uint8        *hit  = scratch.push_array_zeroed<uint8>( w.body_count );
+        uint8        *hit  = clear_marks( w, scratch );
         bool          any  = false;
         usize         room = 1;
         for( uint32 i = 0; i < cs.count; ++i ) {
