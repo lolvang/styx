@@ -44,7 +44,7 @@ namespace styx {
       );
     }
 
-    TEST_CASE( "mem_set_run_time_size" ) {
+    TEST_CASE( "mem_set_run_time_size_and_stream" ) {
       alignas( 64 ) static unsigned char all[most + 64 + 2 * guard];
       only_those( all, sizeof( all ), all, 0, 0 );
       int wrong = 0;
@@ -53,6 +53,8 @@ namespace styx {
           for( uint8 value : { uint8( 0 ), uint8( 0xFE ) } ) {
             unsigned char *d = all + guard + offset;
             mem::set( d, value, n );
+            wrong += only_those( all, sizeof( all ), d, n, value ) ? 0 : 1;
+            mem::set_stream( d, value, n );
             wrong += only_those( all, sizeof( all ), d, n, value ) ? 0 : 1;
           }
         }

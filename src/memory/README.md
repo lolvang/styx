@@ -313,6 +313,7 @@ mem::copy_stream( dst, src, n );               // non-temporal stores, past the 
 
 mem::set<Size>( dst, 0 );                      // every byte 0, size known when compiling
 mem::set( dst, 0, n );                         // the same for n bytes
+mem::set_stream( dst, 0, n );                  // non-temporal stores, past the cache
 
 bool same  = mem::equal( a, b, n );            // true when the n bytes are the same
 int  order = mem::compare( a, b, n );          // -1, 0 or 1, by the first byte that differs
@@ -328,7 +329,8 @@ is only for copies larger than the last-level cache whose destination isn't read
 that fits in the cache is up to 4 times slower with it.
 
 `set` gives every byte the same value, as memset does. It gains most on short lengths that vary
-from call to call, and is about as fast as memset otherwise.
+from call to call, and is about as fast as memset otherwise. `set_stream` is to it what
+`copy_stream` is to `copy`: for clearing more than the last-level cache holds.
 
 `compare` orders bytes as memcmp does, read as unsigned. `equal` only tells whether they are the
 same, which is cheaper. Both, and the run-time `copy`, take an optional widest register as a
@@ -386,7 +388,7 @@ isn't part of it, so store and compare that too.
 | `memory_tracker.h`, `memory_tracker.inl` | memory statistics over a set of arenas |
 | `region.h`, `region.inl` | regions, their dumps and the memory layer's layout fingerprint |
 | `copy.h` | `mem::copy` and `mem::copy_stream`; vecmath includes it too |
-| `set.h` | `mem::set` |
+| `set.h` | `mem::set` and `mem::set_stream` |
 | `equal.h` | `mem::equal` |
 | `compare.h` | `mem::compare` |
 | `byte_stream.h` | numbers packed into bytes and read back |

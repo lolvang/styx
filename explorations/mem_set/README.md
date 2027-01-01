@@ -1,6 +1,6 @@
 # mem_set: setting a size known at run time
 
-`speed.cpp` times `styx::mem::set( dst, value, n )` against the C runtime's memset and one `rep stosb`, from 16 bytes to 100 MiB. The CPU is an AMD Ryzen 9 9950X3D (Zen 5), pinned to the cores without the V-cache, 2027-01-01. Each number is the faster of two runs.
+`speed.cpp` times `styx::mem::set( dst, value, n )` and `set_stream` against the C runtime's memset and one `rep stosb`, from 16 bytes to 100 MiB. The CPU is an AMD Ryzen 9 9950X3D (Zen 5), pinned to the cores without the V-cache, 2027-01-01. Each number is the faster of two runs.
 
 ```sh
 python build.py explore mem-set-speed
@@ -40,10 +40,25 @@ The same length each time, 13 bytes past a 64-byte boundary. ns per call, memset
 | 16 MiB | 113,700 → 117,925 | 109,125 → 108,250 | 102,800 → 114,550 | 229,100 → 111,675 | 223,900 → 110,475 | 227,500 → 100,775 |
 | 100 MiB | 3,066,225 → 2,899,675 | 3,013,275 → 2,781,850 | 3,070,800 → 3,077,225 | 1,449,975 → 2,863,450 | 1,437,925 → 3,158,750 | 1,427,800 → 2,984,100 |
 
+## Past the cache
+
+`mem::set_stream` uses non-temporal stores. A plain store first reads the line it writes to from memory, and the line is written back later; a non-temporal one skips the read. µs per call at v4, lower is better, 13 bytes past a 64-byte boundary; the cores used have 32 MiB of L3:
+
+| size | memset, clang | memset, MSVC | `mem::set` | `mem::set_stream` |
+|---|---:|---:|---:|---:|
+| 1 MiB | 4.7 | 4.7 | 4.6 | 14.1 |
+| 16 MiB | 139.1 | 224.5 | 149.4 | 228.0 |
+| 32 MiB | 470.8 | 449.1 | 480.4 | 457.2 |
+| 48 MiB | 899.5 | 720.4 | 989.3 | 685.6 |
+| 64 MiB | 1,562.5 | 915.5 | 1,560.8 | 906.0 |
+| 100 MiB | 2,898.8 | 1,424.1 | 2,969.7 | 1,441.7 |
+
+It pays from 48 MiB, by 1.4 times there and 2 times at 100 MiB, and costs 1.5 to 3 times as much while the memory would still have fit. So the caller picks, as with `copy_stream`.
+
 ## Where memset stays ahead
 
 At v2 with clang from 64 bytes, by up to two times until the memory no longer fits the closest caches. Its memset uses wider registers than the 16 bytes that styx's v2 code may use; `mem::copy` has the same gap. MSVC's is ahead by up to a quarter, around 16 KiB.
 
-Beyond the last-level cache with MSVC, whose memset takes the same time as `rep stosb` there. On Zen 5 that bypasses the cache, which is twice as fast at 100 MiB and half as fast at 16 MiB, where the memory would still have fit. Which sizes those are depends on the machine, so `mem::set` doesn't choose it, as `mem::copy` doesn't.
+Beyond the last-level cache with MSVC, whose memset bypasses the cache by itself from a few MiB. That suits 100 MiB but makes 16 MiB, which would still have fit, about twice as slow. `mem::set` doesn't choose it, as which sizes those are depends on the machine; use `set_stream`.
 
 `rep stosb` takes a flat 1.5 ns up to about 128 bytes on this CPU, and 7 to 8 ns from 256. It isn't used: other CPUs are much slower with short ones.

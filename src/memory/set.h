@@ -8,11 +8,13 @@
 
 // styx::mem::set: every byte of a stretch of memory set to one value, without the standard library.
 //
-//   mem::set<Size>( dst, value )   Size bytes, known at compile time
-//   mem::set( dst, value, n )      n bytes, known at run time
+//   mem::set<Size>( dst, value )       Size bytes, known at compile time
+//   mem::set( dst, value, n )          n bytes, known at run time
+//   mem::set_stream( dst, value, n )   n bytes with non-temporal stores
 //
-// Both write registers as wide as the level has (copy_max_width, copy.h). The first lays them out
-// from the start as mem::copy<Size> does, without a branch, or calls the second from 256 bytes.
+// The first two write registers as wide as the level has (copy_max_width, copy.h). The first lays
+// them out from the start as mem::copy<Size> does, without a branch, or calls the second from 256
+// bytes.
 //
 // The second is built as the run-time mem::copy is. Below 256 bytes one branch per factor of 4 in n
 // picks blocks of 4, 16 or 64 bytes, and four blocks, overlapping where they meet, cover any n of
@@ -25,6 +27,12 @@
 // to call it is as fast to 4 times faster than clang's and 1.5 to 7 times faster than MSVC's, and
 // for one that repeats about the same. memset is up to twice as fast at v2 with clang, where its
 // registers are wider, and with MSVC beyond the last-level cache, which it then bypasses.
+//
+// set_stream is the large path with non-temporal stores, which bypass the cache: a plain store
+// first reads the line it writes to from memory. It is for more bytes than the last-level cache
+// holds (100 MiB with 32 MiB of it: twice as fast as plain stores) that aren't read soon; anything
+// that fits is slower with it. Which sizes those are depends on the machine, so set never picks it
+// itself.
 namespace styx {
   namespace mem {
     namespace set_detail {
@@ -59,6 +67,48 @@ namespace styx {
         if constexpr( W <= 8 ) {
           const uint64 word = value * uint64( 0x0101010101010101 );
           copy<W>( d, &word ); // the same whichever end the lowest byte is at
+        }
+      }
+
+      // piece with a non-temporal store; d aligned to W.
+      template <usize W>
+      STYX_FORCE_INLINE void stream_piece( unsigned char *d, unsigned char value ) {
+#if defined( VECMATH_HAS_AVX512 )
+        if constexpr( W == 64 ) {
+          _mm512_stream_si512(
+            reinterpret_cast<__m512i *>( d ), _mm512_set1_epi8( char( value ) )
+          );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_AVX )
+        if constexpr( W == 32 ) {
+          _mm256_stream_si256(
+            reinterpret_cast<__m256i *>( d ), _mm256_set1_epi8( char( value ) )
+          );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_SSE2 )
+        if constexpr( W == 16 ) {
+          _mm_stream_si128( reinterpret_cast<__m128i *>( d ), _mm_set1_epi8( char( value ) ) );
+          return;
+        }
+#endif
+#if defined( VECMATH_HAS_NEON ) && defined( __clang__ )
+        if constexpr( W == 16 ) {
+          __builtin_nontemporal_store( vdupq_n_u8( value ), reinterpret_cast<uint8x16_t *>( d ) );
+          return;
+        }
+#endif
+        piece<W>( d, value );
+      }
+      template <usize W, bool Stream>
+      STYX_FORCE_INLINE void body_piece( unsigned char *d, unsigned char value ) {
+        if constexpr( Stream ) {
+          stream_piece<W>( d, value );
+        } else {
+          piece<W>( d, value );
         }
       }
 
@@ -132,19 +182,27 @@ namespace styx {
       }
 
       // n of at least 4 registers.
-      STYX_NOINLINE inline void large( unsigned char *d, unsigned char value, usize n ) {
+      template <bool Stream>
+      STYX_NOINLINE void large( unsigned char *d, unsigned char value, usize n ) {
         constexpr usize W   = copy_max_width;
         unsigned char  *end = d + n;
         piece<W>( d, value );
         d += W - ( reinterpret_cast<usize>( d ) & ( W - 1 ) );
         for( ; usize( end - d ) >= 4 * W; d += 4 * W ) {
-          piece<W>( d, value );
-          piece<W>( d + W, value );
-          piece<W>( d + 2 * W, value );
-          piece<W>( d + 3 * W, value );
+          body_piece<W, Stream>( d, value );
+          body_piece<W, Stream>( d + W, value );
+          body_piece<W, Stream>( d + 2 * W, value );
+          body_piece<W, Stream>( d + 3 * W, value );
         }
         for( ; usize( end - d ) >= W; d += W ) {
-          piece<W>( d, value );
+          body_piece<W, Stream>( d, value );
+        }
+        if constexpr( Stream ) { // later stores must not be seen before the non-temporal ones
+#if defined( VECMATH_HAS_SSE2 )
+          _mm_sfence();
+#elif defined( VECMATH_HAS_NEON ) && ( defined( __clang__ ) || defined( __GNUC__ ) )
+          __asm__ volatile( "dmb ishst" ::: "memory" );
+#endif
         }
         piece<W>( end - W, value );
       }
@@ -159,7 +217,16 @@ namespace styx {
       }
 #endif
       if( n >= copy_large_min ) {
-        set_detail::large( d, value, n );
+        set_detail::large<false>( d, value, n );
+        return;
+      }
+      set_detail::short_n( d, value, n );
+    }
+
+    inline void set_stream( void *dst, uint8 value, usize n ) {
+      unsigned char *d = static_cast<unsigned char *>( dst );
+      if( n >= copy_large_min ) {
+        set_detail::large<true>( d, value, n );
         return;
       }
       set_detail::short_n( d, value, n );

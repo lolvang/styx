@@ -3,6 +3,7 @@
 //   memset    the C runtime's, for reference
 //   stosb     one rep stosb
 //   set       styx::mem::set
+//   stream    styx::mem::set_stream: non-temporal stores, past the cache
 //
 // Each is an out-of-line function, so every one pays the same call. The first table sets the same
 // memory again and again, aligned to 64 bytes and 13 bytes past that. The second takes each length
@@ -28,7 +29,11 @@ NOINL void kit_v_stosb( unsigned char *d, int value, usize n ) {
 }
 NOINL void kit_v_set( unsigned char *d, int value, usize n ) { mem::set( d, uint8( value ), n ); }
 
-const set_fn   variants[] = { kit_v_memset, kit_v_stosb, kit_v_set };
+NOINL void kit_v_stream( unsigned char *d, int value, usize n ) {
+  mem::set_stream( d, uint8( value ), n );
+}
+
+const set_fn   variants[] = { kit_v_memset, kit_v_stosb, kit_v_set, kit_v_stream };
 volatile usize the_size; // read at run time, so that no call sees a constant
 volatile int   the_value;
 
@@ -82,9 +87,10 @@ int main( int argc, char **argv ) {
   std::printf(
     "ns per call, lower is better; registers of %d bytes\n", int( mem::copy_max_width )
   );
-  std::printf( "%18s %10s %10s %10s\n", "bytes", "memset", "stosb", "set" );
-  const usize sizes[] = { 16,   32,   64,    100,   256,     512,      1024,
-                          2048, 4096, 16384, 65536, 1 << 20, 16 << 20, 100 << 20 };
+  std::printf( "%18s %10s %10s %10s %10s\n", "bytes", "memset", "stosb", "set", "stream" );
+  const usize sizes[] = { 16,       32,       64,       100,      256,      512,
+                          1024,     2048,     4096,     16384,    65536,    1 << 20,
+                          16 << 20, 32 << 20, 48 << 20, 64 << 20, 100 << 20 };
   for( usize offset : { 0, 13 } ) {
     for( usize n : sizes ) {
       if( !only_short ) {
