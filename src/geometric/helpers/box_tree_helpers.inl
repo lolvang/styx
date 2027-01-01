@@ -214,10 +214,24 @@ namespace styx {
 
       // ---- Making a tree of many at once ----
 
+      // The area of the box round all of items[0 .. n).
+      inline fp32 area_round( const uint32 *items, uint32 n, const axis_boxf *box ) {
+        axis_boxf all = empty_box();
+        for( uint32 i = 0; i < n; ++i ) {
+          all = joined( all, box[items[i]] );
+        }
+        return area_of( all );
+      }
+
+      // Items split in two: how many are in the first part, and the area of the box round each.
+      struct box_split {
+        uint32 first;
+        fp32   area[2];
+      };
+
       // Splits items[0 .. n) in two where the parts' areas times their numbers are least, of 15
       // planes across each axis, or 7 for a few items, or in the middle where all lie in one point.
-      // Returns how many are in the first part.
-      inline uint32 split_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
+      inline box_split split_boxes( uint32 *items, uint32 n, const axis_boxf *box ) {
         constexpr uint32 most_bins = 16;
         const uint32     bins      = n <= 16 ? 8 : most_bins;
         axis_boxf        centres   = empty_box(); // of twice the centres
@@ -248,49 +262,57 @@ namespace styx {
             ++in[k][j];
           }
         }
-        fp64   best = 0;
-        uint32 axis = 3, cut = 0;
+        box_split res  = {};
+        fp64      best = 0;
+        uint32    axis = 3, cut = 0;
         for( uint32 k = 0; k < 3; ++k ) {
           if( scale.a[k] == 0 ) {
             continue;
           }
+          fp32      area_after[most_bins];
           fp64      after[most_bins];
           axis_boxf all   = empty_box();
           uint32    count = 0;
           for( uint32 j = bins - 1; j > 0; --j ) {
             all = joined( all, bin[k][j] );
             count += in[k][j];
-            after[j] = fp64( area_of( all ) ) * count;
+            area_after[j] = area_of( all );
+            after[j]      = fp64( area_after[j] ) * count;
           }
           all   = empty_box();
           count = 0;
           for( uint32 j = 0; j + 1 < bins; ++j ) {
             all = joined( all, bin[k][j] );
             count += in[k][j];
-            const fp64 cost = fp64( area_of( all ) ) * count + after[j + 1];
+            const fp32 area = area_of( all );
+            const fp64 cost = fp64( area ) * count + after[j + 1];
             if( count > 0 && count < n && ( axis == 3 || cost < best ) ) {
-              best = cost;
-              axis = k;
-              cut  = j;
+              best        = cost;
+              axis        = k;
+              cut         = j;
+              res.area[0] = area;
+              res.area[1] = area_after[j + 1];
             }
           }
         }
         if( axis == 3 ) {
-          return n / 2;
+          res.first   = n / 2;
+          res.area[0] = area_round( items, res.first, box );
+          res.area[1] = area_round( items + res.first, n - res.first, box );
+          return res;
         }
         // without branches, which would go wrong half of the time
         const fp32 from = centres.lower.a[axis], by = scale.a[axis];
-        uint32     first = 0;
         for( uint32 i = 0; i < n; ++i ) {
           const axis_boxf &b = box[items[i]];
           const uint32     j = uint32( int32( ( b.lower.a[axis] + b.upper.a[axis] - from ) * by ) );
           const uint32     below = j <= cut ? 1 : 0;
-          const uint32     swap  = ( items[i] ^ items[first] ) & ( 0u - below );
+          const uint32     swap  = ( items[i] ^ items[res.first] ) & ( 0u - below );
           items[i] ^= swap;
-          items[first] ^= swap;
-          first += below;
+          items[res.first] ^= swap;
+          res.first += below;
         }
-        return first;
+        return res;
       }
 
       // Where the parts of a node's items begin, and the last one ends. There may be fewer than 8:
@@ -308,11 +330,7 @@ namespace styx {
       // many they are. Else each would lie among small ones further down, whose nodes' boxes it
       // would stretch. It stops when the others fit in one node.
       inline uint32 large_first( uint32 *items, uint32 n, const axis_boxf *box ) {
-        axis_boxf all = empty_box();
-        for( uint32 i = 0; i < n; ++i ) {
-          all = joined( all, box[items[i]] );
-        }
-        const fp32 limit = large_part * area_of( all );
+        const fp32 limit = large_part * area_round( items, n, box );
         uint32     count = 0;
         while( count < most_large && n - count > 8 ) {
           uint32 which = count;
@@ -352,20 +370,15 @@ namespace styx {
           if( which == 8 ) {
             break;
           }
-          const uint32 start = p.start[which];
-          const uint32 first = split_boxes( items + start, p.start[which + 1] - start, box );
+          const uint32    start = p.start[which];
+          const box_split split = split_boxes( items + start, p.start[which + 1] - start, box );
           for( uint32 i = count; i > which; --i ) {
             p.start[i + 1] = p.start[i];
             area[i]        = area[i - 1];
           }
-          p.start[which + 1] = start + first;
-          for( uint32 i = which; i < which + 2; ++i ) {
-            axis_boxf all = empty_box();
-            for( uint32 k = p.start[i]; k < p.start[i + 1]; ++k ) {
-              all = joined( all, box[items[k]] );
-            }
-            area[i] = area_of( all );
-          }
+          p.start[which + 1] = start + split.first;
+          area[which]        = split.area[0];
+          area[which + 1]    = split.area[1];
         }
         return p;
       }
