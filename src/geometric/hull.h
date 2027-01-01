@@ -413,8 +413,8 @@ namespace styx {
     // whose number is the report's build_points. With measure_error the error is against the
     // whole input; the overshoot is 0, or with a covering Quickhull (hull_cover) the cover's own
     // overshoot against the support points' hull, which is at least the true one. The layouts
-    // and memory are as the Quickhull overloads'; scratch also takes about 36 bytes per
-    // direction and 1 byte per input point, given back.
+    // and memory are as the Quickhull overloads'; scratch also takes 25 bytes per input
+    // point and 32 per point found, given back.
     struct support_sample_options {
       uint32            steps = 2; // the cube's half side, 1 to 64: 98 directions
       quickhull_options quickhull; // the support points' hull; its measure_error is unused

@@ -38369,8 +38369,8 @@ namespace styx {
     // whose number is the report's build_points. With measure_error the error is against the
     // whole input; the overshoot is 0, or with a covering Quickhull (hull_cover) the cover's own
     // overshoot against the support points' hull, which is at least the true one. The layouts
-    // and memory are as the Quickhull overloads'; scratch also takes about 36 bytes per
-    // direction and 1 byte per input point, given back.
+    // and memory are as the Quickhull overloads'; scratch also takes 25 bytes per input
+    // point and 32 per point found, given back.
     struct support_sample_options {
       uint32            steps = 2; // the cube's half side, 1 to 64: 98 directions
       quickhull_options quickhull; // the support points' hull; its measure_error is unused
@@ -44362,56 +44362,33 @@ namespace styx {
 
       // The directions are the integer vectors (i, j, k) with the largest of |i|, |j|, |k| equal
       // to `steps`: the surface of a cube, 24 steps^2 + 2 of them. They are not normalised: a
-      // direction's length doesn't change which point is furthest along it. One pass over the
-      // points keeps, for every direction, the furthest point so far (the first on a tie).
+      // direction's length doesn't change which point is furthest along it.
       inline ss_points ss_sample(
         const vec3 *points, usize n, uint32 steps, mem::arena_ref scratch
       ) {
+        fp64  *x     = scratch.push_array<fp64>( n );
+        fp64  *y     = scratch.push_array<fp64>( n );
+        fp64  *z     = scratch.push_array<fp64>( n );
+        uint8 *taken = scratch.push_array_zeroed<uint8>( n );
+        for( usize i = 0; i < n; ++i ) {
+          x[i] = points[i].x;
+          y[i] = points[i].y;
+          z[i] = points[i].z;
+        }
         const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
-        const uint32 count = 24 * s * s + 2;
-        fp64        *dx    = scratch.push_array<fp64>( count );
-        fp64        *dy    = scratch.push_array<fp64>( count );
-        fp64        *dz    = scratch.push_array<fp64>( count );
-        fp64        *best  = scratch.push_array<fp64>( count );
-        uint32      *pick  = scratch.push_array<uint32>( count );
         const int32  side  = int32( s );
-        uint32       d     = 0;
+        uint32       found = 0;
         for( int32 i = -side; i <= side; ++i ) {
           for( int32 j = -side; j <= side; ++j ) {
             for( int32 k = -side; k <= side; ++k ) {
               if( i == -side || i == side || j == -side || j == side || k == -side || k == side ) {
-                dx[d] = fp64( i );
-                dy[d] = fp64( j );
-                dz[d] = fp64( k );
-                ++d;
+                const vec3   d    = vec3( fp64( i ), fp64( j ), fp64( k ) );
+                const uint32 pick = batch::furthest_along( x, y, z, n, d );
+                found += taken[pick] == 0 ? 1 : 0;
+                taken[pick] = 1;
               }
             }
           }
-        }
-        for( uint32 k = 0; k < count; ++k ) {
-          best[k] = dx[k] * points[0].x + dy[k] * points[0].y + dz[k] * points[0].z;
-          pick[k] = 0;
-        }
-        for( usize i = 1; i < n; ++i ) {
-          const fp64   px = points[i].x, py = points[i].y, pz = points[i].z;
-          const uint32 at = uint32( i );
-          for( uint32 k = 0; k < count; ++k ) {
-            const fp64 h = dx[k] * px + dy[k] * py + dz[k] * pz;
-            if( h > best[k] ) {
-              best[k] = h;
-              pick[k] = at;
-            }
-          }
-        }
-        // Each picked point once, in input order.
-        uint8 *taken = scratch.push_array<uint8>( n );
-        for( usize i = 0; i < n; ++i ) {
-          taken[i] = 0;
-        }
-        uint32 found = 0;
-        for( uint32 k = 0; k < count; ++k ) {
-          found += taken[pick[k]] == 0 ? 1 : 0;
-          taken[pick[k]] = 1;
         }
         ss_points r = { scratch.push_array<vec3>( found ), 0 };
         for( usize i = 0; i < n; ++i ) {
