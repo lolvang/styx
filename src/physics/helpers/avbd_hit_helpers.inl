@@ -223,7 +223,8 @@ namespace styx {
       inline fp64 couple_arm( const avbd_contact &c, int k ) {
         fp64 lever = 0;
         for( uint32 i = 0; i < c.count; ++i ) {
-          lever += k == 0 ? c.lever[i] : c.rolling * std::fmin( c.lever[i], rolling_reach );
+          lever +=
+            k == 0 ? c.point[i].lever : c.rolling * std::fmin( c.point[i].lever, rolling_reach );
         }
         return c.friction * lever / c.count;
       }
@@ -264,11 +265,11 @@ namespace styx {
         out.drag[1] = std::fmin( std::fmax( along1, -most ), most );
         fp64 lambda = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
-          lambda += c.push[k].lambda;
+          lambda += c.point[k].push.lambda;
         }
         for( uint32 k = 0; k < c.count; ++k ) {
-          out.push[k] = out.all * ( lambda < 0 ? c.push[k].lambda / lambda : 1.0 / c.count );
-          push_pair( a, b, c.normal, c.turn[k][0], c.turn[k][1], out.push[k] );
+          out.push[k] = out.all * ( lambda < 0 ? c.point[k].push.lambda / lambda : 1.0 / c.count );
+          push_pair( a, b, c.normal, c.point[k].turn[0], c.point[k].turn[1], out.push[k] );
         }
         for( int k = 0; k < 2; ++k ) {
           push_pair( a, b, c.tangent[k], c.slide[k][0], c.slide[k][1], out.drag[k] );
@@ -287,9 +288,9 @@ namespace styx {
         impulse_sum out = { vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), 0 };
         for( uint32 k = 0; k < c.count; ++k ) {
           out.push = out.push + c.normal * g.push[k];
-          out.on_a = out.on_a + c.turn[k][0] * g.push[k];
-          out.on_b = out.on_b + c.turn[k][1] * g.push[k];
-          out.gaps += g.push[k] * std::fmax( c.push[k].c0, 0.0 ) / h;
+          out.on_a = out.on_a + c.point[k].turn[0] * g.push[k];
+          out.on_b = out.on_b + c.point[k].turn[1] * g.push[k];
+          out.gaps += g.push[k] * std::fmax( c.point[k].push.c0, 0.0 ) / h;
         }
         for( int k = 0; k < 2; ++k ) {
           out.push = out.push + c.tangent[k] * g.drag[k];
@@ -416,8 +417,8 @@ namespace styx {
           }
         }
         for( uint32 k = 0; k < c.count; ++k ) {
-          const vec3 &ja = c.turn[k][0], &jb = c.turn[k][1];
-          const fp64  gap    = std::fmax( c.push[k].c0, 0.0 );
+          const vec3 &ja = c.point[k].turn[0], &jb = c.point[k].turn[1];
+          const fp64  gap    = std::fmax( c.point[k].push.c0, 0.0 );
           const fp64  speed  = row_speed( a, b, c.normal, ja, jb ) + gap / h;
           const fp64  pushed = std::fmax( g.push[k] - effective_mass( a, b, ja, jb ) * speed, 0.0 );
           push_pair( a, b, c.normal, ja, jb, pushed - g.push[k] );
@@ -491,7 +492,7 @@ namespace styx {
           avbd_contact &c  = shape[q];
           set_shape( c, w, points_of( w.contacts, points, at ), st, at );
           for( uint32 k = 0; k < c.count; ++k ) {
-            c.push[k].lambda = memory[at].point[k].lambda_n;
+            c.point[k].push.lambda = memory[at].point[k].lambda_n;
           }
           held[q]        = share_force( w, c, s.forces[pair[q]], afresh, h );
           held[q].record = q;

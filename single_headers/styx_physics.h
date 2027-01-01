@@ -59623,6 +59623,14 @@ namespace styx {
         fp64 penalty[2], ramp[2], most[2];
       };
 
+      // What a pass reads of a contact's point.
+      struct avbd_point {
+        vec3      turn[2]; // the normal's angular Jacobian per side
+        avbd_line push;
+        fp64      last;  // its force at the end of last step, 0 or more, less when sliding
+        fp64      lever; // its distance from the friction centre
+      };
+
       // A touching pair, for the bodies that are solved one at a time; those in lanes are built
       // straight from the contacts (avbd_wide_helpers.inl). Its points' normals, two tangents and
       // the twist at the friction centre, and the rolling resistance, the relative rotation about
@@ -59635,20 +59643,15 @@ namespace styx {
         uint32 pair;  // where it is stored back
         // the bounds from the points' pushes: the tangents', the twist's and the rolling's, 0 or
         // more
-        fp64 bound_t, bound_w, bound_r;
-        fp64 friction, rolling;
-        vec3 normal; // from B towards A
-        vec3 tangent[2];
-        vec3 turn[geometric::manifold_point_room][2]; // the normals' angular Jacobians per side
-        vec3 slide[2][2];                             // the tangents'
-        avbd_line push[geometric::manifold_point_room];
-        avbd_line drag[2];
-        avbd_line twist;
-        avbd_line roll[2];
-        fp64 last[geometric::manifold_point_room];  // each point's whole normal force at the end of
-                                                    // last step, 0 or more, less when sliding
-        fp64 lever[geometric::manifold_point_room]; // each point's distance from the friction
-                                                    // centre
+        fp64       bound_t, bound_w, bound_r;
+        fp64       friction, rolling;
+        vec3       normal; // from B towards A
+        vec3       tangent[2];
+        vec3       slide[2][2]; // the tangents' angular Jacobians per side
+        avbd_line  drag[2];
+        avbd_line  twist;
+        avbd_line  roll[2];
+        avbd_point point[geometric::manifold_point_room];
         // what only the step's start and even_velocities read
         vec3 arm_a[geometric::manifold_point_room]; // the points from the centres of mass, world
         vec3 arm_b[geometric::manifold_point_room];
@@ -59686,11 +59689,11 @@ namespace styx {
       inline void set_friction_bounds( avbd_contact &c ) {
         fp64 total = 0, twist = 0, rolling = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
-          const fp64 lambda = c.push[k].lambda;
-          const fp64 push   = lambda < 0 ? std::fmax( -lambda, c.last[k] ) : 0;
+          const fp64 lambda = c.point[k].push.lambda;
+          const fp64 push   = lambda < 0 ? std::fmax( -lambda, c.point[k].last ) : 0;
           total += push;
-          twist += push * c.lever[k];
-          rolling += push * std::fmin( c.lever[k], rolling_reach );
+          twist += push * c.point[k].lever;
+          rolling += push * std::fmin( c.point[k].lever, rolling_reach );
         }
         c.bound_t = c.friction * total;
         c.bound_w = c.friction * twist;
@@ -59719,9 +59722,9 @@ namespace styx {
       inline fp64 gap_of(
         const avbd_contact &c, uint32 k, const pair_move &m, fp64 along, fp64 left
       ) {
-        const fp64 c0 = c.push[k].c0;
-        return c0 - left * std::fmin( c0, 0.0 ) + along + dot( c.turn[k][0], m.turned_a ) +
-               dot( c.turn[k][1], m.turned_b );
+        const fp64 c0 = c.point[k].push.c0;
+        return c0 - left * std::fmin( c0, 0.0 ) + along + dot( c.point[k].turn[0], m.turned_a ) +
+               dot( c.point[k].turn[1], m.turned_b );
       }
 
       // The friction lines' values: the slide along the tangents, the twist, the roll about them,
@@ -59764,7 +59767,7 @@ namespace styx {
         const pair_move m     = move_of( st, c );
         const fp64      along = dot( c.normal, m.moved );
         for( uint32 k = 0; k < c.count; ++k ) {
-          avbd_line &l   = c.push[k];
+          avbd_line &l   = c.point[k].push;
           const fp64 gap = gap_of( c, k, m, along, o.tuning.overlap_left );
           l.lambda = std::fmin( std::fmin( l.penalty[0], l.penalty[1] ) * gap + l.lambda, 0.0 );
           if( l.lambda < 0 ) {
@@ -59854,16 +59857,16 @@ namespace styx {
           c.arm_b[k]                            = mp.point_b - st.position[p.b];
           out.a                                 = out.a + ( c.arm_a[k] - half );
           out.b                                 = out.b + ( c.arm_b[k] + half );
-          c.turn[k][0]                          = cross( c.arm_a[k], n );
-          c.turn[k][1]                          = -cross( c.arm_b[k], n );
-          c.push[k].c0                          = mp.distance;
+          c.point[k].turn[0]                    = cross( c.arm_a[k], n );
+          c.point[k].turn[1]                    = -cross( c.arm_b[k], n );
+          c.point[k].push.c0                    = mp.distance;
         }
         centre = centre / fp64( c.count );
         out.a  = out.a / fp64( c.count );
         out.b  = out.b / fp64( c.count );
         for( uint32 k = 0; k < c.count; ++k ) {
-          const vec3 d = mid[k] - centre;
-          c.lever[k]   = len( d - n * dot( d, n ) );
+          const vec3 d     = mid[k] - centre;
+          c.point[k].lever = len( d - n * dot( d, n ) );
         }
         for( int i = 0; i < 2; ++i ) {
           c.slide[i][0] = cross( out.a, c.tangent[i] );
@@ -59886,11 +59889,12 @@ namespace styx {
         for( uint32 k = 0; k < c.count; ++k ) {
           const avbd_point_memory &s = memory.point[k];
           c.approach[k]              = dot( n, ba.velocity - bb.velocity ) +
-                                       dot( c.turn[k][0], ba.angular_velocity ) +
-                                       dot( c.turn[k][1], bb.angular_velocity );
-          c.last[k]                  = s.push;
-          c.push[k] =
-            line_of( c.push[k].c0, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push );
+                                       dot( c.point[k].turn[0], ba.angular_velocity ) +
+                                       dot( c.point[k].turn[1], bb.angular_velocity );
+          c.point[k].last            = s.push;
+          c.point[k].push            = line_of(
+            c.point[k].push.c0, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push
+          );
         }
         const avbd_friction_memory &held = memory.friction;
         const fp64 keep_roll             = c.rolling > 0 ? keep : 0; // none once nothing resists it
@@ -59912,7 +59916,7 @@ namespace styx {
         const fp64 speed = len( slip - n * dot( slip, n ) );
         const fp64 fade  = 2 - speed / o.tuning.slide_speed;
         for( uint32 k = 0; k < c.count; ++k ) {
-          c.last[k] *= std::fmin( std::fmax( fade, 0.0 ), 1.0 );
+          c.point[k].last *= std::fmin( std::fmax( fade, 0.0 ), 1.0 );
         }
         set_friction_bounds( c );
       }
@@ -59920,7 +59924,7 @@ namespace styx {
       // Whether a pair hits: one of its points closes this step at more than impact_speed.
       inline bool hits( const avbd_contact &c, fp64 impact_speed, fp64 h ) {
         for( uint32 k = 0; k < c.count; ++k ) {
-          if( c.approach[k] + std::fmax( c.push[k].c0, 0.0 ) / h < -impact_speed ) {
+          if( c.approach[k] + std::fmax( c.point[k].push.c0, 0.0 ) / h < -impact_speed ) {
             return true;
           }
         }
@@ -59993,7 +59997,7 @@ namespace styx {
         const pair_move m     = move_of( st, c );
         const fp64      along = dot( c.normal, m.moved );
         for( uint32 k = 0; k < c.count; ++k ) {
-          const avbd_line   &l = c.push[k];
+          const avbd_line   &l = c.point[k].push;
           avbd_point_memory &s = to.point[k];
           // the whole push, with what the last iteration's stiffness carried
           const fp64 stiff = std::fmax( l.penalty[0], l.penalty[1] );
@@ -60158,8 +60162,8 @@ namespace styx {
           fp64       k_all = 0, f_all = 0;
           vec3       lever( 0, 0, 0 ); // the sum of k ja
           for( uint32 i = 0; i < c.count; ++i ) {
-            const avbd_line &l  = c.push[i];
-            const vec3       ja = c.turn[i][side];
+            const avbd_line &l  = c.point[i].push;
+            const vec3       ja = c.point[i].turn[side];
             const fp64       k  = stiffness_at( l, side, within );
             const fp64       f =
               std::fmin( k * gap_of( c, i, m, along, t.overlap_left ) + l.lambda, 0.0 );
@@ -60973,7 +60977,8 @@ namespace styx {
         coupled_lines out;
         out.count = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
-          out.line[out.count++] = coupled_of( c.push[k], c.normal, c.turn[k][0], c.turn[k][1] );
+          out.line[out.count++] =
+            coupled_of( c.point[k].push, c.normal, c.point[k].turn[0], c.point[k].turn[1] );
         }
         if( grips( c ) ) {
           for( int i = 0; i < 2; ++i ) {
@@ -61938,7 +61943,8 @@ namespace styx {
       inline fp64 couple_arm( const avbd_contact &c, int k ) {
         fp64 lever = 0;
         for( uint32 i = 0; i < c.count; ++i ) {
-          lever += k == 0 ? c.lever[i] : c.rolling * std::fmin( c.lever[i], rolling_reach );
+          lever +=
+            k == 0 ? c.point[i].lever : c.rolling * std::fmin( c.point[i].lever, rolling_reach );
         }
         return c.friction * lever / c.count;
       }
@@ -61979,11 +61985,11 @@ namespace styx {
         out.drag[1] = std::fmin( std::fmax( along1, -most ), most );
         fp64 lambda = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
-          lambda += c.push[k].lambda;
+          lambda += c.point[k].push.lambda;
         }
         for( uint32 k = 0; k < c.count; ++k ) {
-          out.push[k] = out.all * ( lambda < 0 ? c.push[k].lambda / lambda : 1.0 / c.count );
-          push_pair( a, b, c.normal, c.turn[k][0], c.turn[k][1], out.push[k] );
+          out.push[k] = out.all * ( lambda < 0 ? c.point[k].push.lambda / lambda : 1.0 / c.count );
+          push_pair( a, b, c.normal, c.point[k].turn[0], c.point[k].turn[1], out.push[k] );
         }
         for( int k = 0; k < 2; ++k ) {
           push_pair( a, b, c.tangent[k], c.slide[k][0], c.slide[k][1], out.drag[k] );
@@ -62002,9 +62008,9 @@ namespace styx {
         impulse_sum out = { vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), vec3( 0, 0, 0 ), 0 };
         for( uint32 k = 0; k < c.count; ++k ) {
           out.push = out.push + c.normal * g.push[k];
-          out.on_a = out.on_a + c.turn[k][0] * g.push[k];
-          out.on_b = out.on_b + c.turn[k][1] * g.push[k];
-          out.gaps += g.push[k] * std::fmax( c.push[k].c0, 0.0 ) / h;
+          out.on_a = out.on_a + c.point[k].turn[0] * g.push[k];
+          out.on_b = out.on_b + c.point[k].turn[1] * g.push[k];
+          out.gaps += g.push[k] * std::fmax( c.point[k].push.c0, 0.0 ) / h;
         }
         for( int k = 0; k < 2; ++k ) {
           out.push = out.push + c.tangent[k] * g.drag[k];
@@ -62131,8 +62137,8 @@ namespace styx {
           }
         }
         for( uint32 k = 0; k < c.count; ++k ) {
-          const vec3 &ja = c.turn[k][0], &jb = c.turn[k][1];
-          const fp64  gap    = std::fmax( c.push[k].c0, 0.0 );
+          const vec3 &ja = c.point[k].turn[0], &jb = c.point[k].turn[1];
+          const fp64  gap    = std::fmax( c.point[k].push.c0, 0.0 );
           const fp64  speed  = row_speed( a, b, c.normal, ja, jb ) + gap / h;
           const fp64  pushed = std::fmax( g.push[k] - effective_mass( a, b, ja, jb ) * speed, 0.0 );
           push_pair( a, b, c.normal, ja, jb, pushed - g.push[k] );
@@ -62206,7 +62212,7 @@ namespace styx {
           avbd_contact &c  = shape[q];
           set_shape( c, w, points_of( w.contacts, points, at ), st, at );
           for( uint32 k = 0; k < c.count; ++k ) {
-            c.push[k].lambda = memory[at].point[k].lambda_n;
+            c.point[k].push.lambda = memory[at].point[k].lambda_n;
           }
           held[q]        = share_force( w, c, s.forces[pair[q]], afresh, h );
           held[q].record = q;
@@ -64235,9 +64241,9 @@ namespace styx {
           ramp[geometric::manifold_point_room + 8];
         uint32 count = 0;
         for( uint32 k = 0; k < c.count; ++k, ++count ) {
-          line[count]    = &c.push[k];
-          turn[0][count] = &c.turn[k][0];
-          turn[1][count] = &c.turn[k][1];
+          line[count]    = &c.point[k].push;
+          turn[0][count] = &c.point[k].turn[0];
+          turn[1][count] = &c.point[k].turn[1];
           moves[count]   = 1;
           begin[count]   = o.tuning.normal_start;
           ramp[count]    = o.tuning.ramp;
@@ -65886,7 +65892,7 @@ namespace styx {
       // two in a row doubled, more the more uneven they are (avbd_tuning).
       inline void even_out( avbd_contact &c, const avbd_tuning &t ) {
         for( uint32 k = 0; k < c.count; ++k ) {
-          avbd_line &l = c.push[k];
+          avbd_line &l = c.point[k].push;
           const fp64 a = l.ramp[0], b = l.ramp[1];
           const fp64 low = std::fmin( a, b ), high = std::fmax( a, b );
           if( !( high > t.uneven_from * low ) ) {

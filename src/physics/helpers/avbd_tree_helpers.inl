@@ -35,7 +35,8 @@ namespace styx {
         coupled_lines out;
         out.count = 0;
         for( uint32 k = 0; k < c.count; ++k ) {
-          out.line[out.count++] = coupled_of( c.push[k], c.normal, c.turn[k][0], c.turn[k][1] );
+          out.line[out.count++] =
+            coupled_of( c.point[k].push, c.normal, c.point[k].turn[0], c.point[k].turn[1] );
         }
         if( grips( c ) ) {
           for( int i = 0; i < 2; ++i ) {

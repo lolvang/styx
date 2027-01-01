@@ -1309,7 +1309,7 @@ namespace styx {
             const help::wide_line_rest<F> *rests[5] =
               { &p.drag_rest[0], &p.drag_rest[1], &p.twist_rest, &p.roll_rest[0], &p.roll_rest[1] };
             for( uint32 k = 0; k < 5 + c.count; ++k ) {
-              const help::avbd_line         &want = k < 5 ? *one[k] : c.push[k - 5];
+              const help::avbd_line         &want = k < 5 ? *one[k] : c.point[k - 5].push;
               const help::wide_line<F>      &got  = k < 5 ? *lanes[k] : push[k - 5].line;
               const help::wide_line_rest<F> &rest = k < 5 ? *rests[k] : push_rest[k - 5].line;
               const fp64 share = k < 5 ? slid : want.c0 < 0 ? 1 - o.tuning.overlap_left : 1;
@@ -1326,10 +1326,10 @@ namespace styx {
               );
             }
             for( uint32 k = 0; k < c.count; ++k ) {
-              worst = std::fmax( worst, off_by( push[k].turn_own, i, c.turn[k][b] ) );
-              worst = std::fmax( worst, off_by( push[k].turn_other, i, c.turn[k][1 - b] ) );
-              worst = std::fmax( worst, off_by( lane( push_rest[k].last, i ), c.last[k] ) );
-              worst = std::fmax( worst, off_by( lane( push_rest[k].lever, i ), c.lever[k] ) );
+              worst = std::fmax( worst, off_by( push[k].turn_own, i, c.point[k].turn[b] ) );
+              worst = std::fmax( worst, off_by( push[k].turn_other, i, c.point[k].turn[1 - b] ) );
+              worst = std::fmax( worst, off_by( lane( push_rest[k].last, i ), c.point[k].last ) );
+              worst = std::fmax( worst, off_by( lane( push_rest[k].lever, i ), c.point[k].lever ) );
             }
             for( int x = 0; x < 2; ++x ) {
               worst = std::fmax( worst, off_by( p.tangent[x], i, c.tangent[x] * sign ) );

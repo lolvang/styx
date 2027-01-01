@@ -128,7 +128,7 @@ namespace styx {
       // two in a row doubled, more the more uneven they are (avbd_tuning).
       inline void even_out( avbd_contact &c, const avbd_tuning &t ) {
         for( uint32 k = 0; k < c.count; ++k ) {
-          avbd_line &l = c.push[k];
+          avbd_line &l = c.point[k].push;
           const fp64 a = l.ramp[0], b = l.ramp[1];
           const fp64 low = std::fmin( a, b ), high = std::fmax( a, b );
           if( !( high > t.uneven_from * low ) ) {

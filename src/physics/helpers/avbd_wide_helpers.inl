@@ -234,9 +234,9 @@ namespace styx {
           ramp[geometric::manifold_point_room + 8];
         uint32 count = 0;
         for( uint32 k = 0; k < c.count; ++k, ++count ) {
-          line[count]    = &c.push[k];
-          turn[0][count] = &c.turn[k][0];
-          turn[1][count] = &c.turn[k][1];
+          line[count]    = &c.point[k].push;
+          turn[0][count] = &c.point[k].turn[0];
+          turn[1][count] = &c.point[k].turn[1];
           moves[count]   = 1;
           begin[count]   = o.tuning.normal_start;
           ramp[count]    = o.tuning.ramp;

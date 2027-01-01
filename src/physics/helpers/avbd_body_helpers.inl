@@ -46,8 +46,8 @@ namespace styx {
           fp64       k_all = 0, f_all = 0;
           vec3       lever( 0, 0, 0 ); // the sum of k ja
           for( uint32 i = 0; i < c.count; ++i ) {
-            const avbd_line &l  = c.push[i];
-            const vec3       ja = c.turn[i][side];
+            const avbd_line &l  = c.point[i].push;
+            const vec3       ja = c.point[i].turn[side];
             const fp64       k  = stiffness_at( l, side, within );
             const fp64       f =
               std::fmin( k * gap_of( c, i, m, along, t.overlap_left ) + l.lambda, 0.0 );
