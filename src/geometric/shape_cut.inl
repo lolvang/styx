@@ -38,11 +38,13 @@ namespace styx {
       helpers::shape_cutter    c     = helpers::make_cutter( s, options );
       const hull_plane         other = { -plane.normal, -plane.offset };
       const helpers::shape_cut below = helpers::cut_shape( c, &plane, 1, scratch );
-      const helpers::shape_cut above = helpers::cut_shape( c, &other, 1, scratch );
-      if( below.left && above.left ) {
-        r.below = helpers::finish_piece( c, below, out, scratch );
-        r.above = helpers::finish_piece( c, above, out, scratch );
-        r.cut   = true;
+      if( below.left ) {
+        const helpers::shape_cut above = helpers::cut_shape( c, &other, 1, scratch );
+        if( above.left ) {
+          r.below = helpers::finish_piece( c, below, out, scratch );
+          r.above = helpers::finish_piece( c, above, out, scratch );
+          r.cut   = true;
+        }
       }
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // in one arena the pieces lie above it

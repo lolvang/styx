@@ -346,11 +346,12 @@ namespace styx {
         shape             placed; // as given
         shape             local;  // the same at the origin, unturned
         shape_cut_options options;
-        fp64              keep;  // the rounding the pieces keep
-        fp64              on;    // how close to a plane counts as on it
-        uint32            parts; // shape_parts, from which the planes are numbered
-        bool              open;  // whether `whole` is made
-        cut_faces         whole; // the core's faces, whose sources are its parts
+        fp64              keep;     // the rounding the pieces keep
+        fp64              on;       // how close to a plane counts as on it
+        uint32            parts;    // shape_parts, from which the planes are numbered
+        bool              straight; // whether some planes leave it the kind it is (straight_axis)
+        bool              open;     // whether `whole` is made
+        cut_faces         whole;    // the core's faces, whose sources are its parts
       };
 
       // A piece before it is finished: still the kind it was, or faces.
@@ -363,17 +364,16 @@ namespace styx {
       };
 
       inline shape_cutter make_cutter( const shape &s, const shape_cut_options &options ) {
-        shape_cutter c   = { s, s, options, 0, 0, shape_parts( s.core ), false, {} };
-        c.local.position = vec3( 0, 0, 0 );
-        c.local.rotation = quat::identity();
-        c.keep           = core_is_solid( s.core ) ? s.core.radius : 0;
-        c.on             = 2e-6 * core_reach( s.core );
-        if( c.keep == 0 ) {
-          c.on = 2e-6 * bound_of( s.core );
-        }
-        if( s.core.type == shape_hull ) {
-          c.on = hull_cut_width( *s.core.params.hull.data );
-        }
+        const shape_type type  = s.core.type;
+        const bool       solid = core_is_solid( s.core );
+        shape_cutter     c     = { s, s, options, 0, 0, shape_parts( s.core ), false, false, {} };
+        c.local.position       = vec3( 0, 0, 0 );
+        c.local.rotation       = quat::identity();
+        c.keep                 = solid ? s.core.radius : 0;
+        c.on = type == shape_hull ? hull_cut_width( *s.core.params.hull.data ) :
+                                    2e-6 * ( core_reach( s.core ) + ( solid ? 0 : s.core.radius ) );
+        c.straight =
+          solid && ( type == shape_box || type == shape_cylinder || type == shape_frustum );
         return c;
       }
 
@@ -412,21 +412,19 @@ namespace styx {
       // The axis a plane cuts straight across, on which its cut leaves a shape of the same kind:
       // 0, 1 or 2, or 3 for none.
       inline uint32 straight_axis( const shape_cutter &c, const vec3 &n ) {
-        const shape_type type  = c.local.core.type;
-        const fp64       reach = 2 * core_reach( c.local.core );
-        if( !core_is_solid( c.local.core ) ) {
+        if( !c.straight ) {
           return 3;
         }
-        if( type == shape_box && sqrt( n.y * n.y + n.z * n.z ) * reach <= c.on ) {
+        // Turned from the axis by so little that it strays by c.on at most over the shape.
+        constexpr fp64 most = 1e-6 * 1e-6;
+        const bool     box  = c.local.core.type == shape_box;
+        if( box && n.y * n.y + n.z * n.z <= most ) {
           return 0;
         }
-        if(
-          ( type == shape_box || type == shape_cylinder || type == shape_frustum ) &&
-          sqrt( n.x * n.x + n.z * n.z ) * reach <= c.on
-        ) {
+        if( n.x * n.x + n.z * n.z <= most ) {
           return 1;
         }
-        return type == shape_box && sqrt( n.x * n.x + n.y * n.y ) * reach <= c.on ? 2 : 3;
+        return box && n.x * n.x + n.y * n.y <= most ? 2 : 3;
       }
 
       // What a straight cut leaves of a shape that is still a box, cylinder or frustum. A side
@@ -525,7 +523,7 @@ namespace styx {
         // The straight cuts first, whatever their order: the shape stays the kind it is, and
         // the other planes have less to cut, or miss what is left.
         bool shorter = false;
-        for( uint32 i = 0; i < count && r.left; ++i ) {
+        for( uint32 i = 0; c.straight && i < count && r.left; ++i ) {
           const hull_plane p    = plane_of_core( c, planes[i] );
           const uint32     axis = straight_axis( c, p.normal );
           if( axis < 3 ) {
