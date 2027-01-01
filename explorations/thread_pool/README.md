@@ -456,6 +456,23 @@ better.
 **A semaphore is the best way to wake many**, as one call wakes them all. When the first thread
 wakes the rest, the caller goes on after 1.5 us.
 
+**But one semaphore can't choose whom it wakes** (added 2027-01-01). A loop for 4 of 16 threads had
+to wake all, and the 12 others looked for work for 50 us before they slept again. Since then each
+thread of the library's pool has a semaphore of its own, and a loop wakes those with a part:
+
+| After a sleep, pieces of 20 us | one semaphore, us | one each, us |
+|---|---:|---:|
+| 4 pieces, on 4 of 16 threads | 41 | 32 |
+| 8 pieces, on 8 of 16 | 44 | 37 |
+| 16 pieces, on all 16 | 45 | 45 |
+| 64 pieces, on all 16 | 106 | 107 |
+
+Legend: median us per loop, the mean of two runs; lower is better. The CPU time of all threads
+together goes from some 740 to 240 us per loop on 4 threads.
+
+Each thread that wakes wakes four more. With two each, waking all 16 took some 10% longer, and the
+same when the first wakes all the others, as that is then a call for each.
+
 **Starting a thread takes 70 to 85 us with all three**: `std::thread`, `_beginthreadex` and
 `CreateThread`. The first two use the third.
 

@@ -219,8 +219,14 @@ namespace {
         thr::keep_awake( p, on );
       }
     }
-    uint32 sleeping() { return p.sleepers.load(); }
-    void   loop( const loop_data &d, uint32 count, uint32 least ) {
+    uint32 sleeping() {
+      uint32 n = 0;
+      for( uint64 left = p.dozing.load(); left != 0; left &= left - 1 ) {
+        ++n;
+      }
+      return n;
+    }
+    void loop( const loop_data &d, uint32 count, uint32 least ) {
       const uint32 grain = std::max( least, count / ( p.threads * pieces ) );
       thr::run_pieces( p.outside, do_items<thr::worker>, d, count, grain );
     }

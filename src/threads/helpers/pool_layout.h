@@ -89,9 +89,11 @@ namespace styx {
         uint64 older; // as in a box
       };
 
-      // What each thread has to itself, but for `bed`, which others wake it with.
+      // What each thread has to itself, but for `bed` and `gate`, which others wake it with.
       struct alignas( 64 ) seat {
-        os::semaphore bed; // where it sleeps when it waits for a job
+        os::semaphore bed;     // where it sleeps when it waits for a job
+        os::semaphore gate;    // where it sleeps without work
+        uint64        to_wake; // the threads that it wakes when it wakes, a bit each
         os::thread    thread;
         uint64        queue_taken; // the places in its queue that are in use, a bit each
         box          *queue;       // its jobs that no thread was free for

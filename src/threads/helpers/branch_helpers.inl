@@ -17,10 +17,10 @@ namespace styx {
         const uint32 more = ( own.height - own.split + 1 ) / 2;
         own.split += more;
         // Those who sleep have asked too, and go on asking.
-        const bool some_sleep = p.sleepers.load( std::memory_order_relaxed ) != 0;
+        const bool some_sleep = p.dozing.load( std::memory_order_relaxed ) != 0;
         own.asked.store( some_sleep ? 1 : 0, std::memory_order_relaxed );
         own.ends.fetch_add( uint64( more ) << 32, std::memory_order_seq_cst );
-        wake( p, 1 );
+        wake( p, all_threads, 1 );
       }
 
       inline bool take_branch( seat &other, uint32 from, worker &me ) {
@@ -37,7 +37,7 @@ namespace styx {
         b.older   = me.of->seats[me.index].queue_taken;
         b.state.store( taker_of( me ), std::memory_order_release );
         if( first + 1 < end ) {
-          wake( *me.of, 1 ); // there is more, so the woken wake others
+          wake( *me.of, all_threads, 1 ); // there is more, so the woken wake others
         }
         const usize mark = me.scratch.pos();
         b.run( b.frame, me );

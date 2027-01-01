@@ -8052,9 +8052,11 @@ namespace styx {
         uint64 older; // as in a box
       };
 
-      // What each thread has to itself, but for `bed`, which others wake it with.
+      // What each thread has to itself, but for `bed` and `gate`, which others wake it with.
       struct alignas( 64 ) seat {
-        os::semaphore bed; // where it sleeps when it waits for a job
+        os::semaphore bed;     // where it sleeps when it waits for a job
+        os::semaphore gate;    // where it sleeps without work
+        uint64        to_wake; // the threads that it wakes when it wakes, a bit each
         os::thread    thread;
         uint64        queue_taken; // the places in its queue that are in use, a bit each
         box          *queue;       // its jobs that no thread was free for
@@ -8131,16 +8133,13 @@ namespace styx {
       helpers::box       *mail;  // one per thread
       helpers::seat      *seats; // one per thread
       mem::growing_arena *scratches;
-      os::semaphore       gate; // where threads without work sleep
 
       // Lines that all threads look at while they wait, and that change seldom.
       alignas( 64 ) std::atomic<uint32> bell; // changes with every group
       std::atomic<uint32> slots_used;         // threads look at the slots below it
       std::atomic<uint32> awake;              // how many keep_awake calls hold
       std::atomic<bool>   ending;
-      alignas( 64 ) std::atomic<uint32> sleepers;
-      std::atomic<uint32> to_wake; // the next one to wake passes it on to so many
-      std::atomic<uint64> dozing;  // a bit for each thread that sleeps or is about to
+      alignas( 64 ) std::atomic<uint64> dozing;      // a bit for each that sleeps or is about to
       alignas( 64 ) std::atomic<uint32> slots_taken; // a bit each; only those who give work look
 
       explicit pool( mem::arena_ref arena, const pool_options &o = pool_options() );
@@ -8195,7 +8194,8 @@ namespace styx {
 namespace styx {
   namespace thr {
     namespace helpers {
-      constexpr uint32 no_slot = ~0u;
+      constexpr uint32 no_slot     = ~0u;
+      constexpr uint64 all_threads = ~uint64( 0 ); // a bit each
 
       // Work under way: a group, a single job in a box, or nothing (then it is over).
       struct work {
@@ -8233,20 +8233,28 @@ namespace styx {
 
       // ---- Sleeping ----
 
-      // Wakes up to n of the threads that sleep. Only one of them directly: that one wakes the
-      // others, which takes long.
-      inline void wake( pool &p, uint32 n ) {
-        uint32 asleep = p.sleepers.load( std::memory_order_seq_cst );
-        uint32 some   = 0;
+      // Wakes these threads, whose bits in `dozing` the caller has cleared. Only the first of them
+      // directly: that one wakes the others, which takes long.
+      inline void rouse( pool &p, uint64 who ) {
+        if( who != 0 ) {
+          seat &first   = p.seats[styx::helpers::lowest_bit( who )];
+          first.to_wake = who & ( who - 1 );
+          first.gate.post( 1 );
+        }
+      }
+
+      // Wakes those of the threads in `who`, a bit each, that sleep, and at most n of them.
+      inline void wake( pool &p, uint64 who, uint32 n ) {
+        uint64 asleep = p.dozing.load( std::memory_order_seq_cst );
+        uint64 some   = 0;
         do {
-          some = n < asleep ? n : asleep;
-        } while( some != 0 && !p.sleepers.compare_exchange_weak( asleep, asleep - some ) );
-        if( some > 1 ) {
-          p.to_wake.fetch_add( some - 1, std::memory_order_seq_cst );
-        }
-        if( some != 0 ) {
-          p.gate.post( 1 );
-        }
+          uint64 left = asleep & who;
+          for( uint32 i = 0; i < n && left != 0; ++i ) {
+            left &= left - 1;
+          }
+          some = asleep & who & ~left;
+        } while( some != 0 && !p.dozing.compare_exchange_weak( asleep, asleep & ~some ) );
+        rouse( p, some );
       }
 
       inline bool any_queued( const pool &p, std::memory_order o ) {
@@ -8271,35 +8279,37 @@ namespace styx {
         }
       }
 
-      // Every one counted in `sleepers` goes through the gate once, unless it takes itself out.
+      // The thread sets its bit in `dozing`. Whoever clears it again, to wake the thread, posts its
+      // gate once; only when the thread clears it itself does it not go through the gate.
       inline void sleep( pool &p, const box &mail, uint32 index, uint32 seen ) {
-        p.dozing.fetch_or( uint64( 1 ) << index, std::memory_order_seq_cst );
-        p.sleepers.fetch_add( 1, std::memory_order_seq_cst );
+        const uint64 bit = uint64( 1 ) << index;
+        p.dozing.fetch_or( bit, std::memory_order_seq_cst );
         for( uint32 i = 0; i < p.threads; ++i ) {
           ask( p.seats[i] );
         }
-        bool out = false;
         if(
-          anything( p, mail, seen, std::memory_order_seq_cst ) ||
-          p.awake.load( std::memory_order_seq_cst ) != 0
+          ( anything( p, mail, seen, std::memory_order_seq_cst ) ||
+            p.awake.load( std::memory_order_seq_cst ) != 0 ) &&
+          ( p.dozing.fetch_and( ~bit, std::memory_order_seq_cst ) & bit ) != 0
         ) {
-          uint32 asleep = p.sleepers.load( std::memory_order_seq_cst );
-          while( !out && asleep != 0 ) {
-            out = p.sleepers.compare_exchange_weak( asleep, asleep - 1 );
-          }
+          return;
         }
-        if( !out ) {
-          p.gate.wait();
-          const uint32 others = p.to_wake.exchange( 0, std::memory_order_seq_cst );
-          if( others != 0 ) {
-            p.gate.post( others );
-          }
+        seat &own = p.seats[index];
+        own.gate.wait();
+        // It wakes four, who share the others between them. With 16 threads that is as soon done as
+        // one semaphore for all; two or fifteen each take some 10% longer.
+        uint64 part[4] = {};
+        uint32 k       = 0;
+        for( uint64 rest = own.to_wake; rest != 0; rest &= rest - 1 ) {
+          part[k++ % 4] |= rest & ( ~rest + 1 );
         }
-        p.dozing.fetch_and( ~( uint64( 1 ) << index ), std::memory_order_seq_cst );
+        for( uint32 i = 0; i < 4; ++i ) {
+          rouse( p, part[i] );
+        }
       }
 
-      // Takes what a piece of work pushed off the thread's scratch arena again. Without a write when
-      // that is nothing, as the arenas' positions lie in lines that other threads use.
+      // Takes what a piece of work pushed off the thread's scratch arena again. Without a write
+      // when that is nothing, as the arenas' positions lie in lines that other threads use.
       inline void put_back( worker &me, usize mark ) {
         const usize pushed = me.scratch.pos() - mark;
         if( pushed != 0 ) {
@@ -8410,21 +8420,21 @@ namespace styx {
         ++s.turn;
         w.target = s.pieces;
         // To look through the others' lines costs as much as all the rest. When none has more than
-        // one piece, only the one who waits does it, for threads that sleep or are late. But with
-        // fewer pieces than threads and some asleep, all do: which of them wake can't be chosen, so
-        // those that do may have no part of their own.
-        const bool   lost = pieces < most && p.sleepers.load( std::memory_order_relaxed ) != 0;
-        const uint32 look = waits && pieces <= most && !lost ? 0 : most;
+        // one piece, only the one who waits does it, for threads that are late.
+        const uint32 look = waits && pieces <= most ? 0 : most;
         // With fewer pieces than threads, the others get them before the one who asks.
         const uint32 shift = !waits && pieces < most ? me.index + 1 : 0;
         const uint32 parts = pieces < most ? pieces : most;
+        uint64       who   = 0; // those with a part
         for( uint32 k = most; k-- > 0; ) {
           const uint64 from = k < parts ? uint64( pieces ) * k / parts : 0;
           const uint64 to   = k < parts ? uint64( pieces ) * ( k + 1 ) / parts : 0;
-          line        &l    = line_of( p, w.slot, ( k + shift ) % most );
-          l.fn              = fn;
-          l.count           = count;
-          l.grain           = grain;
+          const uint32 at   = ( k + shift ) % most;
+          line        &l    = line_of( p, w.slot, at );
+          who |= uint64( k < parts ? 1 : 0 ) << at;
+          l.fn    = fn;
+          l.count = count;
+          l.grain = grain;
           std::memcpy( l.what, what, bytes );
           l.look.store( uint16( look ), std::memory_order_relaxed );
           l.pieces.store( to << 32 | from, std::memory_order_release );
@@ -8434,8 +8444,7 @@ namespace styx {
         while( used <= w.slot && !p.slots_used.compare_exchange_weak( used, w.slot + 1 ) ) {
         }
         p.bell.fetch_add( 1, std::memory_order_seq_cst );
-        // Which of them wake can't be chosen, so all do when not all may help.
-        wake( p, most < p.threads ? p.threads : waits ? pieces - 1 : pieces );
+        wake( p, who, parts );
         return w;
       }
 
@@ -8532,7 +8541,7 @@ namespace styx {
         // keep all threads looking.
         own.queued.fetch_or( bit, std::memory_order_seq_cst );
         b.state.store( box_full, std::memory_order_release );
-        wake( *me.of, 1 );
+        wake( *me.of, all_threads, 1 );
         return &b;
       }
 
@@ -8730,7 +8739,7 @@ namespace styx {
       inline void end_threads( pool &p, uint32 n ) {
         p.ending.store( true, std::memory_order_seq_cst );
         p.bell.fetch_add( 1, std::memory_order_seq_cst );
-        wake( p, p.threads );
+        wake( p, all_threads, p.threads );
         for( uint32 i = 1; i <= n; ++i ) {
           os::join_thread( p.seats[i].thread );
         }
@@ -8779,10 +8788,10 @@ namespace styx {
         const uint32 more = ( own.height - own.split + 1 ) / 2;
         own.split += more;
         // Those who sleep have asked too, and go on asking.
-        const bool some_sleep = p.sleepers.load( std::memory_order_relaxed ) != 0;
+        const bool some_sleep = p.dozing.load( std::memory_order_relaxed ) != 0;
         own.asked.store( some_sleep ? 1 : 0, std::memory_order_relaxed );
         own.ends.fetch_add( uint64( more ) << 32, std::memory_order_seq_cst );
-        wake( p, 1 );
+        wake( p, all_threads, 1 );
       }
 
       inline bool take_branch( seat &other, uint32 from, worker &me ) {
@@ -8799,7 +8808,7 @@ namespace styx {
         b.older   = me.of->seats[me.index].queue_taken;
         b.state.store( taker_of( me ), std::memory_order_release );
         if( first + 1 < end ) {
-          wake( *me.of, 1 ); // there is more, so the woken wake others
+          wake( *me.of, all_threads, 1 ); // there is more, so the woken wake others
         }
         const usize mark = me.scratch.pos();
         b.run( b.frame, me );
@@ -8917,7 +8926,7 @@ namespace styx {
     inline pool::pool( mem::arena_ref arena, const pool_options &o )
     : outside{ this, 0, arena }, options( o ),
       threads( o.threads != 0 ? o.threads : os::cpu_count() ), before{}, bell( 0 ), slots_used( 0 ),
-      awake( 0 ), ending( false ), sleepers( 0 ), to_wake( 0 ), dozing( 0 ), slots_taken( 0 ) {
+      awake( 0 ), ending( false ), dozing( 0 ), slots_taken( 0 ) {
       threads = threads < 64 ? threads : 64; // a bit each in `dozing`
       lines = helpers::zeroed_lines<helpers::line>( usize( threads ) * helpers::slot_room, arena );
       slots = helpers::zeroed_lines<helpers::slot>( helpers::slot_room, arena );
@@ -8984,7 +8993,7 @@ namespace styx {
         return;
       }
       p.awake.fetch_add( 1, std::memory_order_seq_cst );
-      helpers::wake( p, p.threads );
+      helpers::wake( p, helpers::all_threads, p.threads );
     }
 
     inline void fetch( const void *p, usize bytes ) {

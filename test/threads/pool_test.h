@@ -131,6 +131,11 @@ namespace styx {
     // Loops, jobs of all kinds, several at once, trees of jobs, threads that sleep, look for work
     // or are kept awake, in pools that end meanwhile. Everything must be done once, with the right
     // result. Returns how much wasn't.
+    // All but the one that made the pool sleep or are about to.
+    inline bool others_sleep( const thr::pool &p ) {
+      return p.dozing.load() == ( ~uint64( 0 ) >> ( 64 - p.threads ) & ~uint64( 1 ) );
+    }
+
     inline uint32 count_faults( uint32 threads, fp64 spin, uint32 rounds, uint64 seed ) {
       mem::growing_arena   memory( 1 << 16, 1 << 16, 1 << 28 );
       mem::arena_ref       arena( memory );
@@ -222,7 +227,7 @@ namespace styx {
         if( round % 80 == 0 ) { // with nothing to do they all fall asleep
           timer::Timer clock;
           fp64         waited = 0;
-          while( waited < 5 && p.sleepers.load() != threads - 1 ) {
+          while( waited < 5 && !others_sleep( p ) ) {
             os::pause();
             waited += clock.tick();
           }
@@ -478,8 +483,8 @@ namespace styx {
 
     // Fewer pieces than threads, given to a pool whose threads all sleep, by a caller that waits:
     // the threads that are woken find a piece, so two soon run at the same time. The pieces go to
-    // threads 0 and up, but any of the sleepers may be the ones that wake, so those have to take
-    // another's piece, or the caller does every piece itself, one after the other.
+    // threads 0 and up, so those have to be the ones that wake, or the caller does every piece
+    // itself, one after the other.
     TEST_CASE( "thr_pool_few_pieces_wake_their_threads" ) {
       mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
       thr::pool_options  o;
@@ -491,7 +496,7 @@ namespace styx {
         if( pieces < p.threads ) {
           timer::Timer clock;
           fp64         waited = 0;
-          while( waited < 5 && p.sleepers.load() != p.threads - 1 ) {
+          while( waited < 5 && !others_sleep( p ) ) {
             os::pause();
             waited += clock.tick();
           }
@@ -507,6 +512,31 @@ namespace styx {
       INFO( "of " << rounds << " rounds" );
       CHECK( awake == 0 ); // every thread slept before each round
       CHECK( alone == 0 ); // rounds in which no two pieces ran at the same time
+    }
+
+    // A loop on a few threads leaves the others asleep.
+    TEST_CASE( "thr_pool_wakes_only_those_with_a_part" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
+      thr::pool_options  o;
+      o.threads = 8;
+      thr::pool p( arena, o );
+      REQUIRE( p.threads == 8 );
+      for( uint32 most : { 2u, 3u, 5u, 8u } ) {
+        timer::Timer clock;
+        fp64         waited = 0;
+        while( waited < 5 && !others_sleep( p ) ) {
+          os::pause();
+          waited += clock.tick();
+        }
+        REQUIRE( others_sleep( p ) );
+        wait_a_while( 1e-3 ); // the last one may still be looking round before it sleeps
+        std::atomic<uint32> running( 0 ), met( 0 ), threads_seen( 0 );
+        const meet_data     d = { &running, &met, &threads_seen };
+        thr::run_pieces( p.outside, meet_another, d, 20 * most, 1, most );
+        const uint64 others = 0xff & ~( ( uint64( 1 ) << most ) - 1 );
+        CHECK( ( p.dozing.load() & others ) == others );
+        CHECK( ( threads_seen.load() & others ) == 0 );
+      }
     }
   } // namespace pool_test
 } // namespace styx

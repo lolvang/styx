@@ -255,9 +255,8 @@ nothing to do asks, and at the next `both` the lower half of the stack, which ho
 parts, is shared. After [Lace](https://github.com/trolando/lace), see
 [ATTRIBUTIONS](../../ATTRIBUTIONS.md).
 
-**Sleeping threads** wait at one semaphore. The caller wakes one of them, and that one wakes the
-rest. Which ones wake can't be chosen, so when a loop has fewer pieces than there are threads and
-some sleep, the threads look through each other's parts too.
+**Sleeping threads** wait at a semaphore each, so a loop wakes those that have a part in it and no
+others. The caller wakes one of them, which wakes four more, and so on.
 
 ## Files
 

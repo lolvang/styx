@@ -66,16 +66,13 @@ namespace styx {
       helpers::box       *mail;  // one per thread
       helpers::seat      *seats; // one per thread
       mem::growing_arena *scratches;
-      os::semaphore       gate; // where threads without work sleep
 
       // Lines that all threads look at while they wait, and that change seldom.
       alignas( 64 ) std::atomic<uint32> bell; // changes with every group
       std::atomic<uint32> slots_used;         // threads look at the slots below it
       std::atomic<uint32> awake;              // how many keep_awake calls hold
       std::atomic<bool>   ending;
-      alignas( 64 ) std::atomic<uint32> sleepers;
-      std::atomic<uint32> to_wake; // the next one to wake passes it on to so many
-      std::atomic<uint64> dozing;  // a bit for each thread that sleeps or is about to
+      alignas( 64 ) std::atomic<uint64> dozing;      // a bit for each that sleeps or is about to
       alignas( 64 ) std::atomic<uint32> slots_taken; // a bit each; only those who give work look
 
       explicit pool( mem::arena_ref arena, const pool_options &o = pool_options() );

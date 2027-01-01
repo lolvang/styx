@@ -3,7 +3,7 @@ namespace styx {
     inline pool::pool( mem::arena_ref arena, const pool_options &o )
     : outside{ this, 0, arena }, options( o ),
       threads( o.threads != 0 ? o.threads : os::cpu_count() ), before{}, bell( 0 ), slots_used( 0 ),
-      awake( 0 ), ending( false ), sleepers( 0 ), to_wake( 0 ), dozing( 0 ), slots_taken( 0 ) {
+      awake( 0 ), ending( false ), dozing( 0 ), slots_taken( 0 ) {
       threads = threads < 64 ? threads : 64; // a bit each in `dozing`
       lines = helpers::zeroed_lines<helpers::line>( usize( threads ) * helpers::slot_room, arena );
       slots = helpers::zeroed_lines<helpers::slot>( helpers::slot_room, arena );
@@ -70,7 +70,7 @@ namespace styx {
         return;
       }
       p.awake.fetch_add( 1, std::memory_order_seq_cst );
-      helpers::wake( p, p.threads );
+      helpers::wake( p, helpers::all_threads, p.threads );
     }
 
     inline void fetch( const void *p, usize bytes ) {
