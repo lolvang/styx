@@ -53042,7 +53042,7 @@ namespace styx {
     // mesh has at most T triangles, and `out` gets at most 84 * T + 256 bytes (every corner a
     // vertex of its own); shared vertices make it about 28 bytes per triangle. An unrounded hull's
     // mesh is its faces: at most 36 bytes per entry of its face lists, plus 256. `scratch`, as
-    // measured: about 25 KB at least (its lists grow in 4 KB blocks), then up to about 300
+    // measured: about 25 KB at least (its lists grow in 4 KB blocks), then up to about 325
     // bytes per triangle of T when the error makes it refine to the budget.
     debug_mesh make_debug_mesh(
       const shape_core &core, fp64 max_error, mem::arena_ref out, mem::arena_ref scratch,
@@ -53306,9 +53306,13 @@ namespace styx {
         return norm( vec3( elevation.x * azimuth.x, elevation.y, elevation.x * azimuth.z ) );
       }
 
-      struct dm_grid_errors {
-        fp64 around; // the worst edge along a ring
-        fp64 up;     // the worst edge between rings
+      // The shape's points at the middles of the grid's edges, each by the grid point its edge
+      // starts from, and how far they lie from the edges. They are also the next level's points.
+      struct dm_grid_middles {
+        vec3 *around;       // of the edges along the rings, but not at the poles
+        vec3 *up;           // of the edges between rings
+        fp64  around_error; // the worst edge along a ring
+        fp64  up_error;     // the worst edge between rings
       };
 
       // The shape's points in the grid's directions, ring by ring from the south pole's.
@@ -53329,32 +53333,69 @@ namespace styx {
         return p;
       }
 
-      // How far the shape's points at the middles of the grid's edges lie from the edges.
-      inline dm_grid_errors dm_grid_error(
+      inline dm_grid_middles dm_grid_middles_of(
         const shape_core &core, const vec3 *points, int ka, int ke, mem::arena_ref scratch
       ) {
-        const usize    mark = scratch.pos(); // the direction arrays, given back at the end
-        const vec3    *az   = dm_azimuths( ka, scratch );
-        const vec3    *az2  = dm_azimuths( ka + 1, scratch );
-        const vec3    *el   = dm_elevations( ke, scratch );
-        const vec3    *el2  = dm_elevations( ke + 1, scratch );
-        const usize    na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
-        dm_grid_errors r = { 0, 0 };
+        const usize     na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
+        dm_grid_middles r;
+        r.around         = scratch.push_array<vec3>( na * ne );
+        r.up             = scratch.push_array<vec3>( na * ne );
+        r.around_error   = 0;
+        r.up_error       = 0;
+        const usize mark = scratch.pos(); // the direction arrays, given back at the end
+        const vec3 *az   = dm_azimuths( ka, scratch );
+        const vec3 *az2  = dm_azimuths( ka + 1, scratch );
+        const vec3 *el   = dm_elevations( ke, scratch );
+        const vec3 *el2  = dm_elevations( ke + 1, scratch );
         for( usize j = 0; j + 1 < ne; ++j ) {
           const vec3 *ring = points + j * na, *above = ring + na;
           for( usize i = 0; i < na; ++i ) {
             if( j > 0 ) {
-              const vec3 p = support( core, dm_grid_dir( az2[2 * i + 1], el[j] ) );
-              const fp64 x = segment_distance( p, ring[i], ring[( i + 1 ) % na] );
-              r.around     = x > r.around ? x : r.around;
+              const vec3 p         = support( core, dm_grid_dir( az2[2 * i + 1], el[j] ) );
+              const fp64 x         = segment_distance( p, ring[i], ring[( i + 1 ) % na] );
+              r.around[j * na + i] = p;
+              r.around_error       = x > r.around_error ? x : r.around_error;
             }
-            const vec3 p = support( core, dm_grid_dir( az[i], el2[2 * j + 1] ) );
-            const fp64 x = segment_distance( p, ring[i], above[i] );
-            r.up         = x > r.up ? x : r.up;
+            const vec3 p     = support( core, dm_grid_dir( az[i], el2[2 * j + 1] ) );
+            const fp64 x     = segment_distance( p, ring[i], above[i] );
+            r.up[j * na + i] = p;
+            r.up_error       = x > r.up_error ? x : r.up_error;
           }
         }
         scratch.pop( scratch.pos() - mark );
         return r;
+      }
+
+      // dm_grid_points of the next level, which doubles one direction or both: from this level's
+      // points and middles, so that only what lies between both is found now, and the poles'.
+      inline vec3 *dm_grid_refined(
+        const shape_core &core, const vec3 *points, const dm_grid_middles &m, int ka, int ke,
+        int ka2, int ke2, mem::arena_ref scratch
+      ) {
+        const usize na = usize( 4 ) << ka, ne = ( usize( 2 ) << ke ) + 1;
+        const usize na2 = usize( 4 ) << ka2, ne2 = ( usize( 2 ) << ke2 ) + 1;
+        vec3       *p    = scratch.push_array<vec3>( na2 * ne2 );
+        const usize mark = scratch.pos();
+        const vec3 *az   = dm_azimuths( ka2, scratch );
+        const vec3 *el   = dm_elevations( ke2, scratch );
+        for( usize j2 = 0; j2 < ne2; ++j2 ) {
+          const usize j       = ke2 > ke ? j2 / 2 : j2;
+          const bool  between = ke2 > ke && j2 % 2 == 1; // between two rings of this level
+          const bool  pole    = !between && ( j == 0 || j + 1 == ne );
+          for( usize i2 = 0; i2 < na2; ++i2 ) {
+            const usize at = j * na + ( ka2 > ka ? i2 / 2 : i2 );
+            vec3       &to = p[j2 * na2 + i2];
+            if( ka2 == ka || i2 % 2 == 0 ) {
+              to = between ? m.up[at] : points[at];
+            } else if( between || pole ) {
+              to = support( core, dm_grid_dir( az[i2], el[j2] ) );
+            } else {
+              to = m.around[at];
+            }
+          }
+        }
+        scratch.pop( scratch.pos() - mark );
+        return p;
       }
 
       // Adds a triangle of sphere vertices, turned to face outwards; none if two are the same.
@@ -53664,16 +53705,16 @@ namespace styx {
           int         ka = 1, ke = 1;
           const vec3 *points = dm_grid_points( core, ka, ke, scratch );
           for( int level = 0; level < max_levels; ++level ) {
-            dm_grid_errors e      = dm_grid_error( core, points, ka, ke, scratch );
-            int            ka2    = ka + ( e.around > max_error ? 1 : 0 );
-            int            ke2    = ke + ( e.up > max_error ? 1 : 0 );
-            uint64         needed = ( uint64( 4 ) << ka2 ) * ( uint64( 4 ) << ke2 );
+            const dm_grid_middles m      = dm_grid_middles_of( core, points, ka, ke, scratch );
+            const int             ka2    = ka + ( m.around_error > max_error ? 1 : 0 );
+            const int             ke2    = ke + ( m.up_error > max_error ? 1 : 0 );
+            const uint64          needed = ( uint64( 4 ) << ka2 ) * ( uint64( 4 ) << ke2 );
             if( ( ka2 == ka && ke2 == ke ) || needed > max_triangles ) {
               break;
             }
+            points = dm_grid_refined( core, points, m, ka, ke, ka2, ke2, scratch );
             ka     = ka2;
             ke     = ke2;
-            points = dm_grid_points( core, ka, ke, scratch );
           }
           dm_grid( s, tris, points, ka, ke, scratch );
         } else {
