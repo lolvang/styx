@@ -17,9 +17,9 @@ namespace styx {
     // its points to faces this way.
     //
     // few_above is a hint that changes the speed, not the results: with it, each group of points
-    // first takes only its largest distance and looks for the plane only when a point lies above
-    // one, which is faster when most points lie below every plane (the input against a first
-    // polytope, say) and slower when most lie above one.
+    // first only asks whether a point lies above a plane, 8 planes at a time, and looks for the
+    // furthest plane from the first 8 where one does. That is faster when most points lie below
+    // every plane (the input against a first polytope, say) and slower when most lie above one.
     void furthest_planes(
       const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
       const fp64 *no, usize m, fp64 floor, uint32 *plane, fp64 *distance, bool few_above = false

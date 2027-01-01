@@ -50,18 +50,19 @@ namespace styx {
 
     TEST_CASE( "batch: furthest_planes finds the first furthest plane above each point" ) {
       static fp64      xyz[5 * 200];
-      fp64             nx[9], ny[9], nz[9], no[9];
+      fp64             nx[20], ny[20], nz[20], no[20];
       xor_shift::Rng32 rng( 9 );
-      for( usize k = 0; k < 9; ++k ) {
+      for( usize k = 0; k < 20; ++k ) {
         const vec3 d = norm( vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) ) );
         nx[k]        = d.x;
         ny[k]        = d.y;
         nz[k]        = d.z;
         no[k]        = rng.drand( -0.2, 0.2 );
       }
-      // Planes 5 and 6 repeat 2 and 3: a point furthest above 2 must get 2, not 5.
+      // Planes 5 and 6 repeat 2 and 3, and 17 repeats 2: a point furthest above 2 must get 2.
       nx[5] = nx[2], ny[5] = ny[2], nz[5] = nz[2], no[5] = no[2];
       nx[6] = nx[3], ny[6] = ny[3], nz[6] = nz[3], no[6] = no[3];
+      nx[17] = nx[2], ny[17] = ny[2], nz[17] = nz[2], no[17] = no[2];
       for( usize stride : { usize( 4 ), usize( 5 ) } ) {
         for( usize i = 0; i < 200; ++i ) {
           for( usize j = 0; j < stride; ++j ) {
@@ -71,7 +72,7 @@ namespace styx {
         }
         const usize sizes[] = { 1, 2, 3, 4, 5, 7, 8, 9, 13, 200 };
         for( usize n : sizes ) {
-          for( usize m : { usize( 0 ), usize( 1 ), usize( 4 ), usize( 9 ) } ) {
+          for( usize m : { usize( 0 ), usize( 1 ), usize( 4 ), usize( 9 ), usize( 20 ) } ) {
             INFO( "stride " << stride << ", n = " << n << ", m = " << m );
             for( bool few_above : { false, true } ) { // the hint must not change the results
               CHECK( matches( xyz, stride, n, nx, ny, nz, no, m, 1e-9, few_above ) );

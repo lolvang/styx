@@ -24,7 +24,8 @@ namespace styx {
       // lanes::width points at a time against every plane in turn; each lane keeps its largest
       // distance and that plane's number (as a double) by compare and select, so the first plane
       // wins a tie, as a scalar loop with d > most does. With few_above, a first pass keeps only
-      // the largest distance (emax), and a group with no point above floor is done after it.
+      // the largest distance (emax), 8 planes at a time, and ends at the first 8 that a point is
+      // above. The pass with the numbers starts there, so a group with no point above has none.
       STYX_FORCE_INLINE void furthest_planes(
         const fp64 *xyz, usize stride, usize n, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         const fp64 *no, usize m, fp64 floor, uint32 *plane, fp64 *distance, bool few_above
@@ -35,20 +36,21 @@ namespace styx {
           const usize count = n - i < lanes::width ? n - i : lanes::width;
           lanes::reg  x, y, z;
           lanes::load_strided( xyz, stride, i, n, x, y, z );
-          if( few_above ) {
-            lanes::reg top = low;
-            for( usize k = 0; k < m; ++k ) {
+          usize from = 0; // the planes before it have no point above
+          while( few_above && from < m ) {
+            const usize end = from + 8 < m ? from + 8 : m;
+            lanes::reg  top = low;
+            for( usize k = from; k < end; ++k ) {
               // the distance first: when it is NaN, emax gives the second
               top = lanes::emax( plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] ), top );
             }
-            if( !lanes::any( lanes::gt( top, low ) ) ) {
-              lanes::store( distance + i, count, low );
-              lanes::store_u32( plane + i, count, none );
-              continue;
+            if( lanes::any( lanes::gt( top, low ) ) ) {
+              break;
             }
+            from = end;
           }
-          lanes::reg most = low, best = none, k_lanes = lanes::zero();
-          for( usize k = 0; k < m; ++k ) {
+          lanes::reg most = low, best = none, k_lanes = lanes::set1( fp64( from ) );
+          for( usize k = from; k < m; ++k ) {
             const lanes::reg  d      = plane_distance( x, y, z, nx[k], ny[k], nz[k], no[k] );
             const lanes::mask better = lanes::gt( d, most );
             most                     = lanes::select( better, d, most );
