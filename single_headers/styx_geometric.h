@@ -48200,14 +48200,48 @@ namespace styx {
         }
       }
 
-      // A hull core's cap facing e (world, length 1) at depth w: the walk from the support vertex
+      // Where a core ends in a direction.
+      struct core_end {
+        vec3   along;  // the direction, in the core's space, length 1
+        vec3   point;  // the support point, in the core's space and without the radius
+        fp64   height; // the point's along it: no point of the core has more
+        uint32 vertex; // of a hull with neighbours, else hull_no_warm
+      };
+
+      // Of s along e (world, length 1).
+      inline core_end core_end_of( const shape &s, const vec3 &e ) {
+        core_end end;
+        end.along  = rotate( e, conj( s.rotation ) );
+        end.vertex = hull_no_warm;
+        switch( s.core.type ) {
+          case shape_hull: {
+            const hull_support_res r =
+              hull_support_from( *s.core.params.hull.data, end.along, hull_no_warm );
+            end.point  = r.point;
+            end.vertex = r.vertex;
+          } break;
+          case shape_hullf: {
+            const hull_support_res r =
+              hull_support_from( *s.core.params.hullf.data, end.along, hull_no_warm );
+            end.point  = r.point;
+            end.vertex = r.vertex;
+          } break;
+          default: {
+            end.point = core_support( s.core, end.along );
+          } break;
+        }
+        end.height = dot( end.point, end.along );
+        return end;
+      }
+
+      // A hull core's cap at its end, at depth w: the walk from the support vertex
       // over the neighbours that lie in the slab, the edges that leave it cut at its floor, and the
-      // planes of the triangles round each vertex in the slab that face e.
+      // planes of the triangles round each vertex in the slab that face that way.
       inline cap hull_cap(
-        const hull_data &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const hull_data &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3      l  = rotate( e, conj( s.rotation ) );
+        const vec3     &l  = end.along;
         const cap_frame fl = local_frame( s, f );
         cap             c;
         c.room                 = 4 * h.vertex_count + 16;
@@ -48219,8 +48253,8 @@ namespace styx {
         c.edge                 = scratch.push_array<vec3>( 2 * c.room );
         c.vertex               = scratch.push_array<bool>( c.room );
         uint32      *in        = scratch.push_array<uint32>( c.room );
-        const uint32 v0        = hull_support_from( h, l, hull_no_warm ).vertex;
-        const fp64   floor     = dot( hull_point( h, v0 ), l ) - w;
+        const uint32 v0        = end.vertex;
+        const fp64   floor     = end.height - w;
         uint32       n_in      = 1;
         in[0]                  = v0;
         const uint32 seen_bits = 8, seen_slots = 1u << seen_bits;
@@ -48335,13 +48369,14 @@ namespace styx {
         return k ^ ( bits & 1 ? xyz : xzy );
       }
 
-      // A box core's cap facing e at depth w: its corners in the slab, its edges cut at the floor,
-      // and every face facing e (the envelope of all of them is the box's surface on that side).
+      // A box core's cap at its end, at depth w: its corners in the slab, its edges cut at the
+      // floor, and every face that faces that way (the envelope of all of them is the box's surface
+      // on that side).
       inline cap box_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, mem::arena_ref scratch
+        const shape &s, const core_end &end, fp64 w, const cap_frame &f, mem::arena_ref scratch
       ) {
         const shape_params &p  = s.core.params;
-        const vec3          l  = rotate( e, conj( s.rotation ) );
+        const vec3         &l  = end.along;
         const cap_frame     fl = local_frame( s, f );
         const vec3          hx( p.box.half_x, p.box.half_y, p.box.half_z );
         cap                 c;
@@ -48361,11 +48396,7 @@ namespace styx {
           corner[k] = vec3( k & 1 ? hx.x : -hx.x, k & 2 ? hx.y : -hx.y, k & 4 ? hx.z : -hx.z );
           d[k]      = dot( corner[k], l );
         }
-        fp64 top = d[0];
-        for( uint32 k = 1; k < 8; ++k ) {
-          top = d[k] > top ? d[k] : top;
-        }
-        const fp64 floor = top - w;
+        const fp64 floor = end.height - w;
         for( uint32 k = 0; k < 8; ++k ) {
           if( d[k] >= floor ) {
             wc[k] = on_plane( fl, corner[k] );
@@ -48437,8 +48468,8 @@ namespace styx {
       // face manifold's ring of 8 starting at the support point) and lines (a segment, a cylinder's
       // or a frustum's side line at the support direction), each clipped to the slab. Corners in
       // the slab and the points where an edge leaves it are the points, the parts of edges in it
-      // the edges. A polygon gives its plane when it faces e; a side line gives its tangent plane,
-      // a supporting plane exact on the line. Room for 64 points, edges and planes.
+      // the edges. A polygon gives its plane when it faces that way; a side line gives its tangent
+      // plane, a supporting plane exact on the line. Room for 64 points, edges and planes.
       inline cap empty_cap( mem::arena_ref scratch ) {
         cap c;
         c.room       = 64;
@@ -48551,18 +48582,18 @@ namespace styx {
         }
       }
 
-      // The cap of a segment, rectangle, disc, ellipse, cylinder or frustum core facing e at depth
-      // w.
+      // The cap of a segment, rectangle, disc, ellipse, cylinder or frustum core at its end,
+      // at depth w.
       inline cap shape_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, mem::arena_ref scratch
+        const shape &s, const core_end &end, fp64 w, const cap_frame &f, mem::arena_ref scratch
       ) {
-        const shape_params &p  = s.core.params;
-        const vec3          l  = rotate( e, conj( s.rotation ) );
-        const cap_frame     fl = local_frame( s, f );
-        const fp64 floor = dot( core_support( s.core, l ), l ) - w; // the slab's floor along l
-        cap        c     = empty_cap( scratch );
-        const fp64 up    = l.y >= 0 ? 1 : -1;
-        vec3       ring[8];
+        const shape_params &p     = s.core.params;
+        const vec3         &l     = end.along;
+        const cap_frame     fl    = local_frame( s, f );
+        const fp64          floor = end.height - w; // the slab's floor along l
+        cap                 c     = empty_cap( scratch );
+        const fp64          up    = l.y >= 0 ? 1 : -1;
+        vec3                ring[8];
         switch( s.core.type ) {
           case shape_segment: {
             const fp64 h = p.segment.half_length;
@@ -48633,21 +48664,19 @@ namespace styx {
 
       // A polygon hull core's cap: it has no adjacency, so its faces are scanned. Each edge is
       // taken once, from the face that runs it from its lower vertex number; each face that faces
-      // e and has a corner in the slab gives its plane.
+      // that way and has a corner in the slab gives its plane.
       inline cap hull_cap(
-        const polygon_hull &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const polygon_hull &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3      l   = rotate( e, conj( s.rotation ) );
-        const cap_frame fl  = local_frame( s, f );
-        fp64           *d   = scratch.push_array<fp64>( h.vertex_count );
-        bool           *in  = scratch.push_array<bool>( h.vertex_count );
-        fp64            top = -1e300;
+        const vec3     &l  = end.along;
+        const cap_frame fl = local_frame( s, f );
+        fp64           *d  = scratch.push_array<fp64>( h.vertex_count );
+        bool           *in = scratch.push_array<bool>( h.vertex_count );
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
-          d[v] = h.x[v] * l.x + h.y[v] * l.y + h.z[v] * l.z;
-          top  = d[v] > top ? d[v] : top;
+          d[v] = dot( vec3( h.x[v], h.y[v], h.z[v] ), l );
         }
-        const fp64 floor = top - w;
+        const fp64 floor = end.height - w;
         cap        c;
         c.room       = 4 * h.vertex_count + 16;
         c.count      = 0;
@@ -48694,18 +48723,13 @@ namespace styx {
         return c;
       }
 
-      // The core's support point in world space, without the radius.
-      inline vec3 core_support_world( const shape &s, const vec3 &d ) {
-        return s.position +
-               rotate( core_support( s.core, rotate( d, conj( s.rotation ) ) ), s.rotation );
-      }
       // The float hulls' caps (cap_manifold_helpersf.inl).
       inline cap hull_cap(
-        const hull_dataf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const hull_dataf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       );
       inline cap hull_cap(
-        const polygon_hullf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const polygon_hullf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       );
 
@@ -48735,26 +48759,26 @@ namespace styx {
       }
 
       inline cap make_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, mem::arena_ref scratch
+        const shape &s, const core_end &end, fp64 w, const cap_frame &f, mem::arena_ref scratch
       ) {
         switch( s.core.type ) {
           case shape_box: {
-            return box_cap( s, e, w, f, scratch );
+            return box_cap( s, end, w, f, scratch );
           }
           case shape_hull: {
-            return hull_cap( *s.core.params.hull.data, s, e, w, f, scratch );
+            return hull_cap( *s.core.params.hull.data, s, end, w, f, scratch );
           }
           case shape_polygon_hull: {
-            return hull_cap( *s.core.params.polygon_hull.data, s, e, w, f, scratch );
+            return hull_cap( *s.core.params.polygon_hull.data, s, end, w, f, scratch );
           }
           case shape_hullf: {
-            return hull_cap( *s.core.params.hullf.data, s, e, w, f, scratch );
+            return hull_cap( *s.core.params.hullf.data, s, end, w, f, scratch );
           }
           case shape_polygon_hullf: {
-            return hull_cap( *s.core.params.polygon_hullf.data, s, e, w, f, scratch );
+            return hull_cap( *s.core.params.polygon_hullf.data, s, end, w, f, scratch );
           }
           default: {
-            return shape_cap( s, e, w, f, scratch );
+            return shape_cap( s, end, w, f, scratch );
           }
         }
       }
@@ -48861,20 +48885,19 @@ namespace styx {
         return c;
       }
 
-      // The cap of s facing e at depth w; its face instead where that is smooth, with
+      // The cap of s at its end, at depth w; its face instead where that is smooth, with
       // rough_limit above 0 (cap_manifold_options).
       inline cap face_or_cap(
-        const shape &s, const vec3 &e, fp64 w, const cap_frame &f, fp64 rough_limit,
+        const shape &s, const core_end &end, fp64 w, const cap_frame &f, fp64 rough_limit,
         mem::arena_ref scratch
       ) {
         if( rough_limit > 0 ) {
-          const manifold_feature face =
-            smooth_face( s, rotate( e, conj( s.rotation ) ), w, rough_limit, scratch );
+          const manifold_feature face = smooth_face( s, end.along, w, rough_limit, scratch );
           if( face.count > 0 ) {
             return face_cap( face, local_frame( s, f ), scratch );
           }
         }
-        return make_cap( s, e, w, f, scratch );
+        return make_cap( s, end, w, f, scratch );
       }
 
       // A's lower surface over ( u, v ): the highest of its planes; B's upper: the lowest.
@@ -49476,13 +49499,16 @@ namespace styx {
         tol  = 1e-9 * size;
         // The slab's depth from the cores' own supports along n: the bound needs the distance to be
         // their difference, which convex_contact()'s (MPR's) only approaches.
-        const fp64 core_gap = dot( core_support_world( a, -n ) - core_support_world( b, n ), n );
-        w                   = margin + ra + rb - core_gap + tol;
-        start               = scratch.pos();
-        f                   = make_frame( res.contact.point_b, n );
-        const fp64 rough    = wk.options->rough_limit;
-        ca                  = face_or_cap( a, -n, w, f, rough, scratch );
-        cb                  = face_or_cap( b, n, w, f, rough, scratch );
+        const core_end end_a = core_end_of( a, -n ), end_b = core_end_of( b, n );
+        const vec3     at_a     = a.position + rotate( end_a.point, a.rotation );
+        const vec3     at_b     = b.position + rotate( end_b.point, b.rotation );
+        const fp64     core_gap = dot( at_a - at_b, n );
+        w                       = margin + ra + rb - core_gap + tol;
+        start                   = scratch.pos();
+        f                       = make_frame( res.contact.point_b, n );
+        const fp64 rough        = wk.options->rough_limit;
+        ca                      = face_or_cap( a, end_a, w, f, rough, scratch );
+        cb                      = face_or_cap( b, end_b, w, f, rough, scratch );
       }
 
       // The outlines on the contact plane.
@@ -50196,10 +50222,10 @@ namespace styx {
       }
 
       inline cap hull_cap(
-        const hull_dataf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const hull_dataf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3      l  = rotate( e, conj( s.rotation ) );
+        const vec3     &l  = end.along;
         const cap_frame fl = local_frame( s, f );
         cap             c;
         c.room                 = 4 * h.vertex_count + 16;
@@ -50211,8 +50237,8 @@ namespace styx {
         c.edge                 = scratch.push_array<vec3>( 2 * c.room );
         c.vertex               = scratch.push_array<bool>( c.room );
         uint32      *in        = scratch.push_array<uint32>( c.room );
-        const uint32 v0        = hull_support_from( h, l, hull_no_warm ).vertex;
-        const fp64   floor     = dot( hull_point( h, v0 ), l ) - w;
+        const uint32 v0        = end.vertex;
+        const fp64   floor     = end.height - w;
         uint32       n_in      = 1;
         in[0]                  = v0;
         const uint32 seen_bits = 8, seen_slots = 1u << seen_bits;
@@ -50318,19 +50344,17 @@ namespace styx {
       }
 
       inline cap hull_cap(
-        const polygon_hullf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const polygon_hullf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3      l   = rotate( e, conj( s.rotation ) );
-        const cap_frame fl  = local_frame( s, f );
-        fp64           *d   = scratch.push_array<fp64>( h.vertex_count );
-        bool           *in  = scratch.push_array<bool>( h.vertex_count );
-        fp64            top = -1e300;
+        const vec3     &l  = end.along;
+        const cap_frame fl = local_frame( s, f );
+        fp64           *d  = scratch.push_array<fp64>( h.vertex_count );
+        bool           *in = scratch.push_array<bool>( h.vertex_count );
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
-          d[v] = fp64( h.x[v] ) * l.x + fp64( h.y[v] ) * l.y + fp64( h.z[v] ) * l.z;
-          top  = d[v] > top ? d[v] : top;
+          d[v] = dot( vec3( h.x[v], h.y[v], h.z[v] ), l );
         }
-        const fp64 floor = top - w;
+        const fp64 floor = end.height - w;
         cap        c;
         c.room       = 4 * h.vertex_count + 16;
         c.count      = 0;

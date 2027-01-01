@@ -14,10 +14,10 @@ namespace styx {
       }
 
       inline cap hull_cap(
-        const hull_dataf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const hull_dataf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3      l  = rotate( e, conj( s.rotation ) );
+        const vec3     &l  = end.along;
         const cap_frame fl = local_frame( s, f );
         cap             c;
         c.room                 = 4 * h.vertex_count + 16;
@@ -29,8 +29,8 @@ namespace styx {
         c.edge                 = scratch.push_array<vec3>( 2 * c.room );
         c.vertex               = scratch.push_array<bool>( c.room );
         uint32      *in        = scratch.push_array<uint32>( c.room );
-        const uint32 v0        = hull_support_from( h, l, hull_no_warm ).vertex;
-        const fp64   floor     = dot( hull_point( h, v0 ), l ) - w;
+        const uint32 v0        = end.vertex;
+        const fp64   floor     = end.height - w;
         uint32       n_in      = 1;
         in[0]                  = v0;
         const uint32 seen_bits = 8, seen_slots = 1u << seen_bits;
@@ -136,19 +136,17 @@ namespace styx {
       }
 
       inline cap hull_cap(
-        const polygon_hullf &h, const shape &s, const vec3 &e, fp64 w, const cap_frame &f,
+        const polygon_hullf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3      l   = rotate( e, conj( s.rotation ) );
-        const cap_frame fl  = local_frame( s, f );
-        fp64           *d   = scratch.push_array<fp64>( h.vertex_count );
-        bool           *in  = scratch.push_array<bool>( h.vertex_count );
-        fp64            top = -1e300;
+        const vec3     &l  = end.along;
+        const cap_frame fl = local_frame( s, f );
+        fp64           *d  = scratch.push_array<fp64>( h.vertex_count );
+        bool           *in = scratch.push_array<bool>( h.vertex_count );
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
-          d[v] = fp64( h.x[v] ) * l.x + fp64( h.y[v] ) * l.y + fp64( h.z[v] ) * l.z;
-          top  = d[v] > top ? d[v] : top;
+          d[v] = dot( vec3( h.x[v], h.y[v], h.z[v] ), l );
         }
-        const fp64 floor = top - w;
+        const fp64 floor = end.height - w;
         cap        c;
         c.room       = 4 * h.vertex_count + 16;
         c.count      = 0;
