@@ -46411,7 +46411,7 @@ namespace styx {
       // The state of one query: v[0] the interior point, v[1..3] the portal.
       struct mpr_state {
         gjk_vertex v[4];
-        fp64       eps; // rounding at the size of A - B
+        fp64       eps; // rounding at the size of A - B: the shapes' touch_slack
         uint32     iterations;
         vec3       flat_normal; // mpr_flat: a direction in which A - B has no extent
       };
@@ -46456,12 +46456,11 @@ namespace styx {
       // Finds a portal: three support points whose triangle the ray from the interior point v[0]
       // towards the origin crosses (the first phase of MPR).
       inline mpr_found mpr_discover( const gjk_shape &a, const gjk_shape &b, mpr_state &s ) {
-        s.iterations    = 0;
-        s.v[0].a        = a.position;
-        s.v[0].b        = b.position;
-        s.v[0].w        = a.position - b.position;
-        const fp64 size = len( a.position ) + len( b.position ) + 1; // the scale of the coordinates
-        s.eps           = 64 * DBL_EPSILON * size;
+        s.iterations       = 0;
+        s.v[0].a           = a.position;
+        s.v[0].b           = b.position;
+        s.v[0].w           = a.position - b.position;
+        s.eps              = touch_slack( a.position, b.position );
         const bool centred = len( s.v[0].w ) <= s.eps;
         if( centred ) {
           // The centres coincide, so the origin is inside: a nearby point serves as the interior
@@ -46482,14 +46481,14 @@ namespace styx {
         s.v[2] = mpr_support( a, b, n );
         // Within rounding of the plane counts as nothing beyond it, or A - B without volume (a
         // point and a segment) could pass for a portal on rounding errors.
-        if( dot( s.v[2].w, n ) <= s.eps * len( n ) ) {
+        const fp64 rounding = s.eps * len( n );
+        if( dot( s.v[2].w, n ) <= rounding ) {
           // Nothing beyond the plane through v[0], v[1] and the origin: the origin is outside,
           // unless A - B is flat in that plane.
           const gjk_vertex o = mpr_support( a, b, -n );
           s.flat_normal      = mpr_unit( n );
-          return dot( o.w, -n ) <= s.eps * len( n ) && dot( s.v[2].w, n ) >= -s.eps * len( n ) ?
-                   mpr_flat :
-                   mpr_apart;
+          return dot( o.w, -n ) <= rounding && dot( s.v[2].w, n ) >= -rounding ? mpr_flat :
+                                                                                 mpr_apart;
         }
         n = cross( s.v[1].w - s.v[0].w, s.v[2].w - s.v[0].w );
         if( dot( n, s.v[0].w ) > 0 ) {
@@ -46717,7 +46716,7 @@ namespace styx {
         mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius,
         const contact_motion *motion
       ) {
-        // within rounding of touching is never far (touch_slack, at the same scale as eps)
+        // within rounding of touching is never far
         const fp64 h     = dot( v.w, n );
         const fp64 touch = radius + r.s.eps;
         bool       apart = mpr_far( h, n, touch );
@@ -46744,8 +46743,7 @@ namespace styx {
         s.v[0].a           = a.position;
         s.v[0].b           = b.position;
         s.v[0].w           = a.position - b.position;
-        const fp64 size    = len( a.position ) + len( b.position ) + 1;
-        s.eps              = 64 * DBL_EPSILON * size;
+        s.eps              = touch_slack( a.position, b.position );
         const bool centred = len( s.v[0].w ) <= s.eps;
         if( centred ) {
           s.v[0].w = vec3( 16 * s.eps, 0, 0 ); // a nearby interior point
@@ -46770,9 +46768,10 @@ namespace styx {
         // (two points, a point and a segment, flat cores) would otherwise send the portal search
         // round on rounding errors until the iteration limit. A support value that small is
         // never far, so GJK decides.
-        if( dot( s.v[2].w, n ) <= s.eps * len( n ) ) {
+        const fp64 rounding = s.eps * len( n );
+        if( dot( s.v[2].w, n ) <= rounding ) {
           const gjk_vertex o = mpr_support( a, b, -n );
-          if( dot( o.w, -n ) <= s.eps * len( n ) && dot( s.v[2].w, n ) >= -s.eps * len( n ) ) {
+          if( dot( o.w, -n ) <= rounding && dot( s.v[2].w, n ) >= -rounding ) {
             return mpr_core_finish( r, mpr_core_near, 2, nullptr ); // flat in that plane
           }
           return mpr_core_outside( r, s.v[2], n, 1, radius, motion );
@@ -46952,7 +46951,7 @@ namespace styx {
         bool apart = false;
         if( !run.deep ) {
           core  = len( run.v );
-          apart = core > ra + rb + touch_slack( sa.position, sb.position );
+          apart = core > ra + rb + m.s.eps;
           if( apart && motion == nullptr ) {
             return res; // apart after all
           }

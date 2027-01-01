@@ -122,7 +122,7 @@ namespace styx {
         bool apart = false;
         if( !run.deep ) {
           core  = len( run.v );
-          apart = core > ra + rb + touch_slack( sa.position, sb.position );
+          apart = core > ra + rb + m.s.eps;
           if( apart && motion == nullptr ) {
             return res; // apart after all
           }
