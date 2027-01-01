@@ -56991,18 +56991,32 @@ namespace styx {
     // velocity or change its friction. The mass goes with the inertia: set them together or not at
     // all. A sleeping body must be woken before it is changed. After moving bodies, call
     // update_boxes before a search from one body or shape (queries.h); a step needs no such call.
+    //
+    // What a step asks of most bodies comes first, in three cache lines: where it is, how it moves,
+    // and from the inverse mass to lasting_id what state it is in.
     struct body {
-      vec3 position; // of the centre of mass
-      quat rotation; // of length 1
-      vec3 velocity;
-      vec3 angular_velocity;
-      fp64 inverse_mass; // 0 for a static body, and while asleep
+      vec3   position; // of the centre of mass
+      quat   rotation; // of length 1
+      vec3   velocity;
+      vec3   angular_velocity;
+      fp64   inverse_mass; // 0 for a static body, and while asleep
+      fp64   bound;        // no point of the shape is further from the position
+      uint32 group;        // bodies of one group other than 0 don't collide
+      uint32 generation;   // the slot's (body_id)
+      bool   used;         // false in a free slot, which then counts as static
+      bool   gyroscopic;   // the inertia is uneven enough to need the gyroscopic step
+      // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
+      bool asleep;
+      // it reaches outside world::loaded, or is joined to something that does: asleep, and nothing
+      // wakes it (borders.h)
+      bool   frozen;
+      uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
+      fp64   sleep_time;  // how long it has been slow, s
+      uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
+      fp64   awake_inverse_mass;
       // The caller's own number for the body, 0 at first, which nothing here reads: it goes along
       // when the body is stored and comes back with it (storing.h), as an id can't
       uint64 lasting_id;
-      mat3   inertia_local;         // about the centre of mass, in the body's frame
-      mat3   inverse_inertia_local; // 0 for a static body, and while asleep
-      mat3   inverse_inertia;       // in the world; each step sets it from the rotation
       // the body's shape without its placement (shape_of gives the whole); a hull, or what a
       // combined shape is of, is borrowed and must outlive the body
       geometric::shape_core core;
@@ -57013,24 +57027,13 @@ namespace styx {
       // point counts at most 5 cm from the contact's middle, about a contact patch's size: further
       // out it would hold a box that tips about its edge. A contact of one point, such as a ball's,
       // can hold neither.
-      fp64   rolling;
-      fp64   bound;      // no point of the shape is further from the position
-      uint32 group;      // bodies of one group other than 0 don't collide
-      uint32 generation; // the slot's (body_id)
-      bool   used;       // false in a free slot, which then counts as static
-      bool   gyroscopic; // the inertia is uneven enough to need the gyroscopic step
-      // sleep: an asleep body is static to the solvers, its mass kept aside until it wakes
-      bool asleep;
-      // it reaches outside world::loaded, or is joined to something that does: asleep, and nothing
-      // wakes it (borders.h)
-      bool   frozen;
-      uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
-      fp64   sleep_time;  // how long it has been slow, s
-      uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
-      fp64   awake_inverse_mass;
-      mat3   awake_inverse_inertia_local;
-      vec3   frozen_velocity; // the speed a frozen body goes on with: change it here meanwhile
-      vec3   frozen_angular;
+      fp64 rolling;
+      mat3 inverse_inertia;       // in the world; each step sets it from the rotation
+      mat3 inertia_local;         // about the centre of mass, in the body's frame
+      mat3 inverse_inertia_local; // 0 for a static body, and while asleep
+      mat3 awake_inverse_inertia_local;
+      vec3 frozen_velocity; // the speed a frozen body goes on with: change it here meanwhile
+      vec3 frozen_angular;
     };
 
     // What a joint gave body A over the last step, in N s and N m s; B got the opposite.
@@ -57049,9 +57052,15 @@ namespace styx {
     // add_hinge and add_spring (joints.h). The limit, the friction, the spring's constants and what
     // else a caller wants to change may be written between steps.
     struct joint {
-      uint32 a, b;             // the bodies' slots; a joint is removed with either of them
-      vec3   local_a, local_b; // the anchor in each body's frame, from its centre of mass
-      bool   hinge;            // turns about an axis only
+      // first what every pass over the joints asks
+      uint32 a, b;       // the bodies' slots; a joint is removed with either of them
+      uint32 generation; // the slot's (joint_id)
+      bool   used;       // false in a free slot
+      // above 0 the anchors are joined by a spring of this frequency, Hz, and damping ratio, which
+      // the bodies' weight can stretch, instead of held together
+      fp64 hertz, damping_ratio;
+      vec3 local_a, local_b; // the anchor in each body's frame, from its centre of mass
+      bool hinge;            // turns about an axis only
       // the axis in each body's frame: a hinge's, or for a ball with limits B's own and the middle
       // of the cone that A holds it in; 0 for a ball without
       vec3 axis_a, axis_b;
@@ -57061,9 +57070,6 @@ namespace styx {
       fp64 lower, upper; // radians, lower no more than upper, both within -pi .. pi
       bool tilt_limit;   // whether a ball's axis stays within a cone:
       fp64 most_tilt;    // radians from its middle, above 0 and well below pi
-      // above 0 the anchors are joined by a spring of this frequency, Hz, and damping ratio, which
-      // the bodies' weight can stretch, instead of held together
-      fp64 hertz, damping_ratio;
       // N m: the most torque that the joint holds against turning with, a hinge about its axis and
       // the others any way. A load that is less stays where it is, and a greater one is braked.
       // Holding a mass m out level at r from the joint takes m g r. 0 turns freely. Wake the bodies
@@ -57085,8 +57091,6 @@ namespace styx {
       fp64          target_angle; // a hinge's, radians: the shorter way, or within its limits
       quat          target_pose;  // a ball's: B's rotation in A's frame, at first as when made
       joint_impulse impulse;
-      uint32        generation; // the slot's (joint_id)
-      bool          used;       // false in a free slot
     };
 
     constexpr uint32 no_contact = 0xFFFFFFFFu;
