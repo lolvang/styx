@@ -9691,8 +9691,9 @@ namespace styx {
 
     cpuinfo() {
 #if defined( STYX_CPUINFO_X86 )
-      helpers::cpuid_res info = helpers::cpuid( 0 );
-      int                nIds = info.eax;
+      helpers::cpuid_res info                = helpers::cpuid( 0 );
+      int                nIds                = info.eax;
+      bool               osUsesXSAVE_XRSTORE = false;
 
       info            = helpers::cpuid( 0x80000000 );
       unsigned nExIds = info.eax;
@@ -9714,6 +9715,8 @@ namespace styx {
         FMA3 = ( info.ecx & ( (int)1 << 12 ) ) != 0;
 
         RDRAND = ( info.ecx & ( (int)1 << 30 ) ) != 0;
+
+        osUsesXSAVE_XRSTORE = ( info.ecx & ( (int)1 << 27 ) ) != 0;
       }
       if( nIds >= 0x00000007 ) {
         info = helpers::cpuid( 0x00000007 );
@@ -9756,8 +9759,6 @@ namespace styx {
       //
       // Note that XGETBV is only available on 686 or later CPUs, so
       // the instruction needs to be conditionally run.
-      helpers::cpuid_res cpuInfo             = helpers::cpuid( 1 );
-      bool               osUsesXSAVE_XRSTORE = cpuInfo.ecx & ( 1 << 27 ) || false;
       if( osUsesXSAVE_XRSTORE ) {
         // Check if the OS will save the YMM registers
         unsigned long long xcrFeatureMask = helpers::xgetbv( _XCR_XFEATURE_ENABLED_MASK );
