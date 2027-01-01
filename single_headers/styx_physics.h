@@ -67647,14 +67647,17 @@ namespace styx {
         fp64             by; // both together
       };
 
-      inline grown_pair grown_to( const body &a, const body &b, fp64 reach ) {
-        grown_pair g;
-        g.by = std::fmax( reach - contact_margin, 0.0 );
-        g.a  = whole_shape( a );
-        g.b  = whole_shape( b );
+      inline grown_pair grown_to(
+        const geometric::shape &a, const geometric::shape &b, fp64 reach
+      ) {
+        grown_pair g = { a, b, std::fmax( reach - contact_margin, 0.0 ) };
         g.a.core.radius += g.by / 2;
         g.b.core.radius += g.by / 2;
         return g;
+      }
+
+      inline grown_pair grown_to( const body &a, const body &b, fp64 reach ) {
+        return grown_to( whole_shape( a ), whole_shape( b ), reach );
       }
 
       // Every manifold of two grown shapes. With a motion, also of what has no points yet but could
@@ -67755,13 +67758,29 @@ namespace styx {
         return col::slice<contact_pair>{ to, n };
       }
 
-      // The body as it is after t seconds, if it goes on as it moves now.
-      inline body body_after( body b, fp64 t ) {
+      // The body's shape where it is after t seconds, if it goes on as it moves now.
+      inline geometric::shape shape_after( const body &b, fp64 t ) {
+        geometric::shape s = whole_shape( b );
         if( b.inverse_mass > 0 ) {
-          b.position = b.position + b.velocity * t;
-          b.rotation = rotation_step( b.rotation, b.angular_velocity, t );
+          s.position = b.position + b.velocity * t;
+          s.rotation = rotation_step( b.rotation, b.angular_velocity, t );
         }
-        return b;
+        return s;
+      }
+
+      // The whole body then.
+      inline body body_after( const body &b, fp64 t ) {
+        const geometric::shape s     = shape_after( b, t );
+        body                   after = b;
+        after.position               = s.position;
+        after.rotation               = s.rotation;
+        return after;
+      }
+
+      inline contact_pair without_points() {
+        contact_pair c;
+        c.key.count = 0;
+        return c;
       }
 
       // The contact of two bodies that are apart, by the query that found their closest points:
@@ -67821,7 +67840,8 @@ namespace styx {
         const body &ba, const body &bb, const body_parts &p, const contact_options &o, fp64 ahead,
         const vec3 &normal, mem::arena_ref scratch
       ) {
-        const grown_pair g = grown_to( body_after( ba, ahead ), body_after( bb, ahead ), o.reach );
+        const grown_pair g =
+          grown_to( shape_after( ba, ahead ), shape_after( bb, ahead ), o.reach );
         // the exact shapes: rounded edges would seem to miss where a corner grazes
         const geometric::contact_res end = geometric::convex_contact(
           part_of( g.a, p.part_a ), part_of( g.b, p.part_b ), scratch, 0
@@ -67840,12 +67860,10 @@ namespace styx {
         const body &ba, const body &bb, const body_parts &p, const contact_options &o, fp64 ahead,
         const vec3 &normal, mem::arena_ref scratch
       ) {
-        contact_pair none;
-        none.key.count = 0;
         // a contact is found from this close
         const fp64 room = o.reach - contact_margin;
         if( !( room > 0 ) ) {
-          return none;
+          return without_points();
         }
         geometric::cast_options how;
         how.touch                     = 0.1 * room;
@@ -67858,7 +67876,7 @@ namespace styx {
           met.status != geometric::cast_touches ||
           grazes( ba, bb, p, o, ahead, met.normal, scratch )
         ) {
-          return none;
+          return without_points();
         }
         const body   a = body_after( ba, met.time * ahead ), b = body_after( bb, met.time * ahead );
         contact_pair c = contact_at(
@@ -67911,10 +67929,8 @@ namespace styx {
         mem::arena_ref scratch
       ) {
         const travel ta = travel_of( ba, p.part_a, ahead ), tb = travel_of( bb, p.part_b, ahead );
-        contact_pair none;
-        none.key.count = 0;
         if( dot( ta.along, ta.along ) == 0 || dot( tb.along, tb.along ) == 0 ) {
-          return none; // one lies still, so coming_contact has seen all there is
+          return without_points(); // one lies still, so coming_contact has seen all there is
         }
         const vec3 n = found.normal;
         const fp64 distance =
@@ -67925,7 +67941,7 @@ namespace styx {
           std::fmax( by_a, by_b ) + ta.turned + tb.turned + contact_margin <= distance ||
           by_a + by_b >= distance + contact_margin
         ) {
-          return none;
+          return without_points();
         }
         // The same contact, of shapes grown until they overlap by the margin. The query rounds
         // edges, so what it found may be a little further apart than the shapes are.
@@ -68433,7 +68449,8 @@ namespace styx {
 
       // Raises the islands that something fast touches in one of the pairs. The contacts are not
       // kept, as the search afterwards has all pairs, those of what is raised too. They are only
-      // computed until an island is raised, so there are few.
+      // computed until an island is raised, so there are few. Those found not to touch are searched
+      // again too: the list of pairs is the caller's, and copying it costs more.
       inline void raise_touched(
         world &w, raised_bodies &r, const pair_search &s, col::slice<body_pair> pairs,
         mem::arena_ref scratch

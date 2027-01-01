@@ -492,7 +492,8 @@ namespace styx {
 
       // Raises the islands that something fast touches in one of the pairs. The contacts are not
       // kept, as the search afterwards has all pairs, those of what is raised too. They are only
-      // computed until an island is raised, so there are few.
+      // computed until an island is raised, so there are few. Those found not to touch are searched
+      // again too: the list of pairs is the caller's, and copying it costs more.
       inline void raise_touched(
         world &w, raised_bodies &r, const pair_search &s, col::slice<body_pair> pairs,
         mem::arena_ref scratch
