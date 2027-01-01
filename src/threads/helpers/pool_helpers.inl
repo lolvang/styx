@@ -133,8 +133,7 @@ namespace styx {
         }
       }
 
-      // Takes what a piece of work pushed off the thread's scratch arena again. Without a write
-      // when that is nothing, as the arenas' positions lie in lines that other threads use.
+      // Takes what a piece of work pushed off the thread's scratch arena again, if anything.
       inline void put_back( worker &me, usize mark ) {
         const usize pushed = me.scratch.pos() - mark;
         if( pushed != 0 ) {

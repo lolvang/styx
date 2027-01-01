@@ -328,9 +328,11 @@ namespace styx {
           mem::helpers::region_states( reinterpret_cast<region_header *>( address ) )
         ) -
         reinterpret_cast<uintptr>( address );
-      arena_state *s1 = reinterpret_cast<arena_state *>( d.bytes + states ) + 1;
-      s1->pos         = s1->end + 1;
-      d.read_pos      = 0;
+      arena_state s1; // a copy, as the dump's bytes aren't aligned for it
+      mem::copy( &s1, d.bytes + states + sizeof s1, sizeof s1 );
+      s1.pos = s1.end + 1;
+      mem::copy( d.bytes + states + sizeof s1, &s1, sizeof s1 );
+      d.read_pos = 0;
       CHECK( region::restore( read_memory, &d, k_layout ).status == region_corrupt );
       CHECK( page_state( address ) == page::free );
 
@@ -363,8 +365,10 @@ namespace styx {
                                        );
       r.release();
 
-      arena_state *s = reinterpret_cast<arena_state *>( d.bytes + states );
-      s->end         = s->cap;
+      arena_state s; // a copy, as the dump's bytes aren't aligned for it
+      mem::copy( &s, d.bytes + states, sizeof s );
+      s.end = s.cap;
+      mem::copy( d.bytes + states, &s, sizeof s );
       CHECK( region::restore( read_memory, &d, k_layout ).status == region_out_of_memory );
       CHECK( page_state( address ) == page::free );
     }

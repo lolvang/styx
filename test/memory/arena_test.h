@@ -693,5 +693,28 @@ namespace styx {
       }
       CHECK( page_state( address ) == page::free );
     }
+
+    // Arenas side by side share no cache line, or one thread's pushes would slow another's: in an
+    // array and in a region. What a push and a pop use lies in one line.
+    TEST_CASE( "arenas_on_lines_of_their_own" ) {
+      CHECK( sizeof( arena_state ) % 64 == 0 );
+      CHECK( alignof( fixed_arena ) == 64 );
+      CHECK( alignof( growing_arena ) == 64 );
+      CHECK( offsetof( arena_state, data ) < 64 );
+      CHECK( offsetof( arena_state, pos ) < 64 );
+      CHECK( offsetof( arena_state, end ) < 64 );
+      CHECK( offsetof( arena_state, data_align ) < 64 );
+      CHECK( offsetof( arena_state, high ) < 64 );
+
+      const usize bytes = 1 << 20;
+      region      r( place_at{ free_address( bytes ) }, bytes, 3 );
+      CHECK(
+        reinterpret_cast<uintptr>(
+          mem::helpers::region_states( reinterpret_cast<region_header *>( r.base() ) )
+        ) %
+          64 ==
+        0
+      );
+    }
   } // namespace arena_test
 } // namespace styx

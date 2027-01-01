@@ -1445,6 +1445,11 @@ namespace styx {
 #include <cstdint>
 
 
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#pragma warning( push )
+#pragma warning( disable : 4324 ) // padded for its alignment, as it should be
+#endif
+
 namespace styx {
   namespace mem {
     class memory_tracker;
@@ -1475,19 +1480,23 @@ namespace styx {
     // an arena shared between users it suits one owner rewinding its own pushes, with nothing
     // pushed after them. A push's alignment padding stays below the popped bytes, so popping
     // exactly what a push asked for undoes it but for that padding.
-    struct arena_state {
+    //
+    // It starts on a cache line of its own and fills whole ones, so arenas side by side, such as
+    // one per thread, never share a line that one thread writes and another reads. What a push and
+    // a pop use comes first, all in that line.
+    struct alignas( 64 ) arena_state {
       char *data;       // first usable byte
       usize pos;        // bytes in use
       usize end;        // bytes usable now (committed); a push past it takes the slow path
+      usize data_align; // the largest power of two data is a multiple of (0: no data);
+                        // a push aligned to at most this aligns pos alone
+      usize high;       // the most pos was before any rewind; the peak is max( high, pos )
       usize cap;        // bytes it can ever hold; end < cap means it can grow
       usize step;       // bytes committed per grow (unused while end == cap)
       usize initial;    // bytes kept committed by reset_and_decommit (growing only)
       usize reserved;   // bytes reserved from the OS, for release (0: not the arena's own)
       usize lead;       // bytes from the reservation's start to data (an alignment above
                         // the reserve granularity); release frees from data - lead
-      usize data_align; // the largest power of two data is a multiple of (0: no data);
-                        // a push aligned to at most this aligns pos alone
-      usize high;       // the most pos was before any rewind; the peak is max( high, pos )
       usize resets;     // resets and releases so far (not pops), so a collection can check under
                         // STYX_MEM_CHECK that its memory hasn't been reset under it
       arena_link link;  // its tracker's list, if tracked
@@ -1821,6 +1830,10 @@ namespace styx {
     };
   } // namespace mem
 } // namespace styx
+
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#pragma warning( pop )
+#endif
 
 // STYX_MEM_FAIL( msg ) reports an arena that can't give what was asked (a push on a full arena,
 // an OS that refuses memory). By default it prints the message to stderr. Define it before
@@ -8308,8 +8321,7 @@ namespace styx {
         }
       }
 
-      // Takes what a piece of work pushed off the thread's scratch arena again. Without a write
-      // when that is nothing, as the arenas' positions lie in lines that other threads use.
+      // Takes what a piece of work pushed off the thread's scratch arena again, if anything.
       inline void put_back( worker &me, usize mark ) {
         const usize pushed = me.scratch.pos() - mark;
         if( pushed != 0 ) {
