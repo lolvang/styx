@@ -866,6 +866,9 @@ namespace styx {
       // repeated to fill the last block), so the faces read them in order and four at a time;
       // reading them through the indices took up to twice as long.
       //
+      // piece: per face whether it was split off a bigger one (hull_split), or null for none. The
+      // pieces of a face lie in one plane, so their gap is 0 without looking.
+      //
       // Every face at a vertex reads all its neighbours, so a cone's tip would cost the square of
       // them. A face with a corner of more than hull_gap_neighbours gets 0 instead: many faces
       // round one corner are mostly narrow and near each other's planes, and too small a gap is
@@ -873,8 +876,8 @@ namespace styx {
       constexpr uint32 hull_gap_neighbours = 32;
 
       inline const fp32 *hull_form_gaps(
-        const hull_form &h, const hull_neighbours &nb, fp64 mean_width, mem::arena_ref out,
-        mem::arena_ref scratch
+        const hull_form &h, const hull_neighbours &nb, const bool *piece, fp64 mean_width,
+        mem::arena_ref out, mem::arena_ref scratch
       ) {
         fp32 *gap = out.push_array<fp32>( h.face_count );
         if( h.dimension != 3 ) {
@@ -908,6 +911,10 @@ namespace styx {
           }
         }
         for( uint32 f = 0; f < h.face_count; ++f ) {
+          if( piece != nullptr && piece[f] ) {
+            gap[f] = 0;
+            continue;
+          }
           const uint32 first = h.face_first[f], end = h.face_first[f + 1];
           const vec3   n       = h.normals[f];
           fp64         on      = -DBL_MAX;
@@ -1355,7 +1362,7 @@ namespace styx {
         r->face_edges        = edges;
         r->vertex_first      = nb.first;
         r->vertex_neighbours = nb.neighbours;
-        r->face_gap = hull_form_gaps( h, nb, mz.mean_width, out, scratch );
+        r->face_gap = hull_form_gaps( h, nb, s.piece, mz.mean_width, out, scratch );
         r->vertex_across = h.dimension == 3 ?
                              hull_form_across( nb.first, nb.neighbours, h.vertex_count, nf, out ) :
                              nullptr;
@@ -1554,7 +1561,7 @@ namespace styx {
         w->face_edges        = edges;
         w->vertex_first      = nb.first;
         w->vertex_neighbours = nb.neighbours;
-        w->face_gap = hull_form_gaps( h, nb, mz.mean_width, out, scratch );
+        w->face_gap = hull_form_gaps( h, nb, s.piece, mz.mean_width, out, scratch );
         w->vertex_across = h.dimension == 3 ?
                              hull_form_across( nb.first, nb.neighbours, h.vertex_count, nf, out ) :
                              nullptr;
@@ -2039,7 +2046,8 @@ namespace styx {
         const hull_normal_arrays n   = hull_form_normal_arrays( h, out );
         const uint32             nfp = n.padded_count;
         const fp32              *gap = hull_form_gaps(
-          h, hull_form_neighbours( h, false, scratch, scratch ), mz.mean_width, out, scratch
+          h, hull_form_neighbours( h, false, scratch, scratch ), nullptr, mz.mean_width, out,
+          scratch
         );
         polygon_hull            *r   = out.push<polygon_hull>();
         r->x                         = c.x;
@@ -2159,7 +2167,8 @@ namespace styx {
         w->face_first               = h.face_first;
         w->face_vertices            = h.corners;
         w->face_gap                 = hull_form_gaps(
-          h, hull_form_neighbours( h, false, scratch, scratch ), mz.mean_width, scratch, scratch
+          h, hull_form_neighbours( h, false, scratch, scratch ), nullptr, mz.mean_width, scratch,
+          scratch
         );
         w->vertex_count             = h.vertex_count;
         w->padded_count             = h.padded_count;

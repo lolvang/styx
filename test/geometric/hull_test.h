@@ -3156,7 +3156,7 @@ namespace styx {
           }
           // A split face's pieces lie in one plane.
           for( uint32 f = h->piece_first; h->piece_first != 0 && f < h->face_count; ++f ) {
-            pieces = pieces && h->face_gap[f] < 1e-9;
+            pieces = pieces && h->face_gap[f] == 0;
             ++split;
           }
           // The float hulls keep the gaps.
