@@ -44613,10 +44613,11 @@ namespace styx {
       // The points whose hull is the covering hull, in scratch; count 0 when there is none (no
       // cover or budget, or the budget hull isn't a solid), and the build goes on as usual.
       struct hull_cover_points {
-        const vec3 *points;
-        uint32      count;
-        usize       build_points;   // the budget build's
-        bool        budget_reached; // the budget build's
+        const vec3 *points         = nullptr;
+        uint32      count          = 0;
+        usize       build_points   = 0;     // the exact hull's build
+        bool        budget_reached = false; // a cut was left out for the budget
+        hull_form   exact;                  // the input's exact hull
       };
 
       // The options for the covering hull's own build: the exact hull of its points.
@@ -44801,7 +44802,7 @@ namespace styx {
       inline hull_cover_points hull_crop(
         const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        hull_cover_points r     = { nullptr, 0, 0, false };
+        hull_cover_points r;
         quickhull_options exact = options;
         exact.tolerance         = 0;
         exact.vertex_limit      = 0;
@@ -44917,6 +44918,7 @@ namespace styx {
         r.points         = room.points;
         r.count          = shape.point_count;
         r.build_points   = b.build_points;
+        r.exact          = h;
         r.budget_reached = full || ( options.face_limit != 0 && shape.face_count >= most_faces );
         return r;
       }
@@ -44925,34 +44927,47 @@ namespace styx {
       inline hull_cover_points hull_cover(
         const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        hull_cover_points r = { nullptr, 0, 0, false };
+        hull_cover_points r;
         if( !hull_covers( options ) || n == 0 || n > 0xffffffffu ) {
           return r;
         }
         return hull_crop( points, n, options, scratch );
       }
 
-      // A covering hull's error (the input outside it) and overshoot (it outside the input):
-      // the error pass of the input against the exact hull of the covering points, and of the
-      // covering points against the input's exact hull (about one more build).
-      struct hull_cover_measures {
-        fp64 error;
-        fp64 overshoot;
+      // What a build runs on: the caller's points and options, or a covering hull's points and
+      // the options for their exact hull. The cover is in scratch.
+      struct hull_build_input {
+        const vec3       *points;
+        usize             count;
+        quickhull_options options;
+        hull_cover_points cover; // count 0 when there is none
       };
 
-      inline hull_cover_measures hull_cover_measure(
-        const hull_cover_points &c, const vec3 *points, usize n, mem::arena_ref scratch
+      inline hull_build_input hull_choose_input(
+        const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        const usize       mark = scratch.pos();
-        quickhull_options exact;
-        exact.tolerance       = 0;
-        hull_cover_measures r = { 0, 0 };
-        const qh_build own   = quickhull( c.points, c.count, scratch, false, exact, scratch, true );
-        r.error              = hull_error_form( own.hull.form, points, n, scratch );
-        const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
-        r.overshoot          = hull_error_form( input.hull.form, c.points, c.count, scratch );
-        scratch.pop( scratch.pos() - mark );
-        return r;
+        const usize             mark  = scratch.pos();
+        const hull_cover_points cover = hull_cover( points, n, options, scratch );
+        if( cover.count == 0 ) {
+          scratch.pop( scratch.pos() - mark );
+          return { points, n, options, cover };
+        }
+        return { cover.points, cover.count, hull_cover_build_options( options ), cover };
+      }
+
+      // The parts of the report that a cover changes. The overshoot is how far its points stand
+      // outside the input's exact hull.
+      inline void hull_cover_report(
+        hull_build_report &r, const hull_cover_points &cover, bool measure, mem::arena_ref scratch
+      ) {
+        if( cover.count == 0 ) {
+          return;
+        }
+        r.build_points   = cover.build_points;
+        r.budget_reached = cover.budget_reached;
+        if( measure ) {
+          r.overshoot = hull_error_form( cover.exact, cover.points, cover.count, scratch );
+        }
       }
     } // namespace helpers
   } // namespace geometric
@@ -45005,41 +45020,25 @@ namespace styx {
       if( count == 0 ) {
         return r;
       }
-      if( helpers::hull_covers( options ) ) {
-        // a covering hull: the exact hull of its points, built as this layout
-        const usize                      mark = scratch.pos();
-        const helpers::hull_cover_points c = helpers::hull_cover( points, count, options, scratch );
-        if( c.count > 0 ) {
-          r = make_convex_hull_reported(
-            c.points, c.count, out, scratch, helpers::hull_cover_build_options( options )
-          );
-          r.report.input_points   = count;
-          r.report.build_points   = c.build_points;
-          r.report.budget_reached = c.budget_reached;
-          if( options.measure_error ) {
-            const helpers::hull_cover_measures m =
-              helpers::hull_cover_measure( c, points, count, scratch );
-            r.report.error     = m.error;
-            r.report.overshoot = m.overshoot;
-          }
-          if( !out.same_arena( scratch ) ) {
-            scratch.pop( scratch.pos() - mark );
-          }
-          return r;
-        }
-        scratch.pop( scratch.pos() - mark );
-      }
-      const helpers::qh_build b = helpers::quickhull( points, count, out, true, options, scratch );
-      r.hull                    = b.hull.full;
-      r.centroid                = b.hull.form.centroid;
-      r.report.budget_reached   = b.hull.budget_reached;
-      r.report.build_points     = b.build_points;
-      r.report.vertex_count     = r.hull->vertex_count;
-      r.report.face_count       = r.hull->face_count;
-      r.report.dimension        = r.hull->dimension;
+      const usize                     mark = scratch.pos();
+      const helpers::hull_build_input in =
+        helpers::hull_choose_input( points, count, options, scratch );
+      const helpers::qh_build b =
+        helpers::quickhull( in.points, in.count, out, true, in.options, scratch );
+      r.hull                  = b.hull.full;
+      r.centroid              = b.hull.form.centroid;
+      r.report.budget_reached = b.hull.budget_reached;
+      r.report.build_points   = b.build_points;
+      r.report.vertex_count   = r.hull->vertex_count;
+      r.report.face_count     = r.hull->face_count;
+      r.report.dimension      = r.hull->dimension;
       if( options.measure_error ) {
         r.report.error = helpers::hull_error_full( *r.hull, r.centroid, points, count, scratch );
-        r.report.overshoot = 0; // its vertices are input points
+        r.report.overshoot = 0; // without a cover its vertices are input points
+      }
+      helpers::hull_cover_report( r.report, in.cover, options.measure_error, scratch );
+      if( !out.same_arena( scratch ) ) {
+        scratch.pop( scratch.pos() - mark );
       }
       return r;
     }
@@ -45071,29 +45070,11 @@ namespace styx {
         if( count == 0 ) {
           return r;
         }
-        if( hull_covers( options ) ) {
-          // a covering hull: the exact hull of its points, built as this layout
-          const usize             mark = scratch.pos();
-          const hull_cover_points c    = hull_cover( points, count, options, scratch );
-          if( c.count > 0 ) {
-            r = hull_lean_quickhull(
-              c.points, c.count, out, scratch, hull_cover_build_options( options ), narrow
-            );
-            r.report.input_points   = count;
-            r.report.build_points   = c.build_points;
-            r.report.budget_reached = c.budget_reached;
-            if( options.measure_error ) {
-              const hull_cover_measures m = hull_cover_measure( c, points, count, scratch );
-              r.report.error              = m.error;
-              r.report.overshoot          = m.overshoot;
-            }
-            return r;
-          }
-          scratch.pop( scratch.pos() - mark );
-        }
+        const hull_build_input in = hull_choose_input( points, count, options, scratch );
         if( narrow ) {
           // the shared form in scratch, then the fp32 layout from it
-          const qh_build b = quickhull( points, count, out, false, options, scratch, true );
+          const qh_build b =
+            quickhull( in.points, in.count, out, false, in.options, scratch, true );
           const hull_leanf_written w = hull_form_leanf( b.hull.form, out, scratch );
           r.lean                     = w.wide;
           r.leanf                    = w.hull;
@@ -45101,9 +45082,9 @@ namespace styx {
           r.report.budget_reached    = b.hull.budget_reached;
           r.report.build_points      = b.build_points;
         } else {
-          const qh_build b        = quickhull( points, count, out, false, options, scratch );
-          r.lean                  = b.hull.lean;
-          r.centroid              = b.hull.form.centroid;
+          const qh_build b = quickhull( in.points, in.count, out, false, in.options, scratch );
+          r.lean           = b.hull.lean;
+          r.centroid       = b.hull.form.centroid;
           r.report.budget_reached = b.hull.budget_reached;
           r.report.build_points   = b.build_points;
         }
@@ -45112,8 +45093,9 @@ namespace styx {
         r.report.dimension    = r.lean->dimension;
         if( options.measure_error ) {
           r.report.error     = hull_error_lean( *r.lean, r.centroid, points, count, scratch );
-          r.report.overshoot = 0; // its vertices are input points
+          r.report.overshoot = 0; // without a cover its vertices are input points
         }
+        hull_cover_report( r.report, in.cover, options.measure_error, scratch );
         return r;
       }
 
@@ -45173,28 +45155,9 @@ namespace styx {
         if( count == 0 ) {
           return r;
         }
-        if( hull_covers( options ) ) {
-          // a covering hull: the exact hull of its points, built as this layout
-          const usize             mark = scratch.pos();
-          const hull_cover_points c    = hull_cover( points, count, options, scratch );
-          if( c.count > 0 ) {
-            r = hull_polygons_quickhull(
-              c.points, c.count, out, scratch, hull_cover_build_options( options ), narrow
-            );
-            r.report.input_points   = count;
-            r.report.build_points   = c.build_points;
-            r.report.budget_reached = c.budget_reached;
-            if( options.measure_error ) {
-              const hull_cover_measures m = hull_cover_measure( c, points, count, scratch );
-              r.report.error              = m.error;
-              r.report.overshoot          = m.overshoot;
-            }
-            return r;
-          }
-          scratch.pop( scratch.pos() - mark );
-        }
+        const hull_build_input in = hull_choose_input( points, count, options, scratch );
         // The lean build up to the shared form, in scratch, then the layout into out.
-        const qh_build b = quickhull( points, count, out, false, options, scratch, true );
+        const qh_build b = quickhull( in.points, in.count, out, false, in.options, scratch, true );
         // The angle merge, if asked, on the form; the error is measured on the form before it,
         // since the merge changes only the faces, not the hull.
         const hull_form merged =
@@ -45214,13 +45177,14 @@ namespace styx {
         r.centroid = merged.centroid;
         if( options.measure_error ) {
           r.report.error     = hull_error_form( b.hull.form, points, count, scratch );
-          r.report.overshoot = 0; // its vertices are input points
+          r.report.overshoot = 0; // without a cover its vertices are input points
         }
         r.report.build_points   = b.build_points;
         r.report.budget_reached = b.hull.budget_reached;
         r.report.vertex_count   = r.polygons->vertex_count;
         r.report.face_count     = r.polygons->face_count;
         r.report.dimension      = r.polygons->dimension;
+        hull_cover_report( r.report, in.cover, options.measure_error, scratch );
         return r;
       }
 

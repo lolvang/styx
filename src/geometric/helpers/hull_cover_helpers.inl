@@ -11,10 +11,11 @@ namespace styx {
       // The points whose hull is the covering hull, in scratch; count 0 when there is none (no
       // cover or budget, or the budget hull isn't a solid), and the build goes on as usual.
       struct hull_cover_points {
-        const vec3 *points;
-        uint32      count;
-        usize       build_points;   // the budget build's
-        bool        budget_reached; // the budget build's
+        const vec3 *points         = nullptr;
+        uint32      count          = 0;
+        usize       build_points   = 0;     // the exact hull's build
+        bool        budget_reached = false; // a cut was left out for the budget
+        hull_form   exact;                  // the input's exact hull
       };
 
       // The options for the covering hull's own build: the exact hull of its points.
@@ -199,7 +200,7 @@ namespace styx {
       inline hull_cover_points hull_crop(
         const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        hull_cover_points r     = { nullptr, 0, 0, false };
+        hull_cover_points r;
         quickhull_options exact = options;
         exact.tolerance         = 0;
         exact.vertex_limit      = 0;
@@ -315,6 +316,7 @@ namespace styx {
         r.points         = room.points;
         r.count          = shape.point_count;
         r.build_points   = b.build_points;
+        r.exact          = h;
         r.budget_reached = full || ( options.face_limit != 0 && shape.face_count >= most_faces );
         return r;
       }
@@ -323,34 +325,47 @@ namespace styx {
       inline hull_cover_points hull_cover(
         const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        hull_cover_points r = { nullptr, 0, 0, false };
+        hull_cover_points r;
         if( !hull_covers( options ) || n == 0 || n > 0xffffffffu ) {
           return r;
         }
         return hull_crop( points, n, options, scratch );
       }
 
-      // A covering hull's error (the input outside it) and overshoot (it outside the input):
-      // the error pass of the input against the exact hull of the covering points, and of the
-      // covering points against the input's exact hull (about one more build).
-      struct hull_cover_measures {
-        fp64 error;
-        fp64 overshoot;
+      // What a build runs on: the caller's points and options, or a covering hull's points and
+      // the options for their exact hull. The cover is in scratch.
+      struct hull_build_input {
+        const vec3       *points;
+        usize             count;
+        quickhull_options options;
+        hull_cover_points cover; // count 0 when there is none
       };
 
-      inline hull_cover_measures hull_cover_measure(
-        const hull_cover_points &c, const vec3 *points, usize n, mem::arena_ref scratch
+      inline hull_build_input hull_choose_input(
+        const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        const usize       mark = scratch.pos();
-        quickhull_options exact;
-        exact.tolerance       = 0;
-        hull_cover_measures r = { 0, 0 };
-        const qh_build own   = quickhull( c.points, c.count, scratch, false, exact, scratch, true );
-        r.error              = hull_error_form( own.hull.form, points, n, scratch );
-        const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
-        r.overshoot          = hull_error_form( input.hull.form, c.points, c.count, scratch );
-        scratch.pop( scratch.pos() - mark );
-        return r;
+        const usize             mark  = scratch.pos();
+        const hull_cover_points cover = hull_cover( points, n, options, scratch );
+        if( cover.count == 0 ) {
+          scratch.pop( scratch.pos() - mark );
+          return { points, n, options, cover };
+        }
+        return { cover.points, cover.count, hull_cover_build_options( options ), cover };
+      }
+
+      // The parts of the report that a cover changes. The overshoot is how far its points stand
+      // outside the input's exact hull.
+      inline void hull_cover_report(
+        hull_build_report &r, const hull_cover_points &cover, bool measure, mem::arena_ref scratch
+      ) {
+        if( cover.count == 0 ) {
+          return;
+        }
+        r.build_points   = cover.build_points;
+        r.budget_reached = cover.budget_reached;
+        if( measure ) {
+          r.overshoot = hull_error_form( cover.exact, cover.points, cover.count, scratch );
+        }
       }
     } // namespace helpers
   } // namespace geometric
