@@ -65512,14 +65512,9 @@ namespace styx {
         return any;
       }
 
-      // After a step from `start` (note_energy). `cap`: takes back what the groups have too much
-      // of. avbd: the solver's memory, or nullptr, whose bodies then have no last move to go on
-      // from. From scratch 4 bytes and sizeof( energy_group ) per slot of the world.
-      inline void check_energy(
-        world &w, const energy_start *start, fp64 dt, bool cap, avbd_state *avbd,
-        mem::arena_ref scratch
-      ) {
-        const usize         mark = scratch.pos();
+      // Per slot, the lowest one among the moving bodies that it touches or is joined to, straight
+      // or through others. 4 bytes each from scratch, for the caller to pop.
+      inline const uint32 *energy_roots( const world &w, mem::arena_ref scratch ) {
         algo::disjoint_sets sets = algo::make_disjoint_sets( w.body_count, scratch );
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
           const contact_key &c = w.contacts.keys[i];
@@ -65534,7 +65529,18 @@ namespace styx {
           }
         }
         algo::flatten( sets );
-        const uint32 *root   = sets.root.data;
+        return sets.root.data;
+      }
+
+      // After a step from `start` (note_energy). root: as energy_roots gives, for a solver that has
+      // no such groups of its own. `cap`: takes back what the groups have too much of. avbd: the
+      // solver's memory, or nullptr, whose bodies then have no last move to go on from. From
+      // scratch sizeof( energy_group ) per slot of the world.
+      inline void check_energy(
+        world &w, const energy_start *start, const uint32 *root, fp64 dt, bool cap,
+        avbd_state *avbd, mem::arena_ref scratch
+      ) {
+        const usize   mark   = scratch.pos();
         energy_group *groups = scratch.push_array<energy_group>( w.body_count );
         sum_energies( w, start, root, groups, dt );
         const bool any = judge_energies( w, root, groups, dt, cap );
@@ -66817,7 +66823,7 @@ namespace styx {
         bounce_points( w, state, s.source, s.pair_count, scratch );
         each_body( s, do_spins );
 #if STYX_PHYSICS_ENERGY_CAP || STYX_PHYSICS_ENERGY_TOLD
-        check_energy( w, energy, h, STYX_PHYSICS_ENERGY_CAP != 0, &state, scratch );
+        check_energy( w, energy, group, h, STYX_PHYSICS_ENERGY_CAP != 0, &state, scratch );
 #endif
         fill_hits( w, threads );
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
@@ -73470,7 +73476,7 @@ namespace styx {
         run_pass( s, pass_store, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
 #if STYX_PHYSICS_ENERGY_TOLD
-        check_energy( w, energy, dt, false, nullptr, scratch );
+        check_energy( w, energy, energy_roots( w, scratch ), dt, false, nullptr, scratch );
 #endif
         fill_hits( w, threads );
         scratch.pop( scratch.pos() - mark );

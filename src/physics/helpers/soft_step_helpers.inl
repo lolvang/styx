@@ -884,7 +884,7 @@ namespace styx {
         run_pass( s, pass_store, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
 #if STYX_PHYSICS_ENERGY_TOLD
-        check_energy( w, energy, dt, false, nullptr, scratch );
+        check_energy( w, energy, energy_roots( w, scratch ), dt, false, nullptr, scratch );
 #endif
         fill_hits( w, threads );
         scratch.pop( scratch.pos() - mark );

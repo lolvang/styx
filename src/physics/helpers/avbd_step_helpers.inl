@@ -1158,7 +1158,7 @@ namespace styx {
         bounce_points( w, state, s.source, s.pair_count, scratch );
         each_body( s, do_spins );
 #if STYX_PHYSICS_ENERGY_CAP || STYX_PHYSICS_ENERGY_TOLD
-        check_energy( w, energy, h, STYX_PHYSICS_ENERGY_CAP != 0, &state, scratch );
+        check_energy( w, energy, group, h, STYX_PHYSICS_ENERGY_CAP != 0, &state, scratch );
 #endif
         fill_hits( w, threads );
         for( uint32 i = 0; i < with_joints.rows.count; ++i ) {
