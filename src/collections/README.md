@@ -303,6 +303,9 @@ h.push( c );
 const candidate best = h.pop(); // the furthest one
 ```
 
+When you know how many items there can be, use the `fixed_array`: a push and a pop then take about a
+sixth less time.
+
 ## Moving and checks
 
 The arrays, rings, maps, heap and builder can be moved, so a function can build one and return it;

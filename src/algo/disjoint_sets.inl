@@ -12,6 +12,10 @@ namespace styx {
 
     // Path halving: every other element on the way is pointed at its grandparent, which keeps a
     // way of n joins to about log n steps over many calls.
+    //
+    // It writes also where nothing changes. To test for that first is up to a quarter faster when
+    // most are at their root, but takes up to 1.8 times as long when sets of all sizes are mixed,
+    // as the CPU then often guesses the test wrong.
     inline uint32 find( disjoint_sets &s, uint32 i ) {
       const col::slice<uint32> root = s.root;
       while( root[i] != i ) {

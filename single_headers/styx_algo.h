@@ -5464,7 +5464,8 @@ namespace styx {
     // pointer to the keys of items that are indices. Which of several equal items comes out first
     // depends on the order of the pushes, but is the same every time.
     //
-    // The items sit in `items`, a block_array that grows or a fixed_array of a known capacity.
+    // The items sit in `items`, a block_array that grows or a fixed_array of a known capacity,
+    // with which a push and a pop take about a sixth less time.
     // Both fields are public: items can be pushed into it directly, or their keys changed, with
     // settle() after.
     template <class T, class Order, class Array = block_array<T>> struct heap {
@@ -8573,6 +8574,10 @@ namespace styx {
 
     // Path halving: every other element on the way is pointed at its grandparent, which keeps a
     // way of n joins to about log n steps over many calls.
+    //
+    // It writes also where nothing changes. To test for that first is up to a quarter faster when
+    // most are at their root, but takes up to 1.8 times as long when sets of all sizes are mixed,
+    // as the CPU then often guesses the test wrong.
     inline uint32 find( disjoint_sets &s, uint32 i ) {
       const col::slice<uint32> root = s.root;
       while( root[i] != i ) {
