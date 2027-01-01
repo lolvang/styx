@@ -151,16 +151,46 @@ namespace styx {
         }
       };
 
+      // A face's distance from the origin, or DBL_MAX when it is dead or has no normal.
+      inline fp64 epa_offset( const fm_face &x ) {
+        const bool counts = x.alive && ( x.normal.x != 0 || x.normal.y != 0 || x.normal.z != 0 );
+        return counts ? x.offset : DBL_MAX;
+      }
+
+      // From how many faces on the offsets are kept in an array of their own, which is faster to
+      // look through than the face records but has to be kept up to date. Boxes and other simple
+      // hulls mostly end in 1 to 3 rounds and never get there; round shapes take 10 to 50, and are
+      // 7-14% faster for it with clang and 2-5% with MSVC (Zen 5, 2027-01-01).
+      constexpr usize epa_array_faces = 16;
+
+      inline fp64 *epa_offsets( const fm_mesh &m, mem::arena_ref scratch ) {
+        fp64 *offsets = scratch.push_array<fp64>( m.faces.cap );
+        for( usize f = 0; f < m.faces.count; ++f ) {
+          offsets[f] = epa_offset( m.faces[f] );
+        }
+        return offsets;
+      }
+
+      // After add_cone: the faces that died, then the new ones, which may have taken their slots.
+      inline void renew_offsets( const fm_mesh &m, fp64 *offsets ) {
+        for( usize i = 0; i < m.visible.count; ++i ) {
+          offsets[m.visible[i]] = DBL_MAX;
+        }
+        for( usize i = 0; i < m.cone.count; ++i ) {
+          offsets[m.cone[i]] = epa_offset( m.faces[m.cone[i]] );
+        }
+      }
+
       // The live face closest to the origin (the first, on a tie), qh_none if none is left.
-      inline uint32 epa_closest( const fm_mesh &m ) {
-        uint32 best = qh_none;
+      // offsets: null, or what epa_offsets() gave.
+      inline uint32 epa_closest( const fm_mesh &m, const fp64 *offsets ) {
+        uint32 best  = qh_none;
+        fp64   least = DBL_MAX;
         for( uint32 f = 0; f < uint32( m.faces.count ); ++f ) {
-          const fm_face &x = m.faces[f];
-          if(
-            x.alive && ( x.normal.x != 0 || x.normal.y != 0 || x.normal.z != 0 ) &&
-            ( best == qh_none || x.offset < m.faces[best].offset )
-          ) {
-            best = f;
+          const fp64 d = offsets != nullptr ? offsets[f] : epa_offset( m.faces[f] );
+          if( d < least ) {
+            best  = f;
+            least = d;
           }
         }
         return best;
@@ -207,8 +237,8 @@ namespace styx {
         const epa_polytope &poly, const fm_face &b, uint32 slot, fp64 eps
       ) {
         const fm_mesh &m    = poly.mesh;
-        const fm_face  *face = &b;
-        gjk_sub         w    = epa_weights( poly, b );
+        const fm_face *face = &b;
+        gjk_sub        w    = epa_weights( poly, b );
         if( w.count < 3 ) {
           for( uint32 g = 0; g < uint32( m.faces.count ); ++g ) {
             const fm_face &x = m.faces[g];
@@ -363,8 +393,12 @@ namespace styx {
           const fp64 serr       = epa_storage_scale( a.core ) + epa_storage_scale( b.core );
           fm_face    kept;          // the last face that was right
           uint32     kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
+          fp64      *offsets   = nullptr;
           for( ;; ) {
-            const uint32 best = epa_closest( poly.mesh );
+            if( offsets == nullptr && poly.mesh.faces.count > epa_array_faces ) {
+              offsets = epa_offsets( poly.mesh, scratch );
+            }
+            const uint32 best = epa_closest( poly.mesh, offsets );
             if( best == qh_none ) {
               STYX_HOOK_EPA_EXIT( 1 );
               break;
@@ -403,6 +437,9 @@ namespace styx {
             }
             kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused
             poly.mesh.add_cone( eye );
+            if( offsets != nullptr ) {
+              renew_offsets( poly.mesh, offsets );
+            }
           }
           if( have ) {
             res = epa_at_face( poly, kept, kept_slot, eps );

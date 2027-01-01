@@ -37908,7 +37908,7 @@ namespace styx {
     // STYX_MEM_FAIL, then abort. contact() below takes any.
     //
     // `direction` is a guess of the normal (last frame's, for example); 0 starts from the shapes'
-    // positions. Memory: only a deep contact uses `scratch`, about 60 KB (EPA's lists, sized
+    // positions. Memory: only a deep contact uses `scratch`, about 63 KB (EPA's lists, sized
     // at once for its 128-iteration limit, of which a query touches only what it uses), all
     // given back before returning.
     //
@@ -38632,18 +38632,19 @@ namespace styx {
 
       // A triangle of the mesh: its corners counter-clockwise seen from outside, the face across
       // each edge (edge e runs from v[e] to v[( e + 1 ) % 3]), its plane, and (Quickhull) the
-      // points that lie above it, side by side in one block.
+      // points that lie above it, side by side in one block. What the horizon search and EPA's scan
+      // read comes first, within 64 bytes: of every other face that is one cache line.
       struct fm_face {
         vec3      normal; // outward, length 1 (0 for a degenerate triangle)
         fp64      offset; // dot( normal, p ) == offset on the plane
-        uint32    v[3];
         uint32    n[3];
-        qh_point *bucket;       // the points above the face (Quickhull), bucket_count of them
-        uint32    bucket_count; //
-        uint32    eye;          // the furthest of them, an input index
-        uint32    mark;         // the search that last visited the face
-        uint32    born;         // the face's creation number: its slot is reused once it dies
+        uint32    mark; // the search that last visited the face
+        uint32    born; // the face's creation number: its slot is reused once it dies
         bool      alive;
+        uint32    v[3];
+        uint32    eye;          // the furthest point of its bucket, an input index
+        uint32    bucket_count; //
+        qh_point *bucket;       // the points above the face (Quickhull), bucket_count of them
       };
 
       // A face slot and the creation number its face had: still that face while the numbers
@@ -43212,12 +43213,12 @@ namespace styx {
       struct qh_plain_face {
         vec3   n;
         fp64   d; // dot( n, p ) == d on the plane
-        uint32 v[3];
         uint32 adj[3];
-        uint32 head;
         uint32 mark; // the search that last visited it: 2s seen, 2s + 1 tested and not seen
         bool   alive;
         bool   queued; // in the work stack (once at most, so the stack fits)
+        uint32 head;
+        uint32 v[3]; // last, as the search reads the rest
       };
 
       // A horizon edge a -> b, and the face g beyond it with its edge ge.
@@ -43846,12 +43847,12 @@ namespace styx {
         fp64   nx, ny, nz;
         fp64   d;   // n . p == d on the plane
         fp64   len; // |n|, to rank heights over different faces
-        uint32 v[3];
         uint32 n[3];
-        uint32 head; // the first point above it, qh_none for none
         uint32 mark; // the search that last visited it: 2s seen, 2s + 1 tested and not seen
         bool   alive;
         bool   queued; // its slot is in the work stack (once at most, so the stack fits)
+        uint32 head;   // the first point above it, qh_none for none
+        uint32 v[3];   // last, as the search reads the rest
       };
 
       // A horizon edge a -> b of the visible region, and the face g beyond it with its edge ge.
@@ -46157,16 +46158,46 @@ namespace styx {
         }
       };
 
+      // A face's distance from the origin, or DBL_MAX when it is dead or has no normal.
+      inline fp64 epa_offset( const fm_face &x ) {
+        const bool counts = x.alive && ( x.normal.x != 0 || x.normal.y != 0 || x.normal.z != 0 );
+        return counts ? x.offset : DBL_MAX;
+      }
+
+      // From how many faces on the offsets are kept in an array of their own, which is faster to
+      // look through than the face records but has to be kept up to date. Boxes and other simple
+      // hulls mostly end in 1 to 3 rounds and never get there; round shapes take 10 to 50, and are
+      // 7-14% faster for it with clang and 2-5% with MSVC (Zen 5, 2027-01-01).
+      constexpr usize epa_array_faces = 16;
+
+      inline fp64 *epa_offsets( const fm_mesh &m, mem::arena_ref scratch ) {
+        fp64 *offsets = scratch.push_array<fp64>( m.faces.cap );
+        for( usize f = 0; f < m.faces.count; ++f ) {
+          offsets[f] = epa_offset( m.faces[f] );
+        }
+        return offsets;
+      }
+
+      // After add_cone: the faces that died, then the new ones, which may have taken their slots.
+      inline void renew_offsets( const fm_mesh &m, fp64 *offsets ) {
+        for( usize i = 0; i < m.visible.count; ++i ) {
+          offsets[m.visible[i]] = DBL_MAX;
+        }
+        for( usize i = 0; i < m.cone.count; ++i ) {
+          offsets[m.cone[i]] = epa_offset( m.faces[m.cone[i]] );
+        }
+      }
+
       // The live face closest to the origin (the first, on a tie), qh_none if none is left.
-      inline uint32 epa_closest( const fm_mesh &m ) {
-        uint32 best = qh_none;
+      // offsets: null, or what epa_offsets() gave.
+      inline uint32 epa_closest( const fm_mesh &m, const fp64 *offsets ) {
+        uint32 best  = qh_none;
+        fp64   least = DBL_MAX;
         for( uint32 f = 0; f < uint32( m.faces.count ); ++f ) {
-          const fm_face &x = m.faces[f];
-          if(
-            x.alive && ( x.normal.x != 0 || x.normal.y != 0 || x.normal.z != 0 ) &&
-            ( best == qh_none || x.offset < m.faces[best].offset )
-          ) {
-            best = f;
+          const fp64 d = offsets != nullptr ? offsets[f] : epa_offset( m.faces[f] );
+          if( d < least ) {
+            best  = f;
+            least = d;
           }
         }
         return best;
@@ -46213,8 +46244,8 @@ namespace styx {
         const epa_polytope &poly, const fm_face &b, uint32 slot, fp64 eps
       ) {
         const fm_mesh &m    = poly.mesh;
-        const fm_face  *face = &b;
-        gjk_sub         w    = epa_weights( poly, b );
+        const fm_face *face = &b;
+        gjk_sub        w    = epa_weights( poly, b );
         if( w.count < 3 ) {
           for( uint32 g = 0; g < uint32( m.faces.count ); ++g ) {
             const fm_face &x = m.faces[g];
@@ -46369,8 +46400,12 @@ namespace styx {
           const fp64 serr       = epa_storage_scale( a.core ) + epa_storage_scale( b.core );
           fm_face    kept;          // the last face that was right
           uint32     kept_slot = 0; // its slot while the polytope is unchanged since, else qh_none
+          fp64      *offsets   = nullptr;
           for( ;; ) {
-            const uint32 best = epa_closest( poly.mesh );
+            if( offsets == nullptr && poly.mesh.faces.count > epa_array_faces ) {
+              offsets = epa_offsets( poly.mesh, scratch );
+            }
+            const uint32 best = epa_closest( poly.mesh, offsets );
             if( best == qh_none ) {
               STYX_HOOK_EPA_EXIT( 1 );
               break;
@@ -46409,6 +46444,9 @@ namespace styx {
             }
             kept_slot = qh_none; // the cone kills kept's face, and its slot may be reused
             poly.mesh.add_cone( eye );
+            if( offsets != nullptr ) {
+              renew_offsets( poly.mesh, offsets );
+            }
           }
           if( have ) {
             res = epa_at_face( poly, kept, kept_slot, eps );
@@ -67135,7 +67173,7 @@ namespace styx {
     //
     // Takes sizeof( contact_pair ) per pair or contact, whichever are more, from the world's
     // contact arenas, which it uses by turns, a quarter more when it needs more than before, and
-    // sizeof( resting_contact ) per contact set aside from the third. Scratch is given back: 60 KB
+    // sizeof( resting_contact ) per contact set aside from the third. Scratch is given back: 63 KB
     // for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 14 bytes per body,
     // and when an island wakes its pairs and all others once more, 8 bytes each. Of one pair at a
     // time also up to three manifolds and a contact for each two parts that may touch.

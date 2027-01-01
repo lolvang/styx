@@ -91,7 +91,7 @@ namespace styx {
     //
     // Takes sizeof( contact_pair ) per pair or contact, whichever are more, from the world's
     // contact arenas, which it uses by turns, a quarter more when it needs more than before, and
-    // sizeof( resting_contact ) per contact set aside from the third. Scratch is given back: 60 KB
+    // sizeof( resting_contact ) per contact set aside from the third. Scratch is given back: 63 KB
     // for one pair's manifold at a time, or 90 KB with hulls of 128 vertices, 14 bytes per body,
     // and when an island wakes its pairs and all others once more, 8 bytes each. Of one pair at a
     // time also up to three manifolds and a contact for each two parts that may touch.

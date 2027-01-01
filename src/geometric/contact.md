@@ -117,7 +117,7 @@ for deep ones, where EPA takes nearly all the time. For shapes that overlap the 
 `gjk_epa_contact` runs GJK for the cores' distance first: the radii are added exactly, so separated
 and shallow contacts are what `distance` returns. Only when the cores overlap does EPA (the
 expanding polytope algorithm) find the depth. It starts from GJK's last simplex, grows a polytope of
-support points in the scratch arena (about 60 KB, sized at once for its iteration limit, given back
+support points in the scratch arena (about 63 KB, sized at once for its iteration limit, given back
 before it returns) on the face mesh Quickhull uses, and pushes the face closest to the origin out
 until the support point in its normal is no further out.
 

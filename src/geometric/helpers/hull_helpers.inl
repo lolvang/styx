@@ -26,18 +26,19 @@ namespace styx {
 
       // A triangle of the mesh: its corners counter-clockwise seen from outside, the face across
       // each edge (edge e runs from v[e] to v[( e + 1 ) % 3]), its plane, and (Quickhull) the
-      // points that lie above it, side by side in one block.
+      // points that lie above it, side by side in one block. What the horizon search and EPA's scan
+      // read comes first, within 64 bytes: of every other face that is one cache line.
       struct fm_face {
         vec3      normal; // outward, length 1 (0 for a degenerate triangle)
         fp64      offset; // dot( normal, p ) == offset on the plane
-        uint32    v[3];
         uint32    n[3];
-        qh_point *bucket;       // the points above the face (Quickhull), bucket_count of them
-        uint32    bucket_count; //
-        uint32    eye;          // the furthest of them, an input index
-        uint32    mark;         // the search that last visited the face
-        uint32    born;         // the face's creation number: its slot is reused once it dies
+        uint32    mark; // the search that last visited the face
+        uint32    born; // the face's creation number: its slot is reused once it dies
         bool      alive;
+        uint32    v[3];
+        uint32    eye;          // the furthest point of its bucket, an input index
+        uint32    bucket_count; //
+        qh_point *bucket;       // the points above the face (Quickhull), bucket_count of them
       };
 
       // A face slot and the creation number its face had: still that face while the numbers
@@ -4606,12 +4607,12 @@ namespace styx {
       struct qh_plain_face {
         vec3   n;
         fp64   d; // dot( n, p ) == d on the plane
-        uint32 v[3];
         uint32 adj[3];
-        uint32 head;
         uint32 mark; // the search that last visited it: 2s seen, 2s + 1 tested and not seen
         bool   alive;
         bool   queued; // in the work stack (once at most, so the stack fits)
+        uint32 head;
+        uint32 v[3]; // last, as the search reads the rest
       };
 
       // A horizon edge a -> b, and the face g beyond it with its edge ge.
@@ -5240,12 +5241,12 @@ namespace styx {
         fp64   nx, ny, nz;
         fp64   d;   // n . p == d on the plane
         fp64   len; // |n|, to rank heights over different faces
-        uint32 v[3];
         uint32 n[3];
-        uint32 head; // the first point above it, qh_none for none
         uint32 mark; // the search that last visited it: 2s seen, 2s + 1 tested and not seen
         bool   alive;
         bool   queued; // its slot is in the work stack (once at most, so the stack fits)
+        uint32 head;   // the first point above it, qh_none for none
+        uint32 v[3];   // last, as the search reads the rest
       };
 
       // A horizon edge a -> b of the visible region, and the face g beyond it with its edge ge.
