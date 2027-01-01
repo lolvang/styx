@@ -134,8 +134,9 @@ namespace styx {
       };
 
       // What the solve reads of the step: its pairs, and per body which of them touch it, its
-      // predicted pose, its inertia in the world, and the mass term's 1 / step^2. With joints, also
-      // which bodies step by BDF2, whose step is shorter there, and each one's joint tree.
+      // predicted pose, its inertia in the world (only where something holds it), and the mass
+      // term's 1 / step^2. With joints, also which bodies step by BDF2, whose step is shorter
+      // there, and each one's joint tree.
       struct step_rows {
         const algo::edge *ends;                    // per pair, its bodies
         const uint32     *first_pair, *pair_index; // per body, its pairs

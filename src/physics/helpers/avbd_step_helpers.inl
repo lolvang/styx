@@ -365,8 +365,6 @@ namespace styx {
           if( b.inverse_mass == 0 ) {
             continue;
           }
-          const mat3 r    = mat3( b.rotation );
-          s.inertia[i]    = r * b.inertia_local * transpose( r );
           s.inertial[i]   = b.position + b.velocity * h + w.gravity * ( h * h );
           const vec3 spin = b.gyroscopic ? gyroscopic_step( b, h ) : b.angular_velocity;
           s.turn[i]       = rotation_step( b.rotation, spin, h );
@@ -390,7 +388,8 @@ namespace styx {
           b.rotation          = s.turn[i];
           s.free_turn[i]      = rotation_delta( b.rotation, st.rotation[i] );
           if( held[i] ) {
-            b.position = b.position + b.velocity * h + w.gravity * ( felt * h * h );
+            s.inertia[i] = turned_inertia( b.inertia_local, st.rotation[i] );
+            b.position   = b.position + b.velocity * h + w.gravity * ( felt * h * h );
           } else {
             b.position = s.inertial[i]; // nothing holds it, so it is there already
           }

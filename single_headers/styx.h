@@ -59332,7 +59332,9 @@ namespace styx {
         }
         const slide_values v = slide_of( c, m, 1 - o.tuning.slip_left );
         update_pair( c.drag, v.drag, c.bound_t );
-        update_pair( c.roll, v.roll, c.bound_r );
+        if( c.rolling > 0 ) {
+          update_pair( c.roll, v.roll, c.bound_r );
+        }
         const fp64 w =
           std::fmin( c.twist.penalty[0], c.twist.penalty[1] ) * v.twist + c.twist.lambda;
         if( std::fabs( w ) < c.bound_w ) {
@@ -59444,13 +59446,14 @@ namespace styx {
             line_of( c.push[k].c0, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push );
         }
         const avbd_friction_memory &held = memory.friction;
+        const fp64 keep_roll             = c.rolling > 0 ? keep : 0; // none once nothing resists it
         for( int i = 0; i < 2; ++i ) {
           c.drag[i] = line_of(
             dot( c.tangent[i], held.slid ), dot( held.lambda_t, c.tangent[i] ) * keep,
             held.penalty[0][i], held.penalty[1][i]
           );
           c.roll[i] = line_of(
-            dot( held.rolled, c.tangent[i] ), dot( held.lambda_r, c.tangent[i] ) * keep,
+            dot( held.rolled, c.tangent[i] ), dot( held.lambda_r, c.tangent[i] ) * keep_roll,
             held.rolling_penalty[0][i], held.rolling_penalty[1][i]
           );
         }
@@ -59796,8 +59799,9 @@ namespace styx {
       };
 
       // What the solve reads of the step: its pairs, and per body which of them touch it, its
-      // predicted pose, its inertia in the world, and the mass term's 1 / step^2. With joints, also
-      // which bodies step by BDF2, whose step is shorter there, and each one's joint tree.
+      // predicted pose, its inertia in the world (only where something holds it), and the mass
+      // term's 1 / step^2. With joints, also which bodies step by BDF2, whose step is shorter
+      // there, and each one's joint tree.
       struct step_rows {
         const algo::edge *ends;                    // per pair, its bodies
         const uint32     *first_pair, *pair_index; // per body, its pairs
@@ -64167,14 +64171,18 @@ namespace styx {
               either( above( p.bound_t, zero ), above( p.bound_w, zero ) );
             const typename F::mask grown  = both( on, grips );
             const vec3x<F>         turned = m.turned - m.other;
-            F                      v[2], r[2];
+            F                      v[2];
             for( int x = 0; x < 2; ++x ) {
               v[x] = p.drag[x].start + dot( p.tangent[x], m.moved ) +
                      dot( p.slide_own[x], m.turned ) + dot( p.slide_other[x], m.other );
-              r[x] = p.roll[x].start + dot( p.tangent[x], turned );
             }
             update_pair( p.drag, v, p.bound_t, drags, grown );
-            update_pair( p.roll, r, p.bound_r, plain, grown );
+            if( bits_of( above( p.rolling, zero ) ) != 0 ) {
+              const F r[2] =
+                { p.roll[0].start + dot( p.tangent[0], turned ),
+                  p.roll[1].start + dot( p.tangent[1], turned ) };
+              update_pair( p.roll, r, p.bound_r, plain, grown );
+            }
             const F w = p.twist.start + dot( p.normal, turned );
             const F f = mul_add( lower( p.twist.own, p.twist.other ), w, p.twist.lambda );
             grow( p.twist, w, drags, both( grown, above( p.bound_w, size_of( f ) ) ) );
@@ -64467,6 +64475,8 @@ namespace styx {
         const F        side_b[3] = { grip[3], extra[0], extra[1] };
         const vec3x<F> slid_by = take_vec3<F>( v[0] ), dragged = take_vec3<F>( v[1] );
         const vec3x<F> rolled_by = take_vec3<F>( v[2] ), rolled = take_vec3<F>( v[3] );
+        p.rolling         = higher( own.rolling, other.rolling );
+        const F keep_roll = only( above( p.rolling, zero ), F( keep ) ); // as set_contact's
         for( int x = 0; x < 2; ++x ) {
           p.slide_own[x]   = cross( centre_own, p.tangent[x] );
           p.slide_other[x] = cross(
@@ -64478,7 +64488,7 @@ namespace styx {
           p.drag[x].own    = pick( is_b, side_b[x], side_a[x] );
           p.drag[x].other  = pick( is_b, side_a[x], side_b[x] );
           p.roll[x].start  = dot( p.tangent[x], rolled_by ) * sign * F( slid );
-          p.roll[x].lambda = dot( p.tangent[x], rolled ) * sign * F( keep );
+          p.roll[x].lambda = dot( p.tangent[x], rolled ) * sign * keep_roll;
           p.roll[x].own    = pick( is_b, roll[2 + x], roll[x] );
           p.roll[x].other  = pick( is_b, roll[x], roll[2 + x] );
           soften( p.drag[x], one, p.slide_own[x], p.slide_other[x], own, other, share, some );
@@ -64523,7 +64533,6 @@ namespace styx {
           rolling = mul_add( push, lower( q.lever, F( rolling_reach ) ), rolling );
         }
         p.friction = root( own.friction * other.friction );
-        p.rolling  = higher( own.rolling, other.rolling );
         p.bound_t  = p.friction * total;
         p.bound_w  = p.friction * twist;
         p.bound_r  = p.rolling * p.friction * rolling;
@@ -65600,8 +65609,6 @@ namespace styx {
           if( b.inverse_mass == 0 ) {
             continue;
           }
-          const mat3 r    = mat3( b.rotation );
-          s.inertia[i]    = r * b.inertia_local * transpose( r );
           s.inertial[i]   = b.position + b.velocity * h + w.gravity * ( h * h );
           const vec3 spin = b.gyroscopic ? gyroscopic_step( b, h ) : b.angular_velocity;
           s.turn[i]       = rotation_step( b.rotation, spin, h );
@@ -65625,7 +65632,8 @@ namespace styx {
           b.rotation          = s.turn[i];
           s.free_turn[i]      = rotation_delta( b.rotation, st.rotation[i] );
           if( held[i] ) {
-            b.position = b.position + b.velocity * h + w.gravity * ( felt * h * h );
+            s.inertia[i] = turned_inertia( b.inertia_local, st.rotation[i] );
+            b.position   = b.position + b.velocity * h + w.gravity * ( felt * h * h );
           } else {
             b.position = s.inertial[i]; // nothing holds it, so it is there already
           }

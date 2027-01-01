@@ -636,14 +636,18 @@ namespace styx {
               either( above( p.bound_t, zero ), above( p.bound_w, zero ) );
             const typename F::mask grown  = both( on, grips );
             const vec3x<F>         turned = m.turned - m.other;
-            F                      v[2], r[2];
+            F                      v[2];
             for( int x = 0; x < 2; ++x ) {
               v[x] = p.drag[x].start + dot( p.tangent[x], m.moved ) +
                      dot( p.slide_own[x], m.turned ) + dot( p.slide_other[x], m.other );
-              r[x] = p.roll[x].start + dot( p.tangent[x], turned );
             }
             update_pair( p.drag, v, p.bound_t, drags, grown );
-            update_pair( p.roll, r, p.bound_r, plain, grown );
+            if( bits_of( above( p.rolling, zero ) ) != 0 ) {
+              const F r[2] =
+                { p.roll[0].start + dot( p.tangent[0], turned ),
+                  p.roll[1].start + dot( p.tangent[1], turned ) };
+              update_pair( p.roll, r, p.bound_r, plain, grown );
+            }
             const F w = p.twist.start + dot( p.normal, turned );
             const F f = mul_add( lower( p.twist.own, p.twist.other ), w, p.twist.lambda );
             grow( p.twist, w, drags, both( grown, above( p.bound_w, size_of( f ) ) ) );
@@ -936,6 +940,8 @@ namespace styx {
         const F        side_b[3] = { grip[3], extra[0], extra[1] };
         const vec3x<F> slid_by = take_vec3<F>( v[0] ), dragged = take_vec3<F>( v[1] );
         const vec3x<F> rolled_by = take_vec3<F>( v[2] ), rolled = take_vec3<F>( v[3] );
+        p.rolling         = higher( own.rolling, other.rolling );
+        const F keep_roll = only( above( p.rolling, zero ), F( keep ) ); // as set_contact's
         for( int x = 0; x < 2; ++x ) {
           p.slide_own[x]   = cross( centre_own, p.tangent[x] );
           p.slide_other[x] = cross(
@@ -947,7 +953,7 @@ namespace styx {
           p.drag[x].own    = pick( is_b, side_b[x], side_a[x] );
           p.drag[x].other  = pick( is_b, side_a[x], side_b[x] );
           p.roll[x].start  = dot( p.tangent[x], rolled_by ) * sign * F( slid );
-          p.roll[x].lambda = dot( p.tangent[x], rolled ) * sign * F( keep );
+          p.roll[x].lambda = dot( p.tangent[x], rolled ) * sign * keep_roll;
           p.roll[x].own    = pick( is_b, roll[2 + x], roll[x] );
           p.roll[x].other  = pick( is_b, roll[x], roll[2 + x] );
           soften( p.drag[x], one, p.slide_own[x], p.slide_other[x], own, other, share, some );
@@ -992,7 +998,6 @@ namespace styx {
           rolling = mul_add( push, lower( q.lever, F( rolling_reach ) ), rolling );
         }
         p.friction = root( own.friction * other.friction );
-        p.rolling  = higher( own.rolling, other.rolling );
         p.bound_t  = p.friction * total;
         p.bound_w  = p.friction * twist;
         p.bound_r  = p.rolling * p.friction * rolling;

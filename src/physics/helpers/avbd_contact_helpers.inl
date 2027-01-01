@@ -202,7 +202,9 @@ namespace styx {
         }
         const slide_values v = slide_of( c, m, 1 - o.tuning.slip_left );
         update_pair( c.drag, v.drag, c.bound_t );
-        update_pair( c.roll, v.roll, c.bound_r );
+        if( c.rolling > 0 ) {
+          update_pair( c.roll, v.roll, c.bound_r );
+        }
         const fp64 w =
           std::fmin( c.twist.penalty[0], c.twist.penalty[1] ) * v.twist + c.twist.lambda;
         if( std::fabs( w ) < c.bound_w ) {
@@ -314,13 +316,14 @@ namespace styx {
             line_of( c.push[k].c0, s.lambda_n * keep, s.penalty[0] * push, s.penalty[1] * push );
         }
         const avbd_friction_memory &held = memory.friction;
+        const fp64 keep_roll             = c.rolling > 0 ? keep : 0; // none once nothing resists it
         for( int i = 0; i < 2; ++i ) {
           c.drag[i] = line_of(
             dot( c.tangent[i], held.slid ), dot( held.lambda_t, c.tangent[i] ) * keep,
             held.penalty[0][i], held.penalty[1][i]
           );
           c.roll[i] = line_of(
-            dot( held.rolled, c.tangent[i] ), dot( held.lambda_r, c.tangent[i] ) * keep,
+            dot( held.rolled, c.tangent[i] ), dot( held.lambda_r, c.tangent[i] ) * keep_roll,
             held.rolling_penalty[0][i], held.rolling_penalty[1][i]
           );
         }

@@ -578,7 +578,8 @@ namespace styx {
       CHECK( std::fabs( ball.velocity.y ) < 0.05 );
     }
 
-    // A cylinder on its side rolls on without rolling resistance, and stops with it.
+    // A cylinder on its side rolls on without rolling resistance, and stops with it. Once the
+    // resistance is taken away, the contact gives no torque of it.
     TEST_CASE( "physics_avbd_rolling" ) {
       fp64 speed[2] = {};
       for( uint32 i = 0; i < 2; ++i ) {
@@ -591,6 +592,10 @@ namespace styx {
         c.angular_velocity = vec3( 0, 0, -2 );
         s.run( 60 );
         speed[i] = c.velocity.x;
+        CHECK( ( len( s.w.contacts.impulses[0].rolling ) > 0 ) == ( i == 1 ) );
+        s.w.bodies[0].rolling = 0;
+        s.run( 1 );
+        CHECK( len( s.w.contacts.impulses[0].rolling ) == 0 );
       }
       CHECK( speed[0] > 0.9 );
       // the torque share x mu x N x 0.05, the lever's bound, slows it by torque / ( 1.5 m r )
