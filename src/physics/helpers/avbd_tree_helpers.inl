@@ -53,10 +53,11 @@ namespace styx {
       // A joint's, at the values it was last evaluated with.
       inline coupled_lines lines_of( const avbd_joint &j ) {
         coupled_lines out;
-        out.count = 0;
+        out.count         = 0;
+        const fp64 pin[3] = { j.stiff.x, j.stiff.y, j.stiff.z };
         for( uint32 i = 0; i < 3; ++i ) {
           out.line[out.count++] =
-            coupled_of( j.pin[i], world_axis( i ), pin_turn( j, i, 0 ), pin_turn( j, i, 1 ) );
+            coupled_line{ world_axis( i ), { pin_turn( j, i, 0 ), pin_turn( j, i, 1 ) }, pin[i] };
         }
         const vec3 none( 0, 0, 0 );
         for( uint32 i = 0; i < 2 && j.source->hinge; ++i ) {
