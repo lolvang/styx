@@ -39,11 +39,11 @@ namespace styx {
         const world &w, uint32 i, const step_rows &s, const avbd_start &st, fp64 h
       ) {
         const fp64 bound = w.bodies[i].bound;
-        if( len( st.moved[i] ) + len( st.turned[i] ) * bound < calm_speed * h ) {
+        if( len( st.move[i].moved ) + len( st.move[i].turned ) * bound < calm_speed * h ) {
           return 0;
         }
-        const vec3 moved  = st.moved[i] - ( s.inertial[i] - st.position[i] );
-        const vec3 turned = st.turned[i] - s.free_turn[i];
+        const vec3 moved  = st.move[i].moved - ( s.inertial[i] - st.position[i] );
+        const vec3 turned = st.move[i].turned - s.free_turn[i];
         return ( len( moved + w.gravity * ( h * h ) ) + len( turned ) * bound ) / ( h * h );
       }
 
@@ -89,8 +89,8 @@ namespace styx {
           push              = push + s.forces[at].push[side];
           twist             = twist + s.forces[at].twist[side];
         }
-        const vec3 moved  = st.moved[i] - ( s.inertial[i] - st.position[i] );
-        const vec3 turned = st.turned[i] - s.free_turn[i];
+        const vec3 moved  = st.move[i].moved - ( s.inertial[i] - st.position[i] );
+        const vec3 turned = st.move[i].turned - s.free_turn[i];
         return len( moved / ( h * h ) + push * b.inverse_mass ) +
                len( turned / ( h * h ) + b.inverse_inertia * twist ) * b.bound;
       }
@@ -105,7 +105,7 @@ namespace styx {
         const fp64 bound = w.bodies[i].bound;
         return body_travel{
           len( s.inertial[i] - st.position[i] ) + len( s.free_turn[i] ) * bound,
-          len( st.moved[i] ) + len( st.turned[i] ) * bound
+          len( st.move[i].moved ) + len( st.move[i].turned ) * bound
         };
       }
 

@@ -1039,12 +1039,12 @@ namespace styx {
           const mat3  &m    = some ? s.inertia[at] : spares.unit;
           bodies[i]         = some ? &w.bodies[at] : &spares.still;
           g.index[i]        = at;
-          g.moved_at[i]     = some ? &st.moved[at] : &g.nowhere[0];
-          g.turned_at[i]    = some ? &st.turned[at] : &g.nowhere[1];
+          g.moved_at[i]     = some ? &st.move[at].moved : &g.nowhere[0];
+          g.turned_at[i]    = some ? &st.move[at].turned : &g.nowhere[1];
           target[i]         = some ? s.inertial[at] - st.position[at] : none;
           v[0][i]           = &target[i];
-          v[1][i]           = some ? &st.moved[at] : &none;
-          v[2][i]           = some ? &st.turned[at] : &none;
+          v[1][i]           = some ? &st.move[at].moved : &none;
+          v[2][i]           = some ? &st.move[at].turned : &none;
           v[3][i]           = some ? &st.position[at] : &none;
           v[4][i]           = some ? &s.free_turn[at] : &none;
           for( int k = 0; k < 3; ++k ) {
@@ -1088,8 +1088,8 @@ namespace styx {
               const uint32     other = e.a == self ? e.b : e.a;
               side                   = e.a == self ? 0 : 1;
               p.index[i]             = pair;
-              p.moved[i]             = &st.moved[other];
-              p.turned[i]            = &st.turned[other];
+              p.moved[i]             = &st.move[other].moved;
+              p.turned[i]            = &st.move[other].turned;
               others[i]              = &w.bodies[other];
               position[i]            = &st.position[other];
               of.normal[i]           = &w.contacts.manifolds[at].normal;
@@ -1130,8 +1130,8 @@ namespace styx {
         for( uint32 i = 0; i < F::width; ++i ) {
           if( ( b.used >> i & 1 ) != 0 ) {
             body &to    = w.bodies[b.index[i]];
-            to.position = st.position[b.index[i]] + st.moved[b.index[i]];
-            to.rotation = rotation_step( st.rotation[b.index[i]], st.turned[b.index[i]], 1 );
+            to.position = st.position[b.index[i]] + st.move[b.index[i]].moved;
+            to.rotation = rotation_step( st.rotation[b.index[i]], st.move[b.index[i]].turned, 1 );
           }
         }
       }

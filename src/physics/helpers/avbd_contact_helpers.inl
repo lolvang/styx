@@ -86,14 +86,20 @@ namespace styx {
         fp64 approach[geometric::manifold_point_room]; // the normal velocity, below 0 approaching
       };
 
+      // How far a body has moved since the step's start, and turned, as a vector. In one cache
+      // line, as every pair reads both for its other body.
+      struct body_move {
+        alignas( 64 ) vec3 moved;
+        vec3 turned;
+      };
+
       // The bodies' poses at the step's start, which the contacts' linearisation reads, and each
       // body's displacement from them (position, and rotation as a vector), kept current as the
       // bodies move so a contact row's value is a few dot products. A static body's stays 0.
       struct avbd_start {
-        vec3 *position;
-        quat *rotation;
-        vec3 *moved;
-        vec3 *turned;
+        vec3      *position;
+        quat      *rotation;
+        body_move *move;
       };
 
       inline void grow( avbd_line &l, fp64 c ) {
@@ -133,7 +139,9 @@ namespace styx {
       };
 
       inline pair_move move_of( const avbd_start &st, const avbd_contact &c ) {
-        return pair_move{ st.moved[c.a] - st.moved[c.b], st.turned[c.a], st.turned[c.b] };
+        return pair_move{
+          st.move[c.a].moved - st.move[c.b].moved, st.move[c.a].turned, st.move[c.b].turned
+        };
       }
 
       // A point's gap: `left` of an overlap is left for later steps, and a gap is kept whole, so a

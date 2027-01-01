@@ -393,8 +393,8 @@ namespace styx {
           } else {
             b.position = s.inertial[i]; // nothing holds it, so it is there already
           }
-          st.moved[i]  = b.position - st.position[i];
-          st.turned[i] = s.free_turn[i];
+          st.move[i].moved  = b.position - st.position[i];
+          st.move[i].turned = s.free_turn[i];
         }
       }
 
@@ -408,14 +408,14 @@ namespace styx {
           stir( stop, i );
         }
         const vec3 turn( dx.v[3], dx.v[4], dx.v[5] );
-        b.position  = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
-        st.moved[i] = b.position - st.position[i];
+        b.position       = b.position - vec3( dx.v[0], dx.v[1], dx.v[2] );
+        st.move[i].moved = b.position - st.position[i];
         if( alone ) {
-          st.turned[i] = st.turned[i] - turn;
-          b.rotation   = rotation_step( st.rotation[i], st.turned[i], 1 );
+          st.move[i].turned = st.move[i].turned - turn;
+          b.rotation        = rotation_step( st.rotation[i], st.move[i].turned, 1 );
         } else {
-          b.rotation   = rotation_step( b.rotation, -turn, 1 );
-          st.turned[i] = rotation_delta( b.rotation, st.rotation[i] );
+          b.rotation        = rotation_step( b.rotation, -turn, 1 );
+          st.move[i].turned = rotation_delta( b.rotation, st.rotation[i] );
         }
       }
 
@@ -433,14 +433,14 @@ namespace styx {
             continue;
           }
           if( joints != nullptr && joints->smooth[i] ) {
-            b.velocity         = ( st.moved[i] * 3 - m.last_moved ) / ( 2 * h );
-            b.angular_velocity = ( st.turned[i] * 3 - m.last_turned ) / ( 2 * h );
+            b.velocity         = ( st.move[i].moved * 3 - m.last_moved ) / ( 2 * h );
+            b.angular_velocity = ( st.move[i].turned * 3 - m.last_turned ) / ( 2 * h );
           } else {
-            b.velocity         = st.moved[i] / h;
-            b.angular_velocity = st.turned[i] / h;
+            b.velocity         = st.move[i].moved / h;
+            b.angular_velocity = st.move[i].turned / h;
           }
-          m.last_moved  = st.moved[i];
-          m.last_turned = st.turned[i];
+          m.last_moved  = st.move[i].moved;
+          m.last_turned = st.move[i].turned;
           m.has_last    = joints != nullptr && is_joined( joints->rows, i );
         }
       }
@@ -723,11 +723,11 @@ namespace styx {
           } break;
           case do_start: {
             for( uint32 nth = from; nth < to; ++nth ) {
-              const uint32 i      = w.active.slots[nth];
-              s.start.position[i] = w.bodies[i].position;
-              s.start.rotation[i] = w.bodies[i].rotation;
-              s.start.moved[i]    = vec3( 0, 0, 0 );
-              s.start.turned[i]   = vec3( 0, 0, 0 );
+              const uint32 i         = w.active.slots[nth];
+              s.start.position[i]    = w.bodies[i].position;
+              s.start.rotation[i]    = w.bodies[i].rotation;
+              s.start.move[i].moved  = vec3( 0, 0, 0 );
+              s.start.move[i].turned = vec3( 0, 0, 0 );
             }
           } break;
           case do_rows: {
@@ -1001,8 +1001,7 @@ namespace styx {
         }
         s.start.position = scratch.push_array<vec3>( w.body_count );
         s.start.rotation = scratch.push_array<quat>( w.body_count );
-        s.start.moved    = scratch.push_array<vec3>( w.body_count );
-        s.start.turned   = scratch.push_array<vec3>( w.body_count );
+        s.start.move     = scratch.push_array<body_move>( w.body_count );
         each_body( s, do_start );
         // the pairs with a body to move
         algo::edge *ends     = scratch.push_array<algo::edge>( cs.count );

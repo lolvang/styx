@@ -177,7 +177,7 @@ namespace styx {
       // How far the bodies have turned against each other along the friction's axes, with the share
       // `corrected` of what was left when the step began.
       inline vec3 rub_error( const avbd_joint &j, const avbd_start &st, fp64 corrected ) {
-        const vec3 turned = st.turned[j.a] - st.turned[j.b];
+        const vec3 turned = st.move[j.a].turned - st.move[j.b].turned;
         fp64       c[3]   = { 0, 0, 0 };
         for( uint32 i = 0; i < j.rub_count; ++i ) {
           c[i] = corrected * j.rub[i].c0 + dot( j.rub_axis[i], turned ) + j.driven[i];

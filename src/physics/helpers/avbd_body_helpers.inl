@@ -146,7 +146,7 @@ namespace styx {
         const uint32 *record;
         vec3         *inertial;
         quat         *turn;
-        vec3         *free_turn; // from the start to there, as avbd_start::turned
+        vec3         *free_turn; // from the start to there, as body_move::turned
         mat3         *inertia;
         fp64          weight, smooth_weight;
         const uint8  *smooth;      // null without joints, and so is tree
@@ -218,7 +218,7 @@ namespace styx {
           sum.aa[q] = vec3( inertia( q, 0 ), inertia( q, 1 ), inertia( q, 2 ) ) * ih2;
         }
         sum.push       = ( b.position - s.inertial[i] ) * mh;
-        const vec3 off = turns_alone( s, i ) ? st.turned[i] - s.free_turn[i] :
+        const vec3 off = turns_alone( s, i ) ? st.move[i].turned - s.free_turn[i] :
                                                rotation_delta( b.rotation, s.turn[i] );
         sum.twist      = inertia * off * ih2;
         for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
