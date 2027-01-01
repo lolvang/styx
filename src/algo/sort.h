@@ -1,6 +1,7 @@
 #pragma once
 #include "../memory/arena.h"
 #include "../memory/copy.h"
+#include "../memory/set.h"
 #include "../types/types.h"
 #include "../util/random.h"
 

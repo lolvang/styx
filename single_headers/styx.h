@@ -32389,7 +32389,8 @@ namespace styx {
         for( Key left = Key( differ >> lowest ); left != 0; left = Key( left >> digit_bits ) ) {
           ++digits;
         }
-        usize place[digits_most][buckets] = {};
+        usize place[digits_most][buckets]; // the digits in use set below
+        mem::set( place, 0, digits * sizeof( place[0] ) );
         for( usize i = 0; i < count; ++i ) {
           Key k = Key( by.key( items[i] ) >> lowest );
           for( uint32 d = 0; d < digits; ++d ) {
