@@ -158,7 +158,7 @@ namespace styx {
         return static_cast<block *>( dir_[i / EntriesPerBlock] )->e[i % EntriesPerBlock];
       }
       void  check() const { helpers::check_resets( arena_, table_.slots, resets_, "hash_map" ); }
-      probe find_slot( const K &k ) const;
+      probe find_slot( const K &k, uint32 tag ) const;
       insert_res slot_for( const K &k );
       void       add_block();
       void       take( hash_map &o );

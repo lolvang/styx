@@ -71,7 +71,7 @@ namespace styx {
       if( table_.slots == nullptr ) {
         return false;
       }
-      const probe p = find_slot( k );
+      const probe p = find_slot( k, helpers::live_tag( key_hash<K>::of( k ) ) );
       if( !p.found ) {
         return false;
       }
@@ -146,9 +146,8 @@ namespace styx {
     // --- private --------------------------------------------------------------------------------
 
     template <class K, class V, usize E>
-    typename hash_map<K, V, E>::probe hash_map<K, V, E>::find_slot( const K &k ) const {
-      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
-      usize        i   = helpers::home_slot( tag, table_.mask );
+    typename hash_map<K, V, E>::probe hash_map<K, V, E>::find_slot( const K &k, uint32 tag ) const {
+      usize i = helpers::home_slot( tag, table_.mask );
       for( ;; ) {
         const uint64 s = table_.slots[i];
         if( s == 0 ) {
@@ -175,7 +174,8 @@ namespace styx {
       if( !helpers::slots_have_room( table_ ) ) {
         table_ = helpers::rebuild_slots( arena_, table_, count, &bytes );
       }
-      const probe p = find_slot( k );
+      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
+      const probe  p   = find_slot( k, tag );
       if( p.found ) {
         return insert_res{ &at( p.index ).value, false };
       }
@@ -185,7 +185,7 @@ namespace styx {
       }
       entry &e = at( index );
       new( &e.key ) K( k );
-      table_.slots[p.slot] = ( uint64( index ) << 32 ) | helpers::live_tag( key_hash<K>::of( k ) );
+      table_.slots[p.slot] = ( uint64( index ) << 32 ) | tag;
       ++table_.used;
       ++appended;
       ++count;
