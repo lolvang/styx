@@ -1409,6 +1409,44 @@ namespace styx {
       }
     }
 
+    // Thousands of small faces that are nearly flat together: the outlines of their groups often
+    // turn inward a little, and the corners left out for that depend on where the outline starts.
+    TEST_CASE( "hull: faces merged by angle keep their corners" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 61 );
+      const usize        n      = 2000;
+      vec3              *points = a.push_array<vec3>( n );
+      for( usize i = 0; i < n; ++i ) {
+        vec3 p( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
+        p         = p / len( p );
+        points[i] = vec3( p.x, p.y, p.z * 0.01 );
+      }
+      quickhull_options qh;
+      qh.tolerance             = 0;
+      qh.merge_angle           = 3 * 3.141592653589793 / 180;
+      qh.merge_distance        = 0.02;
+      const polygon_hull &h    = *make_polygon_hull( points, n, a, s, qh ).hull;
+      uint32              lost = 0;
+      vec3                area( 0, 0, 0 ); // a closed surface's faces add up to nothing
+      fp64                whole = 0;
+      for( uint32 f = 0; f < h.face_count; ++f ) {
+        const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        lost += e - b < 3 ? 1 : 0;
+        for( uint32 k = b + 1; k + 1 < e; ++k ) {
+          const uint32 i0 = h.face_vertices[b], i1 = h.face_vertices[k],
+                       i2 = h.face_vertices[k + 1];
+          const vec3   p0( h.x[i0], h.y[i0], h.z[i0] );
+          const vec3   c =
+            cross( vec3( h.x[i1], h.y[i1], h.z[i1] ) - p0, vec3( h.x[i2], h.y[i2], h.z[i2] ) - p0 );
+          area = area + c;
+          whole += len( c );
+        }
+      }
+      CHECK( lost == 0 );
+      CHECK( len( area ) < 1e-2 * whole );
+    }
+
     TEST_CASE( "hull: the thin-face check counts the narrow faces" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );

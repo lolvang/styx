@@ -101,7 +101,7 @@ the option is kept for comparison.
 `merge_angle`, off by default, merges neighbouring faces of the polygon hull whose
 normals are within that angle, as PhysX does after its build, while the merged face stays within
 `merge_distance` of flat and convex. The vertices and the error are unchanged; round hulls get
-about half the faces for 1.4 to 2.6 times the build, noisy boxes far fewer for a few percent.
+about half the faces for 1.2 to 1.7 times the build, noisy boxes far fewer for a few percent.
 
 `hull_thin_faces` is Box3D's thin-face check, run on a finished hull rather than in the build:
 it counts the faces narrower than a width (relative to half the diagonal) and gives the
