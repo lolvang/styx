@@ -108,10 +108,9 @@ namespace styx {
         s.area[node] = now;
       }
 
-      // The boxes above a node, after some in it changed.
-      inline void climb( box_trees &s, box_tree &t, uint32 node ) {
+      // The boxes above a node, after some in it changed, given its own (node_box).
+      inline void climb( box_trees &s, box_tree &t, uint32 node, axis_boxf now ) {
         for( ;; ) {
-          const axis_boxf now = node_box( s, node );
           set_area( s, t, node, now );
           const uint32 place = s.above[node];
           if( place == no_box ) {
@@ -123,6 +122,7 @@ namespace styx {
           }
           set_box( s, place, now );
           node = place >> 3;
+          now  = node_box( s, node );
         }
       }
 
@@ -159,9 +159,10 @@ namespace styx {
           if( open < 8 && !( inner && least < area_of( b ) ) ) {
             hang( s, node << 3 | open, box_leaf | slot );
             set_box( s, node << 3 | open, b );
-            const fp32 now    = area_of( node_box( s, node ) );
-            s.made_area[node] = now > s.made_area[node] ? now : s.made_area[node];
-            climb( s, t, node );
+            const axis_boxf all  = node_box( s, node );
+            const fp32      area = area_of( all );
+            s.made_area[node]    = area > s.made_area[node] ? area : s.made_area[node];
+            climb( s, t, node, all );
             return depth;
           }
           if( inner ) {
@@ -174,9 +175,10 @@ namespace styx {
           hang( s, pair << 3, s.nodes[node].child[best] );
           set_box( s, pair << 3 | 1, b );
           hang( s, pair << 3 | 1, box_leaf | slot );
-          s.made_area[pair] = area_of( node_box( s, pair ) );
+          const axis_boxf both = node_box( s, pair );
+          s.made_area[pair]    = area_of( both );
           hang( s, place, pair );
-          climb( s, t, pair );
+          climb( s, t, pair, both );
           return depth + 1;
         }
       }
@@ -209,7 +211,7 @@ namespace styx {
           free_node( s, t, node );
           node = up >> 3;
         }
-        climb( s, t, node );
+        climb( s, t, node, node_box( s, node ) );
       }
 
       // ---- Making a tree of many at once ----
@@ -588,8 +590,7 @@ namespace styx {
         }
         make_node_on( threads, s, node, items, count, box, scratch );
         name_items( s, node, slots );
-        refit( s, t, node, true );
-        climb( s, t, node );
+        climb( s, t, node, refit( s, t, node, true ) );
         scratch.pop( scratch.pos() - mark );
         return count;
       }
@@ -838,21 +839,22 @@ namespace styx {
 
       // ---- Moving the origin ----
 
-      // The boxes below a node, once those of the items are moved.
-      inline void shift_node( box_trees &s, box_tree &t, uint32 node, const vec3 &by ) {
+      // The boxes below a node, once those of the items are moved. Returns the node's own.
+      inline axis_boxf shift_node( box_trees &s, box_tree &t, uint32 node ) {
         for( uint32 j = 0; j < 8; ++j ) {
           const uint32 c = s.nodes[node].child[j];
           if( c == no_box ) {
             continue;
           }
           if( ( c & box_leaf ) == 0 ) {
-            shift_node( s, t, c, by );
-            set_box( s, node << 3 | j, node_box( s, c ) );
+            set_box( s, node << 3 | j, shift_node( s, t, c ) );
           } else {
             set_box( s, node << 3 | j, s.items[c & ~box_leaf].box );
           }
         }
-        set_area( s, t, node, node_box( s, node ) );
+        const axis_boxf all = node_box( s, node );
+        set_area( s, t, node, all );
+        return all;
       }
 
       // ---- Searches ----

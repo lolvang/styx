@@ -70,8 +70,13 @@ namespace styx {
       if( 8 * usize( count ) > t.count ) {
         helpers::refit( s, t, t.root, false );
       } else {
+        uint32 last = no_box;
         for( uint32 i = 0; i < count; ++i ) {
-          helpers::climb( s, t, s.items[slots[i]].place >> 3 );
+          const uint32 node = s.items[slots[i]].place >> 3;
+          if( node != last ) { // one climb does all items of a node
+            helpers::climb( s, t, node, helpers::node_box( s, node ) );
+          }
+          last = node;
         }
       }
       // one that stretched its node to twice what it was made with is put in anew
@@ -90,7 +95,7 @@ namespace styx {
       }
       for( box_tree &t : s.tree ) {
         if( t.root != no_box ) {
-          helpers::shift_node( s, t, t.root, by );
+          helpers::shift_node( s, t, t.root );
         }
       }
     }
