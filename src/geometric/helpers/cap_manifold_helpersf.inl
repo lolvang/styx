@@ -87,21 +87,13 @@ namespace styx {
             if( ( u < v && du >= floor ) || ( u2 < v && dot( hull_point( h, u2 ), l ) >= floor ) ) {
               continue;
             }
-            vec3       m  = cross( pu - pv, hull_point( h, u2 ) - pv );
-            const fp64 ml = len( m );
-            if( ml <= 0 ) {
-              continue;
+            const vec3 m  = cross( pu - pv, hull_point( h, u2 ) - pv );
+            const fp64 ml = dot( m, l ), up = dot( m, pv ) < 0 ? -ml : ml;
+            if( up <= 0 || up * up <= 1e-18 * dot( m, m ) ) {
+              continue; // not facing the other shape, or no triangle
             }
-            m = m / ml;
-            if( dot( m, pv ) < 0 ) {
-              m = -m;
-            }
-            if( dot( m, l ) <= 1e-9 ) {
-              continue; // not facing the other shape
-            }
-            if( c.planes < c.room ) {
-              c.plane[c.planes++] = height_plane( fl, m, pv );
-            }
+            // A face of 4 corners or more gives its plane from several of its triangles.
+            add_plane( c, height_plane( fl, m, pv ), h.vertex_across == nullptr );
           }
         }
         // The boundary: from an edge x -> y leaving the slab, go round the face after y round x

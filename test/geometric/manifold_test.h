@@ -1246,6 +1246,37 @@ namespace styx {
       CHECK( scratch.pos() == 0 );
     }
 
+    // A 12-sided prism stands a little tilted with its whole base in reach, so its cap has the base
+    // and the 6 sides that lean over the ground: each once, though their corners' triangles give
+    // them many times.
+    TEST_CASE( "cap manifold: a hull's cap has each face's plane once" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 16, 1 << 26 );
+      mem::growing_arena scratch( 1 << 20, 1 << 16, 1 << 26 );
+      const shape        ground = make_box( vec3( 0, -5, 0 ), quat::identity(), vec3( 5, 5, 5 ) );
+      vec3               points[24];
+      vec3f              floats[24];
+      for( uint32 i = 0; i < 24; ++i ) {
+        const fp64 angle = ( i / 2 ) * 6.283185307179586 / 12;
+        points[i]        = vec3( std::cos( angle ), i % 2 == 0 ? -0.5 : 0.5, std::sin( angle ) );
+        floats[i]        = vec3f( fp32( points[i].x ), fp32( points[i].y ), fp32( points[i].z ) );
+      }
+      const quat  q = turn( vec3( 0.1, 0, 1 ), 0.02 );
+      const shape shapes[2] =
+        { make_hull( vec3( 0, 0.5, 0 ), q, make_hull_data( points, 24, arena, scratch ).hull ),
+          make_hull( vec3( 0, 0.5, 0 ), q, make_hull_dataf( floats, 24, arena, scratch ).hull ) };
+      for( const shape &s : shapes ) {
+        cap_manifold_counts  counts;
+        cap_manifold_options options;
+        options.rough_limit  = 0;
+        options.counts       = &counts;
+        const manifold_res m = convex_cap_manifold(
+          s, ground, scratch, 0.1, vec3( 0, 0, 0 ), manifold_history(), options
+        );
+        CHECK( m.count >= 4 );
+        CHECK( counts.planes_a == 7 );
+      }
+    }
+
     // A box gives its face where that lies flat, whatever the limit above 0, and holds the other
     // shape as deep as its cap does; on an edge, or thinner than the slab, it gives its cap. Sunk
     // 6 mm, as contact() rounds the edges by the margin.

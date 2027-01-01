@@ -48671,8 +48671,8 @@ namespace styx {
         return f;
       }
 
-      // The plane with outward normal m (world, length 1) through point p, as a height over the
-      // contact plane. m must not lie in the contact plane.
+      // The plane with normal m (world, of any length, outward or inward) through point p, as a
+      // height over the contact plane. m must not lie in the contact plane.
       inline cap_plane height_plane( const cap_frame &f, const vec3 &m, const vec3 &p ) {
         const fp64 mn = dot( m, f.n );
         cap_plane  c;
@@ -48682,9 +48682,10 @@ namespace styx {
         return c;
       }
 
-      // Adds the plane unless one within rounding of it is there already.
-      inline void add_plane( cap &c, const cap_plane &p ) {
-        for( uint32 k = 0; k < c.planes; ++k ) {
+      // Adds the plane unless one within rounding of it is there already. is_new: the caller knows
+      // that none is.
+      inline void add_plane( cap &c, const cap_plane &p, bool is_new = false ) {
+        for( uint32 k = is_new ? c.planes : 0; k < c.planes; ++k ) {
           const cap_plane &q = c.plane[k];
           if(
             std::fabs( q.zu - p.zu ) < 1e-9 && std::fabs( q.zv - p.zv ) < 1e-9 &&
@@ -48824,21 +48825,13 @@ namespace styx {
             if( ( u < v && du >= floor ) || ( u2 < v && dot( hull_point( h, u2 ), l ) >= floor ) ) {
               continue;
             }
-            vec3       m  = cross( pu - pv, hull_point( h, u2 ) - pv );
-            const fp64 ml = len( m );
-            if( ml <= 0 ) {
-              continue;
+            const vec3 m  = cross( pu - pv, hull_point( h, u2 ) - pv );
+            const fp64 ml = dot( m, l ), up = dot( m, pv ) < 0 ? -ml : ml;
+            if( up <= 0 || up * up <= 1e-18 * dot( m, m ) ) {
+              continue; // not facing the other shape, or no triangle
             }
-            m = m / ml;
-            if( dot( m, pv ) < 0 ) {
-              m = -m;
-            }
-            if( dot( m, l ) <= 1e-9 ) {
-              continue; // not facing the other shape
-            }
-            if( c.planes < c.room ) {
-              c.plane[c.planes++] = height_plane( fl, m, pv );
-            }
+            // A face of 4 corners or more gives its plane from several of its triangles.
+            add_plane( c, height_plane( fl, m, pv ), h.vertex_across == nullptr );
           }
         }
         // The boundary: from an edge x -> y leaving the slab, go round the face after y round x
@@ -50808,21 +50801,13 @@ namespace styx {
             if( ( u < v && du >= floor ) || ( u2 < v && dot( hull_point( h, u2 ), l ) >= floor ) ) {
               continue;
             }
-            vec3       m  = cross( pu - pv, hull_point( h, u2 ) - pv );
-            const fp64 ml = len( m );
-            if( ml <= 0 ) {
-              continue;
+            const vec3 m  = cross( pu - pv, hull_point( h, u2 ) - pv );
+            const fp64 ml = dot( m, l ), up = dot( m, pv ) < 0 ? -ml : ml;
+            if( up <= 0 || up * up <= 1e-18 * dot( m, m ) ) {
+              continue; // not facing the other shape, or no triangle
             }
-            m = m / ml;
-            if( dot( m, pv ) < 0 ) {
-              m = -m;
-            }
-            if( dot( m, l ) <= 1e-9 ) {
-              continue; // not facing the other shape
-            }
-            if( c.planes < c.room ) {
-              c.plane[c.planes++] = height_plane( fl, m, pv );
-            }
+            // A face of 4 corners or more gives its plane from several of its triangles.
+            add_plane( c, height_plane( fl, m, pv ), h.vertex_across == nullptr );
           }
         }
         // The boundary: from an edge x -> y leaving the slab, go round the face after y round x
