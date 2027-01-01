@@ -26,7 +26,8 @@ using namespace styx::geometric;
 
 namespace {
   using build_fn = geometric::helpers::qh_result ( * )(
-    const vec3 *, usize, geometric::helpers::qh_target, mem::arena_ref, bool, usize
+    const vec3 *, usize, const geometric::helpers::qh_spread &, geometric::helpers::qh_target,
+    mem::arena_ref, bool, usize
   );
 
   struct block_case {
@@ -102,8 +103,8 @@ namespace {
       scr.reset();
       const auto t0 = std::chrono::steady_clock::now();
       d             = c.build(
-                         p.data(), p.size(), geometric::helpers::qh_target{ out, true }, scr, true,
-                         geometric::hull_broad_points
+                         p.data(), p.size(), geometric::helpers::qh_spread_of( p.data(), p.size(), true ),
+                         geometric::helpers::qh_target{ out, true }, scr, true, geometric::hull_broad_points
       )
                         .full;
       const double us =

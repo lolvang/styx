@@ -517,11 +517,12 @@ namespace {
     const vec3 *p    = input;
     uint32      n    = n_input;
     if( o.filter ) {
-      vec3 *kept = scratch.push_array<vec3>( n );
-      n          = geometric::helpers::qh_filter(
-        input, n, kept, 8, geometric::helpers::qh_filter_limits{ 16, 8 }, scratch
+      vec3                         *kept   = scratch.push_array<vec3>( n );
+      geometric::helpers::qh_spread spread = geometric::helpers::qh_spread_of( input, n, true );
+      n                                    = geometric::helpers::qh_filter(
+        input, n, spread, kept, 8, geometric::helpers::qh_filter_limits{ 16, 8 }, scratch
       );
-      p = kept;
+      p = n < n_input ? kept : input; // nothing is written when nothing is dropped
     }
     // Tolerances as Quickhull's: the rounding from the coordinates, the lean tolerance from
     // half the bounding box diagonal.
@@ -546,12 +547,13 @@ namespace {
     uint32  cands = 0;
     std::memset( first, 0, n );
     if( o.extremes ) {
-      uint32 ext[26];
-      geometric::helpers::qh_extremes( p, n, ext );
-      for( int k = 0; k < 2 * geometric::helpers::qh_pairs; ++k ) {
-        if( first[ext[k]] == 0 ) {
-          first[ext[k]] = 1;
-          cand[cands++] = ext[k];
+      const int                           pairs = geometric::helpers::qh_pairs;
+      const batch::direction_extremes_res ext   = batch::direction_extremes( p, n, pairs );
+      for( int k = 0; k < 2 * pairs; ++k ) {
+        const uint32 at = k < pairs ? ext.along[k] : ext.against[k - pairs];
+        if( first[at] == 0 ) {
+          first[at]     = 1;
+          cand[cands++] = at;
         }
       }
     }

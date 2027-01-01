@@ -3169,6 +3169,49 @@ namespace styx {
     // The shared form names each vertex's input point, also after the filter of inside points
     // and whatever the scratch arena held before. The build finds the input point by comparing all
     // the bytes of two points, so the filter's copies must have the unused fourth number too.
+    TEST_CASE( "hull: the filter keeps the extreme points and renumbers them" ) {
+      using namespace geometric::helpers;
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 29 );
+      const uint32       n      = 1500;
+      vec3              *points = s.push_array<vec3>( n );
+      vec3              *kept   = s.push_array<vec3>( n );
+      for( int kind = 0; kind < 3; ++kind ) {
+        for( uint32 i = 0; i < n; ++i ) {
+          // a cloud, a box with many points on its sides (the first on a side is the extreme
+          // there, and lies in the middle of it), and a grid with many ties
+          vec3 p( rng.drand( -1, 1 ), rng.drand( -2, 2 ), rng.drand( -3, 3 ) );
+          if( kind == 1 ) {
+            p.x = i % 3 == 0 ? 1 : ( i % 3 == 1 ? -1 : p.x );
+            p.z = i % 5 == 0 ? 3 : ( i % 5 == 1 ? -3 : p.z );
+          } else if( kind == 2 ) {
+            p = vec3( i * 7 % 11, i * 5 % 13, i * 3 % 17 );
+          }
+          points[i] = p;
+        }
+        const qh_spread before = qh_spread_of( points, n, true );
+        qh_spread       after  = before;
+        const uint32    left =
+          qh_filter( points, n, after, kept, 8, qh_filter_limits{ 16, 8, false }, s );
+        REQUIRE( left < n );
+        const qh_spread again = qh_spread_of( kept, left, true );
+        REQUIRE( again.count == before.count );
+        bool same = true, as_found = true;
+        for( uint32 k = 0; k < before.count; ++k ) {
+          same     = same && len_sqr( kept[after.point[k]] - points[before.point[k]] ) == 0;
+          as_found = as_found && after.point[k] == again.point[k];
+        }
+        for( int k = 0; k < 6; ++k ) {
+          as_found = as_found && after.box.at[k] == again.box.at[k];
+        }
+        for( int k = 0; k < 4; ++k ) {
+          as_found = as_found && after.corner[k] == again.corner[k];
+        }
+        CHECK( same );
+        CHECK( as_found );
+      }
+    }
+
     TEST_CASE( "hull: the form's input points after the filter in a used arena" ) {
       mem::growing_arena o( 1 << 20, 1 << 20, 1 << 28 ), s( 1 << 20, 1 << 20, 1 << 28 );
       xor_shift::Rng32   rng( 11 );

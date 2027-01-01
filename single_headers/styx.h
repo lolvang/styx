@@ -41150,17 +41150,6 @@ namespace styx {
 #endif
       constexpr int qh_pairs = QH_DIRECTION_PAIRS;
 
-      // The points furthest in the 2 * qh_pairs directions (batch::direction_of_pair's first
-      // qh_pairs, the first on a tie): extreme[k] along direction k, extreme[qh_pairs + k]
-      // against it.
-      inline void qh_extremes( const vec3 *points, usize n, uint32 *extreme ) {
-        const batch::direction_extremes_res r = batch::direction_extremes( points, n, qh_pairs );
-        for( int k = 0; k < qh_pairs; ++k ) {
-          extreme[k]            = r.along[k];
-          extreme[qh_pairs + k] = r.against[k];
-        }
-      }
-
       // Quickhull with the face mesh's lists, the processing queue and the polygons in blocks of
       // Large bytes and the search's lists in blocks of Small bytes.
       template <usize Large, usize Small, class Storage>
@@ -41186,10 +41175,10 @@ namespace styx {
         vec3   low, high, most;
       };
 
-      inline qh_box qh_box_of( const vec3 *p, usize n ) {
+      // From the points' extremes along at least the first three directions.
+      inline qh_box qh_box_of( const vec3 *p, const batch::direction_extremes_res &e ) {
         // Pairs 0, 1 and 2 are z, y and x.
-        const batch::direction_extremes_res e = batch::direction_extremes( p, n, 3 );
-        qh_box                              r;
+        qh_box r;
         for( int a = 0; a < 3; ++a ) {
           r.at[2 * a]     = e.against[2 - a];
           r.at[2 * a + 1] = e.along[2 - a];
@@ -41197,6 +41186,88 @@ namespace styx {
         r.low  = vec3( p[r.at[0]].x, p[r.at[2]].y, p[r.at[4]].z );
         r.high = vec3( p[r.at[1]].x, p[r.at[3]].y, p[r.at[5]].z );
         r.most = emax( r.high, -r.low );
+        return r;
+      }
+
+      inline qh_box qh_box_of( const vec3 *p, usize n ) {
+        return qh_box_of( p, batch::direction_extremes( p, n, 3 ) );
+      }
+
+      // What the filter and the build start from: the points' box, and when `count` isn't 0 the
+      // distinct points furthest in the 2 * qh_pairs directions of batch::direction_of_pair
+      // (hull vertices, the first on a tie) and a first tetrahedron of them. Found once: the
+      // filter keeps all of these points and only changes their indices (qh_filter), and a build
+      // tried again uses them again.
+      struct qh_spread {
+        qh_box box;
+        uint32 point[2 * qh_pairs];
+        uint32 count;
+        uint32 corner[4]; // the two furthest apart, furthest from their line, from their plane
+        fp64   apart_sqr; // the distance between the first two, squared
+        fp64   off_line;  // the third corner's distance, 0 when the first two are one point
+        fp64   off_plane; // the fourth corner's distance, 0 when the first three are on a line
+        vec3   normal;    // of the first three corners' plane, set when off_line isn't 0
+      };
+
+      // `directions`: all 2 * qh_pairs of them, else only the box.
+      inline qh_spread qh_spread_of( const vec3 *p, usize n, bool directions ) {
+        qh_spread r;
+        r.count = 0;
+        if( !directions ) {
+          r.box = qh_box_of( p, n );
+          return r;
+        }
+        const batch::direction_extremes_res e = batch::direction_extremes( p, n, qh_pairs );
+        r.box                                 = qh_box_of( p, e );
+        for( int a = 0; a < 2 * qh_pairs; ++a ) {
+          const uint32 at   = a < qh_pairs ? e.along[a] : e.against[a - qh_pairs];
+          bool         seen = false;
+          for( uint32 b = 0; b < r.count; ++b ) {
+            seen = seen || r.point[b] == at;
+          }
+          if( !seen ) {
+            r.point[r.count++] = at;
+          }
+        }
+        r.corner[0] = r.corner[1] = r.corner[2] = r.corner[3] = r.point[0];
+        r.apart_sqr = r.off_line = r.off_plane = 0;
+        r.normal                               = vec3( 0, 0, 0 );
+        for( uint32 a = 0; a < r.count; ++a ) {
+          for( uint32 b = a + 1; b < r.count; ++b ) {
+            const fp64 d = len_sqr( p[r.point[b]] - p[r.point[a]] );
+            if( d > r.apart_sqr ) {
+              r.apart_sqr = d;
+              r.corner[0] = r.point[a];
+              r.corner[1] = r.point[b];
+            }
+          }
+        }
+        if( !( r.apart_sqr > 0 ) ) {
+          return r;
+        }
+        const vec3 o        = p[r.corner[0]];
+        const vec3 u        = norm( p[r.corner[1]] - o );
+        fp64       line_sqr = 0;
+        for( uint32 a = 0; a < r.count; ++a ) {
+          const vec3 d = p[r.point[a]] - o;
+          const fp64 h = len_sqr( d - u * dot( d, u ) );
+          if( h > line_sqr ) {
+            line_sqr    = h;
+            r.corner[2] = r.point[a];
+          }
+        }
+        if( !( line_sqr > 0 ) ) {
+          return r;
+        }
+        r.off_line = sqrt( line_sqr );
+        r.normal   = qh_plane_normal( o, p[r.corner[1]], p[r.corner[2]] );
+        for( uint32 a = 0; a < r.count; ++a ) {
+          const fp64 h = fabs( dot( p[r.point[a]] - o, r.normal ) );
+          if( h > r.off_plane ) {
+            r.off_plane = h;
+            r.corner[3] = r.point[a];
+          }
+        }
         return r;
       }
 
@@ -41309,67 +41380,40 @@ namespace styx {
 
       template <usize Large, usize Small, class Storage = fm_blocks<Large, Small>>
       qh_result quickhull_sized(
-        const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
-        usize broad_points
+        const vec3 *points, usize n, const qh_spread &spread, qh_target out,
+        mem::arena_ref scratch, bool prune, usize broad_points
       ) {
         STYX_HOOK_QUICKHULL_PHASE( 0 );
         // From broad_points points up (quickhull_options, hull.h), the broad phase: the points
-        // furthest in the 2 * qh_pairs directions of qh_extremes (hull vertices) give the tolerance
-        // and the first simplex, and are added to it before the first pass drops the points inside.
-        // Below, the extremes cost more than they save.
-        uint32 extreme[26];
-        uint32 unique = 0;
-        // The extremes would go in ahead of a count budget, so it builds without them.
-        bool   broad  = prune && n >= broad_points && out.vertex_limit == 0 && out.face_limit == 0;
-        qh_box box; // of all the points, below broad_points
-        fp64   mx = 0, my = 0, mz = 0;
-        vec3   range( 0, 0, 0 ); // the bounding box's sides
-        if( broad ) {
-          qh_extremes( points, n, extreme );
-          // z, y and x are directions 0, 1 and 2, their largest at k, smallest at qh_pairs + k.
-          mx    = fmax( fabs( points[extreme[2]].x ), fabs( points[extreme[qh_pairs + 2]].x ) );
-          my    = fmax( fabs( points[extreme[1]].y ), fabs( points[extreme[qh_pairs + 1]].y ) );
-          mz    = fmax( fabs( points[extreme[0]].z ), fabs( points[extreme[qh_pairs]].z ) );
-          range = vec3(
-            points[extreme[2]].x - points[extreme[qh_pairs + 2]].x,
-            points[extreme[1]].y - points[extreme[qh_pairs + 1]].y,
-            points[extreme[0]].z - points[extreme[qh_pairs]].z
-          );
-          for( int a = 0; a < 2 * qh_pairs; ++a ) {
-            bool seen = false;
-            for( uint32 b = 0; b < unique; ++b ) {
-              seen = seen || extreme[b] == extreme[a];
-            }
-            if( !seen ) {
-              extreme[unique++] = extreme[a];
-            }
-          }
-        } else {
-          box   = qh_box_of( points, n );
-          mx    = box.most.x;
-          my    = box.most.y;
-          mz    = box.most.z;
-          range = box.high - box.low;
-        }
-        fp64       eps  = 3 * ( mx + my + mz ) * DBL_EPSILON * out.margin;
+        // furthest in the 2 * qh_pairs directions (qh_spread) give the first simplex, and are
+        // added to it before the first pass drops the points inside. Below, they cost more than
+        // they save. They would go in ahead of a count budget, so it builds without them.
+        const bool broad =
+          prune && n >= broad_points && out.vertex_limit == 0 && out.face_limit == 0;
+        const qh_box &box   = spread.box;
+        const vec3    range = box.high - box.low;
+        const fp64 eps  = 3 * ( box.most.x + box.most.y + box.most.z ) * DBL_EPSILON * out.margin;
         const fp64 size = 0.5 * len( range ); // half the bounding box's diagonal
 
-        // The first simplex: the two furthest apart of the candidates (the distinct extremes, or
-        // the six axis extremes), the point furthest from their line, the point furthest from
+        // The first simplex: the two furthest apart of the extremes (of the six along the axes
+        // below the broad phase), the point furthest from their line, the point furthest from
         // their plane, among the extremes first. Each smaller than eps among all the points
         // means they are a point, a segment or flat.
-        const uint32 *cand  = broad ? extreme : box.at;
-        const uint32  ncand = broad ? unique : 6;
-        uint32        i0 = cand[0], i1 = cand[0];
-        fp64          best = -1;
-        for( uint32 a = 0; a < ncand; ++a ) {
-          for( uint32 b = a + 1; b < ncand; ++b ) {
-            const vec3 e = points[cand[b]] - points[cand[a]];
-            const fp64 d = dot( e, e );
-            if( d > best ) {
-              best = d;
-              i0   = cand[a];
-              i1   = cand[b];
+        uint32 i0 = box.at[0], i1 = box.at[0];
+        fp64   best = -1;
+        if( broad ) {
+          i0   = spread.corner[0];
+          i1   = spread.corner[1];
+          best = spread.apart_sqr;
+        } else {
+          for( uint32 a = 0; a < 6; ++a ) {
+            for( uint32 b = a + 1; b < 6; ++b ) {
+              const fp64 d = len_sqr( points[box.at[b]] - points[box.at[a]] );
+              if( d > best ) {
+                best = d;
+                i0   = box.at[a];
+                i1   = box.at[b];
+              }
             }
           }
         }
@@ -41379,42 +41423,20 @@ namespace styx {
             points, n, qh_polys( scratch, 0, 0 ), &one, 1, 0, 0, points[0], out, scratch
           );
         }
-        if( broad ) {
-          const vec3 eu   = norm( points[i1] - points[i0] );
-          uint32     e2   = i0;
-          fp64       far2 = -1;
-          for( uint32 a = 0; a < unique; ++a ) {
-            const fp64 d = qh_line_distance( points[extreme[a]], points[i0], eu );
-            if( d > far2 ) {
-              far2 = d;
-              e2   = extreme[a];
-            }
-          }
-          // The lean build's corners stand more than its tolerance off: a corner of the first
-          // tetrahedron stays a vertex, and one the pruning would have left out (a copy of
-          // another corner a little off it, when no extreme falls in the true corner's
-          // direction) makes a needle of the hull there. The scan over all the points below
-          // finds the true corner.
-          const fp64 off = out.full ? 0 : out.tolerance * size;
-          if( far2 > eps && far2 > off ) {
-            const vec3 en   = qh_plane_normal( points[i0], points[i1], points[e2] );
-            uint32     e3   = i0;
-            fp64       far3 = -1;
-            for( uint32 a = 0; a < unique; ++a ) {
-              const fp64 d = fabs( dot( points[extreme[a]] - points[i0], en ) );
-              if( d > far3 ) {
-                far3 = d;
-                e3   = extreme[a];
-              }
-            }
-            if(
-              far3 > eps * ( 1 + 2 * size / far2 ) && far3 > off && e3 != i0 && e3 != i1 && e3 != e2
-            ) {
-              return quickhull_solid<Large, Small, Storage>(
-                points, n, i0, i1, e2, e3, en, eps, size, extreme, unique, out, scratch
-              );
-            }
-          }
+        // The lean build's corners stand more than its tolerance off: a corner of the first
+        // tetrahedron stays a vertex, and one the pruning would have left out (a copy of another
+        // corner a little off it, when no extreme falls in the true corner's direction) makes a
+        // needle of the hull there. The scan over all the points below finds the true corner.
+        const fp64 off = out.full ? 0 : out.tolerance * size;
+        if(
+          broad && spread.off_line > eps && spread.off_line > off && spread.off_plane > off &&
+          spread.off_plane > eps * ( 1 + 2 * size / spread.off_line ) &&
+          spread.corner[3] != i0 && spread.corner[3] != i1 && spread.corner[3] != spread.corner[2]
+        ) {
+          return quickhull_solid<Large, Small, Storage>(
+            points, n, i0, i1, spread.corner[2], spread.corner[3], spread.normal, eps, size,
+            spread.point, spread.count, out, scratch
+          );
         }
         // The lean build's start reuses these passes' distances (qh_lean_start).
         const bool        lean_start = !broad && !out.full && out.tolerance > 0;
@@ -41467,13 +41489,14 @@ namespace styx {
           scratch.pop( scratch.pos() - mark );
           if( st.ok ) {
             return quickhull_solid<Large, Small, Storage>(
-              points, n, st.i[0], st.i[1], st.i[2], st.i[3], st.nrm, eps, size, extreme, 0, out,
-              scratch
+              points, n, st.i[0], st.i[1], st.i[2], st.i[3], st.nrm, eps, size, nullptr, 0,
+              out, scratch
             );
           }
         }
         return quickhull_solid<Large, Small, Storage>(
-          points, n, i0, i1, i2, i3, nrm, eps, size, extreme, broad ? unique : 0, out, scratch
+          points, n, i0, i1, i2, i3, nrm, eps, size, spread.point, broad ? spread.count : 0, out,
+          scratch
         );
       }
 
@@ -42845,64 +42868,34 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
+      // The spread's points at new indices: point[k] at moved[k].
+      inline void qh_spread_move( qh_spread &spread, const uint32 *moved ) {
+        const qh_spread old = spread;
+        for( uint32 k = 0; k < old.count; ++k ) {
+          spread.point[k] = moved[k];
+          for( int a = 0; a < 6; ++a ) {
+            spread.box.at[a] = old.box.at[a] == old.point[k] ? moved[k] : spread.box.at[a];
+          }
+          for( int a = 0; a < 4; ++a ) {
+            spread.corner[a] = old.corner[a] == old.point[k] ? moved[k] : spread.corner[a];
+          }
+        }
+      }
+
       // The filter: the survivors, in input order, into `kept`, and their count; or n (and
-      // nothing written) when the extremes are flat, which the build handles.
+      // nothing written) when the extremes are flat, which the build handles. `spread`: the
+      // points', with the directions. Its points all survive, and its indices are the survivors'
+      // afterwards.
       inline uint32 qh_filter(
-        const vec3 *p, uint32 n, vec3 *kept, uint32 levels, const qh_filter_limits &limits,
-        mem::arena_ref scratch
+        const vec3 *p, uint32 n, qh_spread &spread, vec3 *kept, uint32 levels,
+        const qh_filter_limits &limits, mem::arena_ref scratch
       ) {
-        uint32 extreme[26];
-        qh_extremes( p, n, extreme );
-        const fp64 mx     = fmax( fabs( p[extreme[2]].x ), fabs( p[extreme[qh_pairs + 2]].x ) );
-        const fp64 my     = fmax( fabs( p[extreme[1]].y ), fabs( p[extreme[qh_pairs + 1]].y ) );
-        const fp64 mz     = fmax( fabs( p[extreme[0]].z ), fabs( p[extreme[qh_pairs]].z ) );
-        const fp64 eps    = 3 * ( mx + my + mz ) * DBL_EPSILON;
-        uint32     unique = 0;
-        for( int a = 0; a < 2 * qh_pairs; ++a ) {
-          bool seen = false;
-          for( uint32 b = 0; b < unique; ++b ) {
-            seen = seen || extreme[b] == extreme[a];
-          }
-          if( !seen ) {
-            extreme[unique++] = extreme[a];
-          }
-        }
-        // The tetrahedron: the extremes furthest apart, the furthest from their line, the
-        // furthest from their plane.
-        uint32 corner[4] = { 0, 0, 0, 0 };
-        fp64   most      = -1;
-        for( uint32 a = 0; a < unique; ++a ) {
-          for( uint32 b = a + 1; b < unique; ++b ) {
-            const fp64 d = len_sqr( p[extreme[a]] - p[extreme[b]] );
-            if( d > most ) {
-              most      = d;
-              corner[0] = extreme[a];
-              corner[1] = extreme[b];
-            }
-          }
-        }
-        const vec3 o = p[corner[0]], u = norm( p[corner[1]] - o );
-        most = -1;
-        for( uint32 k = 0; k < unique; ++k ) {
-          const vec3 d = p[extreme[k]] - o;
-          const fp64 l = len_sqr( d - u * dot( d, u ) );
-          if( l > most ) {
-            most      = l;
-            corner[2] = extreme[k];
-          }
-        }
-        const vec3 nrm = norm( cross( p[corner[1]] - o, p[corner[2]] - o ) );
-        most           = -1;
-        for( uint32 k = 0; k < unique; ++k ) {
-          const fp64 h = fabs( dot( p[extreme[k]] - o, nrm ) );
-          if( h > most ) {
-            most      = h;
-            corner[3] = extreme[k];
-          }
-        }
-        if( !( most > eps ) ) {
+        const vec3 most = spread.box.most;
+        const fp64 eps  = 3 * ( most.x + most.y + most.z ) * DBL_EPSILON;
+        if( !( spread.off_plane > eps ) ) {
           return n;
         }
+        const uint32 *const corner = spread.corner;
         // Exact tests drop only the points on or under the planes: those are never vertices.
         const fp64      drop = limits.exact ? 0 : eps;
         qh_filter_plane f[4];
@@ -42933,11 +42926,29 @@ namespace styx {
             );
           }
         }
+        // The survivors, from one extreme to the next, which is kept too: one in the middle of a
+        // flat side is dropped above.
+        uint32 moved[2 * qh_pairs];
         uint32 left = 0;
         for( uint32 i = 0; i < n; ++i ) {
-          kept[left] = p[i];
-          left += state[i] == 2 ? 1 : 0;
+          uint32 stop = n;
+          uint32 at   = 0;
+          for( uint32 k = 0; k < spread.count; ++k ) {
+            if( spread.point[k] >= i && spread.point[k] < stop ) {
+              stop = spread.point[k];
+              at   = k;
+            }
+          }
+          for( ; i < stop; ++i ) {
+            kept[left] = p[i];
+            left += state[i] == 2 ? 1 : 0;
+          }
+          if( stop < n ) {
+            moved[at]    = left;
+            kept[left++] = p[stop];
+          }
         }
+        qh_spread_move( spread, moved );
         scratch.pop( scratch.pos() - mark );
         return left;
       }
@@ -43704,13 +43715,14 @@ namespace styx {
       // larger one. It ends, as with a margin of the points' own size they count as flat, a segment
       // or a point, which are always closed.
       inline qh_result quickhull_closed(
-        const vec3 *points, usize n, qh_target out, mem::arena_ref scratch, bool prune,
-        usize broad_points
+        const vec3 *points, usize n, const qh_spread &spread, qh_target out,
+        mem::arena_ref scratch, bool prune, usize broad_points
       ) {
         for( ;; ) {
           const usize     mark = scratch.pos();
-          const qh_result r =
-            quickhull_sized<4096, 1024, fm_flat>( points, n, out, scratch, prune, broad_points );
+          const qh_result r    = quickhull_sized<4096, 1024, fm_flat>(
+            points, n, spread, out, scratch, prune, broad_points
+          );
           if( !r.unclosed ) {
             return r;
           }
@@ -43754,14 +43766,18 @@ namespace styx {
         }
         const bool       prune  = options.interior != hull_interior_none;
         qh_filter_limits limits = { options.filter_region_points, options.filter_stop, false };
-        if( prune && n >= options.filter_points && n < 0x7fffffff ) {
+        const bool       filter = prune && n >= options.filter_points && n < 0x7fffffff;
+        const bool       budget = options.vertex_limit > 0 || options.face_limit > 0;
+        const bool       broad  = prune && n >= options.broad_points && !budget;
+        qh_spread        spread = qh_spread_of( points, n, filter || broad );
+        if( filter ) {
           const usize mark = scratch.pos();
           vec3             *kept = scratch.push_array<vec3>( n );
           const uint32      left =
-            qh_filter( points, uint32( n ), kept, options.filter_levels, limits, scratch );
+            qh_filter( points, uint32( n ), spread, kept, options.filter_levels, limits, scratch );
           if( left < n ) {
             qh_result r =
-              quickhull_closed( kept, left, target, scratch, true, options.broad_points );
+              quickhull_closed( kept, left, spread, target, scratch, true, options.broad_points );
             if( form_only ) {
               uint32     *input = const_cast<uint32 *>( r.form.input ); // the form's, in scratch
               usize i     = 0;                                    // in points
@@ -43786,7 +43802,7 @@ namespace styx {
           scratch.pop( scratch.pos() - mark ); // nothing dropped: the copy isn't needed
         }
         const qh_result r =
-          quickhull_closed( points, n, target, scratch, prune, options.broad_points );
+          quickhull_closed( points, n, spread, target, scratch, prune, options.broad_points );
         return qh_build{ r, n };
       }
 
@@ -44264,8 +44280,9 @@ namespace styx {
         for( uint32 k = 0; k < s.count; ++k ) {
           cells[k] = vec3( s.gx[k], s.gy[k], s.gz[k] );
         }
+        qh_spread    spread = qh_spread_of( cells, s.count, true );
         const uint32 left =
-          qh_filter( cells, s.count, kept, 8, qh_filter_limits{ 16, 8, true }, scratch );
+          qh_filter( cells, s.count, spread, kept, 8, qh_filter_limits{ 16, 8, true }, scratch );
         if( left < s.count ) {
           for( uint32 k = 0; k < left; ++k ) {
             s.gx[k] = kept[k].x;

@@ -1412,7 +1412,11 @@ namespace {
 
   bool filter_begin( const vec3 *p, uint32 n, filter_start &st ) {
     using geometric::helpers::qh_pairs;
-    geometric::helpers::qh_extremes( p, n, st.extreme );
+    const batch::direction_extremes_res found = batch::direction_extremes( p, n, qh_pairs );
+    for( int k = 0; k < qh_pairs; ++k ) {
+      st.extreme[k]            = found.along[k];
+      st.extreme[qh_pairs + k] = found.against[k];
+    }
     const fp64 mx = fmax( fabs( p[st.extreme[2]].x ), fabs( p[st.extreme[qh_pairs + 2]].x ) );
     const fp64 my = fmax( fabs( p[st.extreme[1]].y ), fabs( p[st.extreme[qh_pairs + 1]].y ) );
     const fp64 mz = fmax( fabs( p[st.extreme[0]].z ), fabs( p[st.extreme[qh_pairs]].z ) );
