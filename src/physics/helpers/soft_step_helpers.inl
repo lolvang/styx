@@ -143,15 +143,12 @@ namespace styx {
         const mat3      *at[F::width];
         wide_sleepers<F> s;
         for( uint32 i = 0; i < F::width; ++i ) {
-          body awake = *b[i];
-          if( awake.asleep ) {
-            awake.inverse_inertia_local = awake.awake_inverse_inertia_local;
-            inertia[i]                  = world_inverse_inertia( awake );
-          } else {
-            inertia[i] = mat3( 0.0 );
-          }
-          at[i] = &inertia[i];
-          set_lane( s.mass, i, awake.asleep ? awake.awake_inverse_mass : 0 );
+          const body &one = *b[i];
+          inertia[i]      = one.asleep ?
+                              turned_inertia( one.awake_inverse_inertia_local, one.rotation ) :
+                              mat3( 0.0 );
+          at[i]           = &inertia[i];
+          set_lane( s.mass, i, one.asleep ? one.awake_inverse_mass : 0 );
         }
         s.inertia = take_inertia<F>( at );
         return s;

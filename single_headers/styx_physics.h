@@ -56963,10 +56963,14 @@ namespace styx {
         return false;
       }
 
-      // The body's inverse inertia in the world, from its rotation R: R I^-1 R^T.
+      // An inertia, or its inverse, from the body's space to the world's: R I R^T.
+      inline mat3 turned_inertia( const mat3 &local, const quat &rotation ) {
+        const mat3 r = mat3( rotation );
+        return r * local * transpose( r );
+      }
+      // The body's inverse inertia in the world.
       inline mat3 world_inverse_inertia( const body &b ) {
-        const mat3 r = mat3( b.rotation );
-        return r * b.inverse_inertia_local * transpose( r );
+        return turned_inertia( b.inverse_inertia_local, b.rotation );
       }
 
       // Two shapes that may touch: which bodies, and which part of each.
@@ -72184,15 +72188,12 @@ namespace styx {
         const mat3      *at[F::width];
         wide_sleepers<F> s;
         for( uint32 i = 0; i < F::width; ++i ) {
-          body awake = *b[i];
-          if( awake.asleep ) {
-            awake.inverse_inertia_local = awake.awake_inverse_inertia_local;
-            inertia[i]                  = world_inverse_inertia( awake );
-          } else {
-            inertia[i] = mat3( 0.0 );
-          }
-          at[i] = &inertia[i];
-          set_lane( s.mass, i, awake.asleep ? awake.awake_inverse_mass : 0 );
+          const body &one = *b[i];
+          inertia[i]      = one.asleep ?
+                              turned_inertia( one.awake_inverse_inertia_local, one.rotation ) :
+                              mat3( 0.0 );
+          at[i]           = &inertia[i];
+          set_lane( s.mass, i, one.asleep ? one.awake_inverse_mass : 0 );
         }
         s.inertia = take_inertia<F>( at );
         return s;
