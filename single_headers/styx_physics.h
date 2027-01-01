@@ -64278,6 +64278,20 @@ namespace styx {
         }
       };
 
+      // wide_sum without the matrix, for add_pair where only the forces are read.
+      template <class F> struct wide_force {
+        vec3x<F> push, twist;
+
+        STYX_FORCE_INLINE void add_turn( const vec3x<F> &ja, const vec3x<F> &, const F &f ) {
+          twist = mul_add( ja, f, twist );
+        }
+        STYX_FORCE_INLINE void add_move(
+          const vec3x<F> &jl, const vec3x<F> &, const F &, const F &f
+        ) {
+          push = mul_add( jl, f, push );
+        }
+      };
+
       // How large a pair's bodies have moved against each other, own less other.
       template <class F> struct wide_move {
         vec3x<F> moved, turned, other;
@@ -64304,11 +64318,9 @@ namespace styx {
         return wide_share<F>{ pick( past, bound / root( pick( past, l2, one ) ), one ), past };
       }
 
-      // Adds what a pair puts on the body in each lane.
-      template <class F>
-      STYX_FORCE_INLINE void add_pair(
-        wide_sum<F> &sum, const wide_body<F> &b, const wide_pair<F> &p
-      ) {
+      // Adds what a pair puts on the body in each lane, to a wide_sum or a wide_force.
+      template <class Sum, class F>
+      STYX_FORCE_INLINE void add_pair( Sum &sum, const wide_body<F> &b, const wide_pair<F> &p ) {
         const F            zero( 0.0 );
         const vec3x<F>     none  = { zero, zero, zero };
         const wide_move<F> m     = move_of( b, p );
@@ -64442,10 +64454,8 @@ namespace styx {
         const F        zero( 0.0 );
         const vec3x<F> none = { zero, zero, zero };
         for( uint32 n = 0; n < b.count; ++n ) {
-          const wide_pair<F> &p = b.pairs[n];
-          wide_sum<F>         sum;
-          sum.ll = sum.aa = sym3x<F>{ zero, zero, zero, zero, zero, zero };
-          sum.al[0] = sum.al[1] = sum.al[2] = sum.push = sum.twist = none;
+          const wide_pair<F> &p   = b.pairs[n];
+          wide_force<F>       sum = { none, none };
           add_pair( sum, b, p );
           for( uint32 i = 0; i < F::width; ++i ) {
             if( ( of >> i & 1 ) != 0 && p.index[i] != no_pair ) {
