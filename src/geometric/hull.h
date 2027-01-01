@@ -366,7 +366,7 @@ namespace styx {
     // fp64, exact up to a resolution of 65,536 (larger values are clamped to it). Flat input, a
     // line or one point after snapping go to Quickhull at tolerance 0. The report's
     // build_points is the number of distinct grid points. The layouts and memory are as the
-    // Quickhull overloads'; scratch also takes about 70 bytes per input point, given back.
+    // Quickhull overloads'; scratch also takes 90 to 120 bytes per input point, given back.
     struct grid_hull_options {
       fp64 resolution    = 10216; // cells across the longest side (Bullet's), 1 to 65,536
       bool measure_error = false; // the report's error and overshoot

@@ -476,33 +476,32 @@ namespace styx {
         mem::arena_ref scratch
       ) {
         uint32 *remap = scratch.push_array<uint32>( n );
+        uint32  nv    = 0;
         for( usize i = 0; i < n; ++i ) {
           remap[i] = qh_none;
         }
         for( usize i = 0; i < polys.verts.count; ++i ) {
+          nv += remap[polys.verts[i]] == qh_none ? 1 : 0;
           remap[polys.verts[i]] = 0;
         }
         for( usize i = 0; i < extra_count; ++i ) {
+          nv += remap[extra[i]] == qh_none ? 1 : 0;
           remap[extra[i]] = 0;
-        }
-        uint32 nv = 0;
-        for( usize i = 0; i < n; ++i ) {
-          if( remap[i] != qh_none ) {
-            remap[i] = nv++;
-          }
         }
         const uint32 padded = ( nv + 3 ) & ~uint32( 3 );
         fp64        *x      = scratch.push_array<fp64>( padded );
         fp64        *y      = scratch.push_array<fp64>( padded );
         fp64        *z      = scratch.push_array<fp64>( padded );
         uint32      *input  = scratch.push_array<uint32>( nv );
+        uint32       next   = 0;
         for( usize i = 0; i < n; ++i ) {
           if( remap[i] != qh_none ) {
-            const vec3 p    = points[i] - centroid;
-            x[remap[i]]     = p.x;
-            y[remap[i]]     = p.y;
-            z[remap[i]]     = p.z;
-            input[remap[i]] = uint32( i );
+            const vec3 p = points[i] - centroid;
+            x[next]      = p.x;
+            y[next]      = p.y;
+            z[next]      = p.z;
+            input[next]  = uint32( i );
+            remap[i]     = next++;
           }
         }
         for( uint32 i = nv; i < padded; ++i ) {
@@ -5155,13 +5154,9 @@ namespace styx {
       // point. A point's cell is its offset from the bounding box's low corner over the step,
       // rounded to the nearest integer; the key packs the three cells, 20 bits each, into one
       // 64-bit integer for an open-addressing table in scratch. The distinct points are kept in
-      // the order they were first met: their cells as fp64 (exact integers) for the predicates
-      // and their snapped positions in the input's space for the hull.
+      // the order they were first met, as their cells in fp64 (exact integers).
       struct gh_points {
-        fp64   *gx; // count each: the cells
-        fp64   *gy;
-        fp64   *gz;
-        vec3   *at;    // the snapped positions, low + cell * step
+        vec3   *cell;  // count
         uint64 *keys;  // the table: a key, or ~0 for an empty slot
         uint32 *index; // the table: the point a key stands for
         uint32  mask;
@@ -5199,10 +5194,7 @@ namespace styx {
         for( uint32 i = 0; i < size; ++i ) {
           s.keys[i] = ~uint64( 0 );
         }
-        s.gx = scratch.push_array<fp64>( n );
-        s.gy = scratch.push_array<fp64>( n );
-        s.gz = scratch.push_array<fp64>( n );
-        s.at = scratch.push_array<vec3>( n );
+        s.cell = scratch.push_array<vec3>( n );
         return s;
       }
 
@@ -5226,10 +5218,7 @@ namespace styx {
         const uint32 k = s.count++;
         s.keys[i]      = key;
         s.index[i]     = k;
-        s.gx[k]        = cx;
-        s.gy[k]        = cy;
-        s.gz[k]        = cz;
-        s.at[k]        = s.low + vec3( cx, cy, cz ) * s.step;
+        s.cell[k]      = vec3( cx, cy, cz );
         return k;
       }
 
@@ -5258,18 +5247,18 @@ namespace styx {
       };
 
       inline fp64 gh_height( const gh_face &f, const gh_points &s, uint32 p ) {
-        return f.nx * s.gx[p] + f.ny * s.gy[p] + f.nz * s.gz[p] - f.d;
+        const vec3 &q = s.cell[p];
+        return f.nx * q.x + f.ny * q.y + f.nz * q.z - f.d;
       }
 
       inline void gh_plane( gh_face &f, const gh_points &s ) {
-        const uint32 a = f.v[0], b = f.v[1], c = f.v[2];
-        const fp64   ux = s.gx[b] - s.gx[a], uy = s.gy[b] - s.gy[a], uz = s.gz[b] - s.gz[a];
-        const fp64   wx = s.gx[c] - s.gx[a], wy = s.gy[c] - s.gy[a], wz = s.gz[c] - s.gz[a];
-        f.nx  = uy * wz - uz * wy;
-        f.ny  = uz * wx - ux * wz;
-        f.nz  = ux * wy - uy * wx;
-        f.d   = f.nx * s.gx[a] + f.ny * s.gy[a] + f.nz * s.gz[a];
-        f.len = sqrt( f.nx * f.nx + f.ny * f.ny + f.nz * f.nz );
+        const vec3 &a = s.cell[f.v[0]];
+        const vec3  n = cross( s.cell[f.v[1]] - a, s.cell[f.v[2]] - a );
+        f.nx          = n.x;
+        f.ny          = n.y;
+        f.nz          = n.z;
+        f.d           = dot( n, a );
+        f.len         = len( n );
       }
 
       // The first tetrahedron's corners, or fewer than 4 when the points are flat, on a line or
@@ -5289,14 +5278,13 @@ namespace styx {
         }
         uint32 a = 0;
         for( uint32 i = 1; i < s.count; ++i ) {
-          a = s.gx[i] < s.gx[a] ? i : a;
+          a = s.cell[i].x < s.cell[a].x ? i : a;
         }
         t.v[t.count++] = a;
         uint32 b       = a;
         fp64   best    = 0;
         for( uint32 i = 0; i < s.count; ++i ) {
-          const fp64 dx = s.gx[i] - s.gx[a], dy = s.gy[i] - s.gy[a], dz = s.gz[i] - s.gz[a];
-          const fp64 d2 = dx * dx + dy * dy + dz * dz;
+          const fp64 d2 = len_sqr( s.cell[i] - s.cell[a] );
           if( d2 > best ) {
             best = d2;
             b    = i;
@@ -5306,13 +5294,12 @@ namespace styx {
           return t;
         }
         t.v[t.count++] = b;
-        const fp64 ux = s.gx[b] - s.gx[a], uy = s.gy[b] - s.gy[a], uz = s.gz[b] - s.gz[a];
+        const vec3 u = s.cell[b] - s.cell[a];
         uint32     c = a;
         best         = 0;
         for( uint32 i = 0; i < s.count; ++i ) {
-          const fp64 wx = s.gx[i] - s.gx[a], wy = s.gy[i] - s.gy[a], wz = s.gz[i] - s.gz[a];
-          const fp64 cx = uy * wz - uz * wy, cy = uz * wx - ux * wz, cz = ux * wy - uy * wx;
-          const fp64 c2 = cx * cx + cy * cy + cz * cz; // 0 exactly when every part is
+          // 0 exactly when every part is
+          const fp64 c2 = len_sqr( cross( u, s.cell[i] - s.cell[a] ) );
           if( c2 > best ) {
             best = c2;
             c    = i;
@@ -5580,11 +5567,9 @@ namespace styx {
           // keep the corners where the outline turns (exact: cells are integers below 2^17)
           for( uint32 k = 0; k < corners; ++k ) {
             const uint32 a = loop[k == 0 ? corners - 1 : k - 1], b = loop[k];
-            const uint32 d  = loop[k + 1 == corners ? 0 : k + 1];
-            const fp64   ux = s.gx[b] - s.gx[a], uy = s.gy[b] - s.gy[a], uz = s.gz[b] - s.gz[a];
-            const fp64   wx = s.gx[d] - s.gx[b], wy = s.gy[d] - s.gy[b], wz = s.gz[d] - s.gz[b];
+            const uint32 d = loop[k + 1 == corners ? 0 : k + 1];
             const bool   turns =
-              uy * wz - uz * wy != 0 || uz * wx - ux * wz != 0 || ux * wy - uy * wx != 0;
+              len_sqr( cross( s.cell[b] - s.cell[a], s.cell[d] - s.cell[b] ) ) != 0;
             if( turns ) {
               r.polys.verts.push( b );
             }
@@ -5611,21 +5596,12 @@ namespace styx {
       // Cells are integers to 65,536, so the cross products stay under 2^34 and the heights
       // under 2^52, exact in fp64 (fused or not). The survivors keep their order.
       inline void gh_filter( gh_points &s, mem::arena_ref scratch ) {
-        vec3 *cells = scratch.push_array<vec3>( s.count );
-        vec3 *kept  = scratch.push_array<vec3>( s.count );
-        for( uint32 k = 0; k < s.count; ++k ) {
-          cells[k] = vec3( s.gx[k], s.gy[k], s.gz[k] );
-        }
-        qh_spread    spread = qh_spread_of( cells, s.count, true );
+        vec3        *kept   = scratch.push_array<vec3>( s.count );
+        qh_spread    spread = qh_spread_of( s.cell, s.count, true );
         const uint32 left =
-          qh_filter( cells, s.count, spread, kept, 8, qh_filter_limits{ 16, 8, true }, scratch );
+          qh_filter( s.cell, s.count, spread, kept, 8, qh_filter_limits{ 16, 8, true }, scratch );
         if( left < s.count ) {
-          for( uint32 k = 0; k < left; ++k ) {
-            s.gx[k] = kept[k].x;
-            s.gy[k] = kept[k].y;
-            s.gz[k] = kept[k].z;
-            s.at[k] = s.low + kept[k] * s.step;
-          }
+          s.cell  = kept;
           s.count = left;
         }
       }
@@ -5643,22 +5619,26 @@ namespace styx {
         if( s.count >= options.filter_points ) {
           gh_filter( s, scratch );
         }
+        vec3 *at = scratch.push_array<vec3>( s.count ); // the snapped positions
+        for( uint32 k = 0; k < s.count; ++k ) {
+          at[k] = s.low + s.cell[k] * s.step;
+        }
         gh_built g;
         g.build_points         = s.count;
         const gh_start  t      = gh_first( s );
         const qh_target target = { scratch, false, 0, 0, 0, true, false };
         if( t.count == 4 ) {
           const gh_polys p    = gh_build( s, t, scratch );
-          const qh_mass  mass = qh_mass_of( s.at, p.polys );
+          const qh_mass  mass = qh_mass_of( at, p.polys );
           g.form =
             qh_write(
-              s.at, s.count, p.polys, nullptr, 0, 3, mass.volume, mass.centroid, target, scratch
+              at, s.count, p.polys, nullptr, 0, 3, mass.volume, mass.centroid, target, scratch
             )
               .form;
         } else {
           quickhull_options o;
           o.tolerance = 0;
-          g.form      = quickhull( s.at, s.count, scratch, false, o, scratch, true ).hull.form;
+          g.form      = quickhull( at, s.count, scratch, false, o, scratch, true ).hull.form;
         }
         if( measure ) {
           g.error                = hull_error_form( g.form, points, n, scratch );
@@ -5666,7 +5646,7 @@ namespace styx {
           quickhull_options exact;
           exact.tolerance      = 0;
           const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
-          g.overshoot          = hull_error_form( input.hull.form, s.at, s.count, scratch );
+          g.overshoot          = hull_error_form( input.hull.form, at, s.count, scratch );
           scratch.pop( scratch.pos() - mark );
         }
         return g;
