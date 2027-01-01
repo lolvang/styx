@@ -241,7 +241,6 @@ namespace styx {
         }
         slot &s = p.slots[w.slot];
         s.pieces += pieces;
-        ++s.turn;
         w.target = s.pieces;
         // To look through the others' lines costs as much as all the rest. When none has more than
         // one piece, only the one who waits does it, for threads that are late.
@@ -249,8 +248,11 @@ namespace styx {
         // With fewer pieces than threads, the others get them before the one who asks.
         const uint32 shift = !waits && pieces < most ? me.index + 1 : 0;
         const uint32 parts = pieces < most ? pieces : most;
-        uint64       who   = 0; // those with a part
-        for( uint32 k = most; k-- > 0; ) {
+        // The others needn't know of it when they have no part and nothing to look for.
+        const uint32 told = look != 0 ? most : parts;
+        w.most            = told;
+        uint64 who        = 0; // those with a part
+        for( uint32 k = told; k-- > 0; ) {
           const uint64 from = k < parts ? uint64( pieces ) * k / parts : 0;
           const uint64 to   = k < parts ? uint64( pieces ) * ( k + 1 ) / parts : 0;
           const uint32 at   = ( k + shift ) % most;
@@ -262,7 +264,9 @@ namespace styx {
           std::memcpy( l.what, what, bytes );
           l.look.store( uint16( look ), std::memory_order_relaxed );
           l.pieces.store( to << 32 | from, std::memory_order_release );
-          l.turn.store( s.turn, std::memory_order_release );
+          l.turn.store(
+            uint16( l.turn.load( std::memory_order_relaxed ) + 1 ), std::memory_order_release
+          );
         }
         uint32 used = p.slots_used.load( std::memory_order_relaxed );
         while( used <= w.slot && !p.slots_used.compare_exchange_weak( used, w.slot + 1 ) ) {

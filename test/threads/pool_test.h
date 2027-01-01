@@ -538,5 +538,38 @@ namespace styx {
         CHECK( ( threads_seen.load() & others ) == 0 );
       }
     }
+
+    // A loop with fewer pieces than threads writes nothing to the others, and one that all have a
+    // part in right after it still reaches them all. Every piece is done once.
+    TEST_CASE( "thr_pool_tells_only_those_with_a_part" ) {
+      mem::growing_arena arena( 1 << 20, 1 << 20, 1 << 28 );
+      thr::pool_options  o;
+      o.threads = 8;
+      thr::pool p( arena, o );
+      REQUIRE( p.threads == 8 );
+      uint64              out[64];
+      std::atomic<uint32> seen[64];
+      uint32              told = 0, wrong = 0;
+      for( uint32 round = 0; round < 300; ++round ) {
+        const uint32 pieces = round % 3 == 2 ? 64 : 2 + round % 5;
+        uint16       before[8];
+        for( uint32 i = 0; i < 8; ++i ) {
+          before[i] = p.lines[i].turn.load();
+        }
+        for( std::atomic<uint32> &s : seen ) {
+          s.store( 0 );
+        }
+        const item_data d = { out, seen, 20 };
+        thr::run_pieces( p.outside, do_items, d, pieces, 1 );
+        for( uint32 i = 0; i < 8; ++i ) {
+          told += ( p.lines[i].turn.load() != before[i] ) != ( i < pieces ) ? 1 : 0;
+        }
+        for( uint32 i = 0; i < 64; ++i ) {
+          wrong += seen[i].load() != ( i < pieces ? 1u : 0u ) ? 1 : 0;
+        }
+      }
+      CHECK( told == 0 ); // threads told without a part, or not told with one
+      CHECK( wrong == 0 );
+    }
   } // namespace pool_test
 } // namespace styx

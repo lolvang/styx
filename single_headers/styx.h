@@ -8022,7 +8022,6 @@ namespace styx {
       struct alignas( 64 ) slot {
         std::atomic<uint32> waiter; // 1 + the index of the one who sleeps until it is over
         uint32              pieces; // in all its groups, ever
-        uint16              turn;
       };
 
       enum box_state : uint32 {
@@ -8065,18 +8064,20 @@ namespace styx {
         uint64 older; // as in a box
       };
 
-      // What each thread has to itself, but for `bed` and `gate`, which others wake it with.
+      // What belongs to a thread, in three lines by who uses them and how often they change.
       struct alignas( 64 ) seat {
+        // Others use these too, and they change only when it sleeps or wakes.
         os::semaphore bed;     // where it sleeps when it waits for a job
         os::semaphore gate;    // where it sleeps without work
         uint64        to_wake; // the threads that it wakes when it wakes, a bit each
-        os::thread    thread;
-        uint64        queue_taken; // the places in its queue that are in use, a bit each
-        box          *queue;       // its jobs that no thread was free for
-        uint32        last_asked;  // whom it gave a single job last
-        uint32        height;      // branches on its stack
-        uint32        split;       // those below it are shared, as in `ends`
+        box          *queue;   // its jobs that no thread was free for
         branch       *stack;
+        // Only it uses these, all the time.
+        alignas( 64 ) uint64 queue_taken; // the places in its queue that are in use, a bit each
+        uint32     last_asked;            // whom it gave a single job last
+        uint32     height;                // branches on its stack
+        uint32     split;                 // those below it are shared, as in `ends`
+        os::thread thread;
         // What others look at when they have nothing to do. First the jobs in its queue that nobody
         // has begun with, a bit each.
         alignas( 64 ) std::atomic<uint64> queued;
@@ -8429,7 +8430,6 @@ namespace styx {
         }
         slot &s = p.slots[w.slot];
         s.pieces += pieces;
-        ++s.turn;
         w.target = s.pieces;
         // To look through the others' lines costs as much as all the rest. When none has more than
         // one piece, only the one who waits does it, for threads that are late.
@@ -8437,8 +8437,11 @@ namespace styx {
         // With fewer pieces than threads, the others get them before the one who asks.
         const uint32 shift = !waits && pieces < most ? me.index + 1 : 0;
         const uint32 parts = pieces < most ? pieces : most;
-        uint64       who   = 0; // those with a part
-        for( uint32 k = most; k-- > 0; ) {
+        // The others needn't know of it when they have no part and nothing to look for.
+        const uint32 told = look != 0 ? most : parts;
+        w.most            = told;
+        uint64 who        = 0; // those with a part
+        for( uint32 k = told; k-- > 0; ) {
           const uint64 from = k < parts ? uint64( pieces ) * k / parts : 0;
           const uint64 to   = k < parts ? uint64( pieces ) * ( k + 1 ) / parts : 0;
           const uint32 at   = ( k + shift ) % most;
@@ -8450,7 +8453,9 @@ namespace styx {
           std::memcpy( l.what, what, bytes );
           l.look.store( uint16( look ), std::memory_order_relaxed );
           l.pieces.store( to << 32 | from, std::memory_order_release );
-          l.turn.store( s.turn, std::memory_order_release );
+          l.turn.store(
+            uint16( l.turn.load( std::memory_order_relaxed ) + 1 ), std::memory_order_release
+          );
         }
         uint32 used = p.slots_used.load( std::memory_order_relaxed );
         while( used <= w.slot && !p.slots_used.compare_exchange_weak( used, w.slot + 1 ) ) {

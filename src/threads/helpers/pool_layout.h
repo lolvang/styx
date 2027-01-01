@@ -46,7 +46,6 @@ namespace styx {
       struct alignas( 64 ) slot {
         std::atomic<uint32> waiter; // 1 + the index of the one who sleeps until it is over
         uint32              pieces; // in all its groups, ever
-        uint16              turn;
       };
 
       enum box_state : uint32 {
@@ -89,18 +88,20 @@ namespace styx {
         uint64 older; // as in a box
       };
 
-      // What each thread has to itself, but for `bed` and `gate`, which others wake it with.
+      // What belongs to a thread, in three lines by who uses them and how often they change.
       struct alignas( 64 ) seat {
+        // Others use these too, and they change only when it sleeps or wakes.
         os::semaphore bed;     // where it sleeps when it waits for a job
         os::semaphore gate;    // where it sleeps without work
         uint64        to_wake; // the threads that it wakes when it wakes, a bit each
-        os::thread    thread;
-        uint64        queue_taken; // the places in its queue that are in use, a bit each
-        box          *queue;       // its jobs that no thread was free for
-        uint32        last_asked;  // whom it gave a single job last
-        uint32        height;      // branches on its stack
-        uint32        split;       // those below it are shared, as in `ends`
+        box          *queue;   // its jobs that no thread was free for
         branch       *stack;
+        // Only it uses these, all the time.
+        alignas( 64 ) uint64 queue_taken; // the places in its queue that are in use, a bit each
+        uint32     last_asked;            // whom it gave a single job last
+        uint32     height;                // branches on its stack
+        uint32     split;                 // those below it are shared, as in `ends`
+        os::thread thread;
         // What others look at when they have nothing to do. First the jobs in its queue that nobody
         // has begun with, a bit each.
         alignas( 64 ) std::atomic<uint64> queued;
