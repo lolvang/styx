@@ -1200,13 +1200,15 @@ namespace styx {
         from.marks  = room.push_array<uint8>( count + 1 );
         for( uint32 first = 0; first + F::width <= count; ++first ) {
           // the contacts from `first`, every other lane seen from B
-          help::wide_pair<F>  p;
-          help::wide_push<F>  push[geometric::manifold_point_room];
-          help::wide_taken<F> of;
-          const body         *bodies[2][F::width];
-          const vec3         *at[2][F::width];
-          p.push  = push;
-          p.count = 0;
+          help::wide_pair<F>      p;
+          help::wide_push<F>      push[geometric::manifold_point_room];
+          help::wide_push_rest<F> push_rest[geometric::manifold_point_room];
+          help::wide_taken<F>     of;
+          const body             *bodies[2][F::width];
+          const vec3             *at[2][F::width];
+          p.push      = push;
+          p.push_rest = push_rest;
+          p.count     = 0;
           for( uint32 i = 0; i < F::width; ++i ) {
             const contact_key     &c      = w.contacts.keys[first + i];
             const uint32           side   = ( first + i ) % 2;
@@ -1250,26 +1252,30 @@ namespace styx {
               { &c.drag[0], &c.drag[1], &c.twist, &c.roll[0], &c.roll[1] };
             const help::wide_line<F> *lanes[5] =
               { &p.drag[0], &p.drag[1], &p.twist, &p.roll[0], &p.roll[1] };
+            const help::wide_line_rest<F> *rests[5] =
+              { &p.drag_rest[0], &p.drag_rest[1], &p.twist_rest, &p.roll_rest[0], &p.roll_rest[1] };
             for( uint32 k = 0; k < 5 + c.count; ++k ) {
-              const help::avbd_line    &want = k < 5 ? *one[k] : c.push[k - 5];
-              const help::wide_line<F> &got  = k < 5 ? *lanes[k] : push[k - 5].line;
+              const help::avbd_line         &want = k < 5 ? *one[k] : c.push[k - 5];
+              const help::wide_line<F>      &got  = k < 5 ? *lanes[k] : push[k - 5].line;
+              const help::wide_line_rest<F> &rest = k < 5 ? *rests[k] : push_rest[k - 5].line;
               const fp64 share = k < 5 ? slid : want.c0 < 0 ? 1 - o.tuning.overlap_left : 1;
               worst = std::fmax( worst, off_by( lane( got.start, i ), want.c0 * share ) );
               worst = std::fmax( worst, off_by( lane( got.lambda, i ), want.lambda ) );
               worst = std::fmax( worst, off_by( lane( got.own, i ), want.penalty[b] ) );
-              worst = std::fmax( worst, off_by( lane( got.other, i ), want.penalty[1 - b] ) );
+              worst = std::fmax( worst, off_by( lane( rest.other, i ), want.penalty[1 - b] ) );
               const fp64 by = ramp[k < 3 ? 1 : 0];
-              worst = std::fmax( worst, off_by( lane( got.soft_own, i ) * by, want.ramp[b] ) );
+              worst = std::fmax( worst, off_by( lane( rest.soft_own, i ) * by, want.ramp[b] ) );
               worst =
-                std::fmax( worst, off_by( lane( got.soft_other, i ) * by, want.ramp[1 - b] ) );
-              worst =
-                std::fmax( worst, off_by( lane( got.soft_own, i ) * o.tuning.most, want.most[b] ) );
+                std::fmax( worst, off_by( lane( rest.soft_other, i ) * by, want.ramp[1 - b] ) );
+              worst = std::fmax(
+                worst, off_by( lane( rest.soft_own, i ) * o.tuning.most, want.most[b] )
+              );
             }
             for( uint32 k = 0; k < c.count; ++k ) {
               worst = std::fmax( worst, off_by( push[k].turn_own, i, c.turn[k][b] ) );
               worst = std::fmax( worst, off_by( push[k].turn_other, i, c.turn[k][1 - b] ) );
-              worst = std::fmax( worst, off_by( lane( push[k].last, i ), c.last[k] ) );
-              worst = std::fmax( worst, off_by( lane( push[k].lever, i ), c.lever[k] ) );
+              worst = std::fmax( worst, off_by( lane( push_rest[k].last, i ), c.last[k] ) );
+              worst = std::fmax( worst, off_by( lane( push_rest[k].lever, i ), c.lever[k] ) );
             }
             for( int x = 0; x < 2; ++x ) {
               worst = std::fmax( worst, off_by( p.tangent[x], i, c.tangent[x] * sign ) );

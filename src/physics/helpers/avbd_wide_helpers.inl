@@ -28,10 +28,15 @@ namespace styx {
       // gets the last one, which others it touches may have as well.
       constexpr uint32 last_colour = 63;
 
-      // avbd_line, per side of the body: its own and the other one's.
+      // avbd_line in two parts, seen from one of the two bodies. The primal pass reads only the
+      // first. So they lie apart: in a large world the passes wait for the memory they go through,
+      // and then a step on one thread takes a tenth less time.
       template <class F> struct wide_line {
-        F start, lambda;        // start: the share of the step's starting value to correct
-        F own, other;           // the stiffnesses
+        F start, lambda; // start: the share of the step's starting value to correct
+        F own;           // the stiffness on the body's own side
+      };
+      template <class F> struct wide_line_rest {
+        F other;                // the stiffness on the other side
         F soft_own, soft_other; // what the ramps and the caps are multiples of
       };
 
@@ -40,7 +45,10 @@ namespace styx {
       template <class F> struct wide_push {
         vec3x<F>     turn_own, turn_other;
         wide_line<F> line;
-        F            last, lever;
+      };
+      template <class F> struct wide_push_rest {
+        wide_line_rest<F> line;
+        F                 last, lever;
       };
 
       // avbd_contact, seen from the body in each lane. The normal and the tangents point towards
@@ -53,9 +61,14 @@ namespace styx {
         wide_push<F> *push;
         vec3x<F>      normal, tangent[2];
         vec3x<F>      slide_own[2], slide_other[2];
-        wide_line<F>  drag[2], twist, roll[2];
-        F             friction, rolling, bound_t, bound_w, bound_r;
-        F             side; // 0 where the body is the pair's A, 1 where it is B
+        wide_line<F>  drag[2], twist;
+        F             bound_t, bound_w, bound_r;
+        wide_line<F>  roll[2];
+        // what the primal pass doesn't read
+        wide_push_rest<F> *push_rest;
+        wide_line_rest<F>  drag_rest[2], twist_rest, roll_rest[2];
+        F                  friction, rolling;
+        F                  side; // 0 where the body is the pair's A, 1 where it is B
       };
 
       // Bodies of one colour. An empty lane has a mass, but no pairs and nowhere to go.
@@ -90,15 +103,16 @@ namespace styx {
 
       // The bodies of one step, cut into groups and singles.
       template <class F> struct wide_sweep {
-        wide_run     *runs;
-        uint32        run_count;
-        uint32       *single;   // the bodies one at a time
-        uint8        *in_lanes; // per body
-        wide_body<F> *groups;
-        uint32        group_count;
-        wide_plan    *plans; // per group
-        wide_pair<F> *pairs;
-        wide_push<F> *pushes;
+        wide_run          *runs;
+        uint32             run_count;
+        uint32            *single;   // the bodies one at a time
+        uint8             *in_lanes; // per body
+        wide_body<F>      *groups;
+        uint32             group_count;
+        wide_plan         *plans; // per group
+        wide_pair<F>      *pairs;
+        wide_push<F>      *pushes;
+        wide_push_rest<F> *push_rests;
       };
 
       // What a sweep reads and marks for stopping early.
@@ -582,24 +596,25 @@ namespace styx {
 
       template <class F>
       STYX_FORCE_INLINE void grow(
-        wide_line<F> &l, const F &c, const wide_growth<F> &g, const typename F::mask &on
+        wide_line<F> &l, wide_line_rest<F> &rest, const F &c, const wide_growth<F> &g,
+        const typename F::mask &on
       ) {
         const F by = only( on, size_of( c ) ) * g.ramp;
-        l.own      = lower( mul_add( l.soft_own, by, l.own ), l.soft_own * g.most );
-        l.other    = lower( mul_add( l.soft_other, by, l.other ), l.soft_other * g.most );
+        l.own      = lower( mul_add( rest.soft_own, by, l.own ), rest.soft_own * g.most );
+        rest.other = lower( mul_add( rest.soft_other, by, rest.other ), rest.soft_other * g.most );
       }
 
       template <class F>
       STYX_FORCE_INLINE void update_pair(
-        wide_line<F> *l, const F *c, const F &bound, const wide_growth<F> &g,
-        const typename F::mask &on
+        wide_line<F> *l, wide_line_rest<F> *rest, const F *c, const F &bound,
+        const wide_growth<F> &g, const typename F::mask &on
       ) {
-        const F                f0    = mul_add( lower( l[0].own, l[0].other ), c[0], l[0].lambda );
-        const F                f1    = mul_add( lower( l[1].own, l[1].other ), c[1], l[1].lambda );
+        const F                f0 = mul_add( lower( l[0].own, rest[0].other ), c[0], l[0].lambda );
+        const F                f1 = mul_add( lower( l[1].own, rest[1].other ), c[1], l[1].lambda );
         const wide_share<F>    held  = held_share( f0, f1, bound );
         const typename F::mask holds = only_not( on, held.past );
-        grow( l[0], c[0], g, holds );
-        grow( l[1], c[1], g, holds );
+        grow( l[0], rest[0], c[0], g, holds );
+        grow( l[1], rest[1], c[1], g, holds );
         l[0].lambda = pick( on, f0 * held.share, l[0].lambda );
         l[1].lambda = pick( on, f1 * held.share, l[1].lambda );
       }
@@ -625,18 +640,19 @@ namespace styx {
             const F            along = dot( p.normal, m.moved );
             F                  total = zero, twist = zero, rolling = zero;
             for( uint32 k = 0; k < p.count; ++k ) {
-              wide_push<F> &q = p.push[k];
-              const F       gap =
+              wide_push<F>      &q = p.push[k];
+              wide_push_rest<F> &r = p.push_rest[k];
+              const F            gap =
                 q.line.start + along + dot( q.turn_own, m.turned ) + dot( q.turn_other, m.other );
               const F lambda =
-                lower( mul_add( lower( q.line.own, q.line.other ), gap, q.line.lambda ), zero );
+                lower( mul_add( lower( q.line.own, r.line.other ), gap, q.line.lambda ), zero );
               const typename F::mask pushes = above( zero, lambda );
-              grow( q.line, gap, plain, both( on, pushes ) );
+              grow( q.line, r.line, gap, plain, both( on, pushes ) );
               q.line.lambda = pick( on, lambda, q.line.lambda );
-              const F push  = only( pushes, higher( zero - lambda, q.last ) );
+              const F push  = only( pushes, higher( zero - lambda, r.last ) );
               total         = total + push;
-              twist         = mul_add( push, q.lever, twist );
-              rolling       = mul_add( push, lower( q.lever, reach ), rolling );
+              twist         = mul_add( push, r.lever, twist );
+              rolling       = mul_add( push, lower( r.lever, reach ), rolling );
             }
             p.bound_t = pick( on, p.friction * total, p.bound_t );
             p.bound_w = pick( on, p.friction * twist, p.bound_w );
@@ -650,16 +666,18 @@ namespace styx {
               v[x] = p.drag[x].start + dot( p.tangent[x], m.moved ) +
                      dot( p.slide_own[x], m.turned ) + dot( p.slide_other[x], m.other );
             }
-            update_pair( p.drag, v, p.bound_t, drags, grown );
+            update_pair( p.drag, p.drag_rest, v, p.bound_t, drags, grown );
             if( bits_of( above( p.rolling, zero ) ) != 0 ) {
               const F r[2] =
                 { p.roll[0].start + dot( p.tangent[0], turned ),
                   p.roll[1].start + dot( p.tangent[1], turned ) };
-              update_pair( p.roll, r, p.bound_r, plain, grown );
+              update_pair( p.roll, p.roll_rest, r, p.bound_r, plain, grown );
             }
             const F w = p.twist.start + dot( p.normal, turned );
-            const F f = mul_add( lower( p.twist.own, p.twist.other ), w, p.twist.lambda );
-            grow( p.twist, w, drags, both( grown, above( p.bound_w, size_of( f ) ) ) );
+            const F f = mul_add( lower( p.twist.own, p.twist_rest.other ), w, p.twist.lambda );
+            grow(
+              p.twist, p.twist_rest, w, drags, both( grown, above( p.bound_w, size_of( f ) ) )
+            );
             p.twist.lambda =
               pick( grown, lower( higher( f, zero - p.bound_w ), p.bound_w ), p.twist.lambda );
             // a pair that lost its grip carries no friction
@@ -759,7 +777,7 @@ namespace styx {
       // one about which they only turn. 0 all of it outside `there`.
       template <class F>
       STYX_FORCE_INLINE void soften(
-        wide_line<F> &l, const F &moves, const vec3x<F> &ja_own, const vec3x<F> &ja_other,
+        wide_line_rest<F> &rest, const F &moves, const vec3x<F> &ja_own, const vec3x<F> &ja_other,
         const wide_end<F> &own, const wide_end<F> &other, const wide_stiff<F> &share,
         const typename F::mask &there
       ) {
@@ -771,38 +789,42 @@ namespace styx {
         const F                s0 = only( both( m0, there ), share.own / pick( m0, k0, one ) );
         const F                s1 = only( both( m1, there ), share.other / pick( m1, k1, one ) );
         // a side that can't move takes the other's
-        l.soft_own   = pick( m0, s0, s1 );
-        l.soft_other = pick( m1, s1, s0 );
+        rest.soft_own   = pick( m0, s0, s1 );
+        rest.soft_other = pick( m1, s1, s0 );
       }
 
       // Where `asleep`, holds the soft stiffnesses down to `rise` times those that the line
       // carried, if it carried any (avbd_tuning::asleep_growth).
       template <class F>
       STYX_FORCE_INLINE void hold_down(
-        wide_line<F> &l, const typename F::mask &asleep, const F &rise
+        wide_line<F> &l, wide_line_rest<F> &rest, const typename F::mask &asleep, const F &rise
       ) {
         const F                zero( 0.0 );
         const typename F::mask own   = both( asleep, above( l.own, zero ) );
-        const typename F::mask other = both( asleep, above( l.other, zero ) );
-        l.soft_own                   = pick( own, lower( l.soft_own, l.own * rise ), l.soft_own );
-        l.soft_other = pick( other, lower( l.soft_other, l.other * rise ), l.soft_other );
+        const typename F::mask other = both( asleep, above( rest.other, zero ) );
+        rest.soft_own = pick( own, lower( rest.soft_own, l.own * rise ), rest.soft_own );
+        rest.soft_other =
+          pick( other, lower( rest.soft_other, rest.other * rise ), rest.soft_other );
       }
 
       // Holds the stiffnesses that a line carried between start and cap.
       template <class F>
-      STYX_FORCE_INLINE void hold_between( wide_line<F> &l, fp64 start, fp64 most ) {
-        l.own   = lower( higher( l.own, l.soft_own * F( start ) ), l.soft_own * F( most ) );
-        l.other = lower( higher( l.other, l.soft_other * F( start ) ), l.soft_other * F( most ) );
+      STYX_FORCE_INLINE void hold_between(
+        wide_line<F> &l, wide_line_rest<F> &rest, fp64 start, fp64 most
+      ) {
+        l.own = lower( higher( l.own, rest.soft_own * F( start ) ), rest.soft_own * F( most ) );
+        rest.other =
+          lower( higher( rest.other, rest.soft_other * F( start ) ), rest.soft_other * F( most ) );
       }
 
       // even_out in lanes, where `hit`.
       template <class F>
       STYX_FORCE_INLINE void even_out(
-        wide_line<F> &l, const typename F::mask &hit, const avbd_tuning &t
+        wide_line<F> &l, wide_line_rest<F> &rest, const typename F::mask &hit, const avbd_tuning &t
       ) {
         const F                one( 1.0 );
-        const F                least = lower( l.soft_own, l.soft_other );
-        const F                most  = higher( l.soft_own, l.soft_other );
+        const F                least = lower( rest.soft_own, rest.soft_other );
+        const F                most  = higher( rest.soft_own, rest.soft_other );
         const typename F::mask on    = both( hit, above( most, F( t.uneven_from ) * least ) );
         if( bits_of( on ) == 0 ) {
           return;
@@ -815,7 +837,7 @@ namespace styx {
             part, ( ratio - F( t.uneven_from ) ) * F( 1 / ( t.uneven_all - t.uneven_from ) ), one
           )
         );
-        F *lines[2][2] = { { &l.own, &l.other }, { &l.soft_own, &l.soft_other } };
+        F *lines[2][2] = { { &l.own, &rest.other }, { &rest.soft_own, &rest.soft_other } };
         for( int k = 0; k < 2; ++k ) {
           F      &a = *lines[k][0], &b = *lines[k][1];
           const F mean = F( 2.0 ) * a * b / pick( on, a + b, one );
@@ -880,11 +902,12 @@ namespace styx {
         mask           hit  = above( zero, zero );
         const fp64     keep = t.force_kept, faded = normal_keep( o );
         for( uint32 k = 0; k < p.count; ++k ) {
-          wide_push<F> &q     = p.push[k];
-          const mask    there = above( counts, F( fp64( k ) ) );
-          const vec3   *at[2][F::width];
-          const fp64   *held[F::width];
-          F             distance;
+          wide_push<F>      &q     = p.push[k];
+          wide_push_rest<F> &r     = p.push_rest[k];
+          const mask         there = above( counts, F( fp64( k ) ) );
+          const vec3        *at[2][F::width];
+          const fp64        *held[F::width];
+          F                  distance;
           for( uint32 i = 0; i < F::width; ++i ) {
             const bool                       has = k < from.count[i];
             const geometric::manifold_point &mp  = has ? from.points[i][k] : spares.point;
@@ -909,10 +932,10 @@ namespace styx {
           const F closes = mul_add( higher( distance, zero ), F( 1 / source.h ), approach );
           hit            = either( hit, both( there, above( F( -t.impact_speed ), closes ) ) );
           F k_a, k_b;
-          take4( held, q.line.lambda, q.last, k_a, k_b );
+          take4( held, q.line.lambda, r.last, k_a, k_b );
           q.line.lambda = q.line.lambda * F( keep );
           q.line.own    = pick( is_b, k_b, k_a ) * F( faded );
-          q.line.other  = pick( is_b, k_a, k_b ) * F( faded );
+          r.line.other  = pick( is_b, k_a, k_b ) * F( faded );
           q.line.start  = distance * pick( above( distance, zero ), one, F( 1 - t.overlap_left ) );
         }
         const F             each = one / pick( some, counts, one );
@@ -957,23 +980,23 @@ namespace styx {
             centre_other,
             vec3x<F>{ zero - p.tangent[x].x, zero - p.tangent[x].y, zero - p.tangent[x].z }
           );
-          p.drag[x].start  = dot( p.tangent[x], slid_by ) * sign * F( slid );
-          p.drag[x].lambda = dot( p.tangent[x], dragged ) * sign * F( keep );
-          p.drag[x].own    = pick( is_b, side_b[x], side_a[x] );
-          p.drag[x].other  = pick( is_b, side_a[x], side_b[x] );
-          p.roll[x].start  = dot( p.tangent[x], rolled_by ) * sign * F( slid );
-          p.roll[x].lambda = dot( p.tangent[x], rolled ) * sign * keep_roll;
-          p.roll[x].own    = pick( is_b, roll[2 + x], roll[x] );
-          p.roll[x].other  = pick( is_b, roll[x], roll[2 + x] );
-          soften( p.drag[x], one, p.slide_own[x], p.slide_other[x], own, other, share, some );
-          soften( p.roll[x], zero, p.tangent[x], p.tangent[x], own, other, share, some );
-          hold_between( p.drag[x], 1, t.most );
-          hold_between( p.roll[x], 1, t.most );
+          p.drag[x].start      = dot( p.tangent[x], slid_by ) * sign * F( slid );
+          p.drag[x].lambda     = dot( p.tangent[x], dragged ) * sign * F( keep );
+          p.drag[x].own        = pick( is_b, side_b[x], side_a[x] );
+          p.drag_rest[x].other = pick( is_b, side_a[x], side_b[x] );
+          p.roll[x].start      = dot( p.tangent[x], rolled_by ) * sign * F( slid );
+          p.roll[x].lambda     = dot( p.tangent[x], rolled ) * sign * keep_roll;
+          p.roll[x].own        = pick( is_b, roll[2 + x], roll[x] );
+          p.roll_rest[x].other = pick( is_b, roll[x], roll[2 + x] );
+          soften( p.drag_rest[x], one, p.slide_own[x], p.slide_other[x], own, other, share, some );
+          soften( p.roll_rest[x], zero, p.tangent[x], p.tangent[x], own, other, share, some );
+          hold_between( p.drag[x], p.drag_rest[x], 1, t.most );
+          hold_between( p.roll[x], p.roll_rest[x], 1, t.most );
         }
-        p.twist.own   = pick( is_b, side_b[2], side_a[2] );
-        p.twist.other = pick( is_b, side_a[2], side_b[2] );
-        soften( p.twist, zero, n, n, own, other, share, some );
-        hold_between( p.twist, 1, t.most );
+        p.twist.own        = pick( is_b, side_b[2], side_a[2] );
+        p.twist_rest.other = pick( is_b, side_a[2], side_b[2] );
+        soften( p.twist_rest, zero, n, n, own, other, share, some );
+        hold_between( p.twist, p.twist_rest, 1, t.most );
         // the last step's pushes count less the faster the pair slides (avbd_tuning)
         const vec3x<F> slip   = ( own.velocity + cross( own.angular, centre_own ) ) -
                                 ( other.velocity + cross( other.angular, centre_other ) );
@@ -986,25 +1009,26 @@ namespace styx {
         const F    rise( ( 1 + t.asleep_growth ) / t.normal_start );
         F          total = zero, twist = zero, rolling = zero;
         for( uint32 k = 0; k < p.count; ++k ) {
-          wide_push<F>  &q     = p.push[k];
-          const mask     there = above( counts, F( fp64( k ) ) );
-          const vec3x<F> d     = mid[k] - centre;
-          const vec3x<F> flat  = mul_take( n, dot( d, n ), d );
-          q.lever              = only( there, root( dot( flat, flat ) ) );
-          q.last               = q.last * fade;
-          soften( q.line, one, q.turn_own, q.turn_other, own, other, share, there );
+          wide_push<F>      &q     = p.push[k];
+          wide_push_rest<F> &r     = p.push_rest[k];
+          const mask         there = above( counts, F( fp64( k ) ) );
+          const vec3x<F>     d     = mid[k] - centre;
+          const vec3x<F>     flat  = mul_take( n, dot( d, n ), d );
+          r.lever                  = only( there, root( dot( flat, flat ) ) );
+          r.last                   = r.last * fade;
+          soften( r.line, one, q.turn_own, q.turn_other, own, other, share, there );
           if( sleeps ) {
-            hold_down( q.line, asleep, rise );
+            hold_down( q.line, r.line, asleep, rise );
           }
-          hold_between( q.line, t.normal_start, t.most );
+          hold_between( q.line, r.line, t.normal_start, t.most );
           if( hits != 0 ) {
-            even_out( q.line, hit, t );
+            even_out( q.line, r.line, hit, t );
           }
           const F push =
-            only( above( zero, q.line.lambda ), higher( zero - q.line.lambda, q.last ) );
+            only( above( zero, q.line.lambda ), higher( zero - q.line.lambda, r.last ) );
           total   = total + push;
-          twist   = mul_add( push, q.lever, twist );
-          rolling = mul_add( push, lower( q.lever, F( rolling_reach ) ), rolling );
+          twist   = mul_add( push, r.lever, twist );
+          rolling = mul_add( push, lower( r.lever, F( rolling_reach ) ), rolling );
         }
         p.friction = root( own.friction * other.friction );
         p.bound_t  = p.friction * total;
@@ -1017,7 +1041,7 @@ namespace styx {
       template <class F>
       inline void fill_group(
         wide_body<F> &g, const wide_plan &plan, wide_pair<F> *pairs, wide_push<F> *pushes,
-        const row_source &from, const step_rows &s, const uint8 *in_lanes
+        wide_push_rest<F> *rests, const row_source &from, const step_rows &s, const uint8 *in_lanes
       ) {
         const world       &w      = *from.w;
         const avbd_start  &st     = *from.start;
@@ -1112,6 +1136,8 @@ namespace styx {
           }
           p.push = pushes;
           pushes += p.count;
+          p.push_rest = rests;
+          rests += p.count;
           const wide_end<F> other = take_end<F>( others, position );
           const uint32      hits  = set_rows( p, of, own, other, from );
           for( uint32 i = 0; i < F::width; ++i ) {
@@ -1156,17 +1182,21 @@ namespace styx {
           at[i] = to[i] != nullptr ? to[i] : &nowhere;
         }
         for( uint32 k = 0; k < p.count; ++k ) {
-          const wide_push<F> &q = p.push[k];
-          const wide_line<F> &l = q.line;
-          const F             gap =
+          const wide_push<F>      &q    = p.push[k];
+          const wide_line<F>      &l    = q.line;
+          const wide_line_rest<F> &rest = p.push_rest[k].line;
+          const F                  gap =
             l.start + along + dot( q.turn_own, m.turned ) + dot( q.turn_other, m.other );
           // the whole push, with what the last iteration's stiffness carried
-          const F push = higher( zero - mul_add( higher( l.own, l.other ), gap, l.lambda ), zero );
-          fp64   *out[F::width];
+          const F push =
+            higher( zero - mul_add( higher( l.own, rest.other ), gap, l.lambda ), zero );
+          fp64 *out[F::width];
           for( uint32 i = 0; i < F::width; ++i ) {
             out[i] = &( k < count[i] ? at[i] : &nowhere )->point[k].lambda_n;
           }
-          give4( out, l.lambda, push, pick( is_b, l.other, l.own ), pick( is_b, l.own, l.other ) );
+          give4(
+            out, l.lambda, push, pick( is_b, rest.other, l.own ), pick( is_b, l.own, rest.other )
+          );
         }
         // how far it has slid, rolled and twisted (store_slip); the memory still has what it
         // started from
@@ -1214,21 +1244,23 @@ namespace styx {
           const bool b_own        = lane( p.side, i ) > 0.5;
           f.lambda_w              = lane( p.twist.lambda, i );
           f.twisted               = lane( twist, i );
-          f.penalty[1][1]         = lane( b_own ? p.drag[1].own : p.drag[1].other, i );
-          f.penalty[1][2]         = lane( b_own ? p.twist.own : p.twist.other, i );
+          f.penalty[1][1]         = lane( b_own ? p.drag[1].own : p.drag_rest[1].other, i );
+          f.penalty[1][2]         = lane( b_own ? p.twist.own : p.twist_rest.other, i );
         }
         for( int k = 0; k < 4; ++k ) {
           give_vec3( v[k], vectors[k] );
         }
         give4(
-          out[0], pick( is_b, p.drag[0].other, p.drag[0].own ),
-          pick( is_b, p.drag[1].other, p.drag[1].own ), pick( is_b, p.twist.other, p.twist.own ),
-          pick( is_b, p.drag[0].own, p.drag[0].other )
+          out[0], pick( is_b, p.drag_rest[0].other, p.drag[0].own ),
+          pick( is_b, p.drag_rest[1].other, p.drag[1].own ),
+          pick( is_b, p.twist_rest.other, p.twist.own ),
+          pick( is_b, p.drag[0].own, p.drag_rest[0].other )
         );
         give4(
-          out[1], pick( is_b, p.roll[0].other, p.roll[0].own ),
-          pick( is_b, p.roll[1].other, p.roll[1].own ),
-          pick( is_b, p.roll[0].own, p.roll[0].other ), pick( is_b, p.roll[1].own, p.roll[1].other )
+          out[1], pick( is_b, p.roll_rest[0].other, p.roll[0].own ),
+          pick( is_b, p.roll_rest[1].other, p.roll[1].own ),
+          pick( is_b, p.roll[0].own, p.roll_rest[0].other ),
+          pick( is_b, p.roll[1].own, p.roll_rest[1].other )
         );
       }
 
@@ -1262,8 +1294,9 @@ namespace styx {
           }
           pairs += p.count;
         }
-        sweep.pairs  = scratch.push_array<wide_pair<F>>( pairs );
-        sweep.pushes = scratch.push_array<wide_push<F>>( pushes );
+        sweep.pairs      = scratch.push_array<wide_pair<F>>( pairs );
+        sweep.pushes     = scratch.push_array<wide_push<F>>( pushes );
+        sweep.push_rests = scratch.push_array<wide_push_rest<F>>( pushes );
       }
 
       template <class F>
@@ -1274,8 +1307,8 @@ namespace styx {
         for( uint32 g = from; g < to; ++g ) {
           const wide_plan &p = sweep.plans[g];
           fill_group(
-            sweep.groups[g], p, sweep.pairs + p.pair, sweep.pushes + p.push, source, s,
-            sweep.in_lanes
+            sweep.groups[g], p, sweep.pairs + p.pair, sweep.pushes + p.push,
+            sweep.push_rests + p.push, source, s, sweep.in_lanes
           );
         }
       }
