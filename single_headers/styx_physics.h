@@ -63694,15 +63694,6 @@ namespace styx {
         const contact_set &cs   = w.contacts;
         const fp64         held = held_overlap( o );
         const usize        mark = scratch.pos();
-        // the contacts at each body
-        algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_key &c = cs.keys[i];
-          ends[i] =
-            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
-        }
-        const algo::key_groups by_body =
-          algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
         // the bodies a joint holds, which are pushed apart with their joints
         uint8 *joined = scratch.push_array_zeroed<uint8>( w.body_count );
         bool   some   = false;
@@ -63714,6 +63705,23 @@ namespace styx {
             some        = true;
           }
         }
+        bool deep = false;
+        for( uint32 i = 0; i < cs.count && !deep; ++i ) {
+          deep = depth[i] < 0;
+        }
+        if( !some && !deep ) {
+          scratch.pop( scratch.pos() - mark );
+          return; // nothing to push
+        }
+        // the contacts at each body
+        algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_key &c = cs.keys[i];
+          ends[i] =
+            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+        }
+        const algo::key_groups by_body =
+          algo::edges_by_node( { ends, cs.count }, w.body_count, scratch );
         joint_machines machines{};
         if( some ) {
           machines = find_machines( w, touched, by_body, scratch );
