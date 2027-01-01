@@ -498,6 +498,13 @@
       "kit": { "size": "medium", "seconds": 231, "asm": ["copy_detail"] }
     },
     {
+      "step": "mem-set-speed",
+      "description": "mem::set against the C runtime's memset and rep stosb from 16 bytes to 100 MiB, timed in explorations/mem_set",
+      "source": "explorations/mem_set/speed.cpp",
+      "levels": ["v2", "v3", "v4"],
+      "kit": { "size": "medium", "seconds": 30, "asm": ["set_detail"] }
+    },
+    {
       "step": "mem-equal-speed",
       "description": "run-time size equality compares (memcmp, str_slice's words, overlapping blocks per factor of 4) from 0 bytes to 64 KiB, timed in explorations/mem_equal",
       "source": "explorations/mem_equal/speed.cpp",

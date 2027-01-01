@@ -1,6 +1,5 @@
 #pragma once
 #include <cmath>
-#include <cstring>
 
 #include "helpers/box_tree_helpers.inl"
 
@@ -10,7 +9,7 @@ namespace styx {
       uint32 room, fp64 rebuild_grown, uint32 rebuild_steps, mem::arena_ref memory
     ) {
       box_trees s;
-      std::memset( &s, 0, sizeof( s ) );
+      mem::set<sizeof( s )>( &s, 0 );
       s.tree[0].root = s.tree[1].root = no_box;
       s.spare_node                    = no_box;
       s.rebuilding                    = no_tree;

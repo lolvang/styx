@@ -279,6 +279,7 @@ on MSVC, so warnings fail them. With clang only `test-headers` does that, with `
 | `arena-stats-cost` | the cost of memory statistics counters on an arena's push fast path, timed in `explorations/arena_stats` | the target CPU |
 | `arena-fill-speed` | ways to fill a styx arena with data (copy from an array, or compute each element) against memcpy and std::vector, timed in `explorations/arena_fill` | the target CPU |
 | `mem-copy-speed` | run-time size copies (styx pieces, rep movsb, memcpy, non-temporal stores) from 16 bytes to 64 MiB, timed in `explorations/mem_copy` | v4, v3, v2, for the target CPU |
+| `mem-set-speed` | mem::set against the C runtime's memset and rep stosb from 16 bytes to 100 MiB, timed in `explorations/mem_set` | v4, v3, v2, for the target CPU |
 | `mem-equal-speed` | run-time size equality compares (memcmp, `str_slice's` words, overlapping blocks per factor of 4) from 0 bytes to 64 KiB, timed in `explorations/mem_equal` | v4, v3, v2, for the target CPU |
 | `mem-compare-speed` | run-time size three-way compares (memcmp, big-endian words and SIMD masks per factor of 4, AVX-512 masked loads) from 0 bytes to 64 KiB, timed in `explorations/mem_equal` | v4, v3, v2, for the target CPU |
 | `mem-masked-speed` | mem::copy, mem::equal and mem::compare at v4 with and without zmm (masked zmm or ymm below 64 bytes; the classes, loops and `copy_stream` up to 16 MiB), and a probe for the clock drop after one 512-bit instruction, in `explorations/mem_masked` | v4, for the target CPU |

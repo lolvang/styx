@@ -2,6 +2,7 @@
 #include <cstring>
 
 #include "../types/types.h"
+#include "set.h"
 
 namespace styx {
   namespace mem {
@@ -32,7 +33,7 @@ namespace styx {
       if( s.ended || s.size - s.at < count ) {
         s.ended = true;
         if( s.to == nullptr ) {
-          std::memset( data, 0, count );
+          mem::set( data, 0, count );
         }
         return;
       }

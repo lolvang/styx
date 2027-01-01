@@ -7,5 +7,6 @@
 #include "../memory/equal_test.h"
 #include "../memory/poison_test.h"
 #include "../memory/region_test.h"
+#include "../memory/set_test.h"
 #include "../memory/tracker_test.h"
 #include "../memory/typed_arena_test.h"

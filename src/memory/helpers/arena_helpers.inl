@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "../../helpers/compiler.inl"
+#include "../set.h"
 
 // The arenas' shared code (namespace styx::mem::helpers, not part of the API): the push, grow,
 // reset and release logic over an arena_state, and the OS setup of each kind. The arena classes
@@ -90,7 +91,7 @@ namespace styx {
 #if defined( STYX_MEM_ASAN )
         ASAN_POISON_MEMORY_REGION( p, n );
 #elif defined( STYX_MEM_POISON )
-        std::memset( p, poison_fill, n );
+        set( p, uint8( poison_fill ), n );
 #else
         (void)p;
         (void)n;
@@ -338,7 +339,7 @@ namespace styx {
 
       inline void *zeroed( void *p, usize size ) {
         if( p != nullptr ) {
-          std::memset( p, 0, size );
+          set( p, 0, size );
         }
         return p;
       }

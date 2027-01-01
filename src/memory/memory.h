@@ -12,4 +12,5 @@
 #include "copy.h"
 #include "equal.h"
 #include "region.h"
+#include "set.h"
 #include "typed_arena.h"

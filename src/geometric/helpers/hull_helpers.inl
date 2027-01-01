@@ -1,9 +1,9 @@
 #pragma once
 #include <cfloat>
-#include <cstring>
 
 #include "../../memory/copy.h"
 #include "../../memory/equal.h"
+#include "../../memory/set.h"
 #include "../../util/swap.h"
 #include "hooks.inl"
 #include "segment_helpers.inl"
@@ -4291,7 +4291,7 @@ namespace styx {
         // tetrahedron dropped. Its lists are given back at the end, so the build reuses them.
         const usize mark  = scratch.pos();
         uint8            *state = scratch.push_array<uint8>( usize( n ) + 8 );
-        std::memset( state, 0, usize( n ) + 8 );
+        mem::set( state, 0, usize( n ) + 8 );
         uint32 *reg[4];
         for( int k = 0; k < 4; ++k ) {
           reg[k] = scratch.push_array<uint32>( usize( n ) + 8 );

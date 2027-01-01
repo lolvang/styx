@@ -7,6 +7,7 @@
 #include <type_traits>
 
 #include "../copy.h"
+#include "../set.h"
 
 // The typed pushes' shared code (namespace styx::mem::helpers, not part of the API): element
 // sizes and the typed pushes, which construct T in what the untyped pushes return. The typed
@@ -220,9 +221,9 @@ namespace styx {
       }
       template <class T, bool packed = true>
       T *typed_push_zeroed( arena_state &s, const char *kind ) {
-        return place<T>(
-          std::memset( push_for<packed>( s, sizeof( T ), alignof( T ), kind ), 0, sizeof( T ) )
-        );
+        void *p = push_for<packed>( s, sizeof( T ), alignof( T ), kind );
+        set<sizeof( T )>( p, 0 );
+        return place<T>( p );
       }
       template <class T, bool packed = true>
       T *typed_push_array_zeroed( arena_state &s, usize n, const char *kind ) {

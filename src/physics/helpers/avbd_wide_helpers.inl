@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <cstddef>
-#include <cstring>
 
 #include "../../algo/algo.h"
 #include "../../batch/batch.h"
@@ -688,7 +687,7 @@ namespace styx {
 
       inline const wide_spares *make_spares( mem::arena_ref scratch ) {
         wide_spares *s = scratch.push_array<wide_spares>( 1 );
-        std::memset( static_cast<void *>( s ), 0, sizeof( wide_spares ) );
+        mem::set<sizeof( wide_spares )>( s, 0 );
         s->up   = vec3( 0, 0, 1 );
         s->unit = mat3( 1.0 );
         return s;

@@ -13,7 +13,7 @@ the number types, the CPU level and compiler hints, and the OS layer (`src/os`).
 - [Memory arenas](#memory-arenas): the kinds, pushing and popping, a full arena, statistics,
   debug checks, speed
 - [Fixed addresses, regions and dumps](#fixed-addresses-regions-and-dumps)
-- [Copy, equal and compare](#copy-equal-and-compare)
+- [Copy, set, equal and compare](#copy-set-equal-and-compare)
 - [Byte streams](#byte-streams)
 - [Files](#files)
 
@@ -301,15 +301,18 @@ it slower than reading the file, and arenas can't grow inside the view
 ([explorations/region_dump](../../explorations/region_dump/README.md), which also measures a restore at
 13 to 15 times faster than rebuilding a scene of 64,000 shapes).
 
-## Copy, equal and compare
+## Copy, set, equal and compare
 
-Three operations on raw bytes, without the standard library.
+Four operations on raw bytes, without the standard library.
 
 ```cpp
 mem::copy<Size>( dst, src );                   // size known when compiling, widest pieces
 mem::copy<Size, MaxWidth, Align>( dst, src );  // narrower pieces; both pointers aligned
 mem::copy( dst, src, n );                      // n bytes, n known at run time
 mem::copy_stream( dst, src, n );               // non-temporal stores, past the cache
+
+mem::set<Size>( dst, 0 );                      // every byte 0, size known when compiling
+mem::set( dst, 0, n );                         // the same for n bytes
 
 bool same  = mem::equal( a, b, n );            // true when the n bytes are the same
 int  order = mem::compare( a, b, n );          // -1, 0 or 1, by the first byte that differs
@@ -324,13 +327,17 @@ The run-time `copy` is built for speed instead, like memcpy, and its pieces over
 is only for copies larger than the last-level cache whose destination isn't read soon; anything
 that fits in the cache is up to 4 times slower with it.
 
+`set` gives every byte the same value, as memset does. It gains most on short lengths that vary
+from call to call, and is about as fast as memset otherwise.
+
 `compare` orders bytes as memcmp does, read as unsigned. `equal` only tells whether they are the
 same, which is cheaper. Both, and the run-time `copy`, take an optional widest register as a
 template argument (`mem::equal<32>( a, b, n )`): a power of two, at least 4 for `equal` and at
 least 8 for `compare`, clamped to what the CPU level has.
 
 The measurements against the C runtimes are in the headers' comments and in
-[explorations/mem_copy](../../explorations/mem_copy/README.md) and
+[explorations/mem_copy](../../explorations/mem_copy/README.md),
+[explorations/mem_set](../../explorations/mem_set/README.md) and
 [explorations/mem_equal](../../explorations/mem_equal/README.md).
 
 ## Byte streams
@@ -379,6 +386,7 @@ isn't part of it, so store and compare that too.
 | `memory_tracker.h`, `memory_tracker.inl` | memory statistics over a set of arenas |
 | `region.h`, `region.inl` | regions, their dumps and the memory layer's layout fingerprint |
 | `copy.h` | `mem::copy` and `mem::copy_stream`; vecmath includes it too |
+| `set.h` | `mem::set` |
 | `equal.h` | `mem::equal` |
 | `compare.h` | `mem::compare` |
 | `byte_stream.h` | numbers packed into bytes and read back |

@@ -67,7 +67,7 @@ namespace styx {
         uint32 bodies, const broad_phase_options &o, mem::arena_ref memory
       ) {
         broad_phase p;
-        std::memset( &p, 0, sizeof( p ) );
+        mem::set<sizeof( p )>( &p, 0 );
         p.options         = o;
         p.reach           = 0.02; // contact_options' own
         const uint32 room = o.enabled ? bodies : 0;
@@ -82,8 +82,8 @@ namespace styx {
         p.changed_slots = memory.push_array<uint32>( bodies );
         p.changed       = memory.push_array<bool>( bodies );
         p.moves         = memory.push_array<bool>( bodies );
-        std::memset( p.changed, 0, bodies * sizeof( bool ) );
-        std::memset( p.moves, 0, bodies * sizeof( bool ) );
+        mem::set( p.changed, 0, bodies * sizeof( bool ) );
+        mem::set( p.moves, 0, bodies * sizeof( bool ) );
         return p;
       }
 
