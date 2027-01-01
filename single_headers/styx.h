@@ -52760,8 +52760,9 @@ namespace styx {
 
       enum pair_state : uint8 {
         pair_open  = 0,
-        pair_asked = 1,
-        pair_out   = 2, // needn't be
+        pair_asked = 1, // and nothing found
+        pair_found = 2, // its manifold is in the list
+        pair_out   = 3, // needn't be asked
       };
 
       // Two shapes that touched along one normal in the last frame, n.
@@ -52773,20 +52774,21 @@ namespace styx {
         manifold_history         none;
         vec3                     axis[3]; // the last is n
         fp64                     same;    // the cosine from which a normal is n
-        manifold_res            *list;
-        uint32                  *of; // per manifold, its pair
-        usize                    count;
-        outer_points             held; // the points along n
-        fp64                     deep; // their deepest
+        manifold_res            *list;    // per pair, its manifold once one is found
+        uint32                  *found;   // the pairs with a manifold, in the order they were asked
+        usize                    count;   // of them
+        outer_points             held;    // the points along n
+        fp64                     deep;    // their deepest
       };
 
       inline void ask_pair( outer_search &s, usize i, mem::arena_ref arena ) {
-        s.state[i]      = pair_asked;
-        manifold_res *m = s.list + s.count;
-        if( !ask_parts( m, *s.q, s.pairs.data[i], s.none, arena ) ) {
+        manifold_res *m   = s.list + i;
+        const bool    any = ask_parts( m, *s.q, s.pairs.data[i], s.none, arena );
+        s.state[i]        = any ? pair_found : pair_asked;
+        if( !any ) {
           return;
         }
-        s.of[s.count++] = uint32( i );
+        s.found[s.count++] = uint32( i );
         if( m->count > 0 && dot( m->normal, s.axis[2] ) > s.same ) {
           for( uint32 k = 0; k < m->count; ++k ) {
             const vec3 &p = m->points[k].point_b;
@@ -52811,9 +52813,9 @@ namespace styx {
         return lies_within( s.held, e, room );
       }
 
-      // Asks also the pairs beside a point of manifold m, as their parts may cover it.
-      inline void ask_beside( outer_search &s, usize m, mem::arena_ref arena ) {
-        const manifold_res &r    = s.list[m];
+      // Asks also the pairs beside a point of a pair's manifold, as their parts may cover it.
+      inline void ask_beside( outer_search &s, uint32 pair, mem::arena_ref arena ) {
+        const manifold_res &r    = s.list[pair];
         const fp64          room = 3 * s.q->margin;
         for( usize i = 0; i < s.pairs.count; ++i ) {
           const part_span &e = s.over[i];
@@ -52829,13 +52831,6 @@ namespace styx {
           }
         }
       }
-
-      struct by_own_parts {
-        bool before( const manifold_res &m, const manifold_res &n ) const {
-          const contact_res &c = m.contact, &d = n.contact;
-          return c.part_a != d.part_a ? c.part_a < d.part_a : c.part_b < d.part_b;
-        }
-      };
 
       // Along how many normals the shapes touched in the last frame, and the first of them.
       struct last_ways {
@@ -52898,7 +52893,7 @@ namespace styx {
         part_span   *over = arena.push_array<part_span>( pairs.count );
         s.over            = over;
         s.state           = arena.push_array_zeroed<uint8>( pairs.count );
-        s.of              = arena.push_array<uint32>( pairs.count );
+        s.found           = arena.push_array<uint32>( pairs.count );
         fp64 room         = q.margin; // how far apart along n parts may be to be told of
         if( q.motion != nullptr ) {
           const contact_motion &m = *q.motion;
@@ -52949,15 +52944,26 @@ namespace styx {
             ask_pair( s, i, arena );
           }
         }
-        const usize found = s.count;
-        for( usize m = 0; m < found; ++m ) {
-          const bool other = list[m].count > 0 && dot( list[m].normal, ways.normal ) <= s.same;
-          if( other && ( s.held.count == 0 || over[s.of[m]].low[2] < s.deep - 0.05 * q.margin ) ) {
-            ask_beside( s, m, arena );
+        const usize asked = s.count;
+        for( usize k = 0; k < asked; ++k ) {
+          const uint32        i     = s.found[k];
+          const manifold_res &m     = list[i];
+          const bool          other = m.count > 0 && dot( m.normal, ways.normal ) <= s.same;
+          if( other && ( s.held.count == 0 || over[i].low[2] < s.deep - 0.05 * q.margin ) ) {
+            ask_beside( s, i, arena );
           }
         }
-        algo::quick_sort( list, s.count, by_own_parts() );
-        return s.count;
+        // the pairs are sorted by their parts, and so are the manifolds once moved together
+        usize n = 0;
+        for( usize i = 0; i < pairs.count; ++i ) {
+          if( s.state[i] == pair_found ) {
+            if( n != i ) {
+              list[n] = list[i];
+            }
+            ++n;
+          }
+        }
+        return n;
       }
 
       // The manifolds of two shapes' parts before they are put together, or with `merged` already
