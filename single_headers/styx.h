@@ -57013,7 +57013,7 @@ namespace styx {
       uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
       fp64   sleep_time;  // how long it has been slow, s
       uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
-      fp64   awake_inverse_mass;
+      uint32 joints;      // how many hold it
       // The caller's own number for the body, 0 at first, which nothing here reads: it goes along
       // when the body is stored and comes back with it (storing.h), as an id can't
       uint64 lasting_id;
@@ -57028,6 +57028,7 @@ namespace styx {
       // out it would hold a box that tips about its edge. A contact of one point, such as a ball's,
       // can hold neither.
       fp64 rolling;
+      fp64 awake_inverse_mass;    // inverse_mass when it wakes
       mat3 inverse_inertia;       // in the world; each step sets it from the rotation
       mat3 inertia_local;         // about the centre of mass, in the body's frame
       mat3 inverse_inertia_local; // 0 for a static body, and while asleep
@@ -57495,6 +57496,7 @@ namespace styx {
         b.angular_velocity            = vec3( 0, 0, 0 );
         b.inverse_mass                = 0;
         b.lasting_id                  = 0;
+        b.joints                      = 0;
         b.inertia_local               = mat3( 0.0 );
         b.inverse_inertia_local       = mat3( 0.0 );
         b.inverse_inertia             = mat3( 0.0 );
@@ -57613,6 +57615,13 @@ namespace styx {
         return j.friction > 0 && ( j.target_time > 0 || ( j.hinge && j.motor_speed != 0 ) );
       }
 
+      // Counts a new joint, so that its bodies don't collide.
+      inline void note_joint( world &w, uint32 a, uint32 b ) {
+        ++w.joined[styx::helpers::pair_key( a, b )];
+        ++w.bodies[a].joints;
+        ++w.bodies[b].joints;
+      }
+
       // Takes the joint out of its slot, which must be in use.
       inline void free_joint( world &w, uint32 slot ) {
         joint &j = w.joints[slot];
@@ -57623,6 +57632,8 @@ namespace styx {
         if( --*held == 0 ) {
           w.joined.erase( pair );
         }
+        --w.bodies[j.a].joints;
+        --w.bodies[j.b].joints;
         j.used                              = false;
         j.generation                        = next_generation( j.generation );
         w.free_joints[w.free_joint_count++] = slot;
@@ -58951,7 +58962,7 @@ namespace styx {
       if( find_body( w, id ) == nullptr ) {
         return false;
       }
-      for( uint32 i = 0; i < w.joint_count; ++i ) {
+      for( uint32 i = 0; i < w.joint_count && w.bodies[id.slot].joints > 0; ++i ) {
         const joint &j = w.joints[i];
         if( j.used && ( j.a == id.slot || j.b == id.slot ) ) {
           helpers::free_joint( w, i );
@@ -59394,7 +59405,7 @@ namespace styx {
       j.used                         = true;
       helpers::wake_body( w, a.slot );
       helpers::wake_body( w, b.slot );
-      ++w.joined[styx::helpers::pair_key( a.slot, b.slot )];
+      helpers::note_joint( w, a.slot, b.slot );
       return id;
     }
 
@@ -67445,7 +67456,9 @@ namespace styx {
         if( ba.group != 0 && ba.group == bb.group ) {
           return false;
         }
-        return !w.joined.contains( styx::helpers::pair_key( a, b ) );
+        // most bodies have no joint, and then the map needn't be asked
+        const bool jointed = ba.joints > 0 && bb.joints > 0;
+        return !jointed || !w.joined.contains( styx::helpers::pair_key( a, b ) );
       }
 
       // Whether one of the two moves.
@@ -70249,7 +70262,7 @@ namespace styx {
         j.generation      = id.generation;
         j.used            = true;
         w.joints[id.slot] = j;
-        ++w.joined[styx::helpers::pair_key( a.slot, b.slot )];
+        note_joint( w, a.slot, b.slot );
       }
 
       // Gives a contact that was found now what the body in `slot` got from it when it was stored,
@@ -73757,6 +73770,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, next_asleep );
       STYX_LAYOUT_FIELD( h, body, sleep_time );
       STYX_LAYOUT_FIELD( h, body, slept_at );
+      STYX_LAYOUT_FIELD( h, body, joints );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
       STYX_LAYOUT_FIELD( h, body, frozen_velocity );

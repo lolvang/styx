@@ -91,7 +91,7 @@ namespace styx {
       if( find_body( w, id ) == nullptr ) {
         return false;
       }
-      for( uint32 i = 0; i < w.joint_count; ++i ) {
+      for( uint32 i = 0; i < w.joint_count && w.bodies[id.slot].joints > 0; ++i ) {
         const joint &j = w.joints[i];
         if( j.used && ( j.a == id.slot || j.b == id.slot ) ) {
           helpers::free_joint( w, i );

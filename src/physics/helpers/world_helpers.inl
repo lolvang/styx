@@ -74,6 +74,7 @@ namespace styx {
         b.angular_velocity            = vec3( 0, 0, 0 );
         b.inverse_mass                = 0;
         b.lasting_id                  = 0;
+        b.joints                      = 0;
         b.inertia_local               = mat3( 0.0 );
         b.inverse_inertia_local       = mat3( 0.0 );
         b.inverse_inertia             = mat3( 0.0 );
@@ -192,6 +193,13 @@ namespace styx {
         return j.friction > 0 && ( j.target_time > 0 || ( j.hinge && j.motor_speed != 0 ) );
       }
 
+      // Counts a new joint, so that its bodies don't collide.
+      inline void note_joint( world &w, uint32 a, uint32 b ) {
+        ++w.joined[styx::helpers::pair_key( a, b )];
+        ++w.bodies[a].joints;
+        ++w.bodies[b].joints;
+      }
+
       // Takes the joint out of its slot, which must be in use.
       inline void free_joint( world &w, uint32 slot ) {
         joint &j = w.joints[slot];
@@ -202,6 +210,8 @@ namespace styx {
         if( --*held == 0 ) {
           w.joined.erase( pair );
         }
+        --w.bodies[j.a].joints;
+        --w.bodies[j.b].joints;
         j.used                              = false;
         j.generation                        = next_generation( j.generation );
         w.free_joints[w.free_joint_count++] = slot;

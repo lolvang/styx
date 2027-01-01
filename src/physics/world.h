@@ -60,7 +60,7 @@ namespace styx {
       uint32 next_asleep; // the bodies it fell asleep with, in a ring by slot; no_island when alone
       fp64   sleep_time;  // how long it has been slow, s
       uint64 slept_at;    // the search of the step it fell asleep in, or 0 once it has moved again
-      fp64   awake_inverse_mass;
+      uint32 joints;      // how many hold it
       // The caller's own number for the body, 0 at first, which nothing here reads: it goes along
       // when the body is stored and comes back with it (storing.h), as an id can't
       uint64 lasting_id;
@@ -75,6 +75,7 @@ namespace styx {
       // out it would hold a box that tips about its edge. A contact of one point, such as a ball's,
       // can hold neither.
       fp64 rolling;
+      fp64 awake_inverse_mass;    // inverse_mass when it wakes
       mat3 inverse_inertia;       // in the world; each step sets it from the rotation
       mat3 inertia_local;         // about the centre of mass, in the body's frame
       mat3 inverse_inertia_local; // 0 for a static body, and while asleep

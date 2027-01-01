@@ -16,6 +16,19 @@ namespace styx {
       const uint32 *count = w.joined.find( styx::helpers::pair_key( a, b ) );
       return count != nullptr ? *count : 0;
     }
+    // The bodies whose own number of joints isn't that of the joints that hold them.
+    inline uint32 miscounted( const world &w ) {
+      uint32 wrong = 0;
+      for( uint32 i = 0; i < w.body_count; ++i ) {
+        uint32 holding = 0;
+        for( uint32 k = 0; k < w.joint_count; ++k ) {
+          const joint &j = w.joints[k];
+          holding += j.used && ( j.a == i || j.b == i ) ? 1 : 0;
+        }
+        wrong += w.bodies[i].joints == holding ? 0 : 1;
+      }
+      return wrong;
+    }
 
     TEST_CASE( "physics_joint_anchors_and_axes" ) {
       contact_arenas     contacts;
@@ -124,11 +137,14 @@ namespace styx {
       CHECK( joints_between( w, 0, 1 ) == 2 );
       CHECK( joints_between( w, 1, 2 ) == 1 );
       CHECK( joints_between( w, 0, 2 ) == 0 );
+      CHECK( w.bodies[1].joints == 3 );
+      CHECK( miscounted( w ) == 0 );
 
       // two joints between the same bodies: they are joined until both are gone
       CHECK( remove_joint( w, again ) );
       CHECK_FALSE( remove_joint( w, again ) );
       CHECK( joints_between( w, 1, 0 ) == 1 );
+      CHECK( miscounted( w ) == 0 );
       const joint_id taken = add_ball( w, b[0], b[3], p );
       CHECK( taken.slot == again.slot );
       CHECK( find_joint( w, again ) == nullptr );
@@ -142,6 +158,7 @@ namespace styx {
       CHECK( joints_between( w, 0, 1 ) == 0 );
       CHECK( joints_between( w, 1, 2 ) == 0 );
       CHECK( joints_between( w, 3, 2 ) == 1 );
+      CHECK( miscounted( w ) == 0 );
 
       // a stale body, or one body twice, joins nothing
       CHECK( add_ball( w, b[0], b[1], p ).generation == 0 );

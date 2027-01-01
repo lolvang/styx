@@ -50,6 +50,7 @@ namespace styx {
       STYX_LAYOUT_FIELD( h, body, next_asleep );
       STYX_LAYOUT_FIELD( h, body, sleep_time );
       STYX_LAYOUT_FIELD( h, body, slept_at );
+      STYX_LAYOUT_FIELD( h, body, joints );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_mass );
       STYX_LAYOUT_FIELD( h, body, awake_inverse_inertia_local );
       STYX_LAYOUT_FIELD( h, body, frozen_velocity );

@@ -146,7 +146,9 @@ namespace styx {
         if( ba.group != 0 && ba.group == bb.group ) {
           return false;
         }
-        return !w.joined.contains( styx::helpers::pair_key( a, b ) );
+        // most bodies have no joint, and then the map needn't be asked
+        const bool jointed = ba.joints > 0 && bb.joints > 0;
+        return !jointed || !w.joined.contains( styx::helpers::pair_key( a, b ) );
       }
 
       // Whether one of the two moves.

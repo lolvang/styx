@@ -147,6 +147,7 @@ namespace styx {
         REQUIRE( l.status == storing_ok );
         CHECK( l.loaded == bodies );
         CHECK( joints_in( to.w ) == links );
+        CHECK( miscounted( to.w ) == 0 );
         CHECK( faults_of_resting( to.w ) == 0 );
         uint32 apart = 0;
         for( uint32 i = 0; i < bodies; ++i ) {
