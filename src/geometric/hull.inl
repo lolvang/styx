@@ -1,6 +1,6 @@
 #pragma once
 
-#include "helpers/hull_helpers.inl"
+#include "helpers/hull_cover_helpers.inl"
 
 namespace styx {
   namespace geometric {

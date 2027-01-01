@@ -6,6 +6,13 @@
 namespace styx {
   namespace geometric {
 
+    // The side dot( normal, p ) <= offset is below the plane, in the hull's own space, where its
+    // centre of mass is the origin. The normal has length 1.
+    struct hull_plane {
+      vec3 normal;
+      fp64 offset;
+    };
+
     // What a caller knows of its points, for make_convex_hull and make_hull_data: whether some may
     // lie inside the hull (a cloud, a mesh's vertices with inner ones) or none do (points sampled
     // on a surface). It changes only the speed, never the hull: a wrong answer costs time, no more.

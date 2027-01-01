@@ -37914,6 +37914,13 @@ namespace styx {
 namespace styx {
   namespace geometric {
 
+    // The side dot( normal, p ) <= offset is below the plane, in the hull's own space, where its
+    // centre of mass is the origin. The normal has length 1.
+    struct hull_plane {
+      vec3 normal;
+      fp64 offset;
+    };
+
     // What a caller knows of its points, for make_convex_hull and make_hull_data: whether some may
     // lie inside the hull (a cloud, a mesh's vertices with inner ones) or none do (points sampled
     // on a surface). It changes only the speed, never the hull: a wrong answer costs time, no more.
@@ -38528,6 +38535,7 @@ namespace styx {
 
   } // namespace geometric
 } // namespace styx
+
 
 
 #include <cfloat>
@@ -44234,6 +44242,112 @@ namespace styx {
         return g;
       }
 
+      // Whether the options ask for a covering hull (hull_cover_helpers.inl).
+      inline bool hull_covers( const quickhull_options &options ) {
+        return options.cover != hull_cover_none &&
+               ( options.vertex_limit != 0 || options.face_limit != 0 );
+      }
+
+      // ---- Support sampling (support_sample_options, hull.h) ----------------------------------
+
+      constexpr uint32 ss_steps_limit = 64;
+
+      // The input's support points in the sampled directions, each point once, in input order.
+      struct ss_points {
+        vec3  *points;
+        uint32 count;
+      };
+
+      // The directions are the integer vectors (i, j, k) with the largest of |i|, |j|, |k| equal
+      // to `steps`: the surface of a cube, 24 steps^2 + 2 of them. They are not normalised: a
+      // direction's length doesn't change which point is furthest along it. One pass over the
+      // points keeps, for every direction, the furthest point so far (the first on a tie).
+      inline ss_points ss_sample(
+        const vec3 *points, usize n, uint32 steps, mem::arena_ref scratch
+      ) {
+        const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
+        const uint32 count = 24 * s * s + 2;
+        fp64        *dx    = scratch.push_array<fp64>( count );
+        fp64        *dy    = scratch.push_array<fp64>( count );
+        fp64        *dz    = scratch.push_array<fp64>( count );
+        fp64        *best  = scratch.push_array<fp64>( count );
+        uint32      *pick  = scratch.push_array<uint32>( count );
+        const int32  side  = int32( s );
+        uint32       d     = 0;
+        for( int32 i = -side; i <= side; ++i ) {
+          for( int32 j = -side; j <= side; ++j ) {
+            for( int32 k = -side; k <= side; ++k ) {
+              if( i == -side || i == side || j == -side || j == side || k == -side || k == side ) {
+                dx[d] = fp64( i );
+                dy[d] = fp64( j );
+                dz[d] = fp64( k );
+                ++d;
+              }
+            }
+          }
+        }
+        for( uint32 k = 0; k < count; ++k ) {
+          best[k] = dx[k] * points[0].x + dy[k] * points[0].y + dz[k] * points[0].z;
+          pick[k] = 0;
+        }
+        for( usize i = 1; i < n; ++i ) {
+          const fp64   px = points[i].x, py = points[i].y, pz = points[i].z;
+          const uint32 at = uint32( i );
+          for( uint32 k = 0; k < count; ++k ) {
+            const fp64 h = dx[k] * px + dy[k] * py + dz[k] * pz;
+            if( h > best[k] ) {
+              best[k] = h;
+              pick[k] = at;
+            }
+          }
+        }
+        // Each picked point once, in input order.
+        uint8 *taken = scratch.push_array<uint8>( n );
+        for( usize i = 0; i < n; ++i ) {
+          taken[i] = 0;
+        }
+        uint32 found = 0;
+        for( uint32 k = 0; k < count; ++k ) {
+          found += taken[pick[k]] == 0 ? 1 : 0;
+          taken[pick[k]] = 1;
+        }
+        ss_points r = { scratch.push_array<vec3>( found ), 0 };
+        for( usize i = 0; i < n; ++i ) {
+          if( taken[i] != 0 ) {
+            r.points[r.count++] = points[i];
+          }
+        }
+        return r;
+      }
+
+      // The Quickhull options for the support points' hull: the caller's, measuring only when
+      // they cover, for the overshoot (the error is measured against the whole input instead).
+      inline quickhull_options ss_build_options( const support_sample_options &sample ) {
+        quickhull_options qh = sample.quickhull;
+        qh.measure_error     = sample.measure_error && hull_covers( sample.quickhull );
+        return qh;
+      }
+
+      // The report of a build on the support points, made the input's: the error, measured by
+      // the caller, is against the whole input; the overshoot is 0 unless the hull covers.
+      inline void ss_report(
+        hull_build_report &r, usize input, const ss_points &s,
+        const support_sample_options &sample
+      ) {
+        r.input_points = input;
+        r.build_points = s.count;
+        if( sample.measure_error && !hull_covers( sample.quickhull ) ) {
+          r.overshoot = 0; // its vertices are input points
+        }
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+
       // ---- Covering hulls (quickhull_options::cover) ------------------------------------------
 
       // The points whose hull is the covering hull, in scratch; count 0 when there is none (no
@@ -44244,11 +44358,6 @@ namespace styx {
         usize build_points;   // the budget build's
         bool        budget_reached; // the budget build's
       };
-
-      inline bool hull_covers( const quickhull_options &options ) {
-        return options.cover != hull_cover_none &&
-               ( options.vertex_limit != 0 || options.face_limit != 0 );
-      }
 
       // The options for the covering hull's own build: the exact hull of its points.
       inline quickhull_options hull_cover_build_options( const quickhull_options &options ) {
@@ -44538,99 +44647,6 @@ namespace styx {
         r.overshoot          = hull_error_form( input.hull.form, c.points, c.count, scratch );
         scratch.pop( scratch.pos() - mark );
         return r;
-      }
-
-      // ---- Support sampling (support_sample_options, hull.h) ----------------------------------
-
-      constexpr uint32 ss_steps_limit = 64;
-
-      // The input's support points in the sampled directions, each point once, in input order.
-      struct ss_points {
-        vec3  *points;
-        uint32 count;
-      };
-
-      // The directions are the integer vectors (i, j, k) with the largest of |i|, |j|, |k| equal
-      // to `steps`: the surface of a cube, 24 steps^2 + 2 of them. They are not normalised: a
-      // direction's length doesn't change which point is furthest along it. One pass over the
-      // points keeps, for every direction, the furthest point so far (the first on a tie).
-      inline ss_points ss_sample(
-        const vec3 *points, usize n, uint32 steps, mem::arena_ref scratch
-      ) {
-        const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
-        const uint32 count = 24 * s * s + 2;
-        fp64        *dx    = scratch.push_array<fp64>( count );
-        fp64        *dy    = scratch.push_array<fp64>( count );
-        fp64        *dz    = scratch.push_array<fp64>( count );
-        fp64        *best  = scratch.push_array<fp64>( count );
-        uint32      *pick  = scratch.push_array<uint32>( count );
-        const int32  side  = int32( s );
-        uint32       d     = 0;
-        for( int32 i = -side; i <= side; ++i ) {
-          for( int32 j = -side; j <= side; ++j ) {
-            for( int32 k = -side; k <= side; ++k ) {
-              if( i == -side || i == side || j == -side || j == side || k == -side || k == side ) {
-                dx[d] = fp64( i );
-                dy[d] = fp64( j );
-                dz[d] = fp64( k );
-                ++d;
-              }
-            }
-          }
-        }
-        for( uint32 k = 0; k < count; ++k ) {
-          best[k] = dx[k] * points[0].x + dy[k] * points[0].y + dz[k] * points[0].z;
-          pick[k] = 0;
-        }
-        for( usize i = 1; i < n; ++i ) {
-          const fp64   px = points[i].x, py = points[i].y, pz = points[i].z;
-          const uint32 at = uint32( i );
-          for( uint32 k = 0; k < count; ++k ) {
-            const fp64 h = dx[k] * px + dy[k] * py + dz[k] * pz;
-            if( h > best[k] ) {
-              best[k] = h;
-              pick[k] = at;
-            }
-          }
-        }
-        // Each picked point once, in input order.
-        uint8 *taken = scratch.push_array<uint8>( n );
-        for( usize i = 0; i < n; ++i ) {
-          taken[i] = 0;
-        }
-        uint32 found = 0;
-        for( uint32 k = 0; k < count; ++k ) {
-          found += taken[pick[k]] == 0 ? 1 : 0;
-          taken[pick[k]] = 1;
-        }
-        ss_points r = { scratch.push_array<vec3>( found ), 0 };
-        for( usize i = 0; i < n; ++i ) {
-          if( taken[i] != 0 ) {
-            r.points[r.count++] = points[i];
-          }
-        }
-        return r;
-      }
-
-      // The Quickhull options for the support points' hull: the caller's, measuring only when
-      // they cover, for the overshoot (the error is measured against the whole input instead).
-      inline quickhull_options ss_build_options( const support_sample_options &sample ) {
-        quickhull_options qh = sample.quickhull;
-        qh.measure_error     = sample.measure_error && hull_covers( sample.quickhull );
-        return qh;
-      }
-
-      // The report of a build on the support points, made the input's: the error, measured by
-      // the caller, is against the whole input; the overshoot is 0 unless the hull covers.
-      inline void ss_report(
-        hull_build_report &r, usize input, const ss_points &s,
-        const support_sample_options &sample
-      ) {
-        r.input_points = input;
-        r.build_points = s.count;
-        if( sample.measure_error && !hull_covers( sample.quickhull ) ) {
-          r.overshoot = 0; // its vertices are input points
-        }
       }
     } // namespace helpers
   } // namespace geometric
@@ -53905,13 +53921,6 @@ namespace styx {
     //
     // Only solids are cut (dimension 3), with their faces to walk, as make_hull_data's have.
 
-    // The side dot( normal, p ) <= offset is below the plane, in the hull's own space, where its
-    // centre of mass is the origin. The normal has length 1.
-    struct hull_plane {
-      vec3 normal;
-      fp64 offset;
-    };
-
     struct hull_cut_options {
       // The thinnest piece wanted, measured straight in from each of its new faces, in the hull's
       // units. 0 keeps every piece, down to a millionth of the hull.
@@ -53987,6 +53996,7 @@ namespace styx {
 
 
 
+
 namespace styx {
   namespace geometric {
     namespace helpers {
@@ -54003,132 +54013,6 @@ namespace styx {
         uint32        point_count; // some may be in no face
         uint32        face_count;  // 0: nothing left
       };
-
-      inline bool hull_can_be_cut( const hull_data &h ) {
-        return h.dimension == 3 && h.face_edges != nullptr && h.vertex_neighbours != nullptr;
-      }
-
-      // How close to a plane a corner counts as on it: wider than fp32's rounding, for the pieces
-      // that are converted to float hulls. Much wider makes pieces bulge, and much narrower gives
-      // slivers that the support climb goes wrong on (explorations/hull_cut).
-      inline fp64 hull_cut_width( const hull_data &h ) {
-        fp64 size = h.mean_width;
-        if( !( size > 0 ) ) { // a hull filled by hand
-          for( uint32 v = 0; v < h.vertex_count; ++v ) {
-            const fp64 l = 2 * len( vec3( h.x[v], h.y[v], h.z[v] ) );
-            size         = l > size ? l : size;
-          }
-        }
-        return 1e-6 * size;
-      }
-
-      // For each neighbour slot k of a vertex v, the edge v -> vertex_neighbours[k]: the slot of
-      // the edge after it on its face, and that face.
-      struct hull_edge_slots {
-        const uint32 *next;
-        const uint32 *face;
-      };
-
-      inline hull_edge_slots hull_slots( const hull_data &h, mem::arena_ref scratch ) {
-        const uint32 *vf = h.vertex_first, *vn = h.vertex_neighbours;
-        uint32       *next = scratch.push_array<uint32>( vf[h.vertex_count] );
-        uint32       *face = scratch.push_array<uint32>( vf[h.vertex_count] );
-        for( uint32 v = 0; v < h.vertex_count; ++v ) {
-          for( uint32 k = vf[v]; k < vf[v + 1]; ++k ) {
-            // at the edge's other end w, the neighbour after v
-            const uint32 w = vn[k], b = vf[w], e = vf[w + 1];
-            next[k] = k;
-            for( uint32 j = b; j < e; ++j ) {
-              if( vn[j] == v ) {
-                next[k] = j + 1 < e ? j + 1 : b;
-                break;
-              }
-            }
-          }
-        }
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          uint32 k = vf[h.face_edges[2 * f]];
-          while( vn[k] != h.face_edges[2 * f + 1] ) {
-            ++k;
-          }
-          uint32 j = k;
-          do {
-            face[j] = f;
-            j       = next[j];
-          } while( j != k );
-        }
-        return { next, face };
-      }
-
-      // For each face, the first of the faces that a split face is stored in, itself when it
-      // isn't split. A piece's last corner and its first are the chord to the piece it was split
-      // from (hull_data::piece_first), which comes before it.
-      inline void hull_whole_faces( const hull_data &h, const hull_edge_slots &s, uint32 *whole ) {
-        const uint32 *vf    = h.vertex_first;
-        const uint32  split = h.piece_first != 0 ? h.piece_first : h.face_count;
-        for( uint32 f = 0; f < split; ++f ) {
-          whole[f] = f;
-        }
-        for( uint32 f = split; f < h.face_count; ++f ) {
-          const uint32 v = h.face_edges[2 * f];
-          uint32       k = vf[v];
-          while( h.vertex_neighbours[k] != h.face_edges[2 * f + 1] ) {
-            ++k;
-          }
-          whole[f] = whole[s.face[k > vf[v] ? k - 1 : vf[v + 1] - 1]];
-        }
-      }
-
-      // The hull's faces, with the pieces of split faces put together again: the walk round a face
-      // passes a chord by turning on to the next edge round the vertex.
-      inline cut_faces hull_open( const hull_data &h, mem::arena_ref scratch ) {
-        const uint32          nv = h.vertex_count, slots = h.vertex_first[nv];
-        const uint32         *vf     = h.vertex_first;
-        const hull_edge_slots s      = hull_slots( h, scratch );
-        uint32               *whole  = scratch.push_array<uint32>( h.face_count );
-        vec3                 *points = scratch.push_array<vec3>( nv );
-        uint32               *owner  = scratch.push_array<uint32>( slots );
-        bool                 *passed = scratch.push_array_zeroed<bool>( slots );
-        bool                 *chord  = scratch.push_array_zeroed<bool>( slots );
-        hull_whole_faces( h, s, whole );
-        for( uint32 v = 0; v < nv; ++v ) {
-          points[v] = vec3( h.x[v], h.y[v], h.z[v] );
-          for( uint32 k = vf[v]; k < vf[v + 1]; ++k ) {
-            owner[k] = v;
-          }
-        }
-        if( h.piece_first != 0 ) {
-          for( uint32 k = 0; k < slots; ++k ) {
-            // the same edge the other way is the slot before next[k]
-            const uint32 w    = h.vertex_neighbours[k];
-            const uint32 back = s.next[k] > vf[w] ? s.next[k] - 1 : vf[w + 1] - 1;
-            chord[k]          = whole[s.face[k]] == whole[s.face[back]];
-          }
-        }
-        uint32 *first   = scratch.push_array<uint32>( h.face_count + 1 );
-        uint32 *corners = scratch.push_array<uint32>( slots );
-        vec3   *normals = scratch.push_array<vec3>( h.face_count );
-        uint32 *source  = scratch.push_array<uint32>( h.face_count );
-        uint32  nf = 0, nc = 0;
-        first[0] = 0;
-        for( uint32 k = 0; k < slots; ++k ) {
-          if( chord[k] || passed[k] ) {
-            continue;
-          }
-          for( uint32 j = k; !passed[j]; ) {
-            corners[nc++] = owner[j];
-            passed[j]     = true;
-            j             = s.next[j];
-            while( chord[j] ) {
-              j = j + 1 < vf[owner[j] + 1] ? j + 1 : vf[owner[j]];
-            }
-          }
-          source[nf]  = whole[s.face[k]];
-          normals[nf] = h.normals[source[nf]];
-          first[++nf] = nc;
-        }
-        return { points, first, corners, normals, source, nv, nf };
-      }
 
       // A corner made on an edge, listed by the edge's kept end.
       struct cut_crossing {
@@ -54291,6 +54175,139 @@ namespace styx {
         r.point_count = np;
         r.face_count  = nf;
         return r;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+
+      inline bool hull_can_be_cut( const hull_data &h ) {
+        return h.dimension == 3 && h.face_edges != nullptr && h.vertex_neighbours != nullptr;
+      }
+
+      // How close to a plane a corner counts as on it: wider than fp32's rounding, for the pieces
+      // that are converted to float hulls. Much wider makes pieces bulge, and much narrower gives
+      // slivers that the support climb goes wrong on (explorations/hull_cut).
+      inline fp64 hull_cut_width( const hull_data &h ) {
+        fp64 size = h.mean_width;
+        if( !( size > 0 ) ) { // a hull filled by hand
+          for( uint32 v = 0; v < h.vertex_count; ++v ) {
+            const fp64 l = 2 * len( vec3( h.x[v], h.y[v], h.z[v] ) );
+            size         = l > size ? l : size;
+          }
+        }
+        return 1e-6 * size;
+      }
+
+      // For each neighbour slot k of a vertex v, the edge v -> vertex_neighbours[k]: the slot of
+      // the edge after it on its face, and that face.
+      struct hull_edge_slots {
+        const uint32 *next;
+        const uint32 *face;
+      };
+
+      inline hull_edge_slots hull_slots( const hull_data &h, mem::arena_ref scratch ) {
+        const uint32 *vf = h.vertex_first, *vn = h.vertex_neighbours;
+        uint32       *next = scratch.push_array<uint32>( vf[h.vertex_count] );
+        uint32       *face = scratch.push_array<uint32>( vf[h.vertex_count] );
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          for( uint32 k = vf[v]; k < vf[v + 1]; ++k ) {
+            // at the edge's other end w, the neighbour after v
+            const uint32 w = vn[k], b = vf[w], e = vf[w + 1];
+            next[k] = k;
+            for( uint32 j = b; j < e; ++j ) {
+              if( vn[j] == v ) {
+                next[k] = j + 1 < e ? j + 1 : b;
+                break;
+              }
+            }
+          }
+        }
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          uint32 k = vf[h.face_edges[2 * f]];
+          while( vn[k] != h.face_edges[2 * f + 1] ) {
+            ++k;
+          }
+          uint32 j = k;
+          do {
+            face[j] = f;
+            j       = next[j];
+          } while( j != k );
+        }
+        return { next, face };
+      }
+
+      // For each face, the first of the faces that a split face is stored in, itself when it
+      // isn't split. A piece's last corner and its first are the chord to the piece it was split
+      // from (hull_data::piece_first), which comes before it.
+      inline void hull_whole_faces( const hull_data &h, const hull_edge_slots &s, uint32 *whole ) {
+        const uint32 *vf    = h.vertex_first;
+        const uint32  split = h.piece_first != 0 ? h.piece_first : h.face_count;
+        for( uint32 f = 0; f < split; ++f ) {
+          whole[f] = f;
+        }
+        for( uint32 f = split; f < h.face_count; ++f ) {
+          const uint32 v = h.face_edges[2 * f];
+          uint32       k = vf[v];
+          while( h.vertex_neighbours[k] != h.face_edges[2 * f + 1] ) {
+            ++k;
+          }
+          whole[f] = whole[s.face[k > vf[v] ? k - 1 : vf[v + 1] - 1]];
+        }
+      }
+
+      // The hull's faces, with the pieces of split faces put together again: the walk round a face
+      // passes a chord by turning on to the next edge round the vertex.
+      inline cut_faces hull_open( const hull_data &h, mem::arena_ref scratch ) {
+        const uint32          nv = h.vertex_count, slots = h.vertex_first[nv];
+        const uint32         *vf     = h.vertex_first;
+        const hull_edge_slots s      = hull_slots( h, scratch );
+        uint32               *whole  = scratch.push_array<uint32>( h.face_count );
+        vec3                 *points = scratch.push_array<vec3>( nv );
+        uint32               *owner  = scratch.push_array<uint32>( slots );
+        bool                 *passed = scratch.push_array_zeroed<bool>( slots );
+        bool                 *chord  = scratch.push_array_zeroed<bool>( slots );
+        hull_whole_faces( h, s, whole );
+        for( uint32 v = 0; v < nv; ++v ) {
+          points[v] = vec3( h.x[v], h.y[v], h.z[v] );
+          for( uint32 k = vf[v]; k < vf[v + 1]; ++k ) {
+            owner[k] = v;
+          }
+        }
+        if( h.piece_first != 0 ) {
+          for( uint32 k = 0; k < slots; ++k ) {
+            // the same edge the other way is the slot before next[k]
+            const uint32 w    = h.vertex_neighbours[k];
+            const uint32 back = s.next[k] > vf[w] ? s.next[k] - 1 : vf[w + 1] - 1;
+            chord[k]          = whole[s.face[k]] == whole[s.face[back]];
+          }
+        }
+        uint32 *first   = scratch.push_array<uint32>( h.face_count + 1 );
+        uint32 *corners = scratch.push_array<uint32>( slots );
+        vec3   *normals = scratch.push_array<vec3>( h.face_count );
+        uint32 *source  = scratch.push_array<uint32>( h.face_count );
+        uint32  nf = 0, nc = 0;
+        first[0] = 0;
+        for( uint32 k = 0; k < slots; ++k ) {
+          if( chord[k] || passed[k] ) {
+            continue;
+          }
+          for( uint32 j = k; !passed[j]; ) {
+            corners[nc++] = owner[j];
+            passed[j]     = true;
+            j             = s.next[j];
+            while( chord[j] ) {
+              j = j + 1 < vf[owner[j] + 1] ? j + 1 : vf[owner[j]];
+            }
+          }
+          source[nf]  = whole[s.face[k]];
+          normals[nf] = h.normals[source[nf]];
+          first[++nf] = nc;
+        }
+        return { points, first, corners, normals, source, nv, nf };
       }
 
       // Whether there is a piece, no thinner than wanted straight in from each new face (those

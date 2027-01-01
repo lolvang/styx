@@ -21,13 +21,6 @@ namespace styx {
     //
     // Only solids are cut (dimension 3), with their faces to walk, as make_hull_data's have.
 
-    // The side dot( normal, p ) <= offset is below the plane, in the hull's own space, where its
-    // centre of mass is the origin. The normal has length 1.
-    struct hull_plane {
-      vec3 normal;
-      fp64 offset;
-    };
-
     struct hull_cut_options {
       // The thinnest piece wanted, measured straight in from each of its new faces, in the hull's
       // units. 0 keeps every piece, down to a millionth of the hull.
