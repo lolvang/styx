@@ -41,7 +41,7 @@ namespace styx {
       contact_res    contact; // the contact it grew from
       vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
       uint32         count;   // 0 when the shapes are apart, else 1 to manifold_point_room
-      manifold_point points[manifold_point_room];
+      manifold_point points[manifold_point_room]; // the first count; the rest are not set
       // A's position and rotation in B's space when the points were found: now, or, when the
       // pose shortcut reused last frame's points, then. For manifold_history_of().
       vec3 found_offset;

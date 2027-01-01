@@ -46927,25 +46927,24 @@ namespace styx {
         gjk_vertex   seed[4];
       };
 
-      // Ends a core run: the support points v[1 .. last] become GJK's seeds, then *v if given.
-      inline const mpr_core_run &mpr_core_finish(
-        mpr_core_run &r, mpr_core_end end, uint32 last, const gjk_vertex *v
+      // Ends a core run as near: the support points v[1 .. last] become GJK's seeds, then *v if
+      // given.
+      inline mpr_core_end mpr_core_undecided(
+        mpr_core_run &r, uint32 last, const gjk_vertex *v = nullptr
       ) {
-        r.end = end;
         for( uint32 k = 1; k <= last; ++k ) {
           r.seed[r.seeds++] = r.s.v[k];
         }
         if( v != nullptr ) {
           r.seed[r.seeds++] = *v;
         }
-        r.iterations = r.s.iterations;
-        return r;
+        return mpr_core_near;
       }
 
       // Ends a core run at support point v in direction n, which shows the origin outside the
       // cores: far if it proves the shapes apart, and too far for the motion when there is one;
       // else near.
-      inline const mpr_core_run &mpr_core_outside(
+      inline mpr_core_end mpr_core_outside(
         mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius,
         const contact_motion *motion
       ) {
@@ -46957,8 +46956,7 @@ namespace styx {
           const fp64 l = len( n );
           apart        = -h > touch * l + motion_reach( *motion, -n, l );
         }
-        const mpr_core_end end = apart ? mpr_core_far : mpr_core_near;
-        return mpr_core_finish( r, end, last, &v );
+        return apart ? mpr_core_far : mpr_core_undecided( r, last, &v );
       }
 
       // MPR's portal discovery and refinement on the cores a and b (prepared with radius 0),
@@ -46966,10 +46964,10 @@ namespace styx {
       // shows it is tested against the radii: far when it proves the shapes apart, near when it
       // doesn't. radius is the sum of the shapes' radii. With a motion, shapes that are apart but
       // not too far for it count as near too.
-      inline mpr_core_run mpr_core(
-        const gjk_shape &a, const gjk_shape &b, fp64 radius, const contact_motion *motion = nullptr
+      inline mpr_core_end mpr_core_walk(
+        mpr_core_run &r, const gjk_shape &a, const gjk_shape &b, fp64 radius,
+        const contact_motion *motion
       ) {
-        mpr_core_run r;
         r.seeds            = 0;
         mpr_state &s       = r.s;
         s.iterations       = 0;
@@ -46987,15 +46985,14 @@ namespace styx {
         s.v[1] = mpr_support( a, b, n );
         if( dot( s.v[1].w, n ) <= 0 ) {
           if( centred ) {
-            return mpr_core_finish( r, mpr_core_near, 1, nullptr ); // no extent towards it: flat
+            return mpr_core_undecided( r, 1 ); // no extent towards it: flat
           }
           return mpr_core_outside( r, s.v[1], n, 0, radius, motion );
         }
         n              = cross( s.v[0].w, s.v[1].w );
         const vec3 ray = s.v[1].w - s.v[0].w;
         if( dot( n, n ) <= s.eps * s.eps * dot( ray, ray ) ) {
-          return mpr_core_finish( r, mpr_core_near, 1, nullptr ); // the origin on the ray: GJK
-                                                                  // decides
+          return mpr_core_undecided( r, 1 ); // the origin on the ray: GJK decides
         }
         s.v[2] = mpr_support( a, b, n );
         // Within rounding of the plane counts as nothing beyond it: A - B without volume
@@ -47007,7 +47004,7 @@ namespace styx {
           if(
             !mpr_beyond( dot( o.w, -n ), n, s.eps ) && !mpr_beyond( dot( s.v[2].w, -n ), n, s.eps )
           ) {
-            return mpr_core_finish( r, mpr_core_near, 2, nullptr ); // flat in that plane
+            return mpr_core_undecided( r, 2 ); // flat in that plane
           }
           return mpr_core_outside( r, s.v[2], n, 1, radius, motion );
         }
@@ -47020,7 +47017,7 @@ namespace styx {
         }
         for( ;; ) {
           if( s.iterations == mpr_max_iterations ) {
-            return mpr_core_finish( r, mpr_core_near, 2, nullptr );
+            return mpr_core_undecided( r, 2 );
           }
           ++s.iterations;
           s.v[3] = mpr_support( a, b, n );
@@ -47045,12 +47042,12 @@ namespace styx {
             // with one centre), the interior point was moved a hair off its plane and the
             // tetrahedron is flat to rounding: GJK decides, and hands EPA its own simplex.
             if( !mpr_beyond( dot( s.v[1].w - s.v[0].w, n ), n, 64 * s.eps ) ) {
-              return mpr_core_finish( r, mpr_core_near, 3, nullptr );
+              return mpr_core_undecided( r, 3 );
             }
-            return mpr_core_finish( r, mpr_core_inside, 0, nullptr );
+            return mpr_core_inside;
           }
           if( s.iterations == mpr_max_iterations ) {
-            return mpr_core_finish( r, mpr_core_near, 3, nullptr );
+            return mpr_core_undecided( r, 3 );
           }
           ++s.iterations;
           const gjk_vertex v4 = mpr_support( a, b, n );
@@ -47061,6 +47058,16 @@ namespace styx {
           }
           mpr_expand( s, v4 );
         }
+      }
+
+      // The walk fills the run in place, as its 800 bytes are too many to copy at every exit.
+      inline mpr_core_run mpr_core(
+        const gjk_shape &a, const gjk_shape &b, fp64 radius, const contact_motion *motion = nullptr
+      ) {
+        mpr_core_run r;
+        r.end        = mpr_core_walk( r, a, b, radius, motion );
+        r.iterations = r.s.iterations;
+        return r;
       }
     } // namespace helpers
   } // namespace geometric
@@ -47275,7 +47282,7 @@ namespace styx {
       contact_res    contact; // the contact it grew from
       vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
       uint32         count;   // 0 when the shapes are apart, else 1 to manifold_point_room
-      manifold_point points[manifold_point_room];
+      manifold_point points[manifold_point_room]; // the first count; the rest are not set
       // A's position and rotation in B's space when the points were found: now, or, when the
       // pose shortcut reused last frame's points, then. For manifold_history_of().
       vec3 found_offset;
@@ -50957,11 +50964,6 @@ namespace styx {
         if( count == 0 || res.points[deepest].distance > 0 ) {
           return false;
         }
-        for( uint32 k = count; k < manifold_point_room; ++k ) {
-          res.points[k].point_a  = vec3( 0, 0, 0 );
-          res.points[k].point_b  = vec3( 0, 0, 0 );
-          res.points[k].distance = 0;
-        }
         res.count                  = count;
         res.normal                 = n;
         res.contact.status         = contact_shallow;
@@ -50990,19 +50992,22 @@ namespace styx {
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
       const manifold_history &history, const manifold_options &options, const contact_motion *motion
     ) {
-      manifold_res res;
-      if(
-        helpers::still_points(
-          res, a, b, margin, history, options.still_move, options.still_angle, options.still_limit
-        )
-      ) {
-        return res;
+      {
+        manifold_res still;
+        if(
+          helpers::still_points(
+            still, a, b, margin, history, options.still_move, options.still_angle,
+            options.still_limit
+          )
+        ) {
+          return still;
+        }
       }
       helpers::need_convex( a, b, "styx::geometric::convex_manifold takes convex shapes only" );
       const helpers::contact_shapes with = helpers::contact_shapes_of( a, b, margin );
       const vec3        warm  = helpers::warm_normal_of( b, history, options.warm_query );
       const contact_res found = helpers::manifold_query( with, scratch, direction, warm, motion );
-      res = helpers::face_points( with, scratch, margin, found, history, options );
+      manifold_res res = helpers::face_points( with, scratch, margin, found, history, options );
       helpers::set_found_pose( res, a, b );
       return res;
     }
@@ -51016,11 +51021,6 @@ namespace styx {
         res.contact = found;
         res.normal  = res.contact.normal;
         res.count   = 0;
-        for( uint32 k = 0; k < manifold_point_room; ++k ) {
-          res.points[k].point_a  = vec3( 0, 0, 0 );
-          res.points[k].point_b  = vec3( 0, 0, 0 );
-          res.points[k].distance = 0;
-        }
         if( res.contact.status == contact_separated ) {
           return res;
         }
@@ -51289,19 +51289,22 @@ namespace styx {
       const manifold_history &history, const cap_manifold_options &options,
       const contact_motion *motion
     ) {
-      manifold_res res;
-      if(
-        helpers::still_points(
-          res, a, b, margin, history, options.still_move, options.still_angle, options.still_limit
-        )
-      ) {
-        return res;
+      {
+        manifold_res still;
+        if(
+          helpers::still_points(
+            still, a, b, margin, history, options.still_move, options.still_angle,
+            options.still_limit
+          )
+        ) {
+          return still;
+        }
       }
       helpers::need_convex( a, b, "styx::geometric::convex_cap_manifold takes convex shapes only" );
       const helpers::contact_shapes with = helpers::contact_shapes_of( a, b, margin );
       const vec3        warm  = helpers::warm_normal_of( b, history, options.warm_query );
       const contact_res found = helpers::manifold_query( with, scratch, direction, warm, motion );
-      res = helpers::cap_points( with, scratch, margin, found, history, options );
+      manifold_res      res = helpers::cap_points( with, scratch, margin, found, history, options );
       helpers::set_found_pose( res, a, b );
       return res;
     }
@@ -51335,28 +51338,19 @@ namespace styx {
         const contact_shapes &with, mem::arena_ref scratch, fp64 margin, const contact_res &found,
         const manifold_history &history, const cap_manifold_options &options
       ) {
-        if( !has_cap( with.a ) || !has_cap( with.b ) ) {
+        if( found.status == contact_separated || !has_cap( with.a ) || !has_cap( with.b ) ) {
           return face_points( with, scratch, margin, found, history, manifold_options() );
         }
         helpers::cap_work wk;
-        manifold_res     &res = wk.res;
-        wk.sa                 = &with.a;
-        wk.sb                 = &with.b;
-        wk.margin             = margin;
-        wk.history            = &history;
-        wk.options            = &options;
-        wk.counts             = options.counts;
-        res.contact           = found;
-        for( uint32 k = 0; k < manifold_point_room; ++k ) {
-          res.points[k].point_a  = vec3( 0, 0, 0 );
-          res.points[k].point_b  = vec3( 0, 0, 0 );
-          res.points[k].distance = 0;
-        }
-        res.normal = res.contact.normal;
-        res.count  = 0;
-        if( res.contact.status == contact_separated ) {
-          return res;
-        }
+        manifold_res     &res  = wk.res;
+        wk.sa                  = &with.a;
+        wk.sb                  = &with.b;
+        wk.margin              = margin;
+        wk.history             = &history;
+        wk.options             = &options;
+        wk.counts              = options.counts;
+        res.contact            = found;
+        res.normal             = res.contact.normal;
         res.count              = 1;
         res.points[0].point_a  = res.contact.point_a;
         res.points[0].point_b  = res.contact.point_b;

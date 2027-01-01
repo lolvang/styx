@@ -373,25 +373,24 @@ namespace styx {
         gjk_vertex   seed[4];
       };
 
-      // Ends a core run: the support points v[1 .. last] become GJK's seeds, then *v if given.
-      inline const mpr_core_run &mpr_core_finish(
-        mpr_core_run &r, mpr_core_end end, uint32 last, const gjk_vertex *v
+      // Ends a core run as near: the support points v[1 .. last] become GJK's seeds, then *v if
+      // given.
+      inline mpr_core_end mpr_core_undecided(
+        mpr_core_run &r, uint32 last, const gjk_vertex *v = nullptr
       ) {
-        r.end = end;
         for( uint32 k = 1; k <= last; ++k ) {
           r.seed[r.seeds++] = r.s.v[k];
         }
         if( v != nullptr ) {
           r.seed[r.seeds++] = *v;
         }
-        r.iterations = r.s.iterations;
-        return r;
+        return mpr_core_near;
       }
 
       // Ends a core run at support point v in direction n, which shows the origin outside the
       // cores: far if it proves the shapes apart, and too far for the motion when there is one;
       // else near.
-      inline const mpr_core_run &mpr_core_outside(
+      inline mpr_core_end mpr_core_outside(
         mpr_core_run &r, const gjk_vertex &v, const vec3 &n, uint32 last, fp64 radius,
         const contact_motion *motion
       ) {
@@ -403,8 +402,7 @@ namespace styx {
           const fp64 l = len( n );
           apart        = -h > touch * l + motion_reach( *motion, -n, l );
         }
-        const mpr_core_end end = apart ? mpr_core_far : mpr_core_near;
-        return mpr_core_finish( r, end, last, &v );
+        return apart ? mpr_core_far : mpr_core_undecided( r, last, &v );
       }
 
       // MPR's portal discovery and refinement on the cores a and b (prepared with radius 0),
@@ -412,10 +410,10 @@ namespace styx {
       // shows it is tested against the radii: far when it proves the shapes apart, near when it
       // doesn't. radius is the sum of the shapes' radii. With a motion, shapes that are apart but
       // not too far for it count as near too.
-      inline mpr_core_run mpr_core(
-        const gjk_shape &a, const gjk_shape &b, fp64 radius, const contact_motion *motion = nullptr
+      inline mpr_core_end mpr_core_walk(
+        mpr_core_run &r, const gjk_shape &a, const gjk_shape &b, fp64 radius,
+        const contact_motion *motion
       ) {
-        mpr_core_run r;
         r.seeds            = 0;
         mpr_state &s       = r.s;
         s.iterations       = 0;
@@ -433,15 +431,14 @@ namespace styx {
         s.v[1] = mpr_support( a, b, n );
         if( dot( s.v[1].w, n ) <= 0 ) {
           if( centred ) {
-            return mpr_core_finish( r, mpr_core_near, 1, nullptr ); // no extent towards it: flat
+            return mpr_core_undecided( r, 1 ); // no extent towards it: flat
           }
           return mpr_core_outside( r, s.v[1], n, 0, radius, motion );
         }
         n              = cross( s.v[0].w, s.v[1].w );
         const vec3 ray = s.v[1].w - s.v[0].w;
         if( dot( n, n ) <= s.eps * s.eps * dot( ray, ray ) ) {
-          return mpr_core_finish( r, mpr_core_near, 1, nullptr ); // the origin on the ray: GJK
-                                                                  // decides
+          return mpr_core_undecided( r, 1 ); // the origin on the ray: GJK decides
         }
         s.v[2] = mpr_support( a, b, n );
         // Within rounding of the plane counts as nothing beyond it: A - B without volume
@@ -453,7 +450,7 @@ namespace styx {
           if(
             !mpr_beyond( dot( o.w, -n ), n, s.eps ) && !mpr_beyond( dot( s.v[2].w, -n ), n, s.eps )
           ) {
-            return mpr_core_finish( r, mpr_core_near, 2, nullptr ); // flat in that plane
+            return mpr_core_undecided( r, 2 ); // flat in that plane
           }
           return mpr_core_outside( r, s.v[2], n, 1, radius, motion );
         }
@@ -466,7 +463,7 @@ namespace styx {
         }
         for( ;; ) {
           if( s.iterations == mpr_max_iterations ) {
-            return mpr_core_finish( r, mpr_core_near, 2, nullptr );
+            return mpr_core_undecided( r, 2 );
           }
           ++s.iterations;
           s.v[3] = mpr_support( a, b, n );
@@ -491,12 +488,12 @@ namespace styx {
             // with one centre), the interior point was moved a hair off its plane and the
             // tetrahedron is flat to rounding: GJK decides, and hands EPA its own simplex.
             if( !mpr_beyond( dot( s.v[1].w - s.v[0].w, n ), n, 64 * s.eps ) ) {
-              return mpr_core_finish( r, mpr_core_near, 3, nullptr );
+              return mpr_core_undecided( r, 3 );
             }
-            return mpr_core_finish( r, mpr_core_inside, 0, nullptr );
+            return mpr_core_inside;
           }
           if( s.iterations == mpr_max_iterations ) {
-            return mpr_core_finish( r, mpr_core_near, 3, nullptr );
+            return mpr_core_undecided( r, 3 );
           }
           ++s.iterations;
           const gjk_vertex v4 = mpr_support( a, b, n );
@@ -507,6 +504,16 @@ namespace styx {
           }
           mpr_expand( s, v4 );
         }
+      }
+
+      // The walk fills the run in place, as its 800 bytes are too many to copy at every exit.
+      inline mpr_core_run mpr_core(
+        const gjk_shape &a, const gjk_shape &b, fp64 radius, const contact_motion *motion = nullptr
+      ) {
+        mpr_core_run r;
+        r.end        = mpr_core_walk( r, a, b, radius, motion );
+        r.iterations = r.s.iterations;
+        return r;
       }
     } // namespace helpers
   } // namespace geometric

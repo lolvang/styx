@@ -155,7 +155,7 @@ struct manifold_res {
   contact_res    contact; // the contact it grew from
   vec3           normal;  // from B towards A: contact.normal, or the snapped face normal
   uint32         count;   // 0 when the shapes are apart, else 1 to manifold_point_room
-  manifold_point points[manifold_point_room];
+  manifold_point points[manifold_point_room]; // the first count; the rest are not set
   vec3           found_offset; // A's position and rotation in B's space when the points were
   quat           found_turn;   // found, for the history
   uint32         still_frames; // frames in a row the pose shortcut reused them; 0: found now

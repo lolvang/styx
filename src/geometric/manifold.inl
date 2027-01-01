@@ -88,11 +88,6 @@ namespace styx {
         if( count == 0 || res.points[deepest].distance > 0 ) {
           return false;
         }
-        for( uint32 k = count; k < manifold_point_room; ++k ) {
-          res.points[k].point_a  = vec3( 0, 0, 0 );
-          res.points[k].point_b  = vec3( 0, 0, 0 );
-          res.points[k].distance = 0;
-        }
         res.count                  = count;
         res.normal                 = n;
         res.contact.status         = contact_shallow;
@@ -121,19 +116,22 @@ namespace styx {
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
       const manifold_history &history, const manifold_options &options, const contact_motion *motion
     ) {
-      manifold_res res;
-      if(
-        helpers::still_points(
-          res, a, b, margin, history, options.still_move, options.still_angle, options.still_limit
-        )
-      ) {
-        return res;
+      {
+        manifold_res still;
+        if(
+          helpers::still_points(
+            still, a, b, margin, history, options.still_move, options.still_angle,
+            options.still_limit
+          )
+        ) {
+          return still;
+        }
       }
       helpers::need_convex( a, b, "styx::geometric::convex_manifold takes convex shapes only" );
       const helpers::contact_shapes with = helpers::contact_shapes_of( a, b, margin );
       const vec3        warm  = helpers::warm_normal_of( b, history, options.warm_query );
       const contact_res found = helpers::manifold_query( with, scratch, direction, warm, motion );
-      res = helpers::face_points( with, scratch, margin, found, history, options );
+      manifold_res res = helpers::face_points( with, scratch, margin, found, history, options );
       helpers::set_found_pose( res, a, b );
       return res;
     }
@@ -147,11 +145,6 @@ namespace styx {
         res.contact = found;
         res.normal  = res.contact.normal;
         res.count   = 0;
-        for( uint32 k = 0; k < manifold_point_room; ++k ) {
-          res.points[k].point_a  = vec3( 0, 0, 0 );
-          res.points[k].point_b  = vec3( 0, 0, 0 );
-          res.points[k].distance = 0;
-        }
         if( res.contact.status == contact_separated ) {
           return res;
         }
@@ -420,19 +413,22 @@ namespace styx {
       const manifold_history &history, const cap_manifold_options &options,
       const contact_motion *motion
     ) {
-      manifold_res res;
-      if(
-        helpers::still_points(
-          res, a, b, margin, history, options.still_move, options.still_angle, options.still_limit
-        )
-      ) {
-        return res;
+      {
+        manifold_res still;
+        if(
+          helpers::still_points(
+            still, a, b, margin, history, options.still_move, options.still_angle,
+            options.still_limit
+          )
+        ) {
+          return still;
+        }
       }
       helpers::need_convex( a, b, "styx::geometric::convex_cap_manifold takes convex shapes only" );
       const helpers::contact_shapes with = helpers::contact_shapes_of( a, b, margin );
       const vec3        warm  = helpers::warm_normal_of( b, history, options.warm_query );
       const contact_res found = helpers::manifold_query( with, scratch, direction, warm, motion );
-      res = helpers::cap_points( with, scratch, margin, found, history, options );
+      manifold_res      res = helpers::cap_points( with, scratch, margin, found, history, options );
       helpers::set_found_pose( res, a, b );
       return res;
     }
@@ -466,28 +462,19 @@ namespace styx {
         const contact_shapes &with, mem::arena_ref scratch, fp64 margin, const contact_res &found,
         const manifold_history &history, const cap_manifold_options &options
       ) {
-        if( !has_cap( with.a ) || !has_cap( with.b ) ) {
+        if( found.status == contact_separated || !has_cap( with.a ) || !has_cap( with.b ) ) {
           return face_points( with, scratch, margin, found, history, manifold_options() );
         }
         helpers::cap_work wk;
-        manifold_res     &res = wk.res;
-        wk.sa                 = &with.a;
-        wk.sb                 = &with.b;
-        wk.margin             = margin;
-        wk.history            = &history;
-        wk.options            = &options;
-        wk.counts             = options.counts;
-        res.contact           = found;
-        for( uint32 k = 0; k < manifold_point_room; ++k ) {
-          res.points[k].point_a  = vec3( 0, 0, 0 );
-          res.points[k].point_b  = vec3( 0, 0, 0 );
-          res.points[k].distance = 0;
-        }
-        res.normal = res.contact.normal;
-        res.count  = 0;
-        if( res.contact.status == contact_separated ) {
-          return res;
-        }
+        manifold_res     &res  = wk.res;
+        wk.sa                  = &with.a;
+        wk.sb                  = &with.b;
+        wk.margin              = margin;
+        wk.history             = &history;
+        wk.options             = &options;
+        wk.counts              = options.counts;
+        res.contact            = found;
+        res.normal             = res.contact.normal;
         res.count              = 1;
         res.points[0].point_a  = res.contact.point_a;
         res.points[0].point_b  = res.contact.point_b;
