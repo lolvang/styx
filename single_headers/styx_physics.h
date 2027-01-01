@@ -43070,6 +43070,10 @@ namespace styx {
       // the polar hull (vertices normal / offset, neighbours across the hull's edges), so a climb
       // over neighbouring faces finds it. It starts from the face found for the middle of q's cell
       // in a cube map of directions, and points within the smallest offset of the centre skip it.
+      // A point on the hull can stand a rounding above its face and count as outside. Where a
+      // lean hull has split that face, the climb may end at any piece in the plane, and the
+      // search might not see the others as below the point. So a point is outside only when it
+      // is above by more than rounding, and then it is above all of them.
       // A point outside is nearest to a face whose plane it lies above, and those faces are
       // connected and hold the exit face, so a search from it over faces above gives the distance.
       // A flat hull, a segment and a point are measured to themselves.
@@ -43102,6 +43106,13 @@ namespace styx {
         uint32           *stack   = scratch.push_array<uint32>( faces );
         uint32           *start   = scratch.push_array<uint32>( cells );
         fp64              inner   = DBL_MAX;
+        fp64              reach   = 0; // the furthest vertex's squared distance from the centre
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          const vec3 p = hull_error_vertex( h, v );
+          reach        = dot( p, p ) > reach ? dot( p, p ) : reach;
+        }
+        // moving the points onto the centre rounds by the centre's size
+        const fp64 rounding = 1e-14 * sqrt( reach + dot( h.centroid, h.centroid ) );
         for( uint32 f = 0; f < faces; ++f ) {
           const uint32 b = h.first[f], e = h.first[f + 1];
           for( uint32 k = b; k < e; ++k ) {
@@ -43129,7 +43140,7 @@ namespace styx {
           }
           const hull_error_exit x =
             hull_error_climb( h, across, offset, start[hull_error_cell( q )], q );
-          if( x.ratio <= 1 ) {
+          if( ( x.ratio - 1 ) * offset[x.face] <= rounding ) {
             continue; // inside: not beyond the exit face's plane
           }
           // outside: the nearest of the faces q lies above, searched from the exit face

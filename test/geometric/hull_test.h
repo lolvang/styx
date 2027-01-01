@@ -1303,6 +1303,39 @@ namespace styx {
 
     TEST_CASE( "hull: the build's error, measured on request" ) { measured_error( 300 ); }
 
+    TEST_CASE( "hull: points on a split face have no error" ) {
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 83 );
+      const uint32       sides = 12;
+      vec3               points[2 * sides + 100];
+      fp64               most = 0;
+      for( int turn = 0; turn < 20; ++turn ) {
+        // a prism turned any way, with points on its two ends, which the lean hull splits; every
+        // other one far from the origin
+        const vec3 x    = norm( vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( 1, 2 ) ) );
+        const vec3 y    = norm( cross( x, vec3( 1, 0, 0 ) ) );
+        const vec3 z    = cross( x, y );
+        const vec3 away = vec3( 300, -200, 100 ) * fp64( turn % 2 );
+        uint32     n    = 0;
+        for( uint32 k = 0; k < sides; ++k ) {
+          const sincos_res64 w   = sin_cos( 2 * 3.141592653589793 * k / sides );
+          const vec3         rim = away + x * w.cos + y * w.sin;
+          points[n++]            = rim + z * 0.3;
+          points[n++]            = rim - z * 0.3;
+        }
+        for( uint32 k = 0; k < 100; ++k ) {
+          const vec3 on = x * rng.drand( -0.6, 0.6 ) + y * rng.drand( -0.6, 0.6 );
+          points[n++]   = away + on + z * ( k % 2 != 0 ? 0.3 : -0.3 );
+        }
+        quickhull_options qh;
+        qh.measure_error = true;
+        const fp64 e     = make_hull_data_reported( points, n, a, s, qh ).report.error;
+        most             = e > most ? e : most;
+      }
+      CHECK( most < 1e-11 );
+    }
+
     TEST_CASE( "hull: the angle merge joins polygons and keeps the hull" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
