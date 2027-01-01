@@ -47406,9 +47406,8 @@ namespace styx {
       inline local_feature_res local_feature( const shape_core &c, const vec3 &d, vec3 *out ) {
         const shape_params &p = c.params;
         local_feature_res   r;
-        r.count  = 1;
+        r.count  = 0;
         r.normal = vec3( 0, 0, 0 );
-        out[0]   = core_support( c, d );
         switch( c.type ) {
           case shape_point:
           case shape_ellipsoid:
@@ -47532,6 +47531,10 @@ namespace styx {
               r.count      = 2;
             }
           } break;
+        }
+        if( r.count == 0 ) { // no face or edge faces d: the support point
+          out[0]  = core_support( c, d );
+          r.count = 1;
         }
         return r;
       }
