@@ -5286,6 +5286,15 @@ namespace styx {
       }
       inline usize home_slot( uint32 tag, usize mask ) { return usize( tag >> 1 ) & mask; }
 
+      // The first empty slot on a tag's way, for a key that the table doesn't have.
+      inline usize empty_slot( const slot_table &t, uint32 tag ) {
+        usize i = home_slot( tag, t.mask );
+        while( t.slots[i] != 0 ) {
+          i = ( i + 1 ) & t.mask;
+        }
+        return i;
+      }
+
       // Whether one more slot can be used without passing 3/4 full.
       inline bool slots_have_room( const slot_table &t ) {
         return t.slots != nullptr && ( t.used + 1 ) * 4 <= ( t.mask + 1 ) * 3;
@@ -5311,11 +5320,7 @@ namespace styx {
           for( usize i = 0; i <= old.mask; ++i ) {
             const uint64 s = old.slots[i];
             if( ( s & 1u ) != 0 ) {
-              usize j = home_slot( uint32( s ), t.mask );
-              while( t.slots[j] != 0 ) {
-                j = ( j + 1 ) & t.mask;
-              }
-              t.slots[j] = s;
+              t.slots[empty_slot( t, uint32( s ) )] = s;
               ++t.used;
             }
           }
@@ -6260,16 +6265,19 @@ namespace styx {
     template <class K, class V, usize E>
     typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::slot_for( const K &k ) {
       check();
+      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
+      probe        p   = { 0, 0, false };
       if( table_.slots == nullptr ) {
         resets_ = arena_.reset_count();
+      } else {
+        p = find_slot( k, tag );
+        if( p.found ) {
+          return insert_res{ &at( p.index ).value, false };
+        }
       }
       if( !helpers::slots_have_room( table_ ) ) {
         table_ = helpers::rebuild_slots( arena_, table_, count, &bytes );
-      }
-      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
-      const probe  p   = find_slot( k, tag );
-      if( p.found ) {
-        return insert_res{ &at( p.index ).value, false };
+        p.slot = helpers::empty_slot( table_, tag );
       }
       const usize index = appended;
       if( index % E == 0 ) {

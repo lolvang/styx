@@ -256,6 +256,27 @@ namespace styx {
       CHECK( e.appended == 22 );
     }
 
+    TEST_CASE( "col_map_full_table_keeps_known_keys" ) {
+      mem::fixed_arena   a( 1 << 20 );
+      hash_map<int, int> m( a );
+      for( int i = 0; i < 12; ++i ) {
+        m.insert( i, i );
+      }
+      CHECK( m.slots_used() * 4 == m.slot_count() * 3 ); // the next new key rebuilds
+      const usize bytes = m.bytes;
+      for( int i = 0; i < 12; ++i ) {
+        const hash_map<int, int>::insert_res r = m.insert( i, -1 );
+        CHECK( !r.inserted );
+        CHECK( *r.value == i );
+        CHECK( m[i] == i );
+      }
+      CHECK( m.bytes == bytes ); // nothing was added, so nothing was built
+      CHECK( m.slot_count() == 16 );
+      CHECK( m.insert( 12, 12 ).inserted );
+      CHECK( m.slot_count() == 32 );
+      CHECK( *m.find( 12 ) == 12 );
+    }
+
     TEST_CASE( "col_map_move" ) {
       CHECK( !std::is_copy_constructible<hash_map<int, int>>::value );
       CHECK( std::is_nothrow_move_constructible<hash_map<int, int>>::value );

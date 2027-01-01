@@ -24,6 +24,15 @@ namespace styx {
       }
       inline usize home_slot( uint32 tag, usize mask ) { return usize( tag >> 1 ) & mask; }
 
+      // The first empty slot on a tag's way, for a key that the table doesn't have.
+      inline usize empty_slot( const slot_table &t, uint32 tag ) {
+        usize i = home_slot( tag, t.mask );
+        while( t.slots[i] != 0 ) {
+          i = ( i + 1 ) & t.mask;
+        }
+        return i;
+      }
+
       // Whether one more slot can be used without passing 3/4 full.
       inline bool slots_have_room( const slot_table &t ) {
         return t.slots != nullptr && ( t.used + 1 ) * 4 <= ( t.mask + 1 ) * 3;
@@ -49,11 +58,7 @@ namespace styx {
           for( usize i = 0; i <= old.mask; ++i ) {
             const uint64 s = old.slots[i];
             if( ( s & 1u ) != 0 ) {
-              usize j = home_slot( uint32( s ), t.mask );
-              while( t.slots[j] != 0 ) {
-                j = ( j + 1 ) & t.mask;
-              }
-              t.slots[j] = s;
+              t.slots[empty_slot( t, uint32( s ) )] = s;
               ++t.used;
             }
           }

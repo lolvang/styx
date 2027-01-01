@@ -168,16 +168,19 @@ namespace styx {
     template <class K, class V, usize E>
     typename hash_map<K, V, E>::insert_res hash_map<K, V, E>::slot_for( const K &k ) {
       check();
+      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
+      probe        p   = { 0, 0, false };
       if( table_.slots == nullptr ) {
         resets_ = arena_.reset_count();
+      } else {
+        p = find_slot( k, tag );
+        if( p.found ) {
+          return insert_res{ &at( p.index ).value, false };
+        }
       }
       if( !helpers::slots_have_room( table_ ) ) {
         table_ = helpers::rebuild_slots( arena_, table_, count, &bytes );
-      }
-      const uint32 tag = helpers::live_tag( key_hash<K>::of( k ) );
-      const probe  p   = find_slot( k, tag );
-      if( p.found ) {
-        return insert_res{ &at( p.index ).value, false };
+        p.slot = helpers::empty_slot( table_, tag );
       }
       const usize index = appended;
       if( index % E == 0 ) {
