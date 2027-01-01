@@ -35,8 +35,7 @@ namespace styx {
   // clang-format on
 
   inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-    __m256 r01 = _mm256_and_ps( avx::m3f_from_rows( r0.s, r1.s ), avx::m3f_mask_xyz() );
-    avx::m3f_store( *this, r01, helpers::keep_xyz_ps( r2.s ) );
+    avx::m3f_store( *this, avx::m3f_from_rows( r0.s, r1.s ), r2.s ); // a vec3f's w is +0
   }
 
   inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {

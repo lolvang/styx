@@ -27,9 +27,9 @@ namespace styx {
   // clang-format on
 
   inline mat3::mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 ) {
-    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xyz_pd() );
-    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xyz_pd() );
-    _r[2].s = _mm256_and_pd( r2.s, avx::mask_xyz_pd() );
+    _r[0].s = r0.s; // a vec3's w is +0
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
   }
 
   inline mat3::mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {

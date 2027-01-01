@@ -26,9 +26,9 @@ namespace styx {
   // clang-format on
 
   inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-    _r[0].s = _mm_and_ps( r0.s, helpers::mask_xyz_ps() );
-    _r[1].s = _mm_and_ps( r1.s, helpers::mask_xyz_ps() );
-    _r[2].s = _mm_and_ps( r2.s, helpers::mask_xyz_ps() );
+    _r[0].s = r0.s; // a vec3f's w is +0
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
   }
 
   inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {

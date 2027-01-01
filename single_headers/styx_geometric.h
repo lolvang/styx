@@ -12420,8 +12420,7 @@ namespace styx {
   // clang-format on
 
   inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-    __m256 r01 = _mm256_and_ps( avx::m3f_from_rows( r0.s, r1.s ), avx::m3f_mask_xyz() );
-    avx::m3f_store( *this, r01, helpers::keep_xyz_ps( r2.s ) );
+    avx::m3f_store( *this, avx::m3f_from_rows( r0.s, r1.s ), r2.s ); // a vec3f's w is +0
   }
 
   inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
@@ -14788,9 +14787,9 @@ namespace styx {
   // clang-format on
 
   inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-    _r[0].s = _mm_and_ps( r0.s, helpers::mask_xyz_ps() );
-    _r[1].s = _mm_and_ps( r1.s, helpers::mask_xyz_ps() );
-    _r[2].s = _mm_and_ps( r2.s, helpers::mask_xyz_ps() );
+    _r[0].s = r0.s; // a vec3f's w is +0
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
   }
 
   inline mat3f::mat3f( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {
@@ -17500,9 +17499,9 @@ namespace styx {
   // clang-format on
 
   inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-    _r[0].s = neon::keep_xyz_f32( r0.s );
-    _r[1].s = neon::keep_xyz_f32( r1.s );
-    _r[2].s = neon::keep_xyz_f32( r2.s );
+    _r[0].s = r0.s; // a vec3f's w is +0
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
   }
   inline mat3f::mat3f( const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2 ) {
     _r[0].s = neon::keep_xyz_f32( r0 );
@@ -20341,9 +20340,9 @@ namespace styx {
   // clang-format on
 
   inline mat3::mat3( const vec3 &r0, const vec3 &r1, const vec3 &r2 ) {
-    _r[0].s = _mm256_and_pd( r0.s, avx::mask_xyz_pd() );
-    _r[1].s = _mm256_and_pd( r1.s, avx::mask_xyz_pd() );
-    _r[2].s = _mm256_and_pd( r2.s, avx::mask_xyz_pd() );
+    _r[0].s = r0.s; // a vec3's w is +0
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
   }
 
   inline mat3::mat3( const __m128 &r0, const __m128 &r1, const __m128 &r2 ) {

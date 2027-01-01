@@ -46,9 +46,9 @@ namespace styx {
   // clang-format on
 
   inline mat3f::mat3f( const vec3f &r0, const vec3f &r1, const vec3f &r2 ) {
-    _r[0].s = neon::keep_xyz_f32( r0.s );
-    _r[1].s = neon::keep_xyz_f32( r1.s );
-    _r[2].s = neon::keep_xyz_f32( r2.s );
+    _r[0].s = r0.s; // a vec3f's w is +0
+    _r[1].s = r1.s;
+    _r[2].s = r2.s;
   }
   inline mat3f::mat3f( const float32x4_t &r0, const float32x4_t &r1, const float32x4_t &r2 ) {
     _r[0].s = neon::keep_xyz_f32( r0 );
