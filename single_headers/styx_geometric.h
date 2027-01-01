@@ -30489,6 +30489,11 @@ namespace styx {
         const usize block = 64;
         fp64        hi[Pairs], lo[Pairs];
         usize       hi_at[Pairs], lo_at[Pairs];
+        for( int k = 0; k < Pairs; ++k ) {
+          hi[k]    = -HUGE_VAL;
+          lo[k]    = HUGE_VAL;
+          hi_at[k] = lo_at[k] = 0;
+        }
         for( usize b = 0; b < n; b += block ) {
           const usize e = b + block < n ? b + block : n;
           lanes::reg  bh[Pairs], bl[Pairs];
@@ -30511,19 +30516,12 @@ namespace styx {
             }
           }
           for( int k = 0; k < Pairs; ++k ) {
-            fp64 t[lanes::width], u[lanes::width];
-            lanes::store( t, bh[k] );
-            lanes::store( u, bl[k] );
-            fp64 h = t[0], l = u[0];
-            for( usize j = 1; j < lanes::width; ++j ) {
-              h = t[j] > h ? t[j] : h;
-              l = u[j] < l ? u[j] : l;
-            }
-            const bool first = b == 0;
-            hi_at[k]         = first || h > hi[k] ? b : hi_at[k];
-            hi[k]            = first || h > hi[k] ? h : hi[k];
-            lo_at[k]         = first || l < lo[k] ? b : lo_at[k];
-            lo[k]            = first || l < lo[k] ? l : lo[k];
+            const fp64 h = lanes::first( lanes::hmax( bh[k] ) );
+            const fp64 l = lanes::first( lanes::hmin( bl[k] ) );
+            hi_at[k]     = h > hi[k] ? b : hi_at[k];
+            hi[k]        = h > hi[k] ? h : hi[k];
+            lo_at[k]     = l < lo[k] ? b : lo_at[k];
+            lo[k]        = l < lo[k] ? l : lo[k];
           }
         }
         direction_extremes_res r;
