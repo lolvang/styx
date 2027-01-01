@@ -37167,7 +37167,7 @@ namespace styx {
 
         gjk_vertex s[4];
         uint32     count      = 1;
-        gjk_sub    sub        = gjk_one( 0 );
+        gjk_sub    sub        = gjk_one( 0 ); // only its weights count: s holds its vertices
         vec3       v          = seed[0].w;
         bool       deep_start = false; // the seed already holds the origin
         s[0]                  = seed[0];
@@ -37191,8 +37191,7 @@ namespace styx {
           count               = start.count;
           sub                 = start;
           for( uint32 k = 0; k < count; ++k ) {
-            s[k]         = u[start.index[k]];
-            sub.index[k] = k;
+            s[k] = u[start.index[k]];
           }
           deep_start = count == 4;
         }
@@ -37253,18 +37252,11 @@ namespace styx {
           }
 
           // The new simplex: the vertices the closest point needs, with the new one.
-          gjk_vertex t[4];
-          for( uint32 k = 0; k < count; ++k ) {
-            t[k] = s[k];
-          }
-          t[count]           = n;
-          const gjk_sub next = gjk_closest( t, count + 1 );
-          const vec3    nv   = gjk_point( t, next );
+          s[count]           = n;
+          const gjk_sub next = gjk_closest( s, count + 1 );
+          const vec3    nv   = gjk_point( s, next );
           const fp64    nvv  = dot( nv, nv );
           if( next.count == 4 ) {
-            for( uint32 k = 0; k < 4; ++k ) {
-              s[k] = t[k];
-            }
             count         = 4;
             sub           = next;
             run.deep      = true;
@@ -37275,20 +37267,15 @@ namespace styx {
             run.intersect = vv <= rr;
             break; // rounding stopped the progress: keep the last simplex
           }
-          for( uint32 k = 0; k < next.count; ++k ) {
-            s[k] = t[next.index[k]];
-          }
           count   = next.count;
           sub     = next;
           v       = nv;
           vv      = nvv;
           largest = 0;
           for( uint32 k = 0; k < count; ++k ) {
+            s[k]          = s[next.index[k]]; // the indices rise, so none is overwritten too soon
             const fp64 ww = dot( s[k].w, s[k].w );
             largest       = ww > largest ? ww : largest;
-          }
-          for( uint32 k = 0; k < count; ++k ) {
-            sub.index[k] = k;
           }
         }
 
