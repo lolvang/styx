@@ -69921,10 +69921,33 @@ namespace styx {
         return whole ? status : storing_damaged;
       }
 
-      // The load of bytes that were looked through before.
+      // What stored bytes hold, after looking through all of them. The header counts only when they
+      // are ok.
+      struct bytes_seen {
+        storing_status status;
+        stored_header  h;
+      };
+      inline bytes_seen look_through(
+        col::slice<const uint8> bytes, const geometric::hulls_by_name &hulls
+      ) {
+        bytes_seen seen{ storing_damaged, {} };
+        if( bytes.count < header_size ) {
+          return seen;
+        }
+        mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
+        pass_header( s, seen.h );
+        if(
+          seen.h.mark == stored_mark && seen.h.version == stored_version &&
+          seen.h.size == bytes.count && seen.h.sum == sum_of_stored( bytes.data, bytes.count )
+        ) {
+          seen.status = check_stored( bytes, seen.h, hulls );
+        }
+        return seen;
+      }
+
+      // The load of bytes that were looked through before. The hulls stay in use until it is done.
       inline body_load begin_load(
-        col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
-        mem::arena_ref memory
+        col::slice<const uint8> bytes, const geometric::hulls_by_name &hulls, mem::arena_ref memory
       ) {
         stored_header    h;
         mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
@@ -69936,7 +69959,7 @@ namespace styx {
         l.loaded = 0;
         l.bytes  = bytes;
         l.at     = header_size;
-        l.hulls  = geometric::sort_by_name( hulls, memory );
+        l.hulls  = hulls;
         l.origin = stored_origin{ vec3( 0, 0, 0 ), { h.cell[0], h.cell[1], h.cell[2] } };
         l.ids    = memory.push_array<body_id>( h.bodies );
         return l;
@@ -70125,22 +70148,14 @@ namespace styx {
         { { nullptr, 0 } },
         { vec3( 0, 0, 0 ), { 0, 0, 0 } }
       };
-      if( bytes.count < helpers::header_size ) {
-        return l;
+      const usize                    mark  = memory.pos();
+      const geometric::hulls_by_name named = geometric::sort_by_name( hulls, memory );
+      l.status                             = helpers::look_through( bytes, named ).status;
+      if( l.status == storing_ok ) {
+        return helpers::begin_load( bytes, named, memory );
       }
-      helpers::stored_header h;
-      mem::byte_stream       s = mem::read_stream( bytes.data, bytes.count );
-      helpers::pass_header( s, h );
-      if(
-        h.mark != helpers::stored_mark || h.version != helpers::stored_version ||
-        h.size != bytes.count || h.sum != helpers::sum_of_stored( bytes.data, bytes.count )
-      ) {
-        return l;
-      }
-      const usize mark = memory.pos();
-      l.status = helpers::check_stored( bytes, h, geometric::sort_by_name( hulls, memory ) );
       memory.pop( memory.pos() - mark );
-      return l.status == storing_ok ? helpers::begin_load( bytes, hulls, memory ) : l;
+      return l;
     }
 
     inline bool load_some(
@@ -70631,17 +70646,18 @@ namespace styx {
         col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
         mem::arena_ref scratch
       ) {
-        blocks_seen seen{ storing_ok, 0, 0 };
+        blocks_seen                    seen{ storing_ok, 0, 0 };
+        const usize                    mark  = scratch.pos();
+        const geometric::hulls_by_name named = geometric::sort_by_name( hulls, scratch );
         for( usize at = 0; at < bytes.count && seen.status == storing_ok; ) {
-          const usize                   mark = scratch.pos();
-          const col::slice<const uint8> b    = block_at( bytes, at );
-          const body_load               l    = start_load( b, hulls, scratch );
-          seen.status                        = l.status;
-          seen.bodies += l.bodies;
-          seen.joints += l.joints;
+          const col::slice<const uint8> b = block_at( bytes, at );
+          const bytes_seen              l = look_through( b, named );
+          seen.status                     = l.status;
+          seen.bodies += l.h.bodies;
+          seen.joints += l.h.joints;
           at += b.count;
-          scratch.pop( scratch.pos() - mark );
         }
+        scratch.pop( scratch.pos() - mark );
         return seen;
       }
 
@@ -70729,8 +70745,8 @@ namespace styx {
             }
             const col::slice<const uint8> b = block_at( g.now.bytes, g.next_block );
             g.mark                          = g.memory.pos();
-            g.block                         = begin_load( b, hulls, g.memory );
-            const int64 *cell               = g.block.origin.cell;
+            g.block = begin_load( b, geometric::sort_by_name( hulls, g.memory ), g.memory );
+            const int64 *cell = g.block.origin.cell;
             g.block.origin.at = place_centre( g, place_id{ cell[0], cell[1], cell[2] } );
             g.in_block        = true;
             g.next_block += b.count;

@@ -68,22 +68,14 @@ namespace styx {
         { { nullptr, 0 } },
         { vec3( 0, 0, 0 ), { 0, 0, 0 } }
       };
-      if( bytes.count < helpers::header_size ) {
-        return l;
+      const usize                    mark  = memory.pos();
+      const geometric::hulls_by_name named = geometric::sort_by_name( hulls, memory );
+      l.status                             = helpers::look_through( bytes, named ).status;
+      if( l.status == storing_ok ) {
+        return helpers::begin_load( bytes, named, memory );
       }
-      helpers::stored_header h;
-      mem::byte_stream       s = mem::read_stream( bytes.data, bytes.count );
-      helpers::pass_header( s, h );
-      if(
-        h.mark != helpers::stored_mark || h.version != helpers::stored_version ||
-        h.size != bytes.count || h.sum != helpers::sum_of_stored( bytes.data, bytes.count )
-      ) {
-        return l;
-      }
-      const usize mark = memory.pos();
-      l.status = helpers::check_stored( bytes, h, geometric::sort_by_name( hulls, memory ) );
       memory.pop( memory.pos() - mark );
-      return l.status == storing_ok ? helpers::begin_load( bytes, hulls, memory ) : l;
+      return l;
     }
 
     inline bool load_some(

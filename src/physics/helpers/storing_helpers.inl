@@ -410,10 +410,33 @@ namespace styx {
         return whole ? status : storing_damaged;
       }
 
-      // The load of bytes that were looked through before.
+      // What stored bytes hold, after looking through all of them. The header counts only when they
+      // are ok.
+      struct bytes_seen {
+        storing_status status;
+        stored_header  h;
+      };
+      inline bytes_seen look_through(
+        col::slice<const uint8> bytes, const geometric::hulls_by_name &hulls
+      ) {
+        bytes_seen seen{ storing_damaged, {} };
+        if( bytes.count < header_size ) {
+          return seen;
+        }
+        mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
+        pass_header( s, seen.h );
+        if(
+          seen.h.mark == stored_mark && seen.h.version == stored_version &&
+          seen.h.size == bytes.count && seen.h.sum == sum_of_stored( bytes.data, bytes.count )
+        ) {
+          seen.status = check_stored( bytes, seen.h, hulls );
+        }
+        return seen;
+      }
+
+      // The load of bytes that were looked through before. The hulls stay in use until it is done.
       inline body_load begin_load(
-        col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
-        mem::arena_ref memory
+        col::slice<const uint8> bytes, const geometric::hulls_by_name &hulls, mem::arena_ref memory
       ) {
         stored_header    h;
         mem::byte_stream s = mem::read_stream( bytes.data, bytes.count );
@@ -425,7 +448,7 @@ namespace styx {
         l.loaded = 0;
         l.bytes  = bytes;
         l.at     = header_size;
-        l.hulls  = geometric::sort_by_name( hulls, memory );
+        l.hulls  = hulls;
         l.origin = stored_origin{ vec3( 0, 0, 0 ), { h.cell[0], h.cell[1], h.cell[2] } };
         l.ids    = memory.push_array<body_id>( h.bodies );
         return l;

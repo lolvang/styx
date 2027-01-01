@@ -260,17 +260,18 @@ namespace styx {
         col::slice<const uint8> bytes, col::slice<const geometric::named_hull> hulls,
         mem::arena_ref scratch
       ) {
-        blocks_seen seen{ storing_ok, 0, 0 };
+        blocks_seen                    seen{ storing_ok, 0, 0 };
+        const usize                    mark  = scratch.pos();
+        const geometric::hulls_by_name named = geometric::sort_by_name( hulls, scratch );
         for( usize at = 0; at < bytes.count && seen.status == storing_ok; ) {
-          const usize                   mark = scratch.pos();
-          const col::slice<const uint8> b    = block_at( bytes, at );
-          const body_load               l    = start_load( b, hulls, scratch );
-          seen.status                        = l.status;
-          seen.bodies += l.bodies;
-          seen.joints += l.joints;
+          const col::slice<const uint8> b = block_at( bytes, at );
+          const bytes_seen              l = look_through( b, named );
+          seen.status                     = l.status;
+          seen.bodies += l.h.bodies;
+          seen.joints += l.h.joints;
           at += b.count;
-          scratch.pop( scratch.pos() - mark );
         }
+        scratch.pop( scratch.pos() - mark );
         return seen;
       }
 
@@ -358,8 +359,8 @@ namespace styx {
             }
             const col::slice<const uint8> b = block_at( g.now.bytes, g.next_block );
             g.mark                          = g.memory.pos();
-            g.block                         = begin_load( b, hulls, g.memory );
-            const int64 *cell               = g.block.origin.cell;
+            g.block = begin_load( b, geometric::sort_by_name( hulls, g.memory ), g.memory );
+            const int64 *cell = g.block.origin.cell;
             g.block.origin.at = place_centre( g, place_id{ cell[0], cell[1], cell[2] } );
             g.in_block        = true;
             g.next_block += b.count;
