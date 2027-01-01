@@ -167,7 +167,7 @@ namespace styx {
             const uint32 j  = i + 1 < n ? i + 1 : 0;
             const fp64   du = p[j].x - p[i].x, dv = p[j].y - p[i].y;
             const fp64   cr = o * ( du * ( v - p[i].y ) - dv * ( u - p[i].x ) );
-            in              = cr >= -tol * std::sqrt( du * du + dv * dv );
+            in              = cr >= 0 || cr * cr <= tol * tol * ( du * du + dv * dv );
           }
           if( in ) {
             return true;

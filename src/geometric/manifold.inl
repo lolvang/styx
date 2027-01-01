@@ -318,7 +318,8 @@ namespace styx {
           }
           bool same = false;
           for( uint32 j = 0; j < kept; ++j ) {
-            same = same || len( pts[j].point_b - ( pb_core + n * rb ) ) <= tol;
+            const vec3 off = pts[j].point_b - ( pb_core + n * rb );
+            same           = same || dot( off, off ) <= tol * tol;
           }
           if( same ) {
             continue;
