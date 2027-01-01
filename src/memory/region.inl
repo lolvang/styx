@@ -61,10 +61,6 @@ namespace styx {
         for( uint32 i = 0; i < region_root_count; ++i ) {
           h->roots[i] = nullptr;
         }
-        arena_state *s = region_states( h );
-        for( uint32 i = 0; i < max_arenas; ++i ) {
-          s[i] = empty_state();
-        }
         return h;
       }
 
