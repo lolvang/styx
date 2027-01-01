@@ -154,6 +154,7 @@ namespace styx {
       STYX_LAYOUT_TYPE( h, combined_shape );
       STYX_LAYOUT_FIELD( h, combined_shape, parts );
       STYX_LAYOUT_FIELD( h, combined_shape, bounds );
+      STYX_LAYOUT_FIELD( h, combined_shape, boxes );
       STYX_LAYOUT_FIELD( h, combined_shape, nodes );
       STYX_LAYOUT_FIELD( h, combined_shape, count );
       STYX_LAYOUT_FIELD( h, combined_shape, node_count );

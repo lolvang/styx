@@ -97,6 +97,8 @@ namespace styx {
             const shape    p   = part_of( c, i );
             const axis_box own = box_of( p );
             wrong += !holds( rounded_out( grown( box, 1e-9 ) ), own );
+            const axis_box at_rest = box_of( vec3( 0, 0, 0 ), quat::identity(), s.parts[i].core );
+            wrong += s.boxes[i].lower != at_rest.lower || s.boxes[i].upper != at_rest.upper;
             for( uint32 k = 0; k < 10; ++k ) {
               const fp64 away = len( support( p, random_point( rng, 1 ) ) - c.position );
               wrong += away > s.bounds[i] + 1e-12 || s.bounds[i] > s.bound;

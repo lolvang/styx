@@ -50947,6 +50947,7 @@ namespace styx {
     struct combined_shape {
       const shape    *parts;
       const fp64     *bounds; // per part: none of its points is further from the origin
+      const axis_box *boxes;  // per part: its box in the part's own space
       const box_node *nodes;  // a tree of the parts' boxes: the root first, each before those below
                               // it. A child is a node, or box_leaf | a part's number
       uint32          count, node_count;
@@ -50974,7 +50975,7 @@ namespace styx {
     // same. The parts must be convex. The mass of a rounded hull is shape_mass_estimate's. Parts
     // without any volume count by where their boxes are, and the whole then has none.
     //
-    // The hulls stay the caller's: only the parts are copied. Takes sizeof( shape ) + 8 bytes per
+    // The hulls stay the caller's: only the parts are copied. Takes sizeof( shape ) + 56 bytes per
     // part from `out`, at most 224 more for each, and sizeof( combined_shape ). Scratch holds up
     // to 260 bytes per part and is given back. About 0.1 us per part.
     shape make_combined(
@@ -51299,12 +51300,12 @@ namespace styx {
         return box_of( vec3( 0, 0, 0 ), quat::identity(), core );
       }
 
-      // The convex shape b, in a's space, is looked for among a's parts.
+      // The convex shape b, in a's space, is looked for among a's parts. own: b's own_box.
       inline void find_near_shape(
-        const combined_shape &a, const shape &b, const part_ways &ways, fp64 reach, slot_list &out
+        const combined_shape &a, const shape &b, const axis_box &own, const part_ways &ways,
+        fp64 reach, slot_list &out
       ) {
-        const part_search s =
-          search_for( b.position, b.rotation, box_of( b ), own_box( b.core ), ways, reach );
+        const part_search s = search_for( b.position, b.rotation, box_of( b ), own, ways, reach );
         find_in_parts( a, s, out );
       }
 
@@ -52589,6 +52590,7 @@ namespace styx {
       combined_shape    &c       = *out.push_array<combined_shape>( 1 );
       shape             *own     = out.push_array<shape>( count );
       fp64              *far_out = out.push_array<fp64>( count );
+      axis_box          *own_box = out.push_array<axis_box>( count );
       axis_box          *boxes   = scratch.push_array<axis_box>( count );
       helpers::part_tree t;
       t.boxes = boxes;
@@ -52605,6 +52607,7 @@ namespace styx {
         boxes[i]   = box_of( own[i] );
         t.index[i] = i;
         c.box      = i == 0 ? boxes[i] : joined( c.box, boxes[i] );
+        own_box[i] = helpers::own_box( own[i].core );
         far_out[i] = len( own[i].position ) + bound_of( own[i].core );
         c.bound    = std::fmax( c.bound, far_out[i] );
       }
@@ -52615,6 +52618,7 @@ namespace styx {
       out.pop( ( room - t.count ) * sizeof( box_node ) );
       c.parts        = own;
       c.bounds       = far_out;
+      c.boxes        = own_box;
       c.nodes        = t.nodes;
       c.count        = count;
       c.node_count   = t.count;
@@ -52631,8 +52635,8 @@ namespace styx {
     ) {
       slot_list found = no_slots( arena );
       helpers::find_near_shape(
-        combined_of( a.core ), helpers::seen_from( a, b ), helpers::ways_of( r, a.rotation ),
-        r.reach + a.core.radius, found
+        combined_of( a.core ), helpers::seen_from( a, b ), helpers::own_box( b.core ),
+        helpers::ways_of( r, a.rotation ), r.reach + a.core.radius, found
       );
       algo::quick_sort( found.data, found.count, helpers::by_number() );
       arena
@@ -52679,7 +52683,9 @@ namespace styx {
         const uint32 part = near_b.data[i];
         const usize  from = found.count;
         helpers::find_near_shape(
-          combined_of( a.core ), part_of( bs, part ), in_a, r.reach + a.core.radius, found
+          combined_of( a.core ), part_of( bs, part ),
+          grown( combined_of( b.core ).boxes[part], b.core.radius ), in_a, r.reach + a.core.radius,
+          found
         );
         const usize more = found.count - from;
         for( usize k = 0; k < more; k += 8 ) { // as many again
@@ -54260,6 +54266,7 @@ namespace styx {
       STYX_LAYOUT_TYPE( h, combined_shape );
       STYX_LAYOUT_FIELD( h, combined_shape, parts );
       STYX_LAYOUT_FIELD( h, combined_shape, bounds );
+      STYX_LAYOUT_FIELD( h, combined_shape, boxes );
       STYX_LAYOUT_FIELD( h, combined_shape, nodes );
       STYX_LAYOUT_FIELD( h, combined_shape, count );
       STYX_LAYOUT_FIELD( h, combined_shape, node_count );

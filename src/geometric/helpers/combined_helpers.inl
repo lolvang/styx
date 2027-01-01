@@ -284,12 +284,12 @@ namespace styx {
         return box_of( vec3( 0, 0, 0 ), quat::identity(), core );
       }
 
-      // The convex shape b, in a's space, is looked for among a's parts.
+      // The convex shape b, in a's space, is looked for among a's parts. own: b's own_box.
       inline void find_near_shape(
-        const combined_shape &a, const shape &b, const part_ways &ways, fp64 reach, slot_list &out
+        const combined_shape &a, const shape &b, const axis_box &own, const part_ways &ways,
+        fp64 reach, slot_list &out
       ) {
-        const part_search s =
-          search_for( b.position, b.rotation, box_of( b ), own_box( b.core ), ways, reach );
+        const part_search s = search_for( b.position, b.rotation, box_of( b ), own, ways, reach );
         find_in_parts( a, s, out );
       }
 

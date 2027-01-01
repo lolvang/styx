@@ -33,6 +33,7 @@ namespace styx {
       combined_shape    &c       = *out.push_array<combined_shape>( 1 );
       shape             *own     = out.push_array<shape>( count );
       fp64              *far_out = out.push_array<fp64>( count );
+      axis_box          *own_box = out.push_array<axis_box>( count );
       axis_box          *boxes   = scratch.push_array<axis_box>( count );
       helpers::part_tree t;
       t.boxes = boxes;
@@ -49,6 +50,7 @@ namespace styx {
         boxes[i]   = box_of( own[i] );
         t.index[i] = i;
         c.box      = i == 0 ? boxes[i] : joined( c.box, boxes[i] );
+        own_box[i] = helpers::own_box( own[i].core );
         far_out[i] = len( own[i].position ) + bound_of( own[i].core );
         c.bound    = std::fmax( c.bound, far_out[i] );
       }
@@ -59,6 +61,7 @@ namespace styx {
       out.pop( ( room - t.count ) * sizeof( box_node ) );
       c.parts        = own;
       c.bounds       = far_out;
+      c.boxes        = own_box;
       c.nodes        = t.nodes;
       c.count        = count;
       c.node_count   = t.count;
@@ -75,8 +78,8 @@ namespace styx {
     ) {
       slot_list found = no_slots( arena );
       helpers::find_near_shape(
-        combined_of( a.core ), helpers::seen_from( a, b ), helpers::ways_of( r, a.rotation ),
-        r.reach + a.core.radius, found
+        combined_of( a.core ), helpers::seen_from( a, b ), helpers::own_box( b.core ),
+        helpers::ways_of( r, a.rotation ), r.reach + a.core.radius, found
       );
       algo::quick_sort( found.data, found.count, helpers::by_number() );
       arena
@@ -123,7 +126,9 @@ namespace styx {
         const uint32 part = near_b.data[i];
         const usize  from = found.count;
         helpers::find_near_shape(
-          combined_of( a.core ), part_of( bs, part ), in_a, r.reach + a.core.radius, found
+          combined_of( a.core ), part_of( bs, part ),
+          grown( combined_of( b.core ).boxes[part], b.core.radius ), in_a, r.reach + a.core.radius,
+          found
         );
         const usize more = found.count - from;
         for( usize k = 0; k < more; k += 8 ) { // as many again

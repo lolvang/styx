@@ -39,6 +39,7 @@ namespace styx {
     struct combined_shape {
       const shape    *parts;
       const fp64     *bounds; // per part: none of its points is further from the origin
+      const axis_box *boxes;  // per part: its box in the part's own space
       const box_node *nodes;  // a tree of the parts' boxes: the root first, each before those below
                               // it. A child is a node, or box_leaf | a part's number
       uint32          count, node_count;
@@ -66,7 +67,7 @@ namespace styx {
     // same. The parts must be convex. The mass of a rounded hull is shape_mass_estimate's. Parts
     // without any volume count by where their boxes are, and the whole then has none.
     //
-    // The hulls stay the caller's: only the parts are copied. Takes sizeof( shape ) + 8 bytes per
+    // The hulls stay the caller's: only the parts are copied. Takes sizeof( shape ) + 56 bytes per
     // part from `out`, at most 224 more for each, and sizeof( combined_shape ). Scratch holds up
     // to 260 bytes per part and is given back. About 0.1 us per part.
     shape make_combined(
