@@ -1515,7 +1515,7 @@ namespace styx {
       // and normals in scratch; the neighbours, face edges and corners across straight into out;
       // then the rounding as hull_round_lean, sharing them. The same hull as converting
       // hull_form_lean's, bit for bit. wide is the fp64 hull (in scratch, the adjacency the fp32
-      // hull's), for the error measures until the caller gives the scratch back.
+      // hull's), for the reports until the caller gives the scratch back.
       struct hull_leanf_written {
         const hull_dataf *hull;
         const hull_data  *wide;
@@ -4521,10 +4521,9 @@ namespace styx {
       // the polar hull (vertices normal / offset, neighbours across the hull's edges), so a climb
       // over neighbouring faces finds it. It starts from the face found for the middle of q's cell
       // in a cube map of directions, and points within the smallest offset of the centre skip it.
-      // A point on the hull can stand a rounding above its face and count as outside. Where a
-      // lean hull has split that face, the climb may end at any piece in the plane, and the
-      // search might not see the others as below the point. So a point is outside only when it
-      // is above by more than rounding, and then it is above all of them.
+      // A point is outside only when it is above by more than rounding. The faces must be whole:
+      // the pieces of a split one tie for any point, so the climb could stop at one while a face
+      // beyond the others is further up.
       // A point outside is nearest to a face whose plane it lies above, and those faces are
       // connected and hold the exit face, so a search from it over faces above gives the distance.
       // A flat hull, a segment and a point are measured to themselves.
@@ -4646,53 +4645,6 @@ namespace styx {
           h.face_count, h.dimension, h.centroid
         };
         return hull_error( v, points, n, scratch );
-      }
-
-      inline fp64 hull_error_polygons(
-        const polygon_hull &h, const vec3 &centroid, const vec3 *points, usize n,
-        mem::arena_ref scratch
-      ) {
-        // The error view reads vec3 normals: gathered in scratch, given back after.
-        const usize mark    = scratch.pos();
-        vec3             *normals = scratch.push_array<vec3>( h.face_count );
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          normals[f] = vec3( h.nx[f], h.ny[f], h.nz[f] );
-        }
-        const hull_error_view v = { h.x,
-                                    h.y,
-                                    h.z,
-                                    normals,
-                                    h.face_first,
-                                    h.face_vertices,
-                                    h.vertex_count,
-                                    h.face_count,
-                                    h.dimension,
-                                    centroid };
-        const fp64            e = hull_error( v, points, n, scratch );
-        scratch.pop( scratch.pos() - mark );
-        return e;
-      }
-
-      // The lean hull's faces are walked into corner lists in scratch first, given back after.
-      inline fp64 hull_error_lean(
-        const hull_data &h, const vec3 &centroid, const vec3 *points, usize n,
-        mem::arena_ref scratch
-      ) {
-        const usize mark    = scratch.pos();
-        uint32           *first   = scratch.push_array<uint32>( usize( h.face_count ) + 1 );
-        uint32           *corners = scratch.push_array<uint32>(
-          usize( hull_face_corners( h ) ) + usize( h.vertex_count )
-        );
-        first[0] = 0;
-        for( uint32 f = 0; f < h.face_count; ++f ) {
-          first[f + 1] = first[f] + hull_face( h, f, corners + first[f] );
-        }
-        const hull_error_view v =
-          { h.x,          h.y,         h.z,     h.normals, first, corners, h.vertex_count,
-            h.face_count, h.dimension, centroid };
-        const fp64 r = hull_error( v, points, n, scratch );
-        scratch.pop( scratch.pos() - mark );
-        return r;
       }
 
       // ---- The plain build (quickhull_options::plain_points, hull.h) ---------------------------

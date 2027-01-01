@@ -1336,6 +1336,49 @@ namespace styx {
       CHECK( most < 1e-11 );
     }
 
+    TEST_CASE( "hull: a split face doesn't hide an error beyond it" ) {
+      // Points round the two ends of a turned cylinder: with a tolerance some are left out, past
+      // the sides but in the planes of the ends. The lean hull splits the ends and the polygon
+      // hull doesn't, and both are the same hull.
+      mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
+      mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );
+      xor_shift::Rng32   rng( 89 );
+      const uint32       n = 200;
+      vec3               points[n];
+      vec3f              narrow[n];
+      fp64               most = 0, least = 1, mostf = 0, most_sampled = 0;
+      for( int turn = 0; turn < 20; ++turn ) {
+        const vec3 x = norm( vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( 1, 2 ) ) );
+        const vec3 y = norm( cross( x, vec3( 1, 0, 0 ) ) );
+        const vec3 z = cross( x, y );
+        for( uint32 k = 0; k < n; ++k ) {
+          const sincos_res64 w = sin_cos( 2 * 3.141592653589793 * ( k / 2 ) / ( n / 2 ) );
+          points[k]            = x * w.cos + y * w.sin + z * ( k % 2 != 0 ? 1 : -1 );
+          narrow[k]            = vec3f( points[k] );
+        }
+        quickhull_options qh;
+        qh.measure_error  = true;
+        qh.tolerance      = 0.01;
+        const fp64 lean   = make_hull_data_reported( points, n, a, s, qh ).report.error;
+        const fp64 whole  = make_polygon_hull_reported( points, n, a, s, qh ).report.error;
+        most              = fmax( most, fabs( lean - whole ) );
+        least             = fmin( least, whole );
+        const fp64 leanf  = make_hull_dataf_reported( narrow, n, a, s, qh ).report.error;
+        const fp64 wholef = make_polygon_hullf_reported( narrow, n, a, s, qh ).report.error;
+        mostf             = fmax( mostf, fabs( leanf - wholef ) );
+        support_sample_options ss;
+        ss.measure_error  = true;
+        ss.quickhull      = qh;
+        const fp64 leans  = make_hull_data_reported( points, n, a, s, ss ).report.error;
+        const fp64 wholes = make_polygon_hull_reported( points, n, a, s, ss ).report.error;
+        most_sampled      = fmax( most_sampled, fabs( leans - wholes ) );
+      }
+      CHECK( least > 1e-4 );
+      CHECK( most < 1e-12 );
+      CHECK( mostf < 1e-12 );
+      CHECK( most_sampled < 1e-12 );
+    }
+
     TEST_CASE( "hull: the angle merge joins polygons and keeps the hull" ) {
       mem::growing_arena a( 1 << 20, 1 << 20, 1 << 28 );
       mem::growing_arena s( 1 << 20, 1 << 20, 1 << 28 );

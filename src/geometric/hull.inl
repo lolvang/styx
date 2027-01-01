@@ -75,13 +75,16 @@ namespace styx {
     namespace helpers {
       // A lean build in either precision. For fp64 lean is the hull and leanf null; for fp32
       // leanf is the hull and lean its fp64 copy in scratch (the vertices, normals and start
-      // table; the adjacency is the fp32 hull's), there for the error measures until the caller
-      // gives the scratch back. The builds below leave their scratch to the caller.
+      // table; the adjacency is the fp32 hull's), there for the reports until the caller gives
+      // the scratch back. `form`: what the hull was written from, in scratch, where it was kept.
+      // Its faces are whole, so the error is measured on it (hull_error). The builds below leave
+      // their scratch to the caller.
       struct hull_lean_built {
         const hull_data  *lean;
         const hull_dataf *leanf;
         vec3              centroid;
         hull_build_report report;
+        hull_form         form;
       };
 
       struct hull_polygons_built {
@@ -89,39 +92,40 @@ namespace styx {
         const polygon_hullf *polygonsf;
         vec3                 centroid;
         hull_build_report    report;
+        hull_form            form; // before the angle merge, which changes only the faces
       };
 
+      // `keep_form`: for the caller, who measures on it; it is kept for the measure here anyway.
       inline hull_lean_built hull_lean_quickhull(
         const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-        const quickhull_options &options, bool narrow
+        const quickhull_options &options, bool narrow, bool keep_form
       ) {
-        hull_lean_built r = { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+        hull_lean_built r =
+          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
         if( count == 0 ) {
           return r;
         }
         const hull_build_input in = hull_choose_input( points, count, options, scratch );
+        // the shared form in scratch and then the layout from it, or the layout at once
+        const bool     by_form = narrow || keep_form || options.measure_error;
+        const qh_build b =
+          quickhull( in.points, in.count, out, false, in.options, scratch, by_form );
         if( narrow ) {
-          // the shared form in scratch, then the fp32 layout from it
-          const qh_build b =
-            quickhull( in.points, in.count, out, false, in.options, scratch, true );
           const hull_leanf_written w = hull_form_leanf( b.hull.form, out, scratch );
           r.lean                     = w.wide;
           r.leanf                    = w.hull;
-          r.centroid                 = b.hull.form.centroid;
-          r.report.budget_reached    = b.hull.budget_reached;
-          r.report.build_points      = b.build_points;
         } else {
-          const qh_build b = quickhull( in.points, in.count, out, false, in.options, scratch );
-          r.lean           = b.hull.lean;
-          r.centroid       = b.hull.form.centroid;
-          r.report.budget_reached = b.hull.budget_reached;
-          r.report.build_points   = b.build_points;
+          r.lean = by_form ? hull_form_lean( b.hull.form, out, scratch ) : b.hull.lean;
         }
-        r.report.vertex_count = r.lean->vertex_count;
-        r.report.face_count   = r.lean->face_count;
-        r.report.dimension    = r.lean->dimension;
+        r.form                  = b.hull.form;
+        r.centroid              = b.hull.form.centroid;
+        r.report.budget_reached = b.hull.budget_reached;
+        r.report.build_points   = b.build_points;
+        r.report.vertex_count   = r.lean->vertex_count;
+        r.report.face_count     = r.lean->face_count;
+        r.report.dimension      = r.lean->dimension;
         if( options.measure_error ) {
-          r.report.error     = hull_error_lean( *r.lean, r.centroid, points, count, scratch );
+          r.report.error     = hull_error_form( r.form, points, count, scratch );
           r.report.overshoot = 0; // without a cover its vertices are input points
         }
         hull_cover_report( r.report, in.cover, options.measure_error, scratch );
@@ -132,7 +136,8 @@ namespace styx {
         const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const grid_hull_options &options, bool narrow
       ) {
-        hull_lean_built r = { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+        hull_lean_built r =
+          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
         if( count == 0 ) {
           return r;
         }
@@ -159,18 +164,19 @@ namespace styx {
         const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
         const support_sample_options &sample, bool narrow
       ) {
-        hull_lean_built r = { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+        hull_lean_built r =
+          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
         if( count == 0 ) {
           return r;
         }
         // the support points in scratch, then Quickhull's build of them
         const ss_points s = ss_sample( points, count, sample.steps, scratch );
         r                 = hull_lean_quickhull(
-          s.points, s.count, out, scratch, ss_build_options( sample ), narrow
+          s.points, s.count, out, scratch, ss_build_options( sample ), narrow, sample.measure_error
         );
         ss_report( r.report, count, s, sample );
         if( sample.measure_error ) {
-          r.report.error = hull_error_lean( *r.lean, r.centroid, points, count, scratch );
+          r.report.error = hull_error_form( r.form, points, count, scratch );
         }
         return r;
       }
@@ -180,15 +186,15 @@ namespace styx {
         const quickhull_options &options, bool narrow
       ) {
         hull_polygons_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
         if( count == 0 ) {
           return r;
         }
         const hull_build_input in = hull_choose_input( points, count, options, scratch );
         // The lean build up to the shared form, in scratch, then the layout into out.
         const qh_build b = quickhull( in.points, in.count, out, false, in.options, scratch, true );
-        // The angle merge, if asked, on the form; the error is measured on the form before it,
-        // since the merge changes only the faces, not the hull.
+        r.form           = b.hull.form;
+        // the angle merge, if asked, on the form
         const hull_form merged =
           options.merge_angle > 0 ?
             hull_form_merge(
@@ -205,7 +211,7 @@ namespace styx {
         }
         r.centroid = merged.centroid;
         if( options.measure_error ) {
-          r.report.error     = hull_error_form( b.hull.form, points, count, scratch );
+          r.report.error     = hull_error_form( r.form, points, count, scratch );
           r.report.overshoot = 0; // without a cover its vertices are input points
         }
         r.report.build_points   = b.build_points;
@@ -222,7 +228,7 @@ namespace styx {
         const grid_hull_options &options, bool narrow
       ) {
         hull_polygons_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
         if( count == 0 ) {
           return r;
         }
@@ -250,7 +256,7 @@ namespace styx {
         const support_sample_options &sample, bool narrow
       ) {
         hull_polygons_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
+          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
         if( count == 0 ) {
           return r;
         }
@@ -261,7 +267,7 @@ namespace styx {
         );
         ss_report( r.report, count, s, sample );
         if( sample.measure_error ) {
-          r.report.error = hull_error_polygons( *r.polygons, r.centroid, points, count, scratch );
+          r.report.error = hull_error_form( r.form, points, count, scratch );
         }
         return r;
       }
@@ -273,7 +279,7 @@ namespace styx {
     ) {
       const usize                    mark = scratch.pos();
       const helpers::hull_lean_built b =
-        helpers::hull_lean_quickhull( points, count, out, scratch, options, false );
+        helpers::hull_lean_quickhull( points, count, out, scratch, options, false, false );
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
       }
@@ -790,7 +796,7 @@ namespace styx {
       const usize                    mark = scratch.pos();
       const vec3                    *w    = helpers::hull_widened( points, count, scratch );
       const helpers::hull_lean_built b =
-        helpers::hull_lean_quickhull( w, count, out, scratch, options, true );
+        helpers::hull_lean_quickhull( w, count, out, scratch, options, true, false );
       if( !out.same_arena( scratch ) ) {
         scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
       }

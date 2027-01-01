@@ -311,8 +311,7 @@ namespace styx {
     // error (measure_error is ignored by the plain names, whose result has no report). Memory as
     // the functions without options; the filter's share only when it runs. Measuring the error
     // pushes to scratch, and gives back before returning, 16 bytes per face corner, 8 per vertex,
-    // 16 per face and 1.5 KB of start faces; for make_hull_data 4 more per face corner, vertex
-    // and face.
+    // 16 per face and 1.5 KB of start faces.
     convex_hull_placed make_convex_hull(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
