@@ -6,6 +6,11 @@
 #include <new>
 #include <utility>
 
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#pragma warning( push )
+#pragma warning( disable : 4324 ) // padded for its alignment, as it should be
+#endif
+
 namespace styx {
   namespace physics {
     inline col::slice<body_pair> find_pairs(
@@ -299,18 +304,21 @@ namespace styx {
       // they take one at a time. When there are none left a piece only counts, and is searched
       // again.
       struct search_round {
-        const pair_search  *search;
-        contact_set        *to;     // where the contacts go, in a row
-        contact_pair       *found;  // chunk_room for each chunk
-        uint32             *later;  // for each chunk the one that goes on
-        uint32              chunks; // that there are
-        std::atomic<uint32> taken;
-        uint32 ends[pieces_a_round + 1]; // of the pieces' pairs, from the first's start
-        uint32 todo[pieces_a_round];     // pieces to search, or to put in the row
-        uint32 chunk[pieces_a_round];    // each piece's first
-        uint32 counts[pieces_a_round];   // of contacts, per piece
-        uint32 starts[pieces_a_round];   // their places there
-        bool   missed[pieces_a_round];   // had no room for all
+        const pair_search *search;
+        contact_set       *to;     // where the contacts go, in a row
+        contact_pair      *found;  // chunk_room for each chunk
+        uint32            *later;  // for each chunk the one that goes on
+        uint32             chunks; // that there are
+        // In a line of its own: all threads read those above for every contact, and each chunk
+        // that is taken changes this.
+        alignas( 64 ) std::atomic<uint32> taken;
+        // Where the pieces' pairs end, from the first's start.
+        alignas( 64 ) uint32 ends[pieces_a_round + 1];
+        uint32 todo[pieces_a_round];   // pieces to search, or to put in the row
+        uint32 chunk[pieces_a_round];  // each piece's first
+        uint32 counts[pieces_a_round]; // of contacts, per piece
+        uint32 starts[pieces_a_round]; // their places there
+        bool   missed[pieces_a_round]; // had no room for all
       };
 
       inline void search_piece( search_round &r, uint32 piece, mem::arena_ref scratch ) {
@@ -319,7 +327,7 @@ namespace styx {
         const uint32       from = r.ends[piece], to = r.ends[piece + 1];
         const body_parts   first = { s.pairs[from].a, s.pairs[from].b, 0, 0 };
         uint32             next = first_not_before( old, 0, first ), chunk = no_chunk, n = 0;
-        r.missed[piece] = false;
+        bool               missed = false; // kept here, as the other pieces' lie beside it
         for( uint32 i = from; i < to; ++i ) {
           const body_parts p = { s.pairs[i].a, s.pairs[i].b, 0, 0 };
           while( next < old.count && comes_before( old.keys[next], p ) ) {
@@ -328,19 +336,20 @@ namespace styx {
           const usize                    mark = scratch.pos();
           const col::slice<contact_pair> c    = search_pair( s, s.pairs[i], next, scratch );
           for( usize k = 0; k < c.count; ++k, ++n ) {
-            if( n % chunk_room == 0 && !r.missed[piece] ) {
+            if( n % chunk_room == 0 && !missed ) {
               const uint32 more = r.taken.fetch_add( 1, std::memory_order_relaxed );
-              r.missed[piece]   = more >= r.chunks;
+              missed            = more >= r.chunks;
               ( n == 0 ? r.chunk[piece] : r.later[chunk] ) = more;
               chunk                                        = more;
             }
-            if( !r.missed[piece] ) {
+            if( !missed ) {
               copy_contact( r.found[usize( chunk ) * chunk_room + n % chunk_room], c.data[k] );
             }
           }
           scratch.pop( scratch.pos() - mark );
         }
         r.counts[piece] = n;
+        r.missed[piece] = missed;
       }
 
       inline void search_some( void *data, uint32 from, uint32 to, thr::worker &me ) {
@@ -600,3 +609,7 @@ namespace styx {
     }
   } // namespace physics
 } // namespace styx
+
+#if defined( _MSC_VER ) && !defined( __clang__ )
+#pragma warning( pop )
+#endif
