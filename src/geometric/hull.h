@@ -195,7 +195,7 @@ namespace styx {
                            // until the next cut would pass the budget or none stands out by
                            // more than the tolerance. Holds the input; needs
                            // a vertex budget of at least a box's 8 (smaller ones count as 8);
-                           // a face budget counts the box's planes and the cuts
+                           // a face budget counts the cropped box's faces, at least 6
     };
 
     // How a Quickhull build runs, for the make_convex_hull and make_hull_data that take options.

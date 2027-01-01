@@ -38103,7 +38103,7 @@ namespace styx {
                            // until the next cut would pass the budget or none stands out by
                            // more than the tolerance. Holds the input; needs
                            // a vertex budget of at least a box's 8 (smaller ones count as 8);
-                           // a face budget counts the box's planes and the cuts
+                           // a face budget counts the cropped box's faces, at least 6
     };
 
     // How a Quickhull build runs, for the make_convex_hull and make_hull_data that take options.
@@ -38535,6 +38535,7 @@ namespace styx {
 
   } // namespace geometric
 } // namespace styx
+
 
 
 
@@ -44348,6 +44349,189 @@ namespace styx {
   namespace geometric {
     namespace helpers {
 
+      // A hull while it is cut (hull_cut.h): whole faces over a list of points. hull_open makes it
+      // from a hull, hull_cut_faces cuts it by a plane, and hull_close makes the finished piece.
+      // It is in scratch, and each step reads the one before.
+      struct cut_faces {
+        const vec3   *points;
+        const uint32 *first;       // face_count + 1: face f's corners are
+        const uint32 *corners;     // corners[first[f] .. first[f + 1]), point indices
+        const vec3   *normals;     // face_count
+        const uint32 *source;      // face_count: as hull_piece::face_source
+        uint32        point_count; // some may be in no face
+        uint32        face_count;  // 0: nothing left
+      };
+
+      // A corner made on an edge, listed by the edge's kept end.
+      struct cut_crossing {
+        uint32 gone;
+        uint32 point;
+        uint32 next;
+      };
+
+      // The part below the plane. A point within `on` of the plane counts as on it and stays
+      // where it is: no piece then gets an edge much shorter than that, and both sides of a plane
+      // share the point. A new corner is worked out from its edge's ends in the same order for both
+      // sides, so the two pieces' corners are the same to the bit. `made`: the new face's source.
+      //
+      // A plane that grazes an edge can cut off so little that the new face has under three
+      // corners, or that rounding leaves its rim open. The cut is then left out: the side with the
+      // deepest corner is the whole hull, and the other side is nothing.
+      inline cut_faces hull_cut_faces(
+        const cut_faces &in, const hull_plane &plane, fp64 on, uint32 made, mem::arena_ref scratch
+      ) {
+        const vec3   n     = plane.normal;
+        const uint32 nv    = in.point_count;
+        fp64        *s     = scratch.push_array<fp64>( nv );
+        uint32       above = 0, below = 0;
+        fp64         high = 0, low = 0;
+        for( uint32 v = 0; v < nv; ++v ) {
+          const fp64 t = dot( n, in.points[v] ) - plane.offset;
+          s[v]         = fabs( t ) <= on ? 0 : t;
+          above += s[v] > 0 ? 1 : 0;
+          below += s[v] < 0 ? 1 : 0;
+          high = s[v] > high ? s[v] : high;
+          low  = s[v] < low ? s[v] : low;
+        }
+        cut_faces r = in;
+        if( above == 0 ) {
+          return r;
+        }
+        r.face_count = 0;
+        if( below == 0 ) {
+          return r;
+        }
+        const uint32  old = in.first[in.face_count], room = nv + old / 2;
+        vec3         *points  = scratch.push_array<vec3>( room );
+        uint32       *first   = scratch.push_array<uint32>( in.face_count + 2 );
+        uint32       *corners = scratch.push_array<uint32>( 2 * old + in.face_count );
+        vec3         *normals = scratch.push_array<vec3>( in.face_count + 1 );
+        uint32       *source  = scratch.push_array<uint32>( in.face_count + 1 );
+        uint32       *to      = scratch.push_array<uint32>( nv );
+        uint32       *head    = scratch.push_array<uint32>( nv );
+        cut_crossing *cuts    = scratch.push_array<cut_crossing>( old / 2 );
+        uint32       *after = scratch.push_array<uint32>( room ); // the rim, on the plane's points
+        uint32        np = 0, nx = 0, nf = 0, nc = 0;
+        for( uint32 v = 0; v < nv; ++v ) {
+          head[v] = qh_none;
+          to[v]   = qh_none;
+          if( s[v] <= 0 ) {
+            to[v]        = np;
+            after[np]    = qh_none;
+            points[np++] = in.points[v];
+          }
+        }
+        const uint32 kept = np;
+        first[0]          = 0;
+        for( uint32 f = 0; f < in.face_count; ++f ) {
+          const uint32 b = in.first[f], e = in.first[f + 1];
+          uint32       under = 0, over = 0;
+          for( uint32 k = b; k < e; ++k ) {
+            under += s[in.corners[k]] < 0 ? 1 : 0;
+            over += s[in.corners[k]] > 0 ? 1 : 0;
+          }
+          if( under == 0 ) {
+            continue;
+          }
+          uint32 u = in.corners[e - 1];
+          for( uint32 k = b; k < e; ++k ) {
+            const uint32 v = in.corners[k];
+            if( over != 0 && s[u] * s[v] < 0 ) {
+              const uint32 a = s[u] < 0 ? u : v, g = s[u] < 0 ? v : u;
+              uint32       c = head[a];
+              while( c != qh_none && cuts[c].gone != g ) {
+                c = cuts[c].next;
+              }
+              if( c == qh_none ) {
+                const uint32 lo = u < v ? u : v, hi = u < v ? v : u;
+                c         = nx++;
+                cuts[c]   = cut_crossing{ g, np, head[a] };
+                head[a]   = c;
+                after[np] = qh_none;
+                points[np++] =
+                  in.points[lo] + ( in.points[hi] - in.points[lo] ) * ( s[lo] / ( s[lo] - s[hi] ) );
+              }
+              corners[nc++] = cuts[c].point;
+            }
+            if( s[v] <= 0 ) {
+              corners[nc++] = to[v];
+            }
+            u = v;
+          }
+          normals[nf] = in.normals[f];
+          source[nf]  = in.source[f];
+          first[++nf] = nc;
+        }
+        bool *on_plane = scratch.push_array_zeroed<bool>( np );
+        for( uint32 v = 0; v < nv; ++v ) {
+          if( s[v] == 0 ) {
+            on_plane[to[v]] = true;
+          }
+        }
+        for( uint32 p = kept; p < np; ++p ) {
+          on_plane[p] = true;
+        }
+        // The rim: the edges along the plane that only one kept face has. The new face has them the
+        // other way round.
+        uint32 rim = 0, start = qh_none;
+        bool   closed = true;
+        for( uint32 f = 0; f < nf; ++f ) {
+          const uint32 e = first[f + 1];
+          uint32       u = corners[e - 1];
+          for( uint32 k = first[f]; k < e; ++k ) {
+            const uint32 v = corners[k];
+            if( on_plane[u] && on_plane[v] ) {
+              if( after[v] == u ) {
+                after[v] = qh_none;
+                --rim;
+              } else if( after[u] != qh_none ) {
+                closed = false;
+              } else {
+                after[u] = v;
+                ++rim;
+              }
+            }
+            u = v;
+          }
+        }
+        for( uint32 p = 0; p < np && start == qh_none; ++p ) {
+          start = after[p] != qh_none ? p : qh_none;
+        }
+        closed = closed && rim >= 3 && start != qh_none;
+        if( closed ) {
+          uint32 at = start, got = 0;
+          do {
+            ++got;
+            corners[nc + rim - got] = at;
+            at                      = after[at];
+          } while( at != qh_none && at != start && got < rim );
+          closed = at == start && got == rim;
+        }
+        if( !closed ) {
+          r.face_count = -low >= high ? in.face_count : 0;
+          return r;
+        }
+        nc += rim;
+        normals[nf]   = n;
+        source[nf]    = made;
+        first[++nf]   = nc;
+        r.points      = points;
+        r.first       = first;
+        r.corners     = corners;
+        r.normals     = normals;
+        r.source      = source;
+        r.point_count = np;
+        r.face_count  = nf;
+        return r;
+      }
+    } // namespace helpers
+  } // namespace geometric
+} // namespace styx
+
+namespace styx {
+  namespace geometric {
+    namespace helpers {
+
       // ---- Covering hulls (quickhull_options::cover) ------------------------------------------
 
       // The points whose hull is the covering hull, in scratch; count 0 when there is none (no
@@ -44355,7 +44539,7 @@ namespace styx {
       struct hull_cover_points {
         const vec3 *points;
         uint32      count;
-        usize build_points;   // the budget build's
+        usize       build_points;   // the budget build's
         bool        budget_reached; // the budget build's
       };
 
@@ -44371,51 +44555,102 @@ namespace styx {
         return o;
       }
 
-      // The corners of the region planes n.(x - centre) <= o enclose (each o > 0: the centre
-      // inside), into out (room for `room`): through the polar dual about the centre, where a
-      // plane is the point n / o, the planes' hull's faces are the corners. Returns the count,
-      // or a count above room when they don't fit or bound no solid (out then holds nothing
-      // useful).
-      inline uint32 hull_plane_corners(
-        const vec3 *normals, const fp64 *offsets, uint32 count, const vec3 &centre, vec3 *out,
-        uint32 room, mem::arena_ref scratch
-      ) {
-        const usize mark = scratch.pos();
-        vec3             *dual = scratch.push_array<vec3>( count );
-        for( uint32 f = 0; f < count; ++f ) {
-          dual[f] = normals[f] / offsets[f];
+      // How far the corners stand beyond the plane.
+      inline fp64 hull_crop_depth( const hull_plane &p, const vec3 *corners, uint32 count ) {
+        fp64 d = -DBL_MAX;
+        for( uint32 k = 0; k < count; ++k ) {
+          const fp64 t = dot( p.normal, corners[k] );
+          d            = t > d ? t : d;
         }
-        quickhull_options exact;
-        exact.tolerance    = 0;
-        exact.interior     = hull_interior_none;
-        const qh_build   d = quickhull( dual, count, scratch, false, exact, scratch, true );
-        const hull_form &g = d.hull.form;
-        uint32           r = g.face_count;
-        if( g.dimension == 3 && r <= room ) {
-          for( uint32 f = 0; f < r; ++f ) {
-            // the dual face's plane m.y = q, about the origin of the dual points
-            const vec3   m = g.normals[f];
-            const uint32 c = g.corners[g.face_first[f]];
-            const fp64   q = dot( m, vec3( g.x[c], g.y[c], g.z[c] ) ) + dot( m, g.centroid );
-            out[f]         = centre + m / q;
-          }
-        } else if( g.dimension != 3 ) {
-          r = room + 1;
-        }
-        scratch.pop( scratch.pos() - mark );
+        return d - p.offset;
+      }
+
+      // Room for the cropped shape's faces. Three faces or more meet in each of its corners, so F
+      // faces have at most 2 F corners, and 6 F with each counted in all of its faces.
+      struct hull_crop_room {
+        vec3   *points;  // 2 F
+        uint32 *first;   // F + 1
+        uint32 *corners; // 6 F
+        vec3   *normals; // F
+        uint32 *source;  // F
+      };
+
+      inline hull_crop_room hull_make_crop_room( uint32 faces, mem::arena_ref scratch ) {
+        hull_crop_room r;
+        r.points  = scratch.push_array<vec3>( 2 * usize( faces ) );
+        r.first   = scratch.push_array<uint32>( usize( faces ) + 1 );
+        r.corners = scratch.push_array<uint32>( 6 * usize( faces ) );
+        r.normals = scratch.push_array<vec3>( faces );
+        r.source  = scratch.push_array<uint32>( faces );
         return r;
       }
 
-      // How far the corners stand beyond the plane n.(x - centre) <= offset.
-      inline fp64 hull_crop_depth(
-        const vec3 &n, fp64 offset, const vec3 *corners, uint32 count, const vec3 &centre
+      // The box with its middle at `middle`, `half` to each side along the axes.
+      inline cut_faces hull_crop_box(
+        const hull_crop_room &to, const vec3 *axis, const vec3 &middle, const fp64 *half
       ) {
-        fp64 d = -DBL_MAX;
-        for( uint32 k = 0; k < count; ++k ) {
-          const fp64 t = dot( n, corners[k] - centre );
-          d            = t > d ? t : d;
+        // corner k is on the upper side of axis i when bit i of k is set
+        constexpr uint32 sides[6][4] = { { 1, 3, 7, 5 }, { 0, 4, 6, 2 }, { 2, 6, 7, 3 },
+                                         { 0, 1, 5, 4 }, { 4, 5, 7, 6 }, { 0, 2, 3, 1 } };
+        for( uint32 k = 0; k < 8; ++k ) {
+          to.points[k] = middle + axis[0] * ( k & 1 ? half[0] : -half[0] ) +
+                         axis[1] * ( k & 2 ? half[1] : -half[1] ) +
+                         axis[2] * ( k & 4 ? half[2] : -half[2] );
         }
-        return d - offset;
+        for( uint32 f = 0; f < 6; ++f ) {
+          to.first[f]   = 4 * f;
+          to.normals[f] = f % 2 == 0 ? axis[f / 2] : -axis[f / 2];
+          to.source[f]  = f;
+          for( uint32 k = 0; k < 4; ++k ) {
+            to.corners[4 * f + k] = sides[f][k];
+          }
+        }
+        to.first[6] = 24;
+        return { to.points, to.first, to.corners, to.normals, to.source, 8, 6 };
+      }
+
+      // The corners that are left: those that three faces or more meet in. Cutting along a corner
+      // can leave one on an edge, and points that no face has stay in the list.
+      struct hull_crop_corners {
+        uint32 *place; // per point: its number among them, or qh_none
+        uint32  count;
+      };
+
+      inline hull_crop_corners hull_count_corners( const cut_faces &c, mem::arena_ref scratch ) {
+        uint32 *meet = scratch.push_array_zeroed<uint32>( c.point_count );
+        for( uint32 k = 0; k < c.first[c.face_count]; ++k ) {
+          ++meet[c.corners[k]];
+        }
+        uint32 count = 0;
+        for( uint32 p = 0; p < c.point_count; ++p ) {
+          meet[p] = meet[p] > 2 ? count++ : qh_none;
+        }
+        return { meet, count };
+      }
+
+      // Copies the faces, with those corners alone.
+      inline cut_faces hull_keep_crop(
+        const hull_crop_room &to, const cut_faces &c, const hull_crop_corners &left
+      ) {
+        uint32 n = 0;
+        for( uint32 p = 0; p < c.point_count; ++p ) {
+          if( left.place[p] != qh_none ) {
+            to.points[left.place[p]] = c.points[p];
+          }
+        }
+        to.first[0] = 0;
+        for( uint32 f = 0; f < c.face_count; ++f ) {
+          for( uint32 k = c.first[f]; k < c.first[f + 1]; ++k ) {
+            const uint32 at = left.place[c.corners[k]];
+            if( at != qh_none ) {
+              to.corners[n++] = at;
+            }
+          }
+          to.first[f + 1] = n;
+          to.normals[f]   = c.normals[f];
+          to.source[f]    = c.source[f];
+        }
+        return { to.points, to.first, to.corners, to.normals, to.source, left.count, c.face_count };
       }
 
       // Planes, the one with the largest depth first.
@@ -44502,8 +44737,8 @@ namespace styx {
         if( h.dimension != 3 ) {
           return r;
         }
-        const uint32 nf      = h.face_count;
-        fp64        *offsets = scratch.push_array<fp64>( nf ); // about h's centroid
+        const uint32 nf     = h.face_count;
+        hull_plane  *planes = scratch.push_array<hull_plane>( nf ); // about h's centroid
         for( uint32 f = 0; f < nf; ++f ) {
           fp64 o = -DBL_MAX;
           for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
@@ -44511,18 +44746,21 @@ namespace styx {
             const fp64   d = dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) );
             o              = d > o ? d : o;
           }
-          offsets[f] = o;
+          planes[f] = { h.normals[f], o };
         }
-        // The vertex budget, at least a box's 8; a face budget counts the cut planes.
-        uint32 room = options.vertex_limit != 0 ? options.vertex_limit : 0xffffffffu;
-        room        = room < 8 ? 8 : room;
-        const uint32 plane_room =
-          options.face_limit != 0 ? ( options.face_limit < 6 ? 6 : options.face_limit ) : nf + 6;
-        // The planes so far: the box's six, then the cuts.
-        vec3           *normals = scratch.push_array<vec3>( usize( nf ) + 6 );
-        fp64           *planes  = scratch.push_array<fp64>( usize( nf ) + 6 );
-        const hull_axes axes    = hull_principal_axes( h );
-        fp64            scale   = 0;
+        // The budgets are for the cropped box: at least the 6 faces and 8 corners it starts with.
+        uint32 most_faces = nf + 6;
+        if( options.face_limit != 0 && options.face_limit < most_faces ) {
+          most_faces = options.face_limit < 6 ? 6 : options.face_limit;
+        }
+        uint32 most_corners = 2 * most_faces;
+        if( options.vertex_limit != 0 && options.vertex_limit < most_corners ) {
+          most_corners = options.vertex_limit < 8 ? 8 : options.vertex_limit;
+        }
+        const hull_axes axes  = hull_principal_axes( h );
+        fp64            scale = 0;
+        fp64            half[3];
+        vec3            middle( 0, 0, 0 );
         for( int i = 0; i < 3; ++i ) {
           fp64 hi = -DBL_MAX, lo = DBL_MAX;
           for( uint32 v = 0; v < h.vertex_count; ++v ) {
@@ -44530,25 +44768,16 @@ namespace styx {
             hi           = d > hi ? d : hi;
             lo           = d < lo ? d : lo;
           }
-          normals[2 * i]     = axes.axis[i];
-          planes[2 * i]      = hi;
-          normals[2 * i + 1] = -axes.axis[i];
-          planes[2 * i + 1]  = -lo;
-          scale              = hi - lo > scale ? hi - lo : scale;
+          half[i] = 0.5 * ( hi - lo );
+          middle  = middle + axes.axis[i] * ( 0.5 * ( hi + lo ) );
+          scale   = hi - lo > scale ? hi - lo : scale;
         }
-        uint32 count    = 6;
-        uint32 room_out = room < 0x7fffffffu ? room : 2 * nf + 16;
-        vec3  *corners  = scratch.push_array<vec3>( room_out );
-        vec3  *next     = scratch.push_array<vec3>( room_out );
-        uint32 ncorners =
-          hull_plane_corners( normals, planes, count, h.centroid, corners, room_out, scratch );
-        if( ncorners > room_out ) {
-          return r;
-        }
+        const hull_crop_room room  = hull_make_crop_room( most_faces, scratch );
+        cut_faces            shape = hull_crop_box( room, axes.axis, middle, half );
         // A max-heap of the planes by how far the corners stood beyond each when last
         // measured. Cuts only shrink the shape, so a measure is an upper bound: the top is
         // measured again, and taken when it still stands out at least as far as the next.
-        // Below this a plane no longer cuts: the tolerance, as for the lean build (relative to
+        // Below `flat` a plane no longer cuts: the tolerance, as for the lean build (relative to
         // half the vertices' bounding box diagonal), and rounding.
         vec3 lo( h.x[0], h.y[0], h.z[0] ), hi = lo;
         for( uint32 v = 1; v < h.vertex_count; ++v ) {
@@ -44556,26 +44785,26 @@ namespace styx {
           lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
           hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
         }
-        const fp64 within = options.tolerance * 0.5 * len( hi - lo );
-        const fp64 flat   = within > 1e-12 * scale ? within : 1e-12 * scale;
-        bool       full   = false; // a cut was refused for the budget
-        fp64      *depth  = scratch.push_array<fp64>( nf );
+        const fp64                       within = options.tolerance * 0.5 * len( hi - lo );
+        const fp64                       on     = 1e-12 * scale;
+        const fp64                       flat   = within > on ? within : on;
+        bool                             full   = false; // a cut was refused for the budget
+        fp64                            *depth  = scratch.push_array<fp64>( nf );
         typedef col::fixed_array<uint32> planes_left;
         col::heap<uint32, hull_deepest, planes_left> heap(
           planes_left( scratch, nf ), hull_deepest{ depth }
         );
         for( uint32 f = 0; f < nf; ++f ) {
-          const fp64 d = hull_crop_depth( h.normals[f], offsets[f], corners, ncorners, h.centroid );
+          const fp64 d = hull_crop_depth( planes[f], shape.points, shape.point_count );
           if( d > flat ) {
             depth[f] = d;
             heap.items.push( f );
           }
         }
         heap.settle();
-        while( count < plane_room && heap.count() > 0 ) {
+        while( shape.face_count < most_faces && heap.count() > 0 ) {
           const uint32 top = heap.top();
-          const fp64   d =
-            hull_crop_depth( h.normals[top], offsets[top], corners, ncorners, h.centroid );
+          const fp64   d   = hull_crop_depth( planes[top], shape.points, shape.point_count );
           if( d <= flat ) {
             heap.pop();
             continue;
@@ -44593,25 +44822,26 @@ namespace styx {
             heap.settle_top();
             continue;
           }
-          normals[count] = h.normals[top];
-          planes[count]  = offsets[top];
-          const uint32 c =
-            hull_plane_corners( normals, planes, count + 1, h.centroid, next, room_out, scratch );
-          if( c > room ) {
-            full = true;
+          heap.pop();
+          const usize     mark = scratch.pos();
+          const cut_faces cut  = hull_cut_faces( shape, planes[top], on, 6 + top, scratch );
+          if( cut.points != shape.points ) { // else it cuts off less than a proper face
+            const hull_crop_corners left = hull_count_corners( cut, scratch );
+            full                         = left.count > most_corners;
+            shape                        = full ? shape : hull_keep_crop( room, cut, left );
+          }
+          scratch.pop( scratch.pos() - mark );
+          if( full ) {
             break;
           }
-          heap.pop();
-          ++count;
-          ncorners = c;
-          vec3 *t  = corners;
-          corners  = next;
-          next     = t;
         }
-        r.points         = corners;
-        r.count          = ncorners;
+        for( uint32 k = 0; k < shape.point_count; ++k ) {
+          room.points[k] = h.centroid + room.points[k];
+        }
+        r.points         = room.points;
+        r.count          = shape.point_count;
         r.build_points   = b.build_points;
-        r.budget_reached = full || ( options.face_limit != 0 && count >= plane_room );
+        r.budget_reached = full || ( options.face_limit != 0 && shape.face_count >= most_faces );
         return r;
       }
 
@@ -44637,7 +44867,7 @@ namespace styx {
       inline hull_cover_measures hull_cover_measure(
         const hull_cover_points &c, const vec3 *points, usize n, mem::arena_ref scratch
       ) {
-        const usize mark = scratch.pos();
+        const usize       mark = scratch.pos();
         quickhull_options exact;
         exact.tolerance       = 0;
         hull_cover_measures r = { 0, 0 };
@@ -53995,190 +54225,6 @@ namespace styx {
 
 
 
-
-
-namespace styx {
-  namespace geometric {
-    namespace helpers {
-
-      // A hull while it is cut (hull_cut.h): whole faces over a list of points. hull_open makes it
-      // from a hull, hull_cut_faces cuts it by a plane, and hull_close makes the finished piece.
-      // It is in scratch, and each step reads the one before.
-      struct cut_faces {
-        const vec3   *points;
-        const uint32 *first;       // face_count + 1: face f's corners are
-        const uint32 *corners;     // corners[first[f] .. first[f + 1]), point indices
-        const vec3   *normals;     // face_count
-        const uint32 *source;      // face_count: as hull_piece::face_source
-        uint32        point_count; // some may be in no face
-        uint32        face_count;  // 0: nothing left
-      };
-
-      // A corner made on an edge, listed by the edge's kept end.
-      struct cut_crossing {
-        uint32 gone;
-        uint32 point;
-        uint32 next;
-      };
-
-      // The part below the plane. A point within `on` of the plane counts as on it and stays
-      // where it is: no piece then gets an edge much shorter than that, and both sides of a plane
-      // share the point. A new corner is worked out from its edge's ends in the same order for both
-      // sides, so the two pieces' corners are the same to the bit. `made`: the new face's source.
-      //
-      // A plane that grazes an edge can cut off so little that the new face has under three
-      // corners, or that rounding leaves its rim open. The cut is then left out: the side with the
-      // deepest corner is the whole hull, and the other side is nothing.
-      inline cut_faces hull_cut_faces(
-        const cut_faces &in, const hull_plane &plane, fp64 on, uint32 made, mem::arena_ref scratch
-      ) {
-        const vec3   n     = plane.normal;
-        const uint32 nv    = in.point_count;
-        fp64        *s     = scratch.push_array<fp64>( nv );
-        uint32       above = 0, below = 0;
-        fp64         high = 0, low = 0;
-        for( uint32 v = 0; v < nv; ++v ) {
-          const fp64 t = dot( n, in.points[v] ) - plane.offset;
-          s[v]         = fabs( t ) <= on ? 0 : t;
-          above += s[v] > 0 ? 1 : 0;
-          below += s[v] < 0 ? 1 : 0;
-          high = s[v] > high ? s[v] : high;
-          low  = s[v] < low ? s[v] : low;
-        }
-        cut_faces r = in;
-        if( above == 0 ) {
-          return r;
-        }
-        r.face_count = 0;
-        if( below == 0 ) {
-          return r;
-        }
-        const uint32  old = in.first[in.face_count], room = nv + old / 2;
-        vec3         *points  = scratch.push_array<vec3>( room );
-        uint32       *first   = scratch.push_array<uint32>( in.face_count + 2 );
-        uint32       *corners = scratch.push_array<uint32>( 2 * old + in.face_count );
-        vec3         *normals = scratch.push_array<vec3>( in.face_count + 1 );
-        uint32       *source  = scratch.push_array<uint32>( in.face_count + 1 );
-        uint32       *to      = scratch.push_array<uint32>( nv );
-        uint32       *head    = scratch.push_array<uint32>( nv );
-        cut_crossing *cuts    = scratch.push_array<cut_crossing>( old / 2 );
-        uint32       *after = scratch.push_array<uint32>( room ); // the rim, on the plane's points
-        uint32        np = 0, nx = 0, nf = 0, nc = 0;
-        for( uint32 v = 0; v < nv; ++v ) {
-          head[v] = qh_none;
-          to[v]   = qh_none;
-          if( s[v] <= 0 ) {
-            to[v]        = np;
-            after[np]    = qh_none;
-            points[np++] = in.points[v];
-          }
-        }
-        const uint32 kept = np;
-        first[0]          = 0;
-        for( uint32 f = 0; f < in.face_count; ++f ) {
-          const uint32 b = in.first[f], e = in.first[f + 1];
-          uint32       under = 0, over = 0;
-          for( uint32 k = b; k < e; ++k ) {
-            under += s[in.corners[k]] < 0 ? 1 : 0;
-            over += s[in.corners[k]] > 0 ? 1 : 0;
-          }
-          if( under == 0 ) {
-            continue;
-          }
-          uint32 u = in.corners[e - 1];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 v = in.corners[k];
-            if( over != 0 && s[u] * s[v] < 0 ) {
-              const uint32 a = s[u] < 0 ? u : v, g = s[u] < 0 ? v : u;
-              uint32       c = head[a];
-              while( c != qh_none && cuts[c].gone != g ) {
-                c = cuts[c].next;
-              }
-              if( c == qh_none ) {
-                const uint32 lo = u < v ? u : v, hi = u < v ? v : u;
-                c         = nx++;
-                cuts[c]   = cut_crossing{ g, np, head[a] };
-                head[a]   = c;
-                after[np] = qh_none;
-                points[np++] =
-                  in.points[lo] + ( in.points[hi] - in.points[lo] ) * ( s[lo] / ( s[lo] - s[hi] ) );
-              }
-              corners[nc++] = cuts[c].point;
-            }
-            if( s[v] <= 0 ) {
-              corners[nc++] = to[v];
-            }
-            u = v;
-          }
-          normals[nf] = in.normals[f];
-          source[nf]  = in.source[f];
-          first[++nf] = nc;
-        }
-        bool *on_plane = scratch.push_array_zeroed<bool>( np );
-        for( uint32 v = 0; v < nv; ++v ) {
-          if( s[v] == 0 ) {
-            on_plane[to[v]] = true;
-          }
-        }
-        for( uint32 p = kept; p < np; ++p ) {
-          on_plane[p] = true;
-        }
-        // The rim: the edges along the plane that only one kept face has. The new face has them the
-        // other way round.
-        uint32 rim = 0, start = qh_none;
-        bool   closed = true;
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 e = first[f + 1];
-          uint32       u = corners[e - 1];
-          for( uint32 k = first[f]; k < e; ++k ) {
-            const uint32 v = corners[k];
-            if( on_plane[u] && on_plane[v] ) {
-              if( after[v] == u ) {
-                after[v] = qh_none;
-                --rim;
-              } else if( after[u] != qh_none ) {
-                closed = false;
-              } else {
-                after[u] = v;
-                ++rim;
-              }
-            }
-            u = v;
-          }
-        }
-        for( uint32 p = 0; p < np && start == qh_none; ++p ) {
-          start = after[p] != qh_none ? p : qh_none;
-        }
-        closed = closed && rim >= 3 && start != qh_none;
-        if( closed ) {
-          uint32 at = start, got = 0;
-          do {
-            ++got;
-            corners[nc + rim - got] = at;
-            at                      = after[at];
-          } while( at != qh_none && at != start && got < rim );
-          closed = at == start && got == rim;
-        }
-        if( !closed ) {
-          r.face_count = -low >= high ? in.face_count : 0;
-          return r;
-        }
-        nc += rim;
-        normals[nf]   = n;
-        source[nf]    = made;
-        first[++nf]   = nc;
-        r.points      = points;
-        r.first       = first;
-        r.corners     = corners;
-        r.normals     = normals;
-        r.source      = source;
-        r.point_count = np;
-        r.face_count  = nf;
-        return r;
-      }
-    } // namespace helpers
-  } // namespace geometric
-} // namespace styx
 
 namespace styx {
   namespace geometric {
