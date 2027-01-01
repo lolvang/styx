@@ -11280,8 +11280,8 @@ namespace styx {
   // Element i of m * v is fmadd( m[i].z, v.z, fmadd( m[i].x, v.x, m[i].y v.y ) ), as in the scalar
   // version. An FMA needs its factors transposed, so these are the columns of m times the elements
   // of v. Rows 0 and 2 share a register first, and then one unpack with row 1 gives each of the
-  // first two columns: 5 shuffles, against 7 to transpose the matrix or the products. Lanes named
-  // `.` hold something else, which the blend at the end replaces.
+  // first two columns: 5 shuffles, against 7 to transpose the products. Lanes named `.` hold
+  // something else, which the blend at the end replaces.
   inline vec3 operator*( const mat3 &m, const vec3 &v ) {
     __m256d r02 = _mm256_permute2f128_pd( m._r[0].s, m._r[2].s, 0x20 ); // [ m00 m01 m20 m21 ]
     __m256d z01 = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s );           // [ m00 m10 m02 m12 ]
@@ -11341,17 +11341,16 @@ namespace styx {
     return r;
   }
 
-  // The rows with a zero fourth row, transposed as a 4x4.
+  // Rows 0 and 2 share a register first, then one unpack with row 1 gives each of the first two
+  // columns: 5 shuffles, against 7 to transpose a 4x4 with a zero fourth row.
   inline mat3 transpose( const mat3 &m ) {
-    __m256d zero = _mm256_setzero_pd();
-    __m256d m01l = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s ); // [ m00 m10 m02 m12 ]
-    __m256d m01h = _mm256_unpackhi_pd( m._r[0].s, m._r[1].s ); // [ m01 m11 0 0 ]
-    __m256d m2l  = _mm256_unpacklo_pd( m._r[2].s, zero );      // [ m20 0 m22 0 ]
-    __m256d m2h  = _mm256_unpackhi_pd( m._r[2].s, zero );      // [ m21 0 0 0 ]
+    __m256d r02 = _mm256_permute2f128_pd( m._r[0].s, m._r[2].s, 0x20 ); // [ m00 m01 m20 m21 ]
+    __m256d z01 = _mm256_unpacklo_pd( m._r[0].s, m._r[1].s );           // [ m00 m10 m02 m12 ]
+    __m256d c0  = _mm256_unpacklo_pd( r02, m._r[1].s );                 // [ m00 m10 m20 m12 ]
     mat3    r;
-    r._r[0].s = _mm256_permute2f128_pd( m01l, m2l, 0x20 ); // [ m00 m10 m20 0 ]
-    r._r[1].s = _mm256_permute2f128_pd( m01h, m2h, 0x20 ); // [ m01 m11 m21 0 ]
-    r._r[2].s = _mm256_permute2f128_pd( m01l, m2l, 0x31 ); // [ m02 m12 m22 0 ]
+    r._r[0].s = _mm256_blend_pd( c0, _mm256_setzero_pd(), 0x8 ); // [ m00 m10 m20 0 ]
+    r._r[1].s = _mm256_unpackhi_pd( r02, m._r[1].s );            // [ m01 m11 m21 0 ]
+    r._r[2].s = _mm256_permute2f128_pd( z01, m._r[2].s, 0x31 );  // [ m02 m12 m22 0 ]
     return r;
   }
 
