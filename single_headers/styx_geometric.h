@@ -8298,6 +8298,15 @@ namespace styx {
         p.dozing.fetch_and( ~( uint64( 1 ) << index ), std::memory_order_seq_cst );
       }
 
+      // Takes what a piece of work pushed off the thread's scratch arena again. Without a write when
+      // that is nothing, as the arenas' positions lie in lines that other threads use.
+      inline void put_back( worker &me, usize mark ) {
+        const usize pushed = me.scratch.pos() - mark;
+        if( pushed != 0 ) {
+          me.scratch.pop( pushed );
+        }
+      }
+
       // ---- Groups ----
 
       inline void do_piece(
@@ -8305,7 +8314,7 @@ namespace styx {
       ) {
         const usize mark = me.scratch.pos();
         fn( what, from, count - from < grain ? count : from + grain, me );
-        me.scratch.pop( me.scratch.pos() - mark );
+        put_back( me, mark );
       }
 
       // Takes pieces from one thread's part until none are left. Returns how many.
@@ -8794,7 +8803,7 @@ namespace styx {
         }
         const usize mark = me.scratch.pos();
         b.run( b.frame, me );
-        me.scratch.pop( me.scratch.pos() - mark );
+        put_back( me, mark );
         if( b.state.exchange( branch_done, std::memory_order_acq_rel ) == branch_wanted ) {
           other.bed.post( 1 );
         }
@@ -8896,7 +8905,7 @@ namespace styx {
         if( !pushed || pop_branch( me ) ) {
           const usize mark = me.scratch.pos();
           C::run( &c, me );
-          me.scratch.pop( me.scratch.pos() - mark );
+          put_back( me, mark );
         }
       }
     } // namespace helpers

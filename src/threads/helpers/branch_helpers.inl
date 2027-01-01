@@ -41,7 +41,7 @@ namespace styx {
         }
         const usize mark = me.scratch.pos();
         b.run( b.frame, me );
-        me.scratch.pop( me.scratch.pos() - mark );
+        put_back( me, mark );
         if( b.state.exchange( branch_done, std::memory_order_acq_rel ) == branch_wanted ) {
           other.bed.post( 1 );
         }
@@ -143,7 +143,7 @@ namespace styx {
         if( !pushed || pop_branch( me ) ) {
           const usize mark = me.scratch.pos();
           C::run( &c, me );
-          me.scratch.pop( me.scratch.pos() - mark );
+          put_back( me, mark );
         }
       }
     } // namespace helpers
