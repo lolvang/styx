@@ -570,6 +570,7 @@ namespace styx {
         usize                          nt = 0, nl = 0, nf = 0, nh = 0; // the next of each
         fp64                           closest = 1e30, time = 2;
         bool                           deep = false, within = false, meets = false;
+        uint32                         first[2] = { 0, 0 }; // the lowest pair that meets then
         const uint32                   na = part_count( a.core ), nb = part_count( b.core );
         for( uint32 i = 0; i < na; ++i ) {
           const shape  p  = part_of( a, i );
@@ -585,7 +586,11 @@ namespace styx {
             within                = within || gjk_within( p, q, 0.5 );
             meets                 = meets || gjk_intersect( p, q );
             const cast_res cp     = cast( p, mp, q, mq );
-            time                  = cp.status != cast_missed ? std::fmin( time, cp.time ) : time;
+            if( cp.status != cast_missed && cp.time < time ) {
+              time     = cp.time;
+              first[0] = i;
+              first[1] = j;
+            }
             // the lists have the same, in this order
             const contact_res tp = convex_contact( p, q, scratch );
             if( tp.status != contact_separated ) {
@@ -632,6 +637,7 @@ namespace styx {
         }
         shallower += deep_all > deep_each + 1e-9; // it was held by one along another normal
         merged += u.count < f.count;
+        wrong += c.status != cast_missed && ( c.part_a != first[0] || c.part_b != first[1] );
         wrong += ( d.status == gjk_deep ) != deep;
         wrong += !deep && std::fabs( d.distance - closest ) > 1e-9;
         if( !deep ) { // the parts that it names are that far apart

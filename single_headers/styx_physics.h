@@ -37282,7 +37282,7 @@ namespace styx {
     // memory.
     //
     // Of combined shapes it is the first two parts to touch, the lowest of those that do at once;
-    // `direction` isn't read for them. With two, each part of A is cast against the tree of B.
+    // `direction` isn't read for them. With two, the trees of both are searched.
     cast_res cast(
       const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
       const cast_options &o = cast_options(), const vec3 &direction = vec3( 0, 0, 0 )
@@ -51521,31 +51521,39 @@ namespace styx {
         return r;
       }
 
-      // A convex shape against a combined one. The tree is searched along the way that A goes as
-      // seen from B, with room for all that either's turn can bring closer.
-      inline cast_res cast_at_parts(
+      // The search for the parts of B that A can touch, along the way that A goes as seen from B,
+      // with room for all that either's turn can bring closer.
+      inline box_search parts_in_the_way(
         const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
         const cast_options &o
       ) {
-        const combined_shape &c    = combined_of( b.core );
-        const quat            back = conj( b.rotation );
         const fp64 more = len( move_a.turn ) * move_a.arm + len( move_b.turn ) * move_b.arm +
                           o.touch + b.core.radius;
         const fp64 slop = 1e-6 * ( 1 + len( a.position - b.position ) );
-        box_search q    = search_parts(
+        return search_parts(
           grown( box_of( seen_from( b, a ) ), more + slop ),
-          rotate( move_a.move - move_b.move, back )
+          rotate( move_a.move - move_b.move, conj( b.rotation ) )
         );
-        cast_res best = missed_cast();
-        uint32   part = no_part;
-        box_met  m    = next_part_met( c, q, 1 );
-        for( ; m.slot != no_box; m = next_part_met( c, q, best.time ) ) {
+      }
+
+      // A convex shape against a combined one. Hits later than `until` may be left out.
+      inline cast_res cast_at_parts(
+        const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
+        const cast_options &o, fp64 until
+      ) {
+        const combined_shape &c    = combined_of( b.core );
+        box_search            q    = parts_in_the_way( a, move_a, b, move_b, o );
+        cast_res              best = missed_cast();
+        uint32                part = no_part;
+        box_met               m    = next_part_met( c, q, until );
+        for( ; m.slot != no_box; m = next_part_met( c, q, until ) ) {
           const cast_res r =
             cast( a, move_a, part_of( b, m.slot ), part_motion( b, move_b, m.slot ), o );
           if( r.status != cast_missed && part_is_earlier( r.time, m.slot, best.time, part ) ) {
             best        = r;
             best.part_b = uint16( m.slot );
             part        = m.slot;
+            until       = std::fmin( until, r.time );
           }
         }
         return best;
@@ -51557,19 +51565,25 @@ namespace styx {
         const cast_options &o
       ) {
         if( !is_combined( a.core ) ) {
-          return cast_at_parts( a, move_a, b, move_b, o );
+          return cast_at_parts( a, move_a, b, move_b, o, 1 );
         }
         if( !is_combined( b.core ) ) {
-          return other_way( cast_at_parts( b, move_b, a, move_a, o ) );
+          return other_way( cast_at_parts( b, move_b, a, move_a, o, 1 ) );
         }
-        cast_res     best  = missed_cast();
-        const uint32 count = combined_of( a.core ).count;
-        for( uint32 i = 0; i < count; ++i ) {
-          const cast_res r =
-            cast_at_parts( part_of( a, i ), part_motion( a, move_a, i ), b, move_b, o );
-          if( r.status != cast_missed && ( best.status == cast_missed || r.time < best.time ) ) {
+        // A's parts by when the whole of B can meet them, so that an early hit leaves out the rest
+        const combined_shape &c    = combined_of( a.core );
+        box_search            q    = parts_in_the_way( b, move_b, a, move_a, o );
+        cast_res              best = missed_cast();
+        uint32                part = no_part;
+        box_met               m    = next_part_met( c, q, 1 );
+        for( ; m.slot != no_box; m = next_part_met( c, q, best.time ) ) {
+          const cast_res r = cast_at_parts(
+            part_of( a, m.slot ), part_motion( a, move_a, m.slot ), b, move_b, o, best.time
+          );
+          if( r.status != cast_missed && part_is_earlier( r.time, m.slot, best.time, part ) ) {
             best        = r;
-            best.part_a = uint16( i );
+            best.part_a = uint16( m.slot );
+            part        = m.slot;
           }
         }
         return best;

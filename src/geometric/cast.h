@@ -69,7 +69,7 @@ namespace styx {
     // memory.
     //
     // Of combined shapes it is the first two parts to touch, the lowest of those that do at once;
-    // `direction` isn't read for them. With two, each part of A is cast against the tree of B.
+    // `direction` isn't read for them. With two, the trees of both are searched.
     cast_res cast(
       const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
       const cast_options &o = cast_options(), const vec3 &direction = vec3( 0, 0, 0 )

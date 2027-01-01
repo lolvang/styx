@@ -363,9 +363,10 @@ the two MPR queries, debug meshes and scene files stop through `STYX_MEM_FAIL` w
 combined shape, and the cuts leave it as it is: do those a part at a time.
 
 `find_parts` finds the parts that are close to one convex shape. The searches walk a tree of the
-parts' boxes, so 512 parts of rubble cost less than twice what 32 do. Casts and distances between
-two combined shapes search the second one's tree for each part of the first, so give the one with
-fewer parts first. Making one takes about 0.1 us per part.
+parts' boxes, so 512 parts of rubble cost less than twice what 32 do. A distance between two
+combined shapes searches the second one's tree for each part of the first, so give the one with
+fewer parts first. A cast searches both trees, so there the order doesn't matter. Making one takes
+about 0.1 us per part.
 
 Where two parts overlap, the mass counts twice, so let them touch or overlap little.
 [`combined_shapes`](../../explorations/combined_shapes/README.md) has the measurements behind this.
