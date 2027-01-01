@@ -1579,7 +1579,6 @@ namespace styx {
       // of line, so a sampling profiler gives each its own name.
       struct cap_work {
         manifold_res res;
-        shape        ma, mb;
         fp64         ra = 0, rb = 0, size = 0, tol = 0, w = 0, reach = 0;
         vec3         n;
         cap_frame    f;
@@ -1591,7 +1590,7 @@ namespace styx {
         cap_region                  r0, r1;
         vec3                       *cand = nullptr;
         fp64                       *cza  = nullptr;
-        const shape                *sa = nullptr, *sb = nullptr; // the shapes as given
+        const shape                *sa = nullptr, *sb = nullptr; // with their margin
         uint32                      wide[4] = {}; // the points that span the most of all, when
         uint32                      wides   = 0;  // touching_first() looked for them
         fp64                        margin  = 0;
@@ -1602,11 +1601,11 @@ namespace styx {
 
       // The two caps.
       STYX_NOINLINE inline void cap_stage_caps(
-        cap_work &wk, const shape &a, const shape &b, fp64 margin, mem::arena_ref scratch
+        cap_work &wk, fp64 margin, mem::arena_ref scratch
       ) {
         manifold_res &res   = wk.res;
-        shape        &ma    = wk.ma;
-        shape        &mb    = wk.mb;
+        const shape  &a     = *wk.sa;
+        const shape  &b     = *wk.sb;
         fp64         &ra    = wk.ra;
         fp64         &rb    = wk.rb;
         fp64         &size  = wk.size;
@@ -1618,22 +1617,20 @@ namespace styx {
         cap          &ca    = wk.ca;
         cap          &cb    = wk.cb;
 
-        ma   = contact_shape( a, margin );
-        mb   = contact_shape( b, margin );
-        ra   = ma.core.radius;
-        rb   = mb.core.radius;
+        ra   = a.core.radius;
+        rb   = b.core.radius;
         n    = res.contact.normal;
         size = 1 + len( res.contact.point_a );
         tol  = 1e-9 * size;
         // The slab's depth from the cores' own supports along n: the bound needs the distance to be
         // their difference, which convex_contact()'s (MPR's) only approaches.
-        const fp64 core_gap = dot( core_support_world( ma, -n ) - core_support_world( mb, n ), n );
+        const fp64 core_gap = dot( core_support_world( a, -n ) - core_support_world( b, n ), n );
         w                   = margin + ra + rb - core_gap + tol;
         start               = scratch.pos();
         f                   = make_frame( res.contact.point_b, n );
         const fp64 rough    = wk.options->rough_limit;
-        ca                  = face_or_cap( ma, -n, w, f, rough, scratch );
-        cb                  = face_or_cap( mb, n, w, f, rough, scratch );
+        ca                  = face_or_cap( a, -n, w, f, rough, scratch );
+        cb                  = face_or_cap( b, n, w, f, rough, scratch );
       }
 
       // The outlines on the contact plane.

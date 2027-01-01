@@ -46066,6 +46066,15 @@ namespace styx {
         t.core.radius += in;
         return t;
       }
+
+      // Two shapes as the contact query and the search for its points work on them (contact_shape),
+      // so that both take the same.
+      struct contact_shapes {
+        shape a, b;
+      };
+      inline contact_shapes contact_shapes_of( const shape &a, const shape &b, fp64 margin ) {
+        return contact_shapes{ contact_shape( a, margin ), contact_shape( b, margin ) };
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
@@ -46581,53 +46590,157 @@ namespace styx {
 namespace styx {
   namespace geometric {
 
+    namespace helpers {
+      // gjk_epa_contact(), of the shapes with their margin.
+      inline contact_res gjk_epa_query(
+        const contact_shapes &with, mem::arena_ref scratch, const vec3 &direction
+      ) {
+        const shape    &a   = with.a;
+        const shape    &b   = with.b;
+        const gjk_shape sa  = gjk_prepare( a );
+        const gjk_shape sb  = gjk_prepare( b );
+        const gjk_run   run = gjk( sa, sb, direction, -1.0 );
+        const fp64      ra  = a.core.radius;
+        const fp64      rb  = b.core.radius;
+
+        contact_res res;
+        res.part_a = res.part_b = 0;
+        res.converged           = run.converged;
+        res.chosen_normal       = false;
+        res.mpr_iterations      = 0;
+        res.gjk_iterations      = run.iterations;
+        res.epa_iterations      = 0;
+        fp64 core               = 0; // the cores' distance, minus their depth when they overlap
+        vec3 pa                 = run.point_a;
+        vec3 pb                 = run.point_b;
+        if( !run.deep ) {
+          core       = len( run.v );
+          res.normal = run.v / core;
+        } else {
+          vec3 hint = direction;
+          if( hint.x == 0 && hint.y == 0 && hint.z == 0 ) {
+            hint = a.position - b.position;
+          }
+          const epa_res e    = epa( sa, sb, run, hint, scratch );
+          res.converged      = res.converged && e.converged;
+          res.chosen_normal  = !e.volume;
+          res.epa_iterations = e.iterations;
+          core               = -e.depth;
+          res.normal         = e.normal;
+          pa                 = e.point_a;
+          pb                 = e.point_b;
+        }
+        res.point_a  = pa - res.normal * ra;
+        res.point_b  = pb + res.normal * rb;
+        res.distance = core - ( ra + rb );
+        res.status =
+          !run.deep ? ( res.distance > touch_slack( sa.position, sb.position ) ? contact_separated :
+                                                                                 contact_shallow ) :
+                      contact_deep;
+        return res;
+      }
+
+      // convex_contact(), of the shapes with their margin.
+      inline contact_res convex_query(
+        const contact_shapes &with, mem::arena_ref scratch, const vec3 &direction,
+        const contact_motion *motion
+      ) {
+        const shape    &a  = with.a;
+        const shape    &b  = with.b;
+        const gjk_shape sa = gjk_prepare( a );
+        const gjk_shape sb = gjk_prepare( b );
+        const fp64      ra = a.core.radius;
+        const fp64      rb = b.core.radius;
+
+        contact_res res;
+        res.part_a = res.part_b = 0;
+        res.status              = contact_separated;
+        res.converged           = true;
+        res.chosen_normal       = false;
+        res.gjk_iterations      = 0;
+        res.epa_iterations      = 0;
+        res.distance            = 0;
+        res.point_a             = vec3( 0, 0, 0 );
+        res.point_b             = vec3( 0, 0, 0 );
+        res.normal              = vec3( 0, 0, 0 );
+
+        const mpr_core_run m = mpr_core( sa, sb, ra + rb, motion );
+        res.mpr_iterations   = m.iterations;
+        if( m.end == mpr_core_far ) {
+          return res;
+        }
+        gjk_run run;
+        if( m.end == mpr_core_inside ) {
+          // MPR's tetrahedron holds the origin: all EPA needs to start.
+          run.deep       = true;
+          run.intersect  = true;
+          run.apart      = false;
+          run.converged  = true;
+          run.iterations = 0;
+          run.v          = vec3( 0, 0, 0 );
+          run.point_a    = vec3( 0, 0, 0 );
+          run.point_b    = vec3( 0, 0, 0 );
+          run.count      = 4;
+          for( uint32 k = 0; k < 4; ++k ) {
+            run.simplex[k] = m.s.v[k];
+          }
+        } else {
+          // Near: GJK's intersect mode first, which stops as soon as the shapes are known apart;
+          // only when they intersect does it go on to the cores' distance, from that run's simplex.
+          const gjk_run first = gjk_seeded( sa, sb, m.seed, m.seeds, ra + rb, 0, motion );
+          res.gjk_iterations  = first.iterations;
+          res.converged       = first.converged;
+          if( first.apart || ( !first.intersect && motion == nullptr ) ) {
+            return res;
+          }
+          // Not known apart nor within the radii: with a motion it ran on to the distance.
+          run = first.deep || !first.intersect ?
+                  first :
+                  gjk_seeded( sa, sb, first.simplex, first.count, -1.0, first.iterations );
+          res.gjk_iterations = run.iterations;
+          res.converged      = run.converged;
+        }
+
+        fp64 core  = 0; // the cores' distance, minus their depth when they overlap
+        vec3 pa    = run.point_a;
+        vec3 pb    = run.point_b;
+        bool apart = false;
+        if( !run.deep ) {
+          core  = len( run.v );
+          apart = core > ra + rb + touch_slack( sa.position, sb.position );
+          if( apart && motion == nullptr ) {
+            return res; // apart after all
+          }
+          res.normal = run.v / core;
+        } else {
+          vec3 hint = direction;
+          if( hint.x == 0 && hint.y == 0 && hint.z == 0 ) {
+            hint = a.position - b.position;
+          }
+          const epa_res e    = epa( sa, sb, run, hint, scratch );
+          res.converged      = res.converged && e.converged;
+          res.chosen_normal  = !e.volume;
+          res.epa_iterations = e.iterations;
+          core               = -e.depth;
+          res.normal         = e.normal;
+          pa                 = e.point_a;
+          pb                 = e.point_b;
+        }
+        res.point_a  = pa - res.normal * ra;
+        res.point_b  = pb + res.normal * rb;
+        res.distance = core - ( ra + rb );
+        res.status   = run.deep ? contact_deep : ( apart ? contact_separated : contact_shallow );
+        return res;
+      }
+    } // namespace helpers
+
     inline contact_res gjk_epa_contact(
       const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction
     ) {
       helpers::need_convex( a, b, "styx::geometric::gjk_epa_contact takes convex shapes only" );
-      const shape              ma  = helpers::contact_shape( a, margin );
-      const shape              mb  = helpers::contact_shape( b, margin );
-      const helpers::gjk_shape sa  = helpers::gjk_prepare( ma );
-      const helpers::gjk_shape sb  = helpers::gjk_prepare( mb );
-      const helpers::gjk_run   run = helpers::gjk( sa, sb, direction, -1.0 );
-      const fp64               ra  = ma.core.radius;
-      const fp64               rb  = mb.core.radius;
-
-      contact_res res;
-      res.part_a = res.part_b = 0;
-      res.converged           = run.converged;
-      res.chosen_normal       = false;
-      res.mpr_iterations      = 0;
-      res.gjk_iterations      = run.iterations;
-      res.epa_iterations      = 0;
-      fp64 core               = 0; // the cores' distance, minus their depth when they overlap
-      vec3 pa                 = run.point_a;
-      vec3 pb                 = run.point_b;
-      if( !run.deep ) {
-        core       = len( run.v );
-        res.normal = run.v / core;
-      } else {
-        vec3 hint = direction;
-        if( hint.x == 0 && hint.y == 0 && hint.z == 0 ) {
-          hint = a.position - b.position;
-        }
-        const helpers::epa_res e = helpers::epa( sa, sb, run, hint, scratch );
-        res.converged            = res.converged && e.converged;
-        res.chosen_normal        = !e.volume;
-        res.epa_iterations       = e.iterations;
-        core                     = -e.depth;
-        res.normal               = e.normal;
-        pa                       = e.point_a;
-        pb                       = e.point_b;
-      }
-      res.point_a  = pa - res.normal * ra;
-      res.point_b  = pb + res.normal * rb;
-      res.distance = core - ( ra + rb );
-      res.status   = !run.deep ? ( res.distance > helpers::touch_slack( sa.position, sb.position ) ?
-                                     contact_separated :
-                                     contact_shallow ) :
-                                 contact_deep;
-      return res;
+      return helpers::gjk_epa_query(
+        helpers::contact_shapes_of( a, b, margin ), scratch, direction
+      );
     }
 
     inline contact_res convex_contact(
@@ -46635,93 +46748,9 @@ namespace styx {
       const contact_motion *motion
     ) {
       helpers::need_convex( a, b, "styx::geometric::convex_contact takes convex shapes only" );
-      const shape              ma = helpers::contact_shape( a, margin );
-      const shape              mb = helpers::contact_shape( b, margin );
-      const helpers::gjk_shape sa = helpers::gjk_prepare( ma );
-      const helpers::gjk_shape sb = helpers::gjk_prepare( mb );
-      const fp64               ra = ma.core.radius;
-      const fp64               rb = mb.core.radius;
-
-      contact_res res;
-      res.part_a = res.part_b = 0;
-      res.status              = contact_separated;
-      res.converged           = true;
-      res.chosen_normal       = false;
-      res.gjk_iterations      = 0;
-      res.epa_iterations      = 0;
-      res.distance            = 0;
-      res.point_a             = vec3( 0, 0, 0 );
-      res.point_b             = vec3( 0, 0, 0 );
-      res.normal              = vec3( 0, 0, 0 );
-
-      const helpers::mpr_core_run m = helpers::mpr_core( sa, sb, ra + rb, motion );
-      res.mpr_iterations            = m.iterations;
-      if( m.end == helpers::mpr_core_far ) {
-        return res;
-      }
-      helpers::gjk_run run;
-      if( m.end == helpers::mpr_core_inside ) {
-        // MPR's tetrahedron holds the origin: all EPA needs to start.
-        run.deep       = true;
-        run.intersect  = true;
-        run.apart      = false;
-        run.converged  = true;
-        run.iterations = 0;
-        run.v          = vec3( 0, 0, 0 );
-        run.point_a    = vec3( 0, 0, 0 );
-        run.point_b    = vec3( 0, 0, 0 );
-        run.count      = 4;
-        for( uint32 k = 0; k < 4; ++k ) {
-          run.simplex[k] = m.s.v[k];
-        }
-      } else {
-        // Near: GJK's intersect mode first, which stops as soon as the shapes are known apart;
-        // only when they intersect does it go on to the cores' distance, from that run's simplex.
-        const helpers::gjk_run first =
-          helpers::gjk_seeded( sa, sb, m.seed, m.seeds, ra + rb, 0, motion );
-        res.gjk_iterations = first.iterations;
-        res.converged      = first.converged;
-        if( first.apart || ( !first.intersect && motion == nullptr ) ) {
-          return res;
-        }
-        // Not known apart nor within the radii: with a motion it ran on to the distance.
-        run = first.deep || !first.intersect ?
-                first :
-                helpers::gjk_seeded( sa, sb, first.simplex, first.count, -1.0, first.iterations );
-        res.gjk_iterations = run.iterations;
-        res.converged      = run.converged;
-      }
-
-      fp64 core  = 0; // the cores' distance, minus their depth when they overlap
-      vec3 pa    = run.point_a;
-      vec3 pb    = run.point_b;
-      bool apart = false;
-      if( !run.deep ) {
-        core  = len( run.v );
-        apart = core > ra + rb + helpers::touch_slack( sa.position, sb.position );
-        if( apart && motion == nullptr ) {
-          return res; // apart after all
-        }
-        res.normal = run.v / core;
-      } else {
-        vec3 hint = direction;
-        if( hint.x == 0 && hint.y == 0 && hint.z == 0 ) {
-          hint = a.position - b.position;
-        }
-        const helpers::epa_res e = helpers::epa( sa, sb, run, hint, scratch );
-        res.converged            = res.converged && e.converged;
-        res.chosen_normal        = !e.volume;
-        res.epa_iterations       = e.iterations;
-        core                     = -e.depth;
-        res.normal               = e.normal;
-        pa                       = e.point_a;
-        pb                       = e.point_b;
-      }
-      res.point_a  = pa - res.normal * ra;
-      res.point_b  = pb + res.normal * rb;
-      res.distance = core - ( ra + rb );
-      res.status   = run.deep ? contact_deep : ( apart ? contact_separated : contact_shallow );
-      return res;
+      return helpers::convex_query(
+        helpers::contact_shapes_of( a, b, margin ), scratch, direction, motion
+      );
     }
 
   } // namespace geometric
@@ -49402,7 +49431,6 @@ namespace styx {
       // of line, so a sampling profiler gives each its own name.
       struct cap_work {
         manifold_res res;
-        shape        ma, mb;
         fp64         ra = 0, rb = 0, size = 0, tol = 0, w = 0, reach = 0;
         vec3         n;
         cap_frame    f;
@@ -49414,7 +49442,7 @@ namespace styx {
         cap_region                  r0, r1;
         vec3                       *cand = nullptr;
         fp64                       *cza  = nullptr;
-        const shape                *sa = nullptr, *sb = nullptr; // the shapes as given
+        const shape                *sa = nullptr, *sb = nullptr; // with their margin
         uint32                      wide[4] = {}; // the points that span the most of all, when
         uint32                      wides   = 0;  // touching_first() looked for them
         fp64                        margin  = 0;
@@ -49425,11 +49453,11 @@ namespace styx {
 
       // The two caps.
       STYX_NOINLINE inline void cap_stage_caps(
-        cap_work &wk, const shape &a, const shape &b, fp64 margin, mem::arena_ref scratch
+        cap_work &wk, fp64 margin, mem::arena_ref scratch
       ) {
         manifold_res &res   = wk.res;
-        shape        &ma    = wk.ma;
-        shape        &mb    = wk.mb;
+        const shape  &a     = *wk.sa;
+        const shape  &b     = *wk.sb;
         fp64         &ra    = wk.ra;
         fp64         &rb    = wk.rb;
         fp64         &size  = wk.size;
@@ -49441,22 +49469,20 @@ namespace styx {
         cap          &ca    = wk.ca;
         cap          &cb    = wk.cb;
 
-        ma   = contact_shape( a, margin );
-        mb   = contact_shape( b, margin );
-        ra   = ma.core.radius;
-        rb   = mb.core.radius;
+        ra   = a.core.radius;
+        rb   = b.core.radius;
         n    = res.contact.normal;
         size = 1 + len( res.contact.point_a );
         tol  = 1e-9 * size;
         // The slab's depth from the cores' own supports along n: the bound needs the distance to be
         // their difference, which convex_contact()'s (MPR's) only approaches.
-        const fp64 core_gap = dot( core_support_world( ma, -n ) - core_support_world( mb, n ), n );
+        const fp64 core_gap = dot( core_support_world( a, -n ) - core_support_world( b, n ), n );
         w                   = margin + ra + rb - core_gap + tol;
         start               = scratch.pos();
         f                   = make_frame( res.contact.point_b, n );
         const fp64 rough    = wk.options->rough_limit;
-        ca                  = face_or_cap( ma, -n, w, f, rough, scratch );
-        cb                  = face_or_cap( mb, n, w, f, rough, scratch );
+        ca                  = face_or_cap( a, -n, w, f, rough, scratch );
+        cb                  = face_or_cap( b, n, w, f, rough, scratch );
       }
 
       // The outlines on the contact plane.
@@ -50358,26 +50384,25 @@ namespace styx {
   namespace geometric {
     namespace helpers {
       inline manifold_res face_points(
-        const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin,
-        const contact_res &found, const manifold_history &history, const manifold_options &options
+        const contact_shapes &with, mem::arena_ref scratch, fp64 margin, const contact_res &found,
+        const manifold_history &history, const manifold_options &options
       );
       inline manifold_res cap_points(
-        const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin,
-        const contact_res &found, const manifold_history &history,
-        const cap_manifold_options &options
+        const contact_shapes &with, mem::arena_ref scratch, fp64 margin, const contact_res &found,
+        const manifold_history &history, const cap_manifold_options &options
       );
 
       // The contact query: convex_contact(), or, given last frame's normal (not zero), GJK started
       // from it and EPA when deep (gjk_epa_contact()), so a resting pair skips MPR's walk in from
       // the shapes' centres.
       inline contact_res manifold_query(
-        const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin, const vec3 &direction,
+        const contact_shapes &with, mem::arena_ref scratch, const vec3 &direction,
         const vec3 &warm_normal, const contact_motion *motion
       ) {
         if( warm_normal.x == 0 && warm_normal.y == 0 && warm_normal.z == 0 ) {
-          return convex_contact( a, b, scratch, margin, direction, motion );
+          return convex_query( with, scratch, direction, motion );
         }
-        return gjk_epa_contact( a, b, scratch, margin, warm_normal );
+        return gjk_epa_query( with, scratch, warm_normal );
       }
 
       // Last frame's normal in world space when the warm query is on and there is a history,
@@ -50483,18 +50508,18 @@ namespace styx {
         return res;
       }
       helpers::need_convex( a, b, "styx::geometric::convex_manifold takes convex shapes only" );
-      const vec3        warm = helpers::warm_normal_of( b, history, options.warm_query );
-      const contact_res found =
-        helpers::manifold_query( a, b, scratch, margin, direction, warm, motion );
-      res = helpers::face_points( a, b, scratch, margin, found, history, options );
+      const helpers::contact_shapes with = helpers::contact_shapes_of( a, b, margin );
+      const vec3        warm  = helpers::warm_normal_of( b, history, options.warm_query );
+      const contact_res found = helpers::manifold_query( with, scratch, direction, warm, motion );
+      res = helpers::face_points( with, scratch, margin, found, history, options );
       helpers::set_found_pose( res, a, b );
       return res;
     }
 
     namespace helpers {
       inline manifold_res face_points(
-        const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin,
-        const contact_res &found, const manifold_history &history, const manifold_options &options
+        const contact_shapes &with, mem::arena_ref scratch, fp64 margin, const contact_res &found,
+        const manifold_history &history, const manifold_options &options
       ) {
         manifold_res res;
         res.contact = found;
@@ -50517,24 +50542,24 @@ namespace styx {
         res.points[0].point_b  = res.contact.point_b;
         res.points[0].distance = res.contact.distance;
 
-        const shape               ma    = helpers::contact_shape( a, margin );
-        const shape               mb    = helpers::contact_shape( b, margin );
-        const fp64                ra    = ma.core.radius;
-        const fp64                rb    = mb.core.radius;
+        const shape              &a     = with.a;
+        const shape              &b     = with.b;
+        const fp64                ra    = a.core.radius;
+        const fp64                rb    = b.core.radius;
         const usize               start = scratch.pos();
         vec3                      n     = res.contact.normal;
-        helpers::manifold_feature fa    = helpers::feature( ma, -n, scratch );
-        helpers::manifold_feature fb    = helpers::feature( mb, n, scratch );
+        helpers::manifold_feature fa    = helpers::feature( a, -n, scratch );
+        helpers::manifold_feature fb    = helpers::feature( b, n, scratch );
         // A split face grown where the other feature reaches past it, to its depth; when both
         // are, A once more against B's grown face. A face cut short by its depth asks for one
         // level more next frame.
         {
           const uint32     da = history.refine_depth[0], db = history.refine_depth[1];
           const uint32     cm     = options.refine_corners_most;
-          refine_res       grow_a = refine_feature( ma, fa, fb, da, cm, scratch );
-          const refine_res grow_b = refine_feature( mb, fb, fa, db, cm, scratch );
+          refine_res       grow_a = refine_feature( a, fa, fb, da, cm, scratch );
+          const refine_res grow_b = refine_feature( b, fb, fa, db, cm, scratch );
           if( grow_b.grew ) {
-            grow_a = refine_feature( ma, fa, fb, da, cm, scratch );
+            grow_a = refine_feature( a, fa, fb, da, cm, scratch );
           }
           const uint32 most   = options.refine_depth_most < 255 ? options.refine_depth_most : 255;
           const bool   up_a   = grow_a.wants_deeper && da < most,
@@ -50781,10 +50806,10 @@ namespace styx {
         return res;
       }
       helpers::need_convex( a, b, "styx::geometric::convex_cap_manifold takes convex shapes only" );
-      const vec3        warm = helpers::warm_normal_of( b, history, options.warm_query );
-      const contact_res found =
-        helpers::manifold_query( a, b, scratch, margin, direction, warm, motion );
-      res = helpers::cap_points( a, b, scratch, margin, found, history, options );
+      const helpers::contact_shapes with = helpers::contact_shapes_of( a, b, margin );
+      const vec3        warm  = helpers::warm_normal_of( b, history, options.warm_query );
+      const contact_res found = helpers::manifold_query( with, scratch, direction, warm, motion );
+      res = helpers::cap_points( with, scratch, margin, found, history, options );
       helpers::set_found_pose( res, a, b );
       return res;
     }
@@ -50793,8 +50818,10 @@ namespace styx {
       const shape &a, const shape &b, mem::arena_ref scratch, const contact_res &found, fp64 margin,
       const manifold_options &options
     ) {
-      manifold_res res =
-        helpers::face_points( a, b, scratch, margin, found, manifold_history(), options );
+      manifold_res res = helpers::face_points(
+        helpers::contact_shapes_of( a, b, margin ), scratch, margin, found, manifold_history(),
+        options
+      );
       helpers::set_found_pose( res, a, b );
       return res;
     }
@@ -50803,25 +50830,26 @@ namespace styx {
       const shape &a, const shape &b, mem::arena_ref scratch, const contact_res &found, fp64 margin,
       const cap_manifold_options &options
     ) {
-      manifold_res res =
-        helpers::cap_points( a, b, scratch, margin, found, manifold_history(), options );
+      manifold_res res = helpers::cap_points(
+        helpers::contact_shapes_of( a, b, margin ), scratch, margin, found, manifold_history(),
+        options
+      );
       helpers::set_found_pose( res, a, b );
       return res;
     }
 
     namespace helpers {
       inline manifold_res cap_points(
-        const shape &a, const shape &b, mem::arena_ref scratch, fp64 margin,
-        const contact_res &found, const manifold_history &history,
-        const cap_manifold_options &options
+        const contact_shapes &with, mem::arena_ref scratch, fp64 margin, const contact_res &found,
+        const manifold_history &history, const cap_manifold_options &options
       ) {
-        if( !has_cap( a ) || !has_cap( b ) ) {
-          return face_points( a, b, scratch, margin, found, history, manifold_options() );
+        if( !has_cap( with.a ) || !has_cap( with.b ) ) {
+          return face_points( with, scratch, margin, found, history, manifold_options() );
         }
         helpers::cap_work wk;
         manifold_res     &res = wk.res;
-        wk.sa                 = &a;
-        wk.sb                 = &b;
+        wk.sa                 = &with.a;
+        wk.sb                 = &with.b;
         wk.margin             = margin;
         wk.history            = &history;
         wk.options            = &options;
@@ -50841,7 +50869,7 @@ namespace styx {
         res.points[0].point_a  = res.contact.point_a;
         res.points[0].point_b  = res.contact.point_b;
         res.points[0].distance = res.contact.distance;
-        helpers::cap_stage_caps( wk, a, b, margin, scratch );
+        helpers::cap_stage_caps( wk, margin, scratch );
         if( wk.ca.planes == 0 || wk.cb.planes == 0 ) {
           scratch.pop( scratch.pos() - wk.start );
           return res;

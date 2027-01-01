@@ -519,6 +519,15 @@ namespace styx {
         t.core.radius += in;
         return t;
       }
+
+      // Two shapes as the contact query and the search for its points work on them (contact_shape),
+      // so that both take the same.
+      struct contact_shapes {
+        shape a, b;
+      };
+      inline contact_shapes contact_shapes_of( const shape &a, const shape &b, fp64 margin ) {
+        return contact_shapes{ contact_shape( a, margin ), contact_shape( b, margin ) };
+      }
     } // namespace helpers
   } // namespace geometric
 } // namespace styx
