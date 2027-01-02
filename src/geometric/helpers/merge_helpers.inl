@@ -545,25 +545,24 @@ namespace styx {
         const contact_motion              *motion;
       };
 
-      // The manifold of two parts, made where it lies, as it is a kilobyte. Whether it is for the
-      // list.
-      inline bool ask_parts(
-        manifold_res *m, const manifold_question &q, const part_pair &p, const manifold_history &h,
+      // The manifold of two parts. It is a kilobyte: make it where it is to lie.
+      inline manifold_res ask_parts(
+        const manifold_question &q, const part_pair &p, const manifold_history &h,
         mem::arena_ref arena
       ) {
-        const shape a = part_of( *q.a, p.a ), b = part_of( *q.b, p.b );
-        if( q.cap != nullptr ) {
-          new( m ) manifold_res(
-            convex_cap_manifold( a, b, arena, q.margin, q.direction, h, *q.cap, q.motion )
-          );
-        } else {
-          new( m ) manifold_res(
-            convex_manifold( a, b, arena, q.margin, q.direction, h, *q.face, q.motion )
-          );
-        }
-        m->contact.part_a = uint16( p.a );
-        m->contact.part_b = uint16( p.b );
-        return m->count > 0 || is_told( m->contact, q.motion );
+        const shape  a = part_of( *q.a, p.a ), b = part_of( *q.b, p.b );
+        manifold_res m =
+          q.cap != nullptr ?
+            convex_cap_manifold( a, b, arena, q.margin, q.direction, h, *q.cap, q.motion ) :
+            convex_manifold( a, b, arena, q.margin, q.direction, h, *q.face, q.motion );
+        m.contact.part_a = uint16( p.a );
+        m.contact.part_b = uint16( p.b );
+        return m;
+      }
+
+      // Whether a manifold is for the list: it has points, or its contact is.
+      inline bool is_listed( const manifold_res &m, const contact_motion *motion ) {
+        return m.count > 0 || is_told( m.contact, motion );
       }
 
       // ---- Asking only the outer parts ----
@@ -643,9 +642,10 @@ namespace styx {
       };
 
       inline void ask_pair( outer_search &s, usize i, mem::arena_ref arena ) {
-        manifold_res *m   = s.list + i;
-        const bool    any = ask_parts( m, *s.q, s.pairs.data[i], s.none, arena );
-        s.state[i]        = any ? pair_found : pair_asked;
+        const manifold_res *m =
+          new( s.list + i ) manifold_res( ask_parts( *s.q, s.pairs.data[i], s.none, arena ) );
+        const bool any = is_listed( *m, s.q->motion );
+        s.state[i]     = any ? pair_found : pair_asked;
         if( !any ) {
           return;
         }
@@ -857,7 +857,8 @@ namespace styx {
         } else {
           const manifold_history none = merged_history( q.last );
           for( usize i = 0; i < pairs.count; ++i ) {
-            n += ask_parts( list + n, q, pairs.data[i], none, arena ) ? 1 : 0;
+            new( list + n ) manifold_res( ask_parts( q, pairs.data[i], none, arena ) );
+            n += is_listed( list[n], q.motion ) ? 1 : 0;
           }
         }
         n = drop_unneeded( *q.a, *q.b, q.margin, o, list, n, arena );
@@ -885,8 +886,11 @@ namespace styx {
         manifold_res               *list = arena.push_array<manifold_res>( pairs.count );
         usize                       n = 0, at = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
-          const part_pair &p = pairs.data[i];
-          n += ask_parts( list + n, q, p, history_for( q.last, p, at, none ), arena ) ? 1 : 0;
+          const part_pair &p        = pairs.data[i];
+          at                        = find_history( q.last, p, at );
+          const manifold_history &h = is_history_of( q.last, p, at ) ? q.last.data[at] : none;
+          new( list + n ) manifold_res( ask_parts( q, p, h, arena ) );
+          n += is_listed( list[n], q.motion ) ? 1 : 0;
         }
         arena.resize_last( list, pairs.count * sizeof( manifold_res ), n * sizeof( manifold_res ) );
         return col::slice<manifold_res>{ list, n };

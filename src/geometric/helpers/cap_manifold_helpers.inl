@@ -1072,17 +1072,18 @@ namespace styx {
         bool  *own; // a corner of the outline it started as: a cap's point, a candidate already
       };
 
-      // r clipped to dot( m, q ) <= c into out (room for r.count + 1). False, with out untouched,
-      // when every corner is inside: nothing to cut.
-      inline bool clip_region( const cap_region &r, const vec3 &m, fp64 c, cap_region &out ) {
+      // Clips r to dot( m, q ) <= c. `spare` has room for one corner more than r; the two swap
+      // their arrays when there is something to cut.
+      inline void clip_region( cap_region &r, cap_region &spare, const vec3 &m, fp64 c ) {
         bool cuts = false;
         for( uint32 i = 0; i < r.count && !cuts; ++i ) {
           cuts = dot( m, r.point[i] ) - c > 0;
         }
         if( !cuts ) {
-          return false;
+          return;
         }
-        out.count = 0;
+        cap_region out = spare;
+        out.count      = 0;
         for( uint32 i = 0; i < r.count; ++i ) {
           const vec3 &p  = r.point[i];
           const vec3 &q  = r.point[i + 1 == r.count ? 0 : i + 1];
@@ -1096,7 +1097,8 @@ namespace styx {
             out.own[out.count++] = false;
           }
         }
-        return true;
+        spare = r;
+        r     = out;
       }
 
       // Appends to r c's corners met going counter-clockwise round c from x on its edge e to y on
@@ -1388,11 +1390,7 @@ namespace styx {
               r.count = c >= 0 ? r.count : 0;
               continue;
             }
-            if( clip_region( r, m, c, spare ) ) {
-              const cap_region t = r;
-              r                  = spare;
-              spare              = t;
-            }
+            clip_region( r, spare, m, c );
           }
         }
         scratch.pop( scratch.pos() - mark );
@@ -1694,11 +1692,7 @@ namespace styx {
             const uint32 j  = k + 1 < nc ? k + 1 : 0;
             const fp64   dx = cu[j] - cu[k], dy = cv[j] - cv[k];
             const vec3   m( dy, -dx, 0 );
-            if( clip_region( r0, m, dot( m, vec3( cu[k], cv[k], 0 ) ), r1 ) ) {
-              const cap_region t = r0;
-              r0                 = r1;
-              r1                 = t;
-            }
+            clip_region( r0, r1, m, dot( m, vec3( cu[k], cv[k], 0 ) ) );
           }
         } else if( ns == 2 && nc == 2 ) {
           // Two segments: their overlap when they lie on one line, else (crossing) the contact's

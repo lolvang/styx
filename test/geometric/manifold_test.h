@@ -921,11 +921,7 @@ namespace styx {
         for( uint32 k = 0; k < nc && a.count > 0; ++k ) {
           const uint32 j = k + 1 < nc ? k + 1 : 0;
           const vec3   m( cv[j] - cv[k], cu[k] - cu[j], 0 );
-          if( gh::clip_region( a, m, dot( m, vec3( cu[k], cv[k], 0 ) ), b ) ) {
-            const gh::cap_region x = a;
-            a                      = b;
-            b                      = x;
-          }
+          gh::clip_region( a, b, m, dot( m, vec3( cu[k], cv[k], 0 ) ) );
         }
         gh::interval_region( su, sv, ns, cu, cv, nc, iv, scratch );
         fp64 au[256], av[256], bu[256], bv[256];

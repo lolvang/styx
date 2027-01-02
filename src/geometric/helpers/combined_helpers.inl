@@ -593,20 +593,24 @@ namespace styx {
                ( motion != nullptr && ( n.x != 0 || n.y != 0 || n.z != 0 ) );
       }
 
-      // The pair's own among last frame's, which are in the pairs' order, or an empty one. `at`
-      // goes along with the pairs.
-      inline const manifold_history &history_for(
-        col::slice<const manifold_history> last, const part_pair &p, usize &at,
-        const manifold_history &none
+      // Where the pair's own is among last frame's, which are in the pairs' order, or would be:
+      // looked for from `from` on, so that it goes along with the pairs.
+      inline usize find_history(
+        col::slice<const manifold_history> last, const part_pair &p, usize from
       ) {
         const by_parts by;
-        for( ; at < last.count; ++at ) {
-          const part_pair q = { last.data[at].part_a, last.data[at].part_b };
-          if( !by.before( q, p ) ) {
-            return by.before( p, q ) ? none : last.data[at];
-          }
+        while( from < last.count &&
+               by.before( part_pair{ last.data[from].part_a, last.data[from].part_b }, p ) ) {
+          ++from;
         }
-        return none;
+        return from;
+      }
+
+      // Whether the one there is the pair's.
+      inline bool is_history_of(
+        col::slice<const manifold_history> last, const part_pair &p, usize at
+      ) {
+        return at < last.count && last.data[at].part_a == p.a && last.data[at].part_b == p.b;
       }
     } // namespace helpers
   } // namespace geometric

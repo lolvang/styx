@@ -46839,17 +46839,18 @@ namespace styx {
         bool  *own; // a corner of the outline it started as: a cap's point, a candidate already
       };
 
-      // r clipped to dot( m, q ) <= c into out (room for r.count + 1). False, with out untouched,
-      // when every corner is inside: nothing to cut.
-      inline bool clip_region( const cap_region &r, const vec3 &m, fp64 c, cap_region &out ) {
+      // Clips r to dot( m, q ) <= c. `spare` has room for one corner more than r; the two swap
+      // their arrays when there is something to cut.
+      inline void clip_region( cap_region &r, cap_region &spare, const vec3 &m, fp64 c ) {
         bool cuts = false;
         for( uint32 i = 0; i < r.count && !cuts; ++i ) {
           cuts = dot( m, r.point[i] ) - c > 0;
         }
         if( !cuts ) {
-          return false;
+          return;
         }
-        out.count = 0;
+        cap_region out = spare;
+        out.count      = 0;
         for( uint32 i = 0; i < r.count; ++i ) {
           const vec3 &p  = r.point[i];
           const vec3 &q  = r.point[i + 1 == r.count ? 0 : i + 1];
@@ -46863,7 +46864,8 @@ namespace styx {
             out.own[out.count++] = false;
           }
         }
-        return true;
+        spare = r;
+        r     = out;
       }
 
       // Appends to r c's corners met going counter-clockwise round c from x on its edge e to y on
@@ -47155,11 +47157,7 @@ namespace styx {
               r.count = c >= 0 ? r.count : 0;
               continue;
             }
-            if( clip_region( r, m, c, spare ) ) {
-              const cap_region t = r;
-              r                  = spare;
-              spare              = t;
-            }
+            clip_region( r, spare, m, c );
           }
         }
         scratch.pop( scratch.pos() - mark );
@@ -47461,11 +47459,7 @@ namespace styx {
             const uint32 j  = k + 1 < nc ? k + 1 : 0;
             const fp64   dx = cu[j] - cu[k], dy = cv[j] - cv[k];
             const vec3   m( dy, -dx, 0 );
-            if( clip_region( r0, m, dot( m, vec3( cu[k], cv[k], 0 ) ), r1 ) ) {
-              const cap_region t = r0;
-              r0                 = r1;
-              r1                 = t;
-            }
+            clip_region( r0, r1, m, dot( m, vec3( cu[k], cv[k], 0 ) ) );
           }
         } else if( ns == 2 && nc == 2 ) {
           // Two segments: their overlap when they lie on one line, else (crossing) the contact's
@@ -49355,20 +49349,24 @@ namespace styx {
                ( motion != nullptr && ( n.x != 0 || n.y != 0 || n.z != 0 ) );
       }
 
-      // The pair's own among last frame's, which are in the pairs' order, or an empty one. `at`
-      // goes along with the pairs.
-      inline const manifold_history &history_for(
-        col::slice<const manifold_history> last, const part_pair &p, usize &at,
-        const manifold_history &none
+      // Where the pair's own is among last frame's, which are in the pairs' order, or would be:
+      // looked for from `from` on, so that it goes along with the pairs.
+      inline usize find_history(
+        col::slice<const manifold_history> last, const part_pair &p, usize from
       ) {
         const by_parts by;
-        for( ; at < last.count; ++at ) {
-          const part_pair q = { last.data[at].part_a, last.data[at].part_b };
-          if( !by.before( q, p ) ) {
-            return by.before( p, q ) ? none : last.data[at];
-          }
+        while( from < last.count &&
+               by.before( part_pair{ last.data[from].part_a, last.data[from].part_b }, p ) ) {
+          ++from;
         }
-        return none;
+        return from;
+      }
+
+      // Whether the one there is the pair's.
+      inline bool is_history_of(
+        col::slice<const manifold_history> last, const part_pair &p, usize at
+      ) {
+        return at < last.count && last.data[at].part_a == p.a && last.data[at].part_b == p.b;
       }
     } // namespace helpers
   } // namespace geometric
@@ -49919,25 +49917,24 @@ namespace styx {
         const contact_motion              *motion;
       };
 
-      // The manifold of two parts, made where it lies, as it is a kilobyte. Whether it is for the
-      // list.
-      inline bool ask_parts(
-        manifold_res *m, const manifold_question &q, const part_pair &p, const manifold_history &h,
+      // The manifold of two parts. It is a kilobyte: make it where it is to lie.
+      inline manifold_res ask_parts(
+        const manifold_question &q, const part_pair &p, const manifold_history &h,
         mem::arena_ref arena
       ) {
-        const shape a = part_of( *q.a, p.a ), b = part_of( *q.b, p.b );
-        if( q.cap != nullptr ) {
-          new( m ) manifold_res(
-            convex_cap_manifold( a, b, arena, q.margin, q.direction, h, *q.cap, q.motion )
-          );
-        } else {
-          new( m ) manifold_res(
-            convex_manifold( a, b, arena, q.margin, q.direction, h, *q.face, q.motion )
-          );
-        }
-        m->contact.part_a = uint16( p.a );
-        m->contact.part_b = uint16( p.b );
-        return m->count > 0 || is_told( m->contact, q.motion );
+        const shape  a = part_of( *q.a, p.a ), b = part_of( *q.b, p.b );
+        manifold_res m =
+          q.cap != nullptr ?
+            convex_cap_manifold( a, b, arena, q.margin, q.direction, h, *q.cap, q.motion ) :
+            convex_manifold( a, b, arena, q.margin, q.direction, h, *q.face, q.motion );
+        m.contact.part_a = uint16( p.a );
+        m.contact.part_b = uint16( p.b );
+        return m;
+      }
+
+      // Whether a manifold is for the list: it has points, or its contact is.
+      inline bool is_listed( const manifold_res &m, const contact_motion *motion ) {
+        return m.count > 0 || is_told( m.contact, motion );
       }
 
       // ---- Asking only the outer parts ----
@@ -50017,9 +50014,10 @@ namespace styx {
       };
 
       inline void ask_pair( outer_search &s, usize i, mem::arena_ref arena ) {
-        manifold_res *m   = s.list + i;
-        const bool    any = ask_parts( m, *s.q, s.pairs.data[i], s.none, arena );
-        s.state[i]        = any ? pair_found : pair_asked;
+        const manifold_res *m =
+          new( s.list + i ) manifold_res( ask_parts( *s.q, s.pairs.data[i], s.none, arena ) );
+        const bool any = is_listed( *m, s.q->motion );
+        s.state[i]     = any ? pair_found : pair_asked;
         if( !any ) {
           return;
         }
@@ -50231,7 +50229,8 @@ namespace styx {
         } else {
           const manifold_history none = merged_history( q.last );
           for( usize i = 0; i < pairs.count; ++i ) {
-            n += ask_parts( list + n, q, pairs.data[i], none, arena ) ? 1 : 0;
+            new( list + n ) manifold_res( ask_parts( q, pairs.data[i], none, arena ) );
+            n += is_listed( list[n], q.motion ) ? 1 : 0;
           }
         }
         n = drop_unneeded( *q.a, *q.b, q.margin, o, list, n, arena );
@@ -50259,8 +50258,11 @@ namespace styx {
         manifold_res               *list = arena.push_array<manifold_res>( pairs.count );
         usize                       n = 0, at = 0;
         for( usize i = 0; i < pairs.count; ++i ) {
-          const part_pair &p = pairs.data[i];
-          n += ask_parts( list + n, q, p, history_for( q.last, p, at, none ), arena ) ? 1 : 0;
+          const part_pair &p        = pairs.data[i];
+          at                        = find_history( q.last, p, at );
+          const manifold_history &h = is_history_of( q.last, p, at ) ? q.last.data[at] : none;
+          new( list + n ) manifold_res( ask_parts( q, p, h, arena ) );
+          n += is_listed( list[n], q.motion ) ? 1 : 0;
         }
         arena.resize_last( list, pairs.count * sizeof( manifold_res ), n * sizeof( manifold_res ) );
         return col::slice<manifold_res>{ list, n };
