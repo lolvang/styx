@@ -93,7 +93,7 @@ namespace styx {
       void  check() const { helpers::check_resets( arena, tags, resets, "fixed_unstable_map" ); }
       usize slot_of( const K &k, uint32 tag ) const;
       insert_res place_for( const K &k );
-      void       empty();
+      void       take( fixed_unstable_map &other );
     };
   } // namespace col
 } // namespace styx

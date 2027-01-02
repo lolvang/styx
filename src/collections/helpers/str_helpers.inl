@@ -14,9 +14,6 @@ namespace styx {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
       }
 
-      // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
-      // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
-      // bit (wyhash's and rapidhash's mixing step).
       template <class W> inline W load( const char *p ) {
         W w;
         mem::copy<sizeof( W )>( &w, p );
@@ -47,6 +44,9 @@ namespace styx {
         return a[0] == b[0] && a[n >> 1] == b[n >> 1] && a[n - 1] == b[n - 1];
       }
 
+      // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
+      // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
+      // bit (wyhash's and rapidhash's mixing step).
       inline uint64 mul_fold( uint64 a, uint64 b ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         uint64       hi;

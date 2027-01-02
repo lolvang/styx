@@ -85,21 +85,15 @@ namespace styx {
     // and doubles in fixed or scientific form, or inf or nan. ok is false when s doesn't start
     // with a number or it doesn't fit the type; rest is the text after the number (all of s
     // when not ok).
-    struct parsed_int64 {
-      int64     value;
+    template <class T> struct parsed {
+      T         value;
       str_slice rest;
       bool      ok;
     };
-    struct parsed_uint64 {
-      uint64    value;
-      str_slice rest;
-      bool      ok;
-    };
-    struct parsed_fp64 {
-      fp64      value;
-      str_slice rest;
-      bool      ok;
-    };
+    typedef parsed<int64>  parsed_int64;
+    typedef parsed<uint64> parsed_uint64;
+    typedef parsed<fp64>   parsed_fp64;
+
     parsed_int64  parse_int64( str_slice s );
     parsed_uint64 parse_uint64( str_slice s );
     parsed_fp64   parse_fp64( str_slice s );

@@ -46,6 +46,7 @@ namespace styx {
       str       finish();         // the finished text; the builder is then empty
 
       private:
+      void  take( string_builder &other );
       char *room( usize n ); // where n more bytes go, with one more for the zero after
       void  grow( usize n ); // room's growth
 

@@ -48,20 +48,11 @@ namespace styx {
       }
       ring_buffer( const ring_buffer & )            = delete;
       ring_buffer &operator=( const ring_buffer & ) = delete;
-      ring_buffer( ring_buffer &&other ) noexcept
-      : arena( other.arena ), data( other.data ), cap( other.cap ), mask( other.mask ),
-        resets( other.resets ) {
-        other.empty();
-      }
+      ring_buffer( ring_buffer &&other ) noexcept : arena( other.arena ) { take( other ); }
       // The old slots stay in their arena until its reset.
       ring_buffer &operator=( ring_buffer &&other ) noexcept {
         if( this != &other ) {
-          arena  = other.arena;
-          data   = other.data;
-          cap    = other.cap;
-          mask   = other.mask;
-          resets = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -73,10 +64,15 @@ namespace styx {
       }
 
       private:
-      void empty() {
-        data = nullptr;
-        cap  = 0;
-        mask = 0;
+      void take( ring_buffer &other ) {
+        arena      = other.arena;
+        data       = other.data;
+        cap        = other.cap;
+        mask       = other.mask;
+        resets     = other.resets;
+        other.data = nullptr;
+        other.cap  = 0;
+        other.mask = 0;
       }
     };
 
@@ -183,22 +179,11 @@ namespace styx {
       }
       block_ring( const block_ring & )            = delete;
       block_ring &operator=( const block_ring & ) = delete;
-      block_ring( block_ring &&other ) noexcept
-      : arena( other.arena ), data( other.data ), cap( other.cap ), first( other.first ),
-        next( other.next ), slot( other.slot ), resets( other.resets ) {
-        other.empty();
-      }
+      block_ring( block_ring &&other ) noexcept : arena( other.arena ) { take( other ); }
       // The old elements stay in their arena until its reset.
       block_ring &operator=( block_ring &&other ) noexcept {
         if( this != &other ) {
-          arena  = other.arena;
-          data   = other.data;
-          cap    = other.cap;
-          first  = other.first;
-          next   = other.next;
-          slot   = other.slot;
-          resets = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -245,12 +230,19 @@ namespace styx {
       usize used() const { return next - first; }
 
       private:
-      void empty() {
-        data  = nullptr;
-        cap   = 0;
-        first = 0;
-        next  = 0;
-        slot  = 0;
+      void take( block_ring &other ) {
+        arena       = other.arena;
+        data        = other.data;
+        cap         = other.cap;
+        first       = other.first;
+        next        = other.next;
+        slot        = other.slot;
+        resets      = other.resets;
+        other.data  = nullptr;
+        other.cap   = 0;
+        other.first = 0;
+        other.next  = 0;
+        other.slot  = 0;
       }
     };
   } // namespace col

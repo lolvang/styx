@@ -197,30 +197,19 @@ namespace styx {
 
     // Numbers
 
-    inline parsed_int64 parse_int64( str_slice s ) {
-      int64                        v = 0;
-      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
-      if( r.ec != std::errc() ) {
-        return parsed_int64{ 0, s, false };
+    namespace helpers {
+      template <class T> inline parsed<T> parse_number( str_slice s ) {
+        T                            v = 0;
+        const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+        if( r.ec != std::errc() ) {
+          return parsed<T>{ 0, s, false };
+        }
+        return parsed<T>{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
       }
-      return parsed_int64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
-    }
-    inline parsed_uint64 parse_uint64( str_slice s ) {
-      uint64                       v = 0;
-      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
-      if( r.ec != std::errc() ) {
-        return parsed_uint64{ 0, s, false };
-      }
-      return parsed_uint64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
-    }
-    inline parsed_fp64 parse_fp64( str_slice s ) {
-      fp64                         v = 0;
-      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
-      if( r.ec != std::errc() ) {
-        return parsed_fp64{ 0, s, false };
-      }
-      return parsed_fp64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
-    }
+    } // namespace helpers
+    inline parsed_int64  parse_int64( str_slice s ) { return helpers::parse_number<int64>( s ); }
+    inline parsed_uint64 parse_uint64( str_slice s ) { return helpers::parse_number<uint64>( s ); }
+    inline parsed_fp64   parse_fp64( str_slice s ) { return helpers::parse_number<fp64>( s ); }
 
     // UTF-8
 

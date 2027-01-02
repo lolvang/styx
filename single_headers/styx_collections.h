@@ -5147,20 +5147,11 @@ namespace styx {
         count( 0 ), cap( capacity ), resets( a.reset_count() ) {}
       fixed_array( const fixed_array & )            = delete;
       fixed_array &operator=( const fixed_array & ) = delete;
-      fixed_array( fixed_array &&other ) noexcept
-      : arena( other.arena ), data( other.data ), count( other.count ), cap( other.cap ),
-        resets( other.resets ) {
-        other.empty();
-      }
+      fixed_array( fixed_array &&other ) noexcept : arena( other.arena ) { take( other ); }
       // The old elements stay in their arena until its reset.
       fixed_array &operator=( fixed_array &&other ) noexcept {
         if( this != &other ) {
-          arena  = other.arena;
-          data   = other.data;
-          count  = other.count;
-          cap    = other.cap;
-          resets = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -5198,10 +5189,15 @@ namespace styx {
       T *end() const { return data + count; }
 
       private:
-      void empty() {
-        data  = nullptr;
-        count = 0;
-        cap   = 0;
+      void take( fixed_array &other ) {
+        arena       = other.arena;
+        data        = other.data;
+        count       = other.count;
+        cap         = other.cap;
+        resets      = other.resets;
+        other.data  = nullptr;
+        other.count = 0;
+        other.cap   = 0;
       }
       T *slot() {
         helpers::check_resets( arena, data, resets, "fixed_array" );
@@ -5272,24 +5268,13 @@ namespace styx {
         count( 0 ), resets( a.reset_count() ) {}
       block_array( const block_array & )            = delete;
       block_array &operator=( const block_array & ) = delete;
-      block_array( block_array &&other ) noexcept
-      : geometry( other ), arena( other.arena ), dir( other.dir ), blocks( other.blocks ),
-        taken( other.taken ), dir_cap( other.dir_cap ), count( other.count ),
-        resets( other.resets ) {
-        other.empty();
+      block_array( block_array &&other ) noexcept : geometry( other ), arena( other.arena ) {
+        take( other );
       }
       // The old elements stay in their arena until its reset.
       block_array &operator=( block_array &&other ) noexcept {
         if( this != &other ) {
-          static_cast<geometry &>( *this ) = other;
-          arena                            = other.arena;
-          dir                              = other.dir;
-          blocks                           = other.blocks;
-          taken                            = other.taken;
-          dir_cap                          = other.dir_cap;
-          count                            = other.count;
-          resets                           = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -5334,12 +5319,20 @@ namespace styx {
       }
 
       private:
-      void empty() {
-        dir     = nullptr;
-        blocks  = 0;
-        taken   = 0;
-        dir_cap = 0;
-        count   = 0;
+      void take( block_array &other ) {
+        static_cast<geometry &>( *this ) = other;
+        arena                            = other.arena;
+        dir                              = other.dir;
+        blocks                           = other.blocks;
+        taken                            = other.taken;
+        dir_cap                          = other.dir_cap;
+        count                            = other.count;
+        resets                           = other.resets;
+        other.dir                        = nullptr;
+        other.blocks                     = 0;
+        other.taken                      = 0;
+        other.dir_cap                    = 0;
+        other.count                      = 0;
       }
       T *slot() {
         helpers::check_resets( arena, dir, resets, "block_array" );
@@ -5658,21 +5651,15 @@ namespace styx {
     // and doubles in fixed or scientific form, or inf or nan. ok is false when s doesn't start
     // with a number or it doesn't fit the type; rest is the text after the number (all of s
     // when not ok).
-    struct parsed_int64 {
-      int64     value;
+    template <class T> struct parsed {
+      T         value;
       str_slice rest;
       bool      ok;
     };
-    struct parsed_uint64 {
-      uint64    value;
-      str_slice rest;
-      bool      ok;
-    };
-    struct parsed_fp64 {
-      fp64      value;
-      str_slice rest;
-      bool      ok;
-    };
+    typedef parsed<int64>  parsed_int64;
+    typedef parsed<uint64> parsed_uint64;
+    typedef parsed<fp64>   parsed_fp64;
+
     parsed_int64  parse_int64( str_slice s );
     parsed_uint64 parse_uint64( str_slice s );
     parsed_fp64   parse_fp64( str_slice s );
@@ -5721,9 +5708,6 @@ namespace styx {
         return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
       }
 
-      // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
-      // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
-      // bit (wyhash's and rapidhash's mixing step).
       template <class W> inline W load( const char *p ) {
         W w;
         mem::copy<sizeof( W )>( &w, p );
@@ -5754,6 +5738,9 @@ namespace styx {
         return a[0] == b[0] && a[n >> 1] == b[n >> 1] && a[n - 1] == b[n - 1];
       }
 
+      // a * b as 128 bits, folded to 64 by XOR of the halves: every input bit reaches many
+      // output bits, unlike a plain 64-bit multiply, where the top bit only ever flips the top
+      // bit (wyhash's and rapidhash's mixing step).
       inline uint64 mul_fold( uint64 a, uint64 b ) {
 #if defined( _MSC_VER ) && !defined( __clang__ )
         uint64       hi;
@@ -6039,30 +6026,19 @@ namespace styx {
 
     // Numbers
 
-    inline parsed_int64 parse_int64( str_slice s ) {
-      int64                        v = 0;
-      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
-      if( r.ec != std::errc() ) {
-        return parsed_int64{ 0, s, false };
+    namespace helpers {
+      template <class T> inline parsed<T> parse_number( str_slice s ) {
+        T                            v = 0;
+        const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
+        if( r.ec != std::errc() ) {
+          return parsed<T>{ 0, s, false };
+        }
+        return parsed<T>{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
       }
-      return parsed_int64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
-    }
-    inline parsed_uint64 parse_uint64( str_slice s ) {
-      uint64                       v = 0;
-      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
-      if( r.ec != std::errc() ) {
-        return parsed_uint64{ 0, s, false };
-      }
-      return parsed_uint64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
-    }
-    inline parsed_fp64 parse_fp64( str_slice s ) {
-      fp64                         v = 0;
-      const std::from_chars_result r = std::from_chars( s.data, s.data + s.size, v );
-      if( r.ec != std::errc() ) {
-        return parsed_fp64{ 0, s, false };
-      }
-      return parsed_fp64{ v, str_slice( r.ptr, usize( s.data + s.size - r.ptr ) ), true };
-    }
+    } // namespace helpers
+    inline parsed_int64  parse_int64( str_slice s ) { return helpers::parse_number<int64>( s ); }
+    inline parsed_uint64 parse_uint64( str_slice s ) { return helpers::parse_number<uint64>( s ); }
+    inline parsed_fp64   parse_fp64( str_slice s ) { return helpers::parse_number<fp64>( s ); }
 
     // UTF-8
 
@@ -6668,20 +6644,11 @@ namespace styx {
       }
       ring_buffer( const ring_buffer & )            = delete;
       ring_buffer &operator=( const ring_buffer & ) = delete;
-      ring_buffer( ring_buffer &&other ) noexcept
-      : arena( other.arena ), data( other.data ), cap( other.cap ), mask( other.mask ),
-        resets( other.resets ) {
-        other.empty();
-      }
+      ring_buffer( ring_buffer &&other ) noexcept : arena( other.arena ) { take( other ); }
       // The old slots stay in their arena until its reset.
       ring_buffer &operator=( ring_buffer &&other ) noexcept {
         if( this != &other ) {
-          arena  = other.arena;
-          data   = other.data;
-          cap    = other.cap;
-          mask   = other.mask;
-          resets = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -6693,10 +6660,15 @@ namespace styx {
       }
 
       private:
-      void empty() {
-        data = nullptr;
-        cap  = 0;
-        mask = 0;
+      void take( ring_buffer &other ) {
+        arena      = other.arena;
+        data       = other.data;
+        cap        = other.cap;
+        mask       = other.mask;
+        resets     = other.resets;
+        other.data = nullptr;
+        other.cap  = 0;
+        other.mask = 0;
       }
     };
 
@@ -6803,22 +6775,11 @@ namespace styx {
       }
       block_ring( const block_ring & )            = delete;
       block_ring &operator=( const block_ring & ) = delete;
-      block_ring( block_ring &&other ) noexcept
-      : arena( other.arena ), data( other.data ), cap( other.cap ), first( other.first ),
-        next( other.next ), slot( other.slot ), resets( other.resets ) {
-        other.empty();
-      }
+      block_ring( block_ring &&other ) noexcept : arena( other.arena ) { take( other ); }
       // The old elements stay in their arena until its reset.
       block_ring &operator=( block_ring &&other ) noexcept {
         if( this != &other ) {
-          arena  = other.arena;
-          data   = other.data;
-          cap    = other.cap;
-          first  = other.first;
-          next   = other.next;
-          slot   = other.slot;
-          resets = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -6865,12 +6826,19 @@ namespace styx {
       usize used() const { return next - first; }
 
       private:
-      void empty() {
-        data  = nullptr;
-        cap   = 0;
-        first = 0;
-        next  = 0;
-        slot  = 0;
+      void take( block_ring &other ) {
+        arena       = other.arena;
+        data        = other.data;
+        cap         = other.cap;
+        first       = other.first;
+        next        = other.next;
+        slot        = other.slot;
+        resets      = other.resets;
+        other.data  = nullptr;
+        other.cap   = 0;
+        other.first = 0;
+        other.next  = 0;
+        other.slot  = 0;
       }
     };
   } // namespace col
@@ -7441,6 +7409,7 @@ namespace styx {
       str       finish();         // the finished text; the builder is then empty
 
       private:
+      void  take( string_builder &other );
       char *room( usize n ); // where n more bytes go, with one more for the zero after
       void  grow( usize n ); // room's growth
 
@@ -7463,24 +7432,24 @@ namespace styx {
     : arena_( a ), data_( nullptr ), size_( 0 ), cap_( 0 ), resets_( a.reset_count() ) {}
 
     inline string_builder::string_builder( string_builder &&other ) noexcept
-    : arena_( other.arena_ ), data_( other.data_ ), size_( other.size_ ), cap_( other.cap_ ),
-      resets_( other.resets_ ) {
-      other.data_ = nullptr;
-      other.size_ = 0;
-      other.cap_  = 0;
+    : arena_( other.arena_ ) {
+      take( other );
     }
     inline string_builder &string_builder::operator=( string_builder &&other ) noexcept {
       if( this != &other ) {
-        arena_      = other.arena_;
-        data_       = other.data_;
-        size_       = other.size_;
-        cap_        = other.cap_;
-        resets_     = other.resets_;
-        other.data_ = nullptr;
-        other.size_ = 0;
-        other.cap_  = 0;
+        take( other );
       }
       return *this;
+    }
+    inline void string_builder::take( string_builder &other ) {
+      arena_      = other.arena_;
+      data_       = other.data_;
+      size_       = other.size_;
+      cap_        = other.cap_;
+      resets_     = other.resets_;
+      other.data_ = nullptr;
+      other.size_ = 0;
+      other.cap_  = 0;
     }
 
     // Forced inline: MSVC called room for every append, which made a join of names 1.4-1.6x as
@@ -7711,7 +7680,7 @@ namespace styx {
       void  check() const { helpers::check_resets( arena, tags, resets, "fixed_unstable_map" ); }
       usize slot_of( const K &k, uint32 tag ) const;
       insert_res place_for( const K &k );
-      void       empty();
+      void       take( fixed_unstable_map &other );
     };
   } // namespace col
 } // namespace styx
@@ -7734,9 +7703,8 @@ namespace styx {
 
     template <class K, class V>
     fixed_unstable_map<K, V>::fixed_unstable_map( fixed_unstable_map &&other ) noexcept
-    : arena( other.arena ), entries( other.entries ), tags( other.tags ), count( other.count ),
-      cap( other.cap ), mask( other.mask ), resets( other.resets ) {
-      other.empty();
+    : arena( other.arena ) {
+      take( other );
     }
 
     template <class K, class V>
@@ -7744,14 +7712,7 @@ namespace styx {
       fixed_unstable_map &&other
     ) noexcept {
       if( this != &other ) {
-        arena   = other.arena;
-        entries = other.entries;
-        tags    = other.tags;
-        count   = other.count;
-        cap     = other.cap;
-        mask    = other.mask;
-        resets  = other.resets;
-        other.empty();
+        take( other );
       }
       return *this;
     }
@@ -7876,12 +7837,19 @@ namespace styx {
       return insert_res{ &entries[i].value, true };
     }
 
-    template <class K, class V> void fixed_unstable_map<K, V>::empty() {
-      entries = nullptr;
-      tags    = nullptr;
-      count   = 0;
-      cap     = 0;
-      mask    = 0;
+    template <class K, class V> void fixed_unstable_map<K, V>::take( fixed_unstable_map &other ) {
+      arena         = other.arena;
+      entries       = other.entries;
+      tags          = other.tags;
+      count         = other.count;
+      cap           = other.cap;
+      mask          = other.mask;
+      resets        = other.resets;
+      other.entries = nullptr;
+      other.tags    = nullptr;
+      other.count   = 0;
+      other.cap     = 0;
+      other.mask    = 0;
     }
   } // namespace col
 } // namespace styx

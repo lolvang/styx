@@ -17,9 +17,8 @@ namespace styx {
 
     template <class K, class V>
     fixed_unstable_map<K, V>::fixed_unstable_map( fixed_unstable_map &&other ) noexcept
-    : arena( other.arena ), entries( other.entries ), tags( other.tags ), count( other.count ),
-      cap( other.cap ), mask( other.mask ), resets( other.resets ) {
-      other.empty();
+    : arena( other.arena ) {
+      take( other );
     }
 
     template <class K, class V>
@@ -27,14 +26,7 @@ namespace styx {
       fixed_unstable_map &&other
     ) noexcept {
       if( this != &other ) {
-        arena   = other.arena;
-        entries = other.entries;
-        tags    = other.tags;
-        count   = other.count;
-        cap     = other.cap;
-        mask    = other.mask;
-        resets  = other.resets;
-        other.empty();
+        take( other );
       }
       return *this;
     }
@@ -159,12 +151,19 @@ namespace styx {
       return insert_res{ &entries[i].value, true };
     }
 
-    template <class K, class V> void fixed_unstable_map<K, V>::empty() {
-      entries = nullptr;
-      tags    = nullptr;
-      count   = 0;
-      cap     = 0;
-      mask    = 0;
+    template <class K, class V> void fixed_unstable_map<K, V>::take( fixed_unstable_map &other ) {
+      arena         = other.arena;
+      entries       = other.entries;
+      tags          = other.tags;
+      count         = other.count;
+      cap           = other.cap;
+      mask          = other.mask;
+      resets        = other.resets;
+      other.entries = nullptr;
+      other.tags    = nullptr;
+      other.count   = 0;
+      other.cap     = 0;
+      other.mask    = 0;
     }
   } // namespace col
 } // namespace styx

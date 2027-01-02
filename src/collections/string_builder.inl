@@ -9,24 +9,24 @@ namespace styx {
     : arena_( a ), data_( nullptr ), size_( 0 ), cap_( 0 ), resets_( a.reset_count() ) {}
 
     inline string_builder::string_builder( string_builder &&other ) noexcept
-    : arena_( other.arena_ ), data_( other.data_ ), size_( other.size_ ), cap_( other.cap_ ),
-      resets_( other.resets_ ) {
-      other.data_ = nullptr;
-      other.size_ = 0;
-      other.cap_  = 0;
+    : arena_( other.arena_ ) {
+      take( other );
     }
     inline string_builder &string_builder::operator=( string_builder &&other ) noexcept {
       if( this != &other ) {
-        arena_      = other.arena_;
-        data_       = other.data_;
-        size_       = other.size_;
-        cap_        = other.cap_;
-        resets_     = other.resets_;
-        other.data_ = nullptr;
-        other.size_ = 0;
-        other.cap_  = 0;
+        take( other );
       }
       return *this;
+    }
+    inline void string_builder::take( string_builder &other ) {
+      arena_      = other.arena_;
+      data_       = other.data_;
+      size_       = other.size_;
+      cap_        = other.cap_;
+      resets_     = other.resets_;
+      other.data_ = nullptr;
+      other.size_ = 0;
+      other.cap_  = 0;
     }
 
     // Forced inline: MSVC called room for every append, which made a join of names 1.4-1.6x as

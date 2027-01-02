@@ -55,20 +55,11 @@ namespace styx {
         count( 0 ), cap( capacity ), resets( a.reset_count() ) {}
       fixed_array( const fixed_array & )            = delete;
       fixed_array &operator=( const fixed_array & ) = delete;
-      fixed_array( fixed_array &&other ) noexcept
-      : arena( other.arena ), data( other.data ), count( other.count ), cap( other.cap ),
-        resets( other.resets ) {
-        other.empty();
-      }
+      fixed_array( fixed_array &&other ) noexcept : arena( other.arena ) { take( other ); }
       // The old elements stay in their arena until its reset.
       fixed_array &operator=( fixed_array &&other ) noexcept {
         if( this != &other ) {
-          arena  = other.arena;
-          data   = other.data;
-          count  = other.count;
-          cap    = other.cap;
-          resets = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -106,10 +97,15 @@ namespace styx {
       T *end() const { return data + count; }
 
       private:
-      void empty() {
-        data  = nullptr;
-        count = 0;
-        cap   = 0;
+      void take( fixed_array &other ) {
+        arena       = other.arena;
+        data        = other.data;
+        count       = other.count;
+        cap         = other.cap;
+        resets      = other.resets;
+        other.data  = nullptr;
+        other.count = 0;
+        other.cap   = 0;
       }
       T *slot() {
         helpers::check_resets( arena, data, resets, "fixed_array" );
@@ -180,24 +176,13 @@ namespace styx {
         count( 0 ), resets( a.reset_count() ) {}
       block_array( const block_array & )            = delete;
       block_array &operator=( const block_array & ) = delete;
-      block_array( block_array &&other ) noexcept
-      : geometry( other ), arena( other.arena ), dir( other.dir ), blocks( other.blocks ),
-        taken( other.taken ), dir_cap( other.dir_cap ), count( other.count ),
-        resets( other.resets ) {
-        other.empty();
+      block_array( block_array &&other ) noexcept : geometry( other ), arena( other.arena ) {
+        take( other );
       }
       // The old elements stay in their arena until its reset.
       block_array &operator=( block_array &&other ) noexcept {
         if( this != &other ) {
-          static_cast<geometry &>( *this ) = other;
-          arena                            = other.arena;
-          dir                              = other.dir;
-          blocks                           = other.blocks;
-          taken                            = other.taken;
-          dir_cap                          = other.dir_cap;
-          count                            = other.count;
-          resets                           = other.resets;
-          other.empty();
+          take( other );
         }
         return *this;
       }
@@ -242,12 +227,20 @@ namespace styx {
       }
 
       private:
-      void empty() {
-        dir     = nullptr;
-        blocks  = 0;
-        taken   = 0;
-        dir_cap = 0;
-        count   = 0;
+      void take( block_array &other ) {
+        static_cast<geometry &>( *this ) = other;
+        arena                            = other.arena;
+        dir                              = other.dir;
+        blocks                           = other.blocks;
+        taken                            = other.taken;
+        dir_cap                          = other.dir_cap;
+        count                            = other.count;
+        resets                           = other.resets;
+        other.dir                        = nullptr;
+        other.blocks                     = 0;
+        other.taken                      = 0;
+        other.dir_cap                    = 0;
+        other.count                      = 0;
       }
       T *slot() {
         helpers::check_resets( arena, dir, resets, "block_array" );
