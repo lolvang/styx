@@ -47382,6 +47382,10 @@ namespace styx {
         bool intersect_outlines( mem::arena_ref scratch );
         void clip_region_to_reach( mem::arena_ref scratch );
         void find_candidates( mem::arena_ref scratch );
+        void add_candidate( fp64 u, fp64 v, fp64 most );
+        void add_crossings( mem::arena_ref scratch );
+        void add_own_points();
+        void keep_deep( fp64 level );
         void find_points( mem::arena_ref scratch );
       };
 
@@ -47514,45 +47518,57 @@ namespace styx {
         }
       }
 
-      // The candidates: the region's corners, the caps' points in it, the edges' crossings.
-      STYX_NOINLINE inline void cap_work::find_candidates( mem::arena_ref scratch ) {
-        kept = 0;
-
-        // The caps' own points inside the region and within the margin: a steep side's crossing
-        // with the slab floor lies just outside the face it bounds, so the region's corners are
-        // there, at the margin, and the deep corners of the face only inside it.
-        // Where an edge of one cap crosses an edge of the other, seen along n: the gap bends there,
-        // so a deepest point can lie there and nowhere else (two edges crossing).
-        // A crossing within reach lies in both outlines and so in the region: only edges that reach
-        // the region's box can cross there.
-        fp64 bu0 = r0.point[0].x, bu1 = bu0, bv0 = r0.point[0].y, bv1 = bv0;
-        for( uint32 k = 1; k < count; ++k ) {
-          bu0 = std::fmin( bu0, r0.point[k].x );
-          bu1 = std::fmax( bu1, r0.point[k].x );
-          bv0 = std::fmin( bv0, r0.point[k].y );
-          bv1 = std::fmax( bv1, r0.point[k].y );
+      // Adds the point of the caps at ( u, v ) when their gap there is at most `most`. Lifted by
+      // the planes: an edge's own height is not the surface's where the edge lies behind the
+      // outline, on a face turned away.
+      STYX_FORCE_INLINE void cap_work::add_candidate( fp64 u, fp64 v, fp64 most ) {
+        const fp64 za = cap_lower( ca, u, v );
+        const fp64 g  = za - cap_upper( cb, u, v );
+        if( g <= most ) {
+          cza[kept]    = za;
+          cand[kept++] = vec3( u, v, g );
         }
-        bu0 -= 100 * tol;
-        bv0 -= 100 * tol;
-        bu1 += 100 * tol;
-        bv1 += 100 * tol;
-        uint32 *reach_b = scratch.push_array<uint32>( cb.edges + 1 );
-        uint32  nrb     = 0;
+      }
+
+      // A box on the contact plane.
+      struct plane_box {
+        fp64 u0, u1, v0, v1;
+      };
+
+      // The box round the region, `room` larger to each side.
+      STYX_FORCE_INLINE plane_box box_of_region( const cap_region &r, fp64 room ) {
+        plane_box b = { r.point[0].x, r.point[0].x, r.point[0].y, r.point[0].y };
+        for( uint32 k = 1; k < r.count; ++k ) {
+          b.u0 = std::fmin( b.u0, r.point[k].x );
+          b.u1 = std::fmax( b.u1, r.point[k].x );
+          b.v0 = std::fmin( b.v0, r.point[k].y );
+          b.v1 = std::fmax( b.v1, r.point[k].y );
+        }
+        return { b.u0 - room, b.u1 + room, b.v0 - room, b.v1 + room };
+      }
+
+      // Whether an edge's own box reaches it.
+      STYX_FORCE_INLINE bool edge_reaches( const plane_box &b, const vec3 *edge ) {
+        const vec3 &p = edge[0], &q = edge[1];
+        return std::fmax( p.x, q.x ) >= b.u0 && std::fmin( p.x, q.x ) <= b.u1 &&
+               std::fmax( p.y, q.y ) >= b.v0 && std::fmin( p.y, q.y ) <= b.v1;
+      }
+
+      // Where an edge of one cap crosses an edge of the other, seen along n: the gap bends there,
+      // so a deepest point can lie there and nowhere else (two edges crossing). A crossing within
+      // reach lies in both outlines and so in the region: only edges that reach the region's box
+      // can cross there.
+      STYX_FORCE_INLINE void cap_work::add_crossings( mem::arena_ref scratch ) {
+        const plane_box box     = box_of_region( r0, 100 * tol );
+        uint32         *reach_b = scratch.push_array<uint32>( cb.edges + 1 );
+        uint32          nrb     = 0;
         for( uint32 k = 0; k < cb.edges; ++k ) {
-          const vec3 &e0 = cb.edge[2 * k], &e1 = cb.edge[2 * k + 1];
-          if(
-            std::fmax( e0.x, e1.x ) >= bu0 && std::fmin( e0.x, e1.x ) <= bu1 &&
-            std::fmax( e0.y, e1.y ) >= bv0 && std::fmin( e0.y, e1.y ) <= bv1
-          ) {
+          if( edge_reaches( box, cb.edge + 2 * k ) ) {
             reach_b[nrb++] = k;
           }
         }
         for( uint32 i = 0; i < ca.edges && nrb > 0; ++i ) {
-          const vec3 &e0 = ca.edge[2 * i], &e1 = ca.edge[2 * i + 1];
-          if(
-            std::fmax( e0.x, e1.x ) < bu0 || std::fmin( e0.x, e1.x ) > bu1 ||
-            std::fmax( e0.y, e1.y ) < bv0 || std::fmin( e0.y, e1.y ) > bv1
-          ) {
+          if( !edge_reaches( box, ca.edge + 2 * i ) ) {
             continue;
           }
           const fp64 pu = ca.edge[2 * i].x, pv = ca.edge[2 * i].y;
@@ -47574,19 +47590,17 @@ namespace styx {
             if( tn * sd < 0 || tn * sd > den * sd || on * sd < 0 || on * sd > den * sd ) {
               continue;
             }
-            // Lifted by the planes: an edge's own height is not the surface's where the edge lies
-            // behind the outline, on a face turned away.
-            const fp64 t  = tn / den;
-            const fp64 xu = pu + qu * t, xv = pv + qv * t;
-            const fp64 za = cap_lower( ca, xu, xv );
-            const fp64 g  = za - cap_upper( cb, xu, xv );
-            if( g <= reach ) {
-              cza[kept]    = za;
-              cand[kept++] = vec3( xu, xv, g );
-            }
+            const fp64 t = tn / den;
+            add_candidate( pu + qu * t, pv + qv * t, reach );
           }
         }
-        // Each cap's points lie in its own outline, so they are tested against the other's only.
+      }
+
+      // The caps' own points inside the region and within the margin: a steep side's crossing with
+      // the slab floor lies just outside the face it bounds, so the region's corners are there, at
+      // the margin, and the deep corners of the face only inside it. Each cap's points lie in its
+      // own outline, so they are tested against the other's only.
+      STYX_FORCE_INLINE void cap_work::add_own_points() {
         for( uint32 side = 0; side < 2; ++side ) {
           const cap   &c  = side == 0 ? ca : cb;
           const fp64  *ou = side == 0 ? ob.u : oa.u, *ov = side == 0 ? ob.v : oa.v;
@@ -47604,56 +47618,50 @@ namespace styx {
               const uint32 j = i + 1 < on ? i + 1 : 0;
               in = ( ou[j] - ou[i] ) * ( qv - ov[i] ) - ( ov[j] - ov[i] ) * ( qu - ou[i] ) >= 0;
             }
-            if( !in ) {
-              continue;
-            }
-            const fp64 za = cap_lower( ca, qu, qv );
-            const fp64 g  = za - cap_upper( cb, qu, qv );
-            if( g <= reach ) {
-              cza[kept]    = za;
-              cand[kept++] = vec3( qu, qv, g );
+            if( in ) {
+              add_candidate( qu, qv, reach );
             }
           }
         }
-        // The region's corners, by the mode.
-        if(
-          options->candidates == cap_candidates_region ||
-          ( ( options->candidates == cap_candidates_points ||
-              options->candidates == cap_candidates_vertices ) &&
-            kept == 0 )
-        ) {
-          for( uint32 k = 0; k < count; ++k ) {
-            if( r0.own[k] && options->candidates == cap_candidates_region ) {
-              continue; // the cap's own point, among the candidates when in the other's outline
-            }
-            const vec3 &q  = r0.point[k];
-            const fp64  za = cap_lower( ca, q.x, q.y );
-            cza[kept]      = za;
-            cand[kept++]   = vec3( q.x, q.y, za - cap_upper( cb, q.x, q.y ) );
+      }
+
+      // Drops the candidates whose gap is over `level`.
+      STYX_FORCE_INLINE void cap_work::keep_deep( fp64 level ) {
+        uint32 stay = 0;
+        for( uint32 k = 0; k < kept; ++k ) {
+          if( cand[k].z <= level ) {
+            cza[stay]    = cza[k];
+            cand[stay++] = cand[k];
           }
-        } else if( options->candidates == cap_candidates_deep ) {
+        }
+        kept = stay;
+      }
+
+      // The candidates: the edges' crossings, the caps' points in the region, and the region's
+      // corners by the mode.
+      STYX_NOINLINE inline void cap_work::find_candidates( mem::arena_ref scratch ) {
+        const cap_candidates mode = options->candidates;
+        kept                      = 0;
+        add_crossings( scratch );
+        add_own_points();
+        if( mode == cap_candidates_deep ) {
           fp64 low = reach;
           for( uint32 k = 0; k < kept; ++k ) {
             low = cand[k].z < low ? cand[k].z : low;
           }
           const fp64 level = low + options->deep_share * ( reach - low ) + 100 * tol;
-          uint32     stay  = 0;
-          for( uint32 k = 0; k < kept; ++k ) {
-            if( cand[k].z <= level ) {
-              cza[stay]    = cza[k];
-              cand[stay++] = cand[k];
-            }
-          }
-          kept = stay;
+          keep_deep( level );
           clip_pairs(
             r0, r1, ca, cb, level, options->prune_planes, options->clip_stop, counts, scratch
           );
-          for( uint32 k = 0; k < r0.count; ++k ) {
-            const vec3 &q  = r0.point[k];
-            const fp64  za = cap_lower( ca, q.x, q.y );
-            cza[kept]      = za;
-            cand[kept++]   = vec3( q.x, q.y, za - cap_upper( cb, q.x, q.y ) );
+        } else if( mode != cap_candidates_region && kept > 0 ) {
+          return; // the points do without the corners
+        }
+        for( uint32 k = 0; k < r0.count; ++k ) {
+          if( r0.own[k] && mode == cap_candidates_region ) {
+            continue; // the cap's own point, among the candidates when in the other's outline
           }
+          add_candidate( r0.point[k].x, r0.point[k].y, DBL_MAX );
         }
       }
 
@@ -48298,6 +48306,268 @@ namespace styx {
     }
 
     namespace helpers {
+      // How deep each split face may grow next frame (A's, then B's), and whether either goes up.
+      struct grown_faces {
+        uint8 depth[2];
+        bool  rising;
+      };
+
+      // A split face grown where the other feature reaches past it, to its depth; when both are, A
+      // once more against B's grown face. A face cut short by its depth asks for one level more
+      // next frame.
+      STYX_FORCE_INLINE grown_faces grow_faces(
+        const shape &a, const shape &b, manifold_feature &fa, manifold_feature &fb,
+        const uint8 depth[2], const manifold_options &options, mem::arena_ref scratch
+      ) {
+        const uint32     da = depth[0], db = depth[1];
+        const uint32     cm     = options.refine_corners_most;
+        refine_res       grow_a = refine_feature( a, fa, fb, da, cm, scratch );
+        const refine_res grow_b = refine_feature( b, fb, fa, db, cm, scratch );
+        if( grow_b.grew ) {
+          grow_a = refine_feature( a, fa, fb, da, cm, scratch );
+        }
+        const uint32 most = options.refine_depth_most < 255 ? options.refine_depth_most : 255;
+        const bool   up_a = grow_a.wants_deeper && da < most;
+        const bool   up_b = grow_b.wants_deeper && db < most;
+        grown_faces  r;
+        r.depth[0] = uint8( ( da < most ? da : most ) + ( up_a ? 1 : 0 ) );
+        r.depth[1] = uint8( ( db < most ? db : most ) + ( up_b ? 1 : 0 ) );
+        r.rising   = up_a || up_b;
+        return r;
+      }
+
+      // The reference feature, which the other, the incident one, is clipped to along n.
+      struct feature_pair {
+        const manifold_feature *ref; // null when neither will do
+        const manifold_feature *inc;
+        bool                    ref_a;   // the reference is A's
+        bool                    snapped; // n is the reference face's normal, not the contact's
+        vec3                    n;       // from B towards A
+      };
+
+      // A polygon if either is one, else A's edge when both are edges.
+      STYX_FORCE_INLINE feature_pair pair_features(
+        const manifold_feature &fa, const manifold_feature &fb, const vec3 &n,
+        const manifold_options &options
+      ) {
+        feature_pair r       = { nullptr, nullptr, true, false, n };
+        const fp64   align_a = fabs( dot( fa.normal, n ) );
+        const fp64   align_b = fabs( dot( fb.normal, n ) );
+        if(
+          fa.count >= 3 && ( fb.count < 3 || align_a + options.reference_hysteresis >= align_b )
+        ) {
+          r.ref_a = true;
+        } else if( fb.count >= 3 ) {
+          r.ref_a = false;
+        } else if( fa.count != 2 || fb.count != 2 ) {
+          return r; // a point on either side
+        }
+        r.ref = r.ref_a ? &fa : &fb;
+        r.inc = r.ref_a ? &fb : &fa;
+        if( r.ref->count >= 3 && options.snap_angle > 0 ) {
+          const vec3 face = r.ref_a ? -r.ref->normal : r.ref->normal; // from B towards A
+          if( dot( face, n ) >= sin_cos( options.snap_angle ).cos ) {
+            r.n       = face;
+            r.snapped = true;
+          }
+        }
+        return r;
+      }
+
+      // The incident feature's points while they are clipped, with room for the next ones.
+      struct clipped_points {
+        vec3  *points;
+        vec3  *spare;
+        uint32 count;
+      };
+
+      // Clips them to dot( m, p ) <= c.
+      STYX_FORCE_INLINE void clip_points( clipped_points &w, const vec3 &m, fp64 c ) {
+        w.count = clip( w.points, w.count, m, c, w.spare );
+        util::swap( w.points, w.spare );
+      }
+
+      // Clips them to the prism that the reference face sweeps along n.
+      STYX_FORCE_INLINE void clip_to_face(
+        clipped_points &w, const feature_pair &f, const manifold_options &options,
+        mem::arena_ref scratch
+      ) {
+        const manifold_feature &ref = *f.ref;
+        if( options.interval_clip && f.inc->count >= 3 ) {
+          const uint32 count = interval_face( *f.inc, ref, f.n, w.points, scratch );
+          if( count != ~uint32( 0 ) ) {
+            w.count = count;
+            return;
+          }
+        }
+        vec3 centre( 0, 0, 0 );
+        for( uint32 k = 0; k < ref.count; ++k ) {
+          centre += ref.points[k];
+        }
+        centre = centre / fp64( ref.count );
+        // Box3D's early stop: no more clips once the polygon has fewer than 3 corners.
+        const uint32 least = options.clip_stop && w.count >= 3 ? 3 : 1;
+        for( uint32 k = 0; k < ref.count && w.count >= least; ++k ) {
+          const vec3 &p = ref.points[k];
+          const vec3 &q = ref.points[k + 1 == ref.count ? 0 : k + 1];
+          vec3        m = cross( q - p, f.n );
+          if( dot( m, m ) == 0 ) {
+            continue;
+          }
+          if( dot( m, centre - p ) > 0 ) {
+            m = -m;
+          }
+          clip_points( w, m, dot( m, p ) );
+        }
+      }
+
+      // Face against face (the incident face within the hysteresis of the normal, about 11.5
+      // degrees), the part further than `reach` from the reference face goes: cut there rather than
+      // losing a corner past it, so that a face resting on a larger one keeps the area of it in
+      // contact. Edges and steep faces keep only their points within the margin.
+      STYX_FORCE_INLINE void clip_to_reach(
+        clipped_points &w, const feature_pair &f, fp64 reach, const manifold_options &options
+      ) {
+        const fp64 nn   = dot( f.ref->normal, f.n );
+        const bool flat = options.face_cut && f.inc->count >= 3 &&
+                          fabs( dot( f.inc->normal, f.n ) ) + options.reference_hysteresis >= 1;
+        if( flat && fabs( nn ) >= 0.1 && w.count > 0 ) {
+          const fp64 s = f.ref_a ? 1 : -1;
+          clip_points(
+            w, f.ref->normal * ( -s / nn ), reach - s * dot( f.ref->normal, f.ref->points[0] ) / nn
+          );
+        }
+      }
+
+      // The incident feature clipped to the prism the reference feature sweeps along n: for an
+      // edge, the slab between the planes square to it at its ends.
+      STYX_FORCE_INLINE clipped_points clip_incident(
+        const feature_pair &f, fp64 reach, const manifold_options &options, mem::arena_ref scratch
+      ) {
+        const manifold_feature &ref = *f.ref, &inc = *f.inc;
+        const uint32            room = inc.count + ref.count + 2;
+        clipped_points          w;
+        w.points = scratch.push_array<vec3>( room );
+        w.spare  = scratch.push_array<vec3>( room );
+        w.count  = inc.count;
+        for( uint32 k = 0; k < inc.count; ++k ) {
+          w.points[k] = inc.points[k];
+        }
+        if( ref.count >= 3 ) {
+          clip_to_face( w, f, options, scratch );
+          clip_to_reach( w, f, reach, options );
+        } else {
+          const vec3 e = ref.points[1] - ref.points[0];
+          clip_points( w, -e, -dot( e, ref.points[0] ) );
+          clip_points( w, e, dot( e, ref.points[1] ) );
+        }
+        return w;
+      }
+
+      // The reference core's point for q, a point of the incident one: along n from it on a face's
+      // plane, `nn` being dot( ref.normal, n ), or the closest on an edge (two edges side by side).
+      STYX_FORCE_INLINE vec3
+        reference_point( const manifold_feature &ref, const vec3 &q, const vec3 &n, fp64 nn ) {
+        if( ref.count >= 3 ) {
+          return q + n * ( dot( ref.normal, ref.points[0] - q ) / nn );
+        }
+        const vec3 e  = ref.points[1] - ref.points[0];
+        const fp64 ee = dot( e, e );
+        const fp64 t  = ee > 0 ? dot( q - ref.points[0], e ) / ee : 0;
+        return ref.points[0] + e * clamp( t, 0, 1 );
+      }
+
+      struct paired_points {
+        manifold_point *points;
+        uint32          count;
+        fp64            deepest; // the least distance
+      };
+
+      // The clipped points with those of the reference core along n from them, the ones within
+      // `keep` of touching. Points within `tol` of an earlier one are left out.
+      STYX_FORCE_INLINE paired_points pair_points(
+        const feature_pair &f, const clipped_points &w, fp64 ra, fp64 rb, fp64 keep, fp64 tol,
+        mem::arena_ref scratch
+      ) {
+        paired_points r  = { nullptr, 0, 1e300 };
+        const vec3    n  = f.n;
+        const fp64    nn = dot( f.ref->normal, n );
+        if( f.ref->count >= 3 && fabs( nn ) < 0.1 ) {
+          return r; // the face nearly along the normal: no point on it along n
+        }
+        r.points = scratch.push_array<manifold_point>( w.count > 0 ? w.count : 1 );
+        for( uint32 k = 0; k < w.count; ++k ) {
+          const vec3 q        = w.points[k];
+          const vec3 other    = reference_point( *f.ref, q, n, nn );
+          const vec3 pa_core  = f.ref_a ? other : q;
+          const vec3 pb_core  = f.ref_a ? q : other;
+          const vec3 g        = pa_core - pb_core;
+          const fp64 d_core   = dot( g, n );
+          const fp64 lateral  = len( g - n * d_core ); // 0 on a face; edges may be off by a little
+          const fp64 distance = d_core - ra - rb;
+          if( distance > keep || lateral > keep ) {
+            continue;
+          }
+          const vec3 point_b = pb_core + n * rb;
+          bool       same    = false;
+          for( uint32 j = 0; j < r.count; ++j ) {
+            const vec3 off = r.points[j].point_b - point_b;
+            same           = same || dot( off, off ) <= tol * tol;
+          }
+          if( same ) {
+            continue;
+          }
+          manifold_point &p = r.points[r.count++];
+          p.point_a         = pa_core - n * ra;
+          p.point_b         = point_b;
+          p.distance        = distance;
+          r.deepest         = distance < r.deepest ? distance : r.deepest;
+        }
+        return r;
+      }
+
+      struct picked_points {
+        uint32 index[4];
+        uint32 count;
+      };
+
+      // At most four of them, last frame's preferred.
+      STYX_FORCE_INLINE picked_points pick_points(
+        const paired_points &p, const contact_shapes &with, const vec3 &n, fp64 margin,
+        const manifold_history &history, const manifold_options &options, mem::arena_ref scratch
+      ) {
+        picked_points r;
+        if( p.count <= 4 ) {
+          for( uint32 k = 0; k < p.count; ++k ) {
+            r.index[k] = k;
+          }
+          r.count = p.count;
+          return r;
+        }
+        const bool *old = nullptr;
+        if( options.pick_keep > 0 && history.count > 0 ) {
+          old = old_candidates(
+            p.points, p.count, with.a, with.b, history, options.warm_reach * margin, scratch
+          );
+        }
+        r.count = reduce(
+          p.points, p.count, n, r.index, options.far_pick, old, options.pick_keep, 0.02 * margin
+        );
+        return r;
+      }
+
+      // Takes the shallowest of four away.
+      inline void drop_shallowest( picked_points &r, const manifold_point *points ) {
+        uint32 shallow = 0;
+        for( uint32 k = 1; k < 4; ++k ) {
+          if( points[r.index[k]].distance > points[r.index[shallow]].distance ) {
+            shallow = k;
+          }
+        }
+        r.index[shallow] = r.index[3];
+        r.count          = 3;
+      }
+
       inline manifold_res face_points(
         const contact_shapes &with, mem::arena_ref scratch, fp64 margin, const contact_res &found,
         const manifold_history &history, const manifold_options &options
@@ -48309,221 +48579,48 @@ namespace styx {
         if( res.contact.status == contact_separated ) {
           return res;
         }
-        // Until the faces are found, the depths carry over.
-        res.refine_depth[0] = history.refine_depth[0];
-        res.refine_depth[1] = history.refine_depth[1];
         // The contact's own point, used when the features give no better.
         res.count              = 1;
         res.points[0].point_a  = res.contact.point_a;
         res.points[0].point_b  = res.contact.point_b;
         res.points[0].distance = res.contact.distance;
 
-        const shape              &a     = with.a;
-        const shape              &b     = with.b;
-        const fp64                ra    = a.core.radius;
-        const fp64                rb    = b.core.radius;
-        const usize               start = scratch.pos();
-        vec3                      n     = res.contact.normal;
-        helpers::manifold_feature fa    = helpers::feature( a, -n, scratch );
-        helpers::manifold_feature fb    = helpers::feature( b, n, scratch );
-        // A split face grown where the other feature reaches past it, to its depth; when both
-        // are, A once more against B's grown face. A face cut short by its depth asks for one
-        // level more next frame.
-        {
-          const uint32     da = history.refine_depth[0], db = history.refine_depth[1];
-          const uint32     cm     = options.refine_corners_most;
-          refine_res       grow_a = refine_feature( a, fa, fb, da, cm, scratch );
-          const refine_res grow_b = refine_feature( b, fb, fa, db, cm, scratch );
-          if( grow_b.grew ) {
-            grow_a = refine_feature( a, fa, fb, da, cm, scratch );
-          }
-          const uint32 most   = options.refine_depth_most < 255 ? options.refine_depth_most : 255;
-          const bool   up_a   = grow_a.wants_deeper && da < most,
-                       up_b   = grow_b.wants_deeper && db < most;
-          res.refine_depth[0] = uint8( ( da < most ? da : most ) + ( up_a ? 1 : 0 ) );
-          res.refine_depth[1] = uint8( ( db < most ? db : most ) + ( up_b ? 1 : 0 ) );
-          res.refine_rising   = up_a || up_b;
-        }
+        const usize       start = scratch.pos();
+        manifold_feature  fa    = feature( with.a, -res.contact.normal, scratch );
+        manifold_feature  fb    = feature( with.b, res.contact.normal, scratch );
+        const grown_faces grown =
+          grow_faces( with.a, with.b, fa, fb, history.refine_depth, options, scratch );
+        res.refine_depth[0] = grown.depth[0];
+        res.refine_depth[1] = grown.depth[1];
+        res.refine_rising   = grown.rising;
 
-        // The reference feature: a polygon if either is one, else A's edge when both are edges.
-        const fp64 align_a = fabs( dot( fa.normal, n ) );
-        const fp64 align_b = fabs( dot( fb.normal, n ) );
-        bool       ref_a;
-        if(
-          fa.count >= 3 && ( fb.count < 3 || align_a + options.reference_hysteresis >= align_b )
-        ) {
-          ref_a = true;
-        } else if( fb.count >= 3 ) {
-          ref_a = false;
-        } else if( fa.count == 2 && fb.count == 2 ) {
-          ref_a = true;
-        } else {
+        const feature_pair f = pair_features( fa, fb, res.contact.normal, options );
+        if( f.ref == nullptr ) {
           scratch.pop( scratch.pos() - start );
-          return res; // a point on either side: the contact's point is the manifold
+          return res; // the contact's point is the manifold
         }
-        const helpers::manifold_feature &ref = ref_a ? fa : fb;
-        const helpers::manifold_feature &inc = ref_a ? fb : fa;
+        const fp64 ra = with.a.core.radius, rb = with.b.core.radius;
+        const fp64 within = margin > 0 ? margin : 0;
+        const fp64 size   = 1 + len( res.contact.point_a );
+        const fp64 tol    = 1e-9 * size;
 
-        bool snapped = false;
-        if( ref.count >= 3 && options.snap_angle > 0 ) {
-          const vec3 face = ref_a ? -ref.normal : ref.normal; // from B towards A
-          if( dot( face, n ) >= sin_cos( options.snap_angle ).cos ) {
-            n       = face;
-            snapped = true;
-          }
-        }
-
-        // Clip the incident feature to the prism the reference feature sweeps along n (for an
-        // edge, the slab between the planes square to it at its ends).
-        const uint32 room = inc.count + ref.count + 2;
-        vec3        *buf0 = scratch.push_array<vec3>( room );
-        vec3        *buf1 = scratch.push_array<vec3>( room );
-        for( uint32 k = 0; k < inc.count; ++k ) {
-          buf0[k] = inc.points[k];
-        }
-        uint32 count = inc.count;
-        if( ref.count >= 3 ) {
-          vec3 centre( 0, 0, 0 );
-          for( uint32 k = 0; k < ref.count; ++k ) {
-            centre += ref.points[k];
-          }
-          centre       = centre / fp64( ref.count );
-          bool clipped = false;
-          if( options.interval_clip && inc.count >= 3 ) {
-            count   = helpers::interval_face( inc, ref, n, buf0, scratch );
-            clipped = count != ~uint32( 0 );
-            count   = clipped ? count : inc.count;
-          }
-          // Box3D's early stop: no more clips once the polygon has fewer than 3 corners.
-          const uint32 least = options.clip_stop && count >= 3 ? 3 : 1;
-          for( uint32 k = 0; k < ref.count && count >= least && !clipped; ++k ) {
-            const vec3 &p = ref.points[k];
-            const vec3 &q = ref.points[k + 1 == ref.count ? 0 : k + 1];
-            vec3        m = cross( q - p, n );
-            if( dot( m, m ) == 0 ) {
-              continue;
-            }
-            if( dot( m, centre - p ) > 0 ) {
-              m = -m;
-            }
-            count   = helpers::clip( buf0, count, m, dot( m, p ), buf1 );
-            vec3 *t = buf0;
-            buf0    = buf1;
-            buf1    = t;
-          }
-          // Then, face against face (the incident face within the hysteresis of the normal, about
-          // 11.5 degrees), the part beyond the margin goes: cut at the margin rather than losing a
-          // corner past it, so that a face resting on a larger one keeps the area of it in contact.
-          // Edges and steep faces keep only their points within the margin.
-          const fp64 nn   = dot( ref.normal, n );
-          const bool flat = options.face_cut && inc.count >= 3 &&
-                            fabs( dot( inc.normal, n ) ) + options.reference_hysteresis >= 1;
-          if( flat && fabs( nn ) >= 0.1 && count > 0 ) {
-            const fp64 s     = ref_a ? 1 : -1;
-            const fp64 reach = ( margin > 0 ? margin : 0 ) + ra + rb;
-            const vec3 m     = ref.normal * ( -s / nn );
-            count            = helpers::clip(
-              buf0, count, m, reach - s * dot( ref.normal, ref.points[0] ) / nn, buf1
-            );
-            vec3 *t = buf0;
-            buf0    = buf1;
-            buf1    = t;
-          }
-        } else {
-          const vec3 e = ref.points[1] - ref.points[0];
-          count        = helpers::clip( buf0, count, -e, -dot( e, ref.points[0] ), buf1 );
-          count        = helpers::clip( buf1, count, e, dot( e, ref.points[1] ), buf0 );
-        }
-
-        // Each clipped point q of the incident core and the point of the reference core along n
-        // from it; kept when within the margin of touching.
-        manifold_point *pts     = scratch.push_array<manifold_point>( count > 0 ? count : 1 );
-        uint32          kept    = 0;
-        const fp64      size    = 1 + len( res.contact.point_a );
-        const fp64      tol     = 1e-9 * size;
-        const fp64      keep    = ( margin > 0 ? margin : 0 ) + tol;
-        fp64            deepest = 1e300;
-        for( uint32 k = 0; k < count; ++k ) {
-          const vec3 q = buf0[k];
-          vec3       other; // the reference core's point for q
-          if( ref.count >= 3 ) {
-            // along n onto the reference face's plane
-            const fp64 nn = dot( ref.normal, n );
-            if( fabs( nn ) < 0.1 ) {
-              continue; // the face nearly along the normal: no point on it along n
-            }
-            other = q + n * ( dot( ref.normal, ref.points[0] - q ) / nn );
-          } else {
-            // the closest point of the reference edge: two edges side by side
-            const vec3 e  = ref.points[1] - ref.points[0];
-            const fp64 ee = dot( e, e );
-            const fp64 t  = ee > 0 ? dot( q - ref.points[0], e ) / ee : 0;
-            other         = ref.points[0] + e * clamp( t, 0, 1 );
-          }
-          const vec3 pa_core  = ref_a ? other : q;
-          const vec3 pb_core  = ref_a ? q : other;
-          const vec3 g        = pa_core - pb_core;
-          const fp64 d_core   = dot( g, n );
-          const fp64 lateral  = len( g - n * d_core ); // 0 on a face; edges may be off by a little
-          const fp64 distance = d_core - ra - rb;
-          if( distance > keep || lateral > keep ) {
-            continue;
-          }
-          bool same = false;
-          for( uint32 j = 0; j < kept; ++j ) {
-            const vec3 off = pts[j].point_b - ( pb_core + n * rb );
-            same           = same || dot( off, off ) <= tol * tol;
-          }
-          if( same ) {
-            continue;
-          }
-          pts[kept].point_a  = pa_core - n * ra;
-          pts[kept].point_b  = pb_core + n * rb;
-          pts[kept].distance = distance;
-          deepest            = distance < deepest ? distance : deepest;
-          ++kept;
-        }
-
-        if( kept > 0 ) {
-          res.normal = n;
-          uint32 pick[4];
-          uint32 picked = 0;
-          if( kept <= 4 ) {
-            for( uint32 k = 0; k < kept; ++k ) {
-              pick[k] = k;
-            }
-            picked = kept;
-          } else {
-            const bool *old = nullptr;
-            if( options.pick_keep > 0 && history.count > 0 ) {
-              old = helpers::old_candidates(
-                pts, kept, a, b, history, options.warm_reach * margin, scratch
-              );
-            }
-            picked = helpers::reduce(
-              pts, kept, n, pick, options.far_pick, old, options.pick_keep, 0.02 * margin
-            );
-          }
+        const clipped_points w = clip_incident( f, within + ra + rb, options, scratch );
+        const paired_points  p = pair_points( f, w, ra, rb, within + tol, tol, scratch );
+        if( p.count > 0 ) {
+          picked_points pick = pick_points( p, with, f.n, margin, history, options, scratch );
+          res.normal         = f.n;
+          res.count          = 0;
           // The clipped feature missed the deepest point (a curved feature between its vertices):
-          // the contact's point goes in instead of the shallowest.
-          uint32 out = 0;
-          if( !snapped && deepest > res.contact.distance + 1e-8 * size ) {
-            out = 1; // points[0] holds the contact's point already
-            if( picked == 4 ) {
-              uint32 shallow = 0;
-              for( uint32 k = 1; k < 4; ++k ) {
-                if( pts[pick[k]].distance > pts[pick[shallow]].distance ) {
-                  shallow = k;
-                }
-              }
-              pick[shallow] = pick[3];
-              picked        = 3;
+          // the contact's point, in points[0] already, stays instead of the shallowest.
+          if( !f.snapped && p.deepest > res.contact.distance + 1e-8 * size ) {
+            res.count = 1;
+            if( pick.count == 4 ) {
+              drop_shallowest( pick, p.points );
             }
           }
-          for( uint32 k = 0; k < picked; ++k ) {
-            res.points[out++] = pts[pick[k]];
+          for( uint32 k = 0; k < pick.count; ++k ) {
+            res.points[res.count++] = p.points[pick.index[k]];
           }
-          res.count = out;
         }
         scratch.pop( scratch.pos() - start );
         return res;

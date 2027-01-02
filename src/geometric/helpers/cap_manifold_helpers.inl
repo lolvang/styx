@@ -1615,6 +1615,10 @@ namespace styx {
         bool intersect_outlines( mem::arena_ref scratch );
         void clip_region_to_reach( mem::arena_ref scratch );
         void find_candidates( mem::arena_ref scratch );
+        void add_candidate( fp64 u, fp64 v, fp64 most );
+        void add_crossings( mem::arena_ref scratch );
+        void add_own_points();
+        void keep_deep( fp64 level );
         void find_points( mem::arena_ref scratch );
       };
 
@@ -1747,45 +1751,57 @@ namespace styx {
         }
       }
 
-      // The candidates: the region's corners, the caps' points in it, the edges' crossings.
-      STYX_NOINLINE inline void cap_work::find_candidates( mem::arena_ref scratch ) {
-        kept = 0;
-
-        // The caps' own points inside the region and within the margin: a steep side's crossing
-        // with the slab floor lies just outside the face it bounds, so the region's corners are
-        // there, at the margin, and the deep corners of the face only inside it.
-        // Where an edge of one cap crosses an edge of the other, seen along n: the gap bends there,
-        // so a deepest point can lie there and nowhere else (two edges crossing).
-        // A crossing within reach lies in both outlines and so in the region: only edges that reach
-        // the region's box can cross there.
-        fp64 bu0 = r0.point[0].x, bu1 = bu0, bv0 = r0.point[0].y, bv1 = bv0;
-        for( uint32 k = 1; k < count; ++k ) {
-          bu0 = std::fmin( bu0, r0.point[k].x );
-          bu1 = std::fmax( bu1, r0.point[k].x );
-          bv0 = std::fmin( bv0, r0.point[k].y );
-          bv1 = std::fmax( bv1, r0.point[k].y );
+      // Adds the point of the caps at ( u, v ) when their gap there is at most `most`. Lifted by
+      // the planes: an edge's own height is not the surface's where the edge lies behind the
+      // outline, on a face turned away.
+      STYX_FORCE_INLINE void cap_work::add_candidate( fp64 u, fp64 v, fp64 most ) {
+        const fp64 za = cap_lower( ca, u, v );
+        const fp64 g  = za - cap_upper( cb, u, v );
+        if( g <= most ) {
+          cza[kept]    = za;
+          cand[kept++] = vec3( u, v, g );
         }
-        bu0 -= 100 * tol;
-        bv0 -= 100 * tol;
-        bu1 += 100 * tol;
-        bv1 += 100 * tol;
-        uint32 *reach_b = scratch.push_array<uint32>( cb.edges + 1 );
-        uint32  nrb     = 0;
+      }
+
+      // A box on the contact plane.
+      struct plane_box {
+        fp64 u0, u1, v0, v1;
+      };
+
+      // The box round the region, `room` larger to each side.
+      STYX_FORCE_INLINE plane_box box_of_region( const cap_region &r, fp64 room ) {
+        plane_box b = { r.point[0].x, r.point[0].x, r.point[0].y, r.point[0].y };
+        for( uint32 k = 1; k < r.count; ++k ) {
+          b.u0 = std::fmin( b.u0, r.point[k].x );
+          b.u1 = std::fmax( b.u1, r.point[k].x );
+          b.v0 = std::fmin( b.v0, r.point[k].y );
+          b.v1 = std::fmax( b.v1, r.point[k].y );
+        }
+        return { b.u0 - room, b.u1 + room, b.v0 - room, b.v1 + room };
+      }
+
+      // Whether an edge's own box reaches it.
+      STYX_FORCE_INLINE bool edge_reaches( const plane_box &b, const vec3 *edge ) {
+        const vec3 &p = edge[0], &q = edge[1];
+        return std::fmax( p.x, q.x ) >= b.u0 && std::fmin( p.x, q.x ) <= b.u1 &&
+               std::fmax( p.y, q.y ) >= b.v0 && std::fmin( p.y, q.y ) <= b.v1;
+      }
+
+      // Where an edge of one cap crosses an edge of the other, seen along n: the gap bends there,
+      // so a deepest point can lie there and nowhere else (two edges crossing). A crossing within
+      // reach lies in both outlines and so in the region: only edges that reach the region's box
+      // can cross there.
+      STYX_FORCE_INLINE void cap_work::add_crossings( mem::arena_ref scratch ) {
+        const plane_box box     = box_of_region( r0, 100 * tol );
+        uint32         *reach_b = scratch.push_array<uint32>( cb.edges + 1 );
+        uint32          nrb     = 0;
         for( uint32 k = 0; k < cb.edges; ++k ) {
-          const vec3 &e0 = cb.edge[2 * k], &e1 = cb.edge[2 * k + 1];
-          if(
-            std::fmax( e0.x, e1.x ) >= bu0 && std::fmin( e0.x, e1.x ) <= bu1 &&
-            std::fmax( e0.y, e1.y ) >= bv0 && std::fmin( e0.y, e1.y ) <= bv1
-          ) {
+          if( edge_reaches( box, cb.edge + 2 * k ) ) {
             reach_b[nrb++] = k;
           }
         }
         for( uint32 i = 0; i < ca.edges && nrb > 0; ++i ) {
-          const vec3 &e0 = ca.edge[2 * i], &e1 = ca.edge[2 * i + 1];
-          if(
-            std::fmax( e0.x, e1.x ) < bu0 || std::fmin( e0.x, e1.x ) > bu1 ||
-            std::fmax( e0.y, e1.y ) < bv0 || std::fmin( e0.y, e1.y ) > bv1
-          ) {
+          if( !edge_reaches( box, ca.edge + 2 * i ) ) {
             continue;
           }
           const fp64 pu = ca.edge[2 * i].x, pv = ca.edge[2 * i].y;
@@ -1807,19 +1823,17 @@ namespace styx {
             if( tn * sd < 0 || tn * sd > den * sd || on * sd < 0 || on * sd > den * sd ) {
               continue;
             }
-            // Lifted by the planes: an edge's own height is not the surface's where the edge lies
-            // behind the outline, on a face turned away.
-            const fp64 t  = tn / den;
-            const fp64 xu = pu + qu * t, xv = pv + qv * t;
-            const fp64 za = cap_lower( ca, xu, xv );
-            const fp64 g  = za - cap_upper( cb, xu, xv );
-            if( g <= reach ) {
-              cza[kept]    = za;
-              cand[kept++] = vec3( xu, xv, g );
-            }
+            const fp64 t = tn / den;
+            add_candidate( pu + qu * t, pv + qv * t, reach );
           }
         }
-        // Each cap's points lie in its own outline, so they are tested against the other's only.
+      }
+
+      // The caps' own points inside the region and within the margin: a steep side's crossing with
+      // the slab floor lies just outside the face it bounds, so the region's corners are there, at
+      // the margin, and the deep corners of the face only inside it. Each cap's points lie in its
+      // own outline, so they are tested against the other's only.
+      STYX_FORCE_INLINE void cap_work::add_own_points() {
         for( uint32 side = 0; side < 2; ++side ) {
           const cap   &c  = side == 0 ? ca : cb;
           const fp64  *ou = side == 0 ? ob.u : oa.u, *ov = side == 0 ? ob.v : oa.v;
@@ -1837,56 +1851,50 @@ namespace styx {
               const uint32 j = i + 1 < on ? i + 1 : 0;
               in = ( ou[j] - ou[i] ) * ( qv - ov[i] ) - ( ov[j] - ov[i] ) * ( qu - ou[i] ) >= 0;
             }
-            if( !in ) {
-              continue;
-            }
-            const fp64 za = cap_lower( ca, qu, qv );
-            const fp64 g  = za - cap_upper( cb, qu, qv );
-            if( g <= reach ) {
-              cza[kept]    = za;
-              cand[kept++] = vec3( qu, qv, g );
+            if( in ) {
+              add_candidate( qu, qv, reach );
             }
           }
         }
-        // The region's corners, by the mode.
-        if(
-          options->candidates == cap_candidates_region ||
-          ( ( options->candidates == cap_candidates_points ||
-              options->candidates == cap_candidates_vertices ) &&
-            kept == 0 )
-        ) {
-          for( uint32 k = 0; k < count; ++k ) {
-            if( r0.own[k] && options->candidates == cap_candidates_region ) {
-              continue; // the cap's own point, among the candidates when in the other's outline
-            }
-            const vec3 &q  = r0.point[k];
-            const fp64  za = cap_lower( ca, q.x, q.y );
-            cza[kept]      = za;
-            cand[kept++]   = vec3( q.x, q.y, za - cap_upper( cb, q.x, q.y ) );
+      }
+
+      // Drops the candidates whose gap is over `level`.
+      STYX_FORCE_INLINE void cap_work::keep_deep( fp64 level ) {
+        uint32 stay = 0;
+        for( uint32 k = 0; k < kept; ++k ) {
+          if( cand[k].z <= level ) {
+            cza[stay]    = cza[k];
+            cand[stay++] = cand[k];
           }
-        } else if( options->candidates == cap_candidates_deep ) {
+        }
+        kept = stay;
+      }
+
+      // The candidates: the edges' crossings, the caps' points in the region, and the region's
+      // corners by the mode.
+      STYX_NOINLINE inline void cap_work::find_candidates( mem::arena_ref scratch ) {
+        const cap_candidates mode = options->candidates;
+        kept                      = 0;
+        add_crossings( scratch );
+        add_own_points();
+        if( mode == cap_candidates_deep ) {
           fp64 low = reach;
           for( uint32 k = 0; k < kept; ++k ) {
             low = cand[k].z < low ? cand[k].z : low;
           }
           const fp64 level = low + options->deep_share * ( reach - low ) + 100 * tol;
-          uint32     stay  = 0;
-          for( uint32 k = 0; k < kept; ++k ) {
-            if( cand[k].z <= level ) {
-              cza[stay]    = cza[k];
-              cand[stay++] = cand[k];
-            }
-          }
-          kept = stay;
+          keep_deep( level );
           clip_pairs(
             r0, r1, ca, cb, level, options->prune_planes, options->clip_stop, counts, scratch
           );
-          for( uint32 k = 0; k < r0.count; ++k ) {
-            const vec3 &q  = r0.point[k];
-            const fp64  za = cap_lower( ca, q.x, q.y );
-            cza[kept]      = za;
-            cand[kept++]   = vec3( q.x, q.y, za - cap_upper( cb, q.x, q.y ) );
+        } else if( mode != cap_candidates_region && kept > 0 ) {
+          return; // the points do without the corners
+        }
+        for( uint32 k = 0; k < r0.count; ++k ) {
+          if( r0.own[k] && mode == cap_candidates_region ) {
+            continue; // the cap's own point, among the candidates when in the other's outline
           }
+          add_candidate( r0.point[k].x, r0.point[k].y, DBL_MAX );
         }
       }
 
