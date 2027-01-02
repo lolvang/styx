@@ -207,8 +207,8 @@ namespace styx {
         exact.face_limit        = 0;
         exact.cover             = hull_cover_none;
         exact.measure_error     = false;
-        const qh_build   b      = quickhull( points, n, scratch, false, exact, scratch, true );
-        const hull_form &h      = b.hull.form;
+        const qh_build   b      = quickhull( points, n, exact, scratch );
+        const hull_form &h      = b.form;
         if( h.dimension != 3 ) {
           return r;
         }

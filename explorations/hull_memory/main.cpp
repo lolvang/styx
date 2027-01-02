@@ -64,11 +64,11 @@ namespace {
       scr.reset();
       const auto t0     = std::chrono::steady_clock::now();
       const auto spread = geometric::helpers::qh_spread_of( p.data(), p.size(), true );
-      const geometric::helpers::qh_target target{ out, true };
+      const geometric::helpers::qh_limits limits;
       const auto                          built = geometric::helpers::quickhull_once(
-        p.data(), p.size(), spread, target, scr, true, hull_broad_points
+        p.data(), p.size(), spread, limits, scr, true, hull_broad_points
       );
-      d = built.full;
+      d = geometric::helpers::hull_form_full( built.form, out, scr );
       const double us =
         std::chrono::duration<double, std::micro>( std::chrono::steady_clock::now() - t0 ).count();
       best = us < best ? us : best;

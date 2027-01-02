@@ -448,28 +448,19 @@ namespace styx {
         vec3          centroid;
       };
 
-      // Where a build writes: the arena, and which hull it writes there. The full hull
-      // (convex_hull, make_convex_hull) keeps the face lists and their planes; the lean one
-      // (hull_data, make_hull_data) keeps only what a shape reads, simplified within
-      // `tolerance` (make_hull_data's; the full hull ignores it).
-      struct qh_target {
-        mem::arena_ref arena;
-        bool           full;
-        fp64           tolerance     = 0;
-        uint32         vertex_limit  = 0; // the count budget of a solid (quickhull_options), 0 none
-        uint32         face_limit    = 0; // in triangles of the build
-        bool           form_only     = false; // stop at the shared form, in scratch (hull_form)
-        bool           coplanar_list = false; // quickhull_options::coplanar_list
-        fp64           margin        = 1;     // times the rounding that the build allows for
+      // How close a build keeps to the points, and when it stops (quickhull_options).
+      struct qh_limits {
+        fp64   tolerance     = 0; // 0 the exact hull; above it a build is the lean one
+        uint32 vertex_limit  = 0; // the count budget of a solid, 0 none
+        uint32 face_limit    = 0; // in triangles of the build
+        bool   coplanar_list = false;
+        fp64   margin        = 1; // times the rounding that the build allows for
       };
 
-      // A build's result: the hull it was asked for, the other one null.
       struct qh_result {
-        const convex_hull *full;
-        const hull_data   *lean;
-        bool               budget_reached = false; // the count budget ended the build
-        hull_form          form           = {};    // the shared form, in scratch
-        bool             unclosed       = false; // the faces didn't close, and nothing is written
+        hull_form form           = {};    // in scratch
+        bool      budget_reached = false; // the count budget ended the build
+        bool      unclosed       = false; // the faces didn't close, and there is no form
       };
 
       // ---- The shared form and its converters -------------------------------------------------
@@ -1283,8 +1274,11 @@ namespace styx {
       // Two faces that rounding left in nearly one plane can share corners that aren't next to each
       // other, and the cuts of one then fall on an edge or a cut that is there already. A vertex
       // would list a neighbour twice, so the hull is written again with its faces whole.
-      inline const hull_data *hull_form_lean(
-        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch, bool split = true
+      //
+      // The vertices, the normals and the hull itself go to `numbers`, the rest to `out`.
+      inline const hull_data *hull_write_lean(
+        const hull_form &form, mem::arena_ref numbers, mem::arena_ref out, mem::arena_ref scratch,
+        bool split = true
       ) {
         const usize         mark = out.pos();
         const hull_measured mz   = hull_form_measure( form );
@@ -1294,7 +1288,7 @@ namespace styx {
                                      hull_split{ form, nullptr, nullptr, 0 };
         STYX_HOOK_LEAN_PHASE( 1 );
         const hull_form &h = s.form;
-        hull_copied      c = hull_form_copy( h, out );
+        hull_copied      c = hull_form_copy( h, numbers );
         STYX_HOOK_LEAN_PHASE( 2 );
         if( s.piece_first != 0 ) {
           hull_lower_pieces( s, c );
@@ -1304,14 +1298,14 @@ namespace styx {
         const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
         if( !nb.rings && s.piece_first != 0 ) {
           out.pop( out.pos() - mark );
-          return hull_form_lean( form, out, scratch, false );
+          return hull_write_lean( form, numbers, out, scratch, false );
         }
         uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
         for( uint32 f = 0; f < nf; ++f ) {
           edges[2 * f]     = h.corners[h.face_first[f]];
           edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
         }
-        hull_data *r         = out.push<hull_data>();
+        hull_data *r         = numbers.push<hull_data>();
         r->x                 = c.x;
         r->y                 = c.y;
         r->z                 = c.z;
@@ -1337,6 +1331,12 @@ namespace styx {
         hull_fill_starts( *r );
         STYX_HOOK_LEAN_PHASE( 5 );
         return r;
+      }
+
+      inline const hull_data *hull_form_lean(
+        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
+      ) {
+        return hull_write_lean( form, out, out, scratch );
       }
 
       inline vec3 hull_face_normal( const hull_data &h, uint32 f ) { return h.normals[f]; }
@@ -1395,6 +1395,19 @@ namespace styx {
           y[v] = y[0];
           z[v] = z[0];
         }
+      }
+
+      // The numbers that a hull and its copy in the other precision have alike.
+      template <class To, class From> inline void hull_copy_numbers( To &to, const From &h ) {
+        to.vertex_count = h.vertex_count;
+        to.padded_count = h.padded_count;
+        to.face_count   = h.face_count;
+        to.dimension    = h.dimension;
+        to.volume       = h.volume;
+        to.area         = h.area;
+        to.mean_width   = h.mean_width;
+        to.solid        = h.solid;
+        to.surface      = h.surface;
       }
 
       // The fp32 lean hull of an fp64 one, into out: the vertices and normals rounded, the split
@@ -1458,82 +1471,22 @@ namespace styx {
           r->vertex_across     = h.vertex_across;
           r->face_gap          = h.face_gap;
         }
-        r->vertex_count = h.vertex_count;
-        r->padded_count = h.padded_count;
-        r->face_count   = h.face_count;
-        r->dimension    = h.dimension;
+        hull_copy_numbers( *r, h );
         for( int k = 0; k < 27; ++k ) {
           r->starts[k] = h.starts[k];
         }
         r->bound       = bound;
-        r->volume      = h.volume;
-        r->area        = h.area;
-        r->mean_width  = h.mean_width;
-        r->solid       = h.solid;
-        r->surface     = h.surface;
         r->piece_first = h.piece_first;
         return r;
       }
 
-      // The fp32 lean hull (hull_dataf) from the form, into out, without the fp64 hull's
-      // adjacency: the split and the fp64 lowering as hull_form_lean, on a copy of the vertices
-      // and normals in scratch; the neighbours, face edges and corners across straight into out;
-      // then the rounding as hull_round_lean, sharing them. The same hull as converting
-      // hull_form_lean's, bit for bit. wide is the fp64 hull (in scratch, the adjacency the fp32
-      // hull's), for the reports until the caller gives the scratch back.
-      struct hull_leanf_written {
-        const hull_dataf *hull;
-        const hull_data  *wide;
-      };
-
-      inline hull_leanf_written hull_form_leanf(
-        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch, bool split = true
+      // The fp32 lean hull (hull_dataf) from the form, into out: the fp64 one with its vertices and
+      // normals in scratch, rounded, and its adjacency shared. The same hull as converting
+      // hull_form_lean's, bit for bit.
+      inline const hull_dataf *hull_form_leanf(
+        const hull_form &form, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        const usize         mark = out.pos();
-        const hull_measured mz   = hull_form_measure( form );
-        const hull_split    s    = split && STYX_HOOK_SPLIT_FACES() ?
-                                     hull_split_form( form, scratch ) :
-                                     hull_split{ form, nullptr, nullptr, 0 };
-        const hull_form    &h    = s.form;
-        hull_copied         c    = hull_form_copy( h, scratch );
-        if( s.piece_first != 0 ) {
-          hull_lower_pieces( s, c );
-        }
-        const uint32          nf    = h.face_count;
-        const hull_neighbours nb    = hull_form_neighbours( h, true, out, scratch );
-        if( !nb.rings && s.piece_first != 0 ) {
-          out.pop( out.pos() - mark );
-          return hull_form_leanf( form, out, scratch, false );
-        }
-        uint32               *edges = out.push_array<uint32>( 2 * usize( nf ) );
-        for( uint32 f = 0; f < nf; ++f ) {
-          edges[2 * f]     = h.corners[h.face_first[f]];
-          edges[2 * f + 1] = h.corners[h.face_first[f] + 1];
-        }
-        hull_data *w         = scratch.push<hull_data>();
-        w->x                 = c.x;
-        w->y                 = c.y;
-        w->z                 = c.z;
-        w->normals           = c.normals;
-        w->face_edges        = edges;
-        w->vertex_first      = nb.first;
-        w->vertex_neighbours = nb.neighbours;
-        w->face_gap = hull_form_gaps( h, nb, s.piece, mz.mean_width, out, scratch );
-        w->vertex_across = h.dimension == 3 ?
-                             hull_form_across( nb.first, nb.neighbours, h.vertex_count, nf, out ) :
-                             nullptr;
-        w->vertex_count  = h.vertex_count;
-        w->padded_count  = h.padded_count;
-        w->face_count    = nf;
-        w->dimension     = h.dimension;
-        w->volume        = h.volume;
-        w->area          = mz.area;
-        w->mean_width    = mz.mean_width;
-        w->solid         = mz.solid;
-        w->surface       = mz.surface;
-        w->piece_first   = s.piece_first;
-        hull_fill_starts( *w );
-        return { hull_round_lean( *w, out, false ), w };
+        return hull_round_lean( *hull_write_lean( form, scratch, out, scratch ), out, false );
       }
 
       // ---- The angle merge (quickhull_options::merge_angle) -------------------------------------
@@ -2083,61 +2036,19 @@ namespace styx {
         r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
         r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
         r->face_gap          = hull_copy_gaps( h.face_gap, h.face_count, out );
-        r->vertex_count      = h.vertex_count;
-        r->padded_count      = h.padded_count;
-        r->face_count        = h.face_count;
+        hull_copy_numbers( *r, h );
         r->offsets           = hull_rounded_offsets( *r, out );
         r->face_padded_count = h.face_padded_count;
-        r->dimension         = h.dimension;
         r->bound             = bound;
-        r->volume            = h.volume;
-        r->area              = h.area;
-        r->mean_width        = h.mean_width;
-        r->solid             = h.solid;
-        r->surface           = h.surface;
         return r;
       }
 
-      // The fp32 polygon hull (polygon_hullf) from the form, into out: hull_round_polygons on an
-      // fp64 view of the form (its vertices and face lists, the normal arrays and plane offsets
-      // in scratch), so no fp64 polygon hull is written. The same hull as converting
-      // hull_form_polygons', bit for bit. wide is that view, for the error measures until the
-      // caller gives the scratch back.
-      struct hull_polygonsf_written {
-        const polygon_hullf *hull;
-        const polygon_hull  *wide;
-      };
-
-      inline hull_polygonsf_written hull_form_polygonsf(
+      // The fp32 polygon hull (polygon_hullf) from the form, into out: the fp64 one, made in
+      // scratch, rounded.
+      inline const polygon_hullf *hull_form_polygonsf(
         const hull_form &h, mem::arena_ref out, mem::arena_ref scratch
       ) {
-        const hull_measured      mz = hull_form_measure( h );
-        const hull_normal_arrays n  = hull_form_normal_arrays( h, scratch );
-        polygon_hull            *w  = scratch.push<polygon_hull>();
-        w->x                        = h.x;
-        w->y                        = h.y;
-        w->z                        = h.z;
-        w->nx                       = n.nx;
-        w->ny                       = n.ny;
-        w->nz                       = n.nz;
-        w->offsets                  = hull_form_offsets( h, scratch );
-        w->face_first               = h.face_first;
-        w->face_vertices            = h.corners;
-        w->face_gap                 = hull_form_gaps(
-          h, hull_form_neighbours( h, false, scratch, scratch ), nullptr, mz.mean_width, scratch,
-          scratch
-        );
-        w->vertex_count             = h.vertex_count;
-        w->padded_count             = h.padded_count;
-        w->face_count               = h.face_count;
-        w->face_padded_count        = n.padded_count;
-        w->dimension                = h.dimension;
-        w->volume                   = h.volume;
-        w->area                     = mz.area;
-        w->mean_width               = mz.mean_width;
-        w->solid                    = mz.solid;
-        w->surface                  = mz.surface;
-        return { hull_round_polygons( *w, out ), w };
+        return hull_round_polygons( *hull_form_polygons( h, scratch, scratch ), out );
       }
 
       // Writes the hull asked for: the shared form, then its layout.
@@ -2215,33 +2126,13 @@ namespace styx {
         return r;
       }
 
-      inline qh_result qh_write(
-        const vec3 *points, usize n, const qh_polys &polys, const uint32 *extra,
-        usize extra_count, uint32 dimension, fp64 volume, const vec3 &centroid,
-        qh_target target, mem::arena_ref scratch
-      ) {
-        const hull_form h =
-          qh_form( points, n, polys, extra, extra_count, dimension, volume, centroid, scratch );
-        qh_result r = { nullptr, nullptr };
-        r.form      = h;
-        if( target.form_only ) {
-          return r;
-        }
-        if( target.full ) {
-          r.full = hull_form_full( h, target.arena, scratch );
-        } else {
-          r.lean = hull_form_lean( h, target.arena, scratch );
-        }
-        return r;
-      }
-
       // ---- Flat input -------------------------------------------------------------------------
 
       // The convex polygon of points that lie in one plane (normal nrm, through points[a]): a
       // monotone chain in the plane's coordinates, dropping points on an edge.
       inline qh_result qh_flat(
         const vec3 *points, usize n, uint32 a, uint32 b, const vec3 &nrm, fp64 eps,
-        qh_target out, mem::arena_ref scratch
+        mem::arena_ref scratch
       ) {
         vec3    u   = norm( points[b] - points[a] );
         vec3    w   = cross( nrm, u );
@@ -2299,7 +2190,7 @@ namespace styx {
           area += t;
         }
         c = area > 0 ? c / area : points[chain[0]];
-        return qh_write( points, n, polys, nullptr, 0, 2, 0, c, out, scratch );
+        return { qh_form( points, n, polys, nullptr, 0, 2, 0, c, scratch ) };
       }
 
       // ---- Quickhull --------------------------------------------------------------------------
@@ -2560,8 +2451,8 @@ namespace styx {
 
       inline qh_result quickhull_solid(
         const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
-        const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
-        mem::arena_ref scratch
+        const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes,
+        qh_limits limits, mem::arena_ref scratch
       );
 
       // A first tetrahedron for the lean build, its first three corners spanning a plane with
@@ -2784,7 +2675,7 @@ namespace styx {
       }
 
       inline qh_result quickhull_once(
-        const vec3 *points, usize n, const qh_spread &spread, qh_target out,
+        const vec3 *points, usize n, const qh_spread &spread, qh_limits limits,
         mem::arena_ref scratch, bool prune, usize broad_points
       ) {
         STYX_HOOK_QUICKHULL_PHASE( 0 );
@@ -2793,10 +2684,11 @@ namespace styx {
         // added to it before the first pass drops the points inside. Below, they cost more than
         // they save. They would go in ahead of a count budget, so it builds without them.
         const bool broad =
-          prune && n >= broad_points && out.vertex_limit == 0 && out.face_limit == 0;
+          prune && n >= broad_points && limits.vertex_limit == 0 && limits.face_limit == 0;
         const qh_box &box   = spread.box;
         const vec3    range = box.high - box.low;
-        const fp64 eps  = 3 * ( box.most.x + box.most.y + box.most.z ) * DBL_EPSILON * out.margin;
+        const fp64 most = box.most.x + box.most.y + box.most.z;
+        const fp64 eps  = 3 * most * DBL_EPSILON * limits.margin;
         const fp64 size = 0.5 * len( range ); // half the bounding box's diagonal
 
         // The first simplex: the two furthest apart of the extremes (of the six along the axes
@@ -2823,15 +2715,15 @@ namespace styx {
         }
         if( best <= eps * eps ) {
           uint32 one = 0;
-          return qh_write(
-            points, n, qh_polys( scratch, 0, 0 ), &one, 1, 0, 0, points[0], out, scratch
-          );
+          return {
+            qh_form( points, n, qh_polys( scratch, 0, 0 ), &one, 1, 0, 0, points[0], scratch )
+          };
         }
         // The lean build's corners stand more than its tolerance off: a corner of the first
         // tetrahedron stays a vertex, and one the pruning would have left out (a copy of another
         // corner a little off it, when no extreme falls in the true corner's direction) makes a
         // needle of the hull there. The scan over all the points below finds the true corner.
-        const fp64 off = out.full ? 0 : out.tolerance * size;
+        const fp64 off = limits.tolerance * size;
         if(
           broad && spread.off_line > eps && spread.off_line > off && spread.off_plane > off &&
           spread.off_plane > eps * ( 1 + 2 * size / spread.off_line ) &&
@@ -2839,11 +2731,11 @@ namespace styx {
         ) {
           return quickhull_solid(
             points, n, i0, i1, spread.corner[2], spread.corner[3], spread.normal, eps, size,
-            spread.point, spread.count, out, scratch
+            spread.point, spread.count, limits, scratch
           );
         }
         // The lean build's start reuses these passes' distances (qh_lean_start).
-        const bool        lean_start = !broad && !out.full && out.tolerance > 0;
+        const bool        lean_start = !broad && limits.tolerance > 0;
         const usize mark       = scratch.pos();
         qh_scan           scan       = { { 0, 0, 0 }, nullptr, nullptr, 0, 0 };
         if( lean_start ) {
@@ -2866,7 +2758,7 @@ namespace styx {
           }
           uint32 ends[2] = { lo, hi };
           vec3   mid     = ( points[lo] + points[hi] ) * 0.5;
-          return qh_write( points, n, qh_polys( scratch, 0, 0 ), ends, 2, 1, 0, mid, out, scratch );
+          return { qh_form( points, n, qh_polys( scratch, 0, 0 ), ends, 2, 1, 0, mid, scratch ) };
         }
         // The plane's normal is good to about eps over i2's distance from the line, so a point
         // must stand further off than that error over the points' extent; one of the three can
@@ -2880,7 +2772,7 @@ namespace styx {
         best            = fourth.distance;
         if( best <= eps * ( 1 + 2 * size / high ) ) {
           scratch.pop( scratch.pos() - mark );
-          return qh_flat( points, n, i0, i1, nrm, eps, out, scratch );
+          return qh_flat( points, n, i0, i1, nrm, eps, scratch );
         }
         if( lean_start ) {
           scan.i[0] = i0;
@@ -2889,17 +2781,17 @@ namespace styx {
           scan.line_top  = high;
           scan.plane_top = best;
           const qh_start st =
-            qh_lean_start( points, n, box.at, range, out.tolerance * size, eps, size, scan );
+            qh_lean_start( points, n, box.at, range, limits.tolerance * size, eps, size, scan );
           scratch.pop( scratch.pos() - mark );
           if( st.ok ) {
             return quickhull_solid(
               points, n, st.i[0], st.i[1], st.i[2], st.i[3], st.nrm, eps, size, nullptr, 0,
-              out, scratch
+              limits, scratch
             );
           }
         }
         return quickhull_solid(
-          points, n, i0, i1, i2, i3, nrm, eps, size, spread.point, broad ? spread.count : 0, out,
+          points, n, i0, i1, i2, i3, nrm, eps, size, spread.point, broad ? spread.count : 0, limits,
           scratch
         );
       }
@@ -3129,7 +3021,7 @@ namespace styx {
       // to the arena.
       inline bool qh_expand_budget(
         fm_mesh &m, const vec3 *points, usize n, qh_order &order, qh_work &work, qh_ring &ring,
-        const qh_target &out, mem::arena_ref scratch
+        const qh_limits &limits, mem::arena_ref scratch
       ) {
         typedef col::block_array<qh_waiting, 1024> waiting;
         qh_point *taken = scratch.push_array<qh_point>( n );
@@ -3143,7 +3035,7 @@ namespace styx {
           }
         }
         // 0 is no limit, and no hull has fewer than 4
-        uint32 vertex_limit = out.vertex_limit, face_limit = out.face_limit;
+        uint32 vertex_limit = limits.vertex_limit, face_limit = limits.face_limit;
         if( vertex_limit > 0 && vertex_limit < 4 ) {
           vertex_limit = 4;
         }
@@ -3664,8 +3556,8 @@ namespace styx {
       // normal nrm, the fourth off it by more than eps.
       inline qh_result quickhull_solid(
         const vec3 *points, usize n, uint32 i0, uint32 i1, uint32 i2, uint32 i3,
-        const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes, qh_target out,
-        mem::arena_ref scratch
+        const vec3 &nrm, fp64 eps, fp64 size, const uint32 *extreme, uint32 extremes,
+        qh_limits limits, mem::arena_ref scratch
       ) {
         fm_mesh m( scratch, points, n );
         // The lean hull's tolerance: a point less than it above the hull so far is inside, so
@@ -3673,8 +3565,8 @@ namespace styx {
         // stays within the tolerance of the final hull). What is left is an exact hull of the
         // points kept, merged like the full one: its faces are flat, its edges meet in turn
         // round every vertex.
-        const bool lean = !out.full && out.tolerance > 0;
-        const fp64 tol  = lean ? out.tolerance * size : 0;
+        const bool lean = limits.tolerance > 0;
+        const fp64 tol  = lean ? limits.tolerance * size : 0;
         m.eps           = eps;
         m.outside       = tol > eps ? tol : eps;
         qh_order     order( scratch );
@@ -3697,15 +3589,15 @@ namespace styx {
         const usize mark   = scratch.pos();
         qh_work           work;
         qh_ring           ring = qh_make_ring( n, scratch );
-        if( lean && out.coplanar_list && out.vertex_limit == 0 && out.face_limit == 0 ) {
+        if( lean && limits.coplanar_list && limits.vertex_limit == 0 && limits.face_limit == 0 ) {
           work.defer    = true;
           work.deferred = scratch.push_array<qh_point>( n );
         }
         qh_first_handout( m, points, n, added, extremes > 0, order, work, ring, scratch );
         STYX_HOOK_QUICKHULL_PHASE( 3 );
         bool budget_reached = false;
-        if( out.vertex_limit > 0 || out.face_limit > 0 ) {
-          budget_reached = qh_expand_budget( m, points, n, order, work, ring, out, scratch );
+        if( limits.vertex_limit > 0 || limits.face_limit > 0 ) {
+          budget_reached = qh_expand_budget( m, points, n, order, work, ring, limits, scratch );
         } else {
           qh_expand( m, points, n, order, work, ring, scratch );
           if( work.defer && work.deferred_count > 0 && !m.broken ) {
@@ -3743,11 +3635,10 @@ namespace styx {
         }
         const qh_mass mass = qh_mass_of( points, polys );
         STYX_HOOK_QUICKHULL_PHASE( 5 );
-        qh_result r =
-          qh_write( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
-        r.budget_reached = budget_reached;
+        const hull_form form =
+          qh_form( points, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, scratch );
         STYX_HOOK_QUICKHULL_PHASE( 6 );
-        return r;
+        return { form, budget_reached };
       }
 
       // ---- Pruning filter ----------------------------------------------------------------------
@@ -4576,23 +4467,6 @@ namespace styx {
         return sqrt( most );
       }
 
-      inline fp64 hull_error_full(
-        const convex_hull &h, const vec3 &centroid, const vec3 *points, usize n,
-        mem::arena_ref scratch
-      ) {
-        const hull_error_view v = { h.x,
-                                    h.y,
-                                    h.z,
-                                    h.normals,
-                                    h.face_first,
-                                    h.face_vertices,
-                                    h.vertex_count,
-                                    h.face_count,
-                                    h.dimension,
-                                    centroid };
-        return hull_error( v, points, n, scratch );
-      }
-
       // The error of a hull converted from the form, measured on the form: its faces are the
       // layout's.
       inline fp64 hull_error_form(
@@ -4874,14 +4748,13 @@ namespace styx {
       // (qh_plain_first) or the rounding got in the way (qh_plain_expand). The lean build then
       // runs, the scratch given back.
       struct qh_plain_result {
-        qh_result hull;
+        hull_form form; // in scratch
         bool      built;
       };
 
-      // The lean hull of n points (4 or more) at the target's tolerance, written as the lean
-      // build writes it.
+      // The lean build of n points (4 or more) at the limits' tolerance.
       inline qh_plain_result qh_plain(
-        const vec3 *p, uint32 n, qh_target out, mem::arena_ref scratch
+        const vec3 *p, uint32 n, qh_limits limits, mem::arena_ref scratch
       ) {
         qh_plain_result r;
         r.built = false;
@@ -4890,7 +4763,7 @@ namespace styx {
         qh_plain_state b;
         b.p                    = p;
         b.eps                  = 3 * ( box.most.x + box.most.y + box.most.z ) * DBL_EPSILON;
-        b.tol = fmax( out.tolerance * 0.5 * len( box.high - box.low ), b.eps );
+        b.tol = fmax( limits.tolerance * 0.5 * len( box.high - box.low ), b.eps );
         const qh_plain_start t = qh_plain_first( p, n, box, b.tol );
         if( !t.ok ) {
           return r;
@@ -5050,11 +4923,8 @@ namespace styx {
           return r;
         }
         const qh_mass mass = qh_mass_of( p, polys );
-        r.hull  = qh_write( p, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, out, scratch );
+        r.form  = qh_form( p, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, scratch );
         r.built = true;
-        if( !out.form_only && !out.arena.same_arena( scratch ) ) {
-          scratch.pop( scratch.pos() - mark );
-        }
         return r;
       }
 
@@ -5065,76 +4935,75 @@ namespace styx {
       // larger one. It ends, as with a margin of the points' own size they count as flat, a segment
       // or a point, which are always closed.
       inline qh_result quickhull_closed(
-        const vec3 *points, usize n, const qh_spread &spread, qh_target out,
+        const vec3 *points, usize n, const qh_spread &spread, qh_limits limits,
         mem::arena_ref scratch, bool prune, usize broad_points
       ) {
         for( ;; ) {
           const usize     mark = scratch.pos();
           const qh_result r    = quickhull_once(
-            points, n, spread, out, scratch, prune, broad_points
+            points, n, spread, limits, scratch, prune, broad_points
           );
           if( !r.unclosed ) {
             return r;
           }
           scratch.pop( scratch.pos() - mark );
-          out.margin *= 16;
+          limits.margin *= 16;
         }
       }
 
-      // A build's result and what it did, for make_convex_hull's and make_hull_data's reports.
       struct qh_build {
-        qh_result   hull;
-        usize build_points; // the points the build ran on, after the filter
+        hull_form form;         // in scratch
+        usize     build_points; // the points the build ran on, after the filter
+        bool      budget_reached;
       };
 
-      // The build with the given options. `full`: the full hull (convex_hull), else the lean one.
-      // `form_only`: stop at the shared form (qh_result::form, in scratch) and write nothing to
-      // out.
+      // The build with the given options, up to the shared form. At tolerance 0 it is the exact
+      // hull, as the full hull needs.
       inline qh_build quickhull(
-        const vec3 *points, usize n, mem::arena_ref out, bool full,
-        const quickhull_options &options, mem::arena_ref scratch, bool form_only = false
+        const vec3 *points, usize n, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        const qh_target target =
-          { out,
-            full,
-            full ? 0 : options.tolerance,
-            options.vertex_limit,
-            options.face_limit,
-            form_only,
-            options.coplanar_list };
+        const qh_limits limits = { options.tolerance, options.vertex_limit, options.face_limit,
+                                   options.coplanar_list };
+        const bool budget = options.vertex_limit > 0 || options.face_limit > 0;
         // Below plain_points, the lean build on plain arrays (qh_plain), unless a budget or the
         // coplanar list asks for the lean build's own machinery.
         if(
-          !full && options.tolerance > 0 && n >= 4 && n < options.plain_points &&
-          options.vertex_limit == 0 && options.face_limit == 0 && !options.coplanar_list
+          options.tolerance > 0 && n >= 4 && n < options.plain_points && !budget &&
+          !options.coplanar_list
         ) {
-          const qh_plain_result plain = qh_plain( points, uint32( n ), target, scratch );
+          const qh_plain_result plain = qh_plain( points, uint32( n ), limits, scratch );
           if( plain.built ) {
-            return qh_build{ plain.hull, n };
+            return { plain.form, n, false };
           }
         }
         const bool       prune  = options.interior != hull_interior_none;
-        qh_filter_limits limits = { options.filter_region_points, options.filter_stop, false };
+        qh_filter_limits stops  = { options.filter_region_points, options.filter_stop, false };
         const bool       filter = prune && n >= options.filter_points && n < 0x7fffffff;
-        const bool       budget = options.vertex_limit > 0 || options.face_limit > 0;
         const bool       broad  = prune && n >= options.broad_points && !budget;
         qh_spread        spread = qh_spread_of( points, n, filter || broad );
         if( filter ) {
-          const usize mark = scratch.pos();
-          vec3             *kept = scratch.push_array<vec3>( n );
-          const uint32      left =
-            qh_filter( points, uint32( n ), spread, kept, options.filter_levels, limits, scratch );
+          const usize  mark = scratch.pos();
+          vec3        *kept = scratch.push_array<vec3>( n );
+          const uint32 left =
+            qh_filter( points, uint32( n ), spread, kept, options.filter_levels, stops, scratch );
           if( left < n ) {
             const qh_result r =
-              quickhull_closed( kept, left, spread, target, scratch, true, options.broad_points );
-            return qh_build{ r, left };
+              quickhull_closed( kept, left, spread, limits, scratch, true, options.broad_points );
+            return { r.form, left, r.budget_reached };
           }
           scratch.pop( scratch.pos() - mark ); // nothing dropped: the copy isn't needed
         }
         const qh_result r =
-          quickhull_closed( points, n, spread, target, scratch, prune, options.broad_points );
-        return qh_build{ r, n };
+          quickhull_closed( points, n, spread, limits, scratch, prune, options.broad_points );
+        return { r.form, n, r.budget_reached };
       }
+
+      // A build up to the shared form, which is in scratch. Its report has no counts yet: they are
+      // those of the hull that a writer makes of it.
+      struct hull_built {
+        hull_form         form;
+        hull_build_report report;
+      };
 
       // ---- The exact grid hull (grid_hull_options, hull.h) ------------------------------------
 
@@ -5575,17 +5444,6 @@ namespace styx {
         return r;
       }
 
-      // The grid hull's build up to the shared form, in scratch: the snapped set, the exact hull
-      // of its points, or Quickhull at tolerance 0 on them when they are flat, on a line or one
-      // point. With measure, the error (the input outside the hull) and the overshoot (the hull
-      // outside the input: its vertices against the input's exact hull).
-      struct gh_built {
-        hull_form   form;
-        usize build_points; // the distinct grid points
-        fp64        error     = -1;
-        fp64        overshoot = -1;
-      };
-
       // Quickhull's filter on the grid points' cells, in exact tests: the points inside or on
       // the hull of the ones it keeps go, and they are never vertices, so the hull is the same.
       // Cells are integers to 65,536, so the cross products stay under 2^34 and the heights
@@ -5601,14 +5459,17 @@ namespace styx {
         }
       }
 
-      inline gh_built grid_hull_form(
+      // The grid hull's build up to the shared form, in scratch: the snapped set, the exact hull
+      // of its points, or Quickhull at tolerance 0 on them when they are flat, on a line or one
+      // point. With measure, the error (the input outside the hull) and the overshoot (the hull
+      // outside the input: its vertices against the input's exact hull).
+      inline hull_built hull_build(
         const vec3 *points, usize n, const grid_hull_options &options, mem::arena_ref scratch
       ) {
-        const bool measure = options.measure_error;
-        const fp64 r       = clamp( std::floor( options.resolution ), 1, gh_resolution_limit );
-        gh_points s        = gh_make_points( points, n, r, scratch );
+        const fp64 cells = clamp( std::floor( options.resolution ), 1, gh_resolution_limit );
+        gh_points  s     = gh_make_points( points, n, cells, scratch );
         for( usize i = 0; i < n; ++i ) {
-          gh_add( s, points[i], r );
+          gh_add( s, points[i], cells );
         }
         if( s.count >= options.filter_points ) {
           gh_filter( s, scratch );
@@ -5617,33 +5478,29 @@ namespace styx {
         for( uint32 k = 0; k < s.count; ++k ) {
           at[k] = s.low + s.cell[k] * s.step;
         }
-        gh_built g;
-        g.build_points         = s.count;
-        const gh_start  t      = gh_first( s );
-        const qh_target target = { scratch, false, 0, 0, 0, true, false };
+        const gh_start t = gh_first( s );
+        hull_built     r = { {}, { n, s.count, 0, 0, 0, -1, false } };
         if( t.count == 4 ) {
           const gh_polys p    = gh_build( s, t, scratch );
           const qh_mass  mass = qh_mass_of( at, p.polys );
-          g.form =
-            qh_write(
-              at, s.count, p.polys, nullptr, 0, 3, mass.volume, mass.centroid, target, scratch
-            )
-              .form;
+          r.form = qh_form(
+            at, s.count, p.polys, nullptr, 0, 3, mass.volume, mass.centroid, scratch
+          );
         } else {
           quickhull_options o;
           o.tolerance = 0;
-          g.form      = quickhull( at, s.count, scratch, false, o, scratch, true ).hull.form;
+          r.form      = quickhull( at, s.count, o, scratch ).form;
         }
-        if( measure ) {
-          g.error                = hull_error_form( g.form, points, n, scratch );
+        if( options.measure_error ) {
+          r.report.error   = hull_error_form( r.form, points, n, scratch );
           const usize mark = scratch.pos();
           quickhull_options exact;
           exact.tolerance      = 0;
-          const qh_build input = quickhull( points, n, scratch, false, exact, scratch, true );
-          g.overshoot          = hull_error_form( input.hull.form, at, s.count, scratch );
+          const qh_build input = quickhull( points, n, exact, scratch );
+          r.report.overshoot   = hull_error_form( input.form, at, s.count, scratch );
           scratch.pop( scratch.pos() - mark );
         }
-        return g;
+        return r;
       }
 
       // Whether the options ask for a covering hull (hull_cover_helpers.inl).

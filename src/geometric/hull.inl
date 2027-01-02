@@ -41,89 +41,17 @@ namespace styx {
       return o;
     }
 
-    inline convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-      const quickhull_options &options
-    ) {
-      convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
-      if( count == 0 ) {
-        return r;
-      }
-      const usize                     mark = scratch.pos();
-      const helpers::hull_build_input in =
-        helpers::hull_choose_input( points, count, options, scratch );
-      const helpers::qh_build b =
-        helpers::quickhull( in.points, in.count, out, true, in.options, scratch );
-      r.hull                  = b.hull.full;
-      r.centroid              = b.hull.form.centroid;
-      r.report.budget_reached = b.hull.budget_reached;
-      r.report.build_points   = b.build_points;
-      r.report.vertex_count   = r.hull->vertex_count;
-      r.report.face_count     = r.hull->face_count;
-      r.report.dimension      = r.hull->dimension;
-      if( options.measure_error ) {
-        r.report.error = helpers::hull_error_full( *r.hull, r.centroid, points, count, scratch );
-        r.report.overshoot = 0; // without a cover its vertices are input points
-      }
-      helpers::hull_cover_report( r.report, in.cover, options.measure_error, scratch );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark );
-      }
-      return r;
-    }
-
     namespace helpers {
-      // A lean build in either precision. For fp64 lean is the hull and leanf null; for fp32
-      // leanf is the hull and lean its fp64 copy in scratch (the vertices, normals and start
-      // table; the adjacency is the fp32 hull's), there for the reports until the caller gives
-      // the scratch back. `form`: what the hull was written from, in scratch, where it was kept.
-      // Its faces are whole, so the error is measured on it (hull_error). The builds below leave
-      // their scratch to the caller.
-      struct hull_lean_built {
-        const hull_data  *lean;
-        const hull_dataf *leanf;
-        vec3              centroid;
-        hull_build_report report;
-        hull_form         form;
-      };
+      // ---- The builds, up to the shared form ----
 
-      struct hull_polygons_built {
-        const polygon_hull  *polygons;
-        const polygon_hullf *polygonsf;
-        vec3                 centroid;
-        hull_build_report    report;
-        hull_form            form; // before the angle merge, which changes only the faces
-      };
-
-      // `keep_form`: for the caller, who measures on it; it is kept for the measure here anyway.
-      inline hull_lean_built hull_lean_quickhull(
-        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-        const quickhull_options &options, bool narrow, bool keep_form
+      inline hull_built hull_build(
+        const vec3 *points, usize count, const quickhull_options &options, mem::arena_ref scratch,
+        bool exact = false
       ) {
-        hull_lean_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
-        if( count == 0 ) {
-          return r;
-        }
-        const hull_build_input in = hull_choose_input( points, count, options, scratch );
-        // the shared form in scratch and then the layout from it, or the layout at once
-        const bool     by_form = narrow || keep_form || options.measure_error;
-        const qh_build b =
-          quickhull( in.points, in.count, out, false, in.options, scratch, by_form );
-        if( narrow ) {
-          const hull_leanf_written w = hull_form_leanf( b.hull.form, out, scratch );
-          r.lean                     = w.wide;
-          r.leanf                    = w.hull;
-        } else {
-          r.lean = by_form ? hull_form_lean( b.hull.form, out, scratch ) : b.hull.lean;
-        }
-        r.form                  = b.hull.form;
-        r.centroid              = b.hull.form.centroid;
-        r.report.budget_reached = b.hull.budget_reached;
-        r.report.build_points   = b.build_points;
-        r.report.vertex_count   = r.lean->vertex_count;
-        r.report.face_count     = r.lean->face_count;
-        r.report.dimension      = r.lean->dimension;
+        hull_build_input in  = hull_choose_input( points, count, options, scratch );
+        in.options.tolerance = exact ? 0 : in.options.tolerance; // after the cover, which reads it
+        const qh_build b     = quickhull( in.points, in.count, in.options, scratch );
+        hull_built     r     = { b.form, { count, b.build_points, 0, 0, 0, -1, b.budget_reached } };
         if( options.measure_error ) {
           r.report.error     = hull_error_form( r.form, points, count, scratch );
           r.report.overshoot = 0; // without a cover its vertices are input points
@@ -132,48 +60,13 @@ namespace styx {
         return r;
       }
 
-      inline hull_lean_built hull_lean_grid(
-        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-        const grid_hull_options &options, bool narrow
+      // Quickhull's build of the support points.
+      inline hull_built hull_build(
+        const vec3 *points, usize count, const support_sample_options &sample,
+        mem::arena_ref scratch, bool exact = false
       ) {
-        hull_lean_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
-        if( count == 0 ) {
-          return r;
-        }
-        // the build up to the shared form, in scratch, then the layout into out
-        const gh_built g = grid_hull_form( points, count, options, scratch );
-        if( narrow ) {
-          const hull_leanf_written w = hull_form_leanf( g.form, out, scratch );
-          r.lean                     = w.wide;
-          r.leanf                    = w.hull;
-        } else {
-          r.lean = hull_form_lean( g.form, out, scratch );
-        }
-        r.centroid            = g.form.centroid;
-        r.report.build_points = g.build_points;
-        r.report.vertex_count = r.lean->vertex_count;
-        r.report.face_count   = r.lean->face_count;
-        r.report.dimension    = r.lean->dimension;
-        r.report.error        = g.error;
-        r.report.overshoot    = g.overshoot;
-        return r;
-      }
-
-      inline hull_lean_built hull_lean_sample(
-        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-        const support_sample_options &sample, bool narrow
-      ) {
-        hull_lean_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
-        if( count == 0 ) {
-          return r;
-        }
-        // the support points in scratch, then Quickhull's build of them
         const ss_points s = ss_sample( points, count, sample.steps, scratch );
-        r                 = hull_lean_quickhull(
-          s.points, s.count, out, scratch, ss_build_options( sample ), narrow, sample.measure_error
-        );
+        hull_built r = hull_build( s.points, s.count, ss_build_options( sample ), scratch, exact );
         ss_report( r.report, count, s, sample );
         if( sample.measure_error ) {
           r.report.error = hull_error_form( r.form, points, count, scratch );
@@ -181,175 +74,201 @@ namespace styx {
         return r;
       }
 
-      inline hull_polygons_built hull_polygons_quickhull(
-        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-        const quickhull_options &options, bool narrow
+      // The grid's is exact as it is.
+      inline hull_built hull_build(
+        const vec3 *points, usize count, const grid_hull_options &options, mem::arena_ref scratch,
+        bool
       ) {
-        hull_polygons_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
-        if( count == 0 ) {
-          return r;
-        }
-        const hull_build_input in = hull_choose_input( points, count, options, scratch );
-        // The lean build up to the shared form, in scratch, then the layout into out.
-        const qh_build b = quickhull( in.points, in.count, out, false, in.options, scratch, true );
-        r.form           = b.hull.form;
-        // the angle merge, if asked, on the form
-        const hull_form merged =
-          options.merge_angle > 0 ?
-            hull_form_merge(
-              b.hull.form, options.merge_angle,
-              options.merge_distance * hull_form_half_diagonal( b.hull.form ), scratch
-            ) :
-            b.hull.form;
-        if( narrow ) {
-          const hull_polygonsf_written w = hull_form_polygonsf( merged, out, scratch );
-          r.polygons                     = w.wide;
-          r.polygonsf                    = w.hull;
-        } else {
-          r.polygons = hull_form_polygons( merged, out, scratch );
-        }
-        r.centroid = merged.centroid;
-        if( options.measure_error ) {
-          r.report.error     = hull_error_form( r.form, points, count, scratch );
-          r.report.overshoot = 0; // without a cover its vertices are input points
-        }
-        r.report.build_points   = b.build_points;
-        r.report.budget_reached = b.hull.budget_reached;
-        r.report.vertex_count   = r.polygons->vertex_count;
-        r.report.face_count     = r.polygons->face_count;
-        r.report.dimension      = r.polygons->dimension;
-        hull_cover_report( r.report, in.cover, options.measure_error, scratch );
-        return r;
+        return hull_build( points, count, options, scratch );
       }
 
-      inline hull_polygons_built hull_polygons_grid(
-        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-        const grid_hull_options &options, bool narrow
+      // The form with its faces merged by their angle, where the options ask for it.
+      inline hull_form hull_merged(
+        const hull_form &h, const quickhull_options &options, mem::arena_ref scratch
       ) {
-        hull_polygons_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
-        if( count == 0 ) {
-          return r;
+        if( options.merge_angle <= 0 ) {
+          return h;
         }
-        // the build up to the shared form, in scratch, then the layout into out
-        const gh_built g = grid_hull_form( points, count, options, scratch );
-        if( narrow ) {
-          const hull_polygonsf_written w = hull_form_polygonsf( g.form, out, scratch );
-          r.polygons                     = w.wide;
-          r.polygonsf                    = w.hull;
-        } else {
-          r.polygons = hull_form_polygons( g.form, out, scratch );
-        }
-        r.centroid            = g.form.centroid;
-        r.report.build_points = g.build_points;
-        r.report.vertex_count = r.polygons->vertex_count;
-        r.report.face_count   = r.polygons->face_count;
-        r.report.dimension    = r.polygons->dimension;
-        r.report.error        = g.error;
-        r.report.overshoot    = g.overshoot;
-        return r;
+        const fp64 distance = options.merge_distance * hull_form_half_diagonal( h );
+        return hull_form_merge( h, options.merge_angle, distance, scratch );
+      }
+      inline hull_form hull_merged(
+        const hull_form &h, const support_sample_options &options, mem::arena_ref scratch
+      ) {
+        return hull_merged( h, options.quickhull, scratch );
+      }
+      inline hull_form hull_merged(
+        const hull_form &h, const grid_hull_options &, mem::arena_ref
+      ) {
+        return h;
       }
 
-      inline hull_polygons_built hull_polygons_sample(
-        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-        const support_sample_options &sample, bool narrow
+      // ---- Build and write, one for each layout: O is a build's options ----
+
+      // Gives the hull's counts to the report, and the scratch back from `mark` on, unless the hull
+      // lies above it in the same arena.
+      template <class H>
+      inline void hull_end_build(
+        hull_build_report &report, const H &h, mem::arena_ref out, mem::arena_ref scratch,
+        usize mark
       ) {
-        hull_polygons_built r =
-          { nullptr, nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false }, {} };
+        report.vertex_count = h.vertex_count;
+        report.face_count   = h.face_count;
+        report.dimension    = h.dimension;
+        if( !out.same_arena( scratch ) ) {
+          scratch.pop( scratch.pos() - mark );
+        }
+      }
+
+      inline const vec3 *hull_widened( const vec3f *points, usize count, mem::arena_ref scratch ) {
+        vec3 *w = scratch.push_array<vec3>( count );
+        for( usize i = 0; i < count; ++i ) {
+          w[i] = vec3( points[i].x, points[i].y, points[i].z );
+        }
+        return w;
+      }
+
+      template <class O>
+      inline convex_hull_reported convex_hull_of(
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+        const O &options
+      ) {
         if( count == 0 ) {
-          return r;
+          return { nullptr, vec3( 0, 0, 0 ), { 0, 0, 0, 0, 0, -1, false } };
         }
-        // the support points in scratch, then Quickhull's build of them
-        const ss_points s = ss_sample( points, count, sample.steps, scratch );
-        r                 = hull_polygons_quickhull(
-          s.points, s.count, out, scratch, ss_build_options( sample ), narrow
-        );
-        ss_report( r.report, count, s, sample );
-        if( sample.measure_error ) {
-          r.report.error = hull_error_form( r.form, points, count, scratch );
+        const usize        mark = scratch.pos();
+        hull_built         b    = hull_build( points, count, options, scratch, true );
+        const convex_hull *h    = hull_form_full( b.form, out, scratch );
+        hull_end_build( b.report, *h, out, scratch, mark );
+        return { h, b.form.centroid, b.report };
+      }
+
+      template <class O>
+      inline hull_data_reported hull_data_of(
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+        const O &options
+      ) {
+        if( count == 0 ) {
+          return { nullptr, vec3( 0, 0, 0 ), { 0, 0, 0, 0, 0, -1, false } };
         }
-        return r;
+        const usize      mark = scratch.pos();
+        hull_built       b    = hull_build( points, count, options, scratch );
+        const hull_data *h    = hull_form_lean( b.form, out, scratch );
+        hull_end_build( b.report, *h, out, scratch, mark );
+        return { h, b.form.centroid, b.report };
+      }
+
+      template <class O>
+      inline polygon_hull_reported polygon_hull_of(
+        const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+        const O &options
+      ) {
+        if( count == 0 ) {
+          return { nullptr, vec3( 0, 0, 0 ), { 0, 0, 0, 0, 0, -1, false } };
+        }
+        const usize         mark = scratch.pos();
+        hull_built          b    = hull_build( points, count, options, scratch );
+        const polygon_hull *h =
+          hull_form_polygons( hull_merged( b.form, options, scratch ), out, scratch );
+        hull_end_build( b.report, *h, out, scratch, mark );
+        return { h, b.form.centroid, b.report };
+      }
+
+      template <class O>
+      inline hull_dataf_reported hull_dataf_of(
+        const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+        const O &options
+      ) {
+        if( count == 0 ) {
+          return { nullptr, vec3( 0, 0, 0 ), { 0, 0, 0, 0, 0, -1, false } };
+        }
+        const usize       mark = scratch.pos();
+        const vec3       *w    = hull_widened( points, count, scratch );
+        hull_built        b    = hull_build( w, count, options, scratch );
+        const hull_dataf *h    = hull_form_leanf( b.form, out, scratch );
+        hull_end_build( b.report, *h, out, scratch, mark );
+        return { h, b.form.centroid, b.report };
+      }
+
+      template <class O>
+      inline polygon_hullf_reported polygon_hullf_of(
+        const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+        const O &options
+      ) {
+        if( count == 0 ) {
+          return { nullptr, vec3( 0, 0, 0 ), { 0, 0, 0, 0, 0, -1, false } };
+        }
+        const usize          mark = scratch.pos();
+        const vec3          *w    = hull_widened( points, count, scratch );
+        hull_built           b    = hull_build( w, count, options, scratch );
+        const polygon_hullf *h =
+          hull_form_polygonsf( hull_merged( b.form, options, scratch ), out, scratch );
+        hull_end_build( b.report, *h, out, scratch, mark );
+        return { h, b.form.centroid, b.report };
       }
     } // namespace helpers
 
+    inline convex_hull_reported make_convex_hull_reported(
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+      const quickhull_options &options
+    ) {
+      return helpers::convex_hull_of( points, count, out, scratch, options );
+    }
+
     inline hull_data_reported make_hull_data_reported(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const usize                    mark = scratch.pos();
-      const helpers::hull_lean_built b =
-        helpers::hull_lean_quickhull( points, count, out, scratch, options, false, false );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.lean, b.centroid, b.report };
+      return helpers::hull_data_of( points, count, out, scratch, options );
     }
 
     inline polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const usize                        mark = scratch.pos();
-      const helpers::hull_polygons_built b =
-        helpers::hull_polygons_quickhull( points, count, out, scratch, options, false );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.polygons, b.centroid, b.report };
+      return helpers::polygon_hull_of( points, count, out, scratch, options );
     }
-
-    // ---- The exact grid hull ----------------------------------------------------------------
 
     inline convex_hull_reported make_convex_hull_reported(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
-      if( count == 0 ) {
-        return r;
-      }
-      // The build up to the shared form, in scratch, then the layout into out.
-      const usize             mark = scratch.pos();
-      const helpers::gh_built g    = helpers::grid_hull_form( points, count, options, scratch );
-      r.hull                       = helpers::hull_form_full( g.form, out, scratch );
-      r.centroid                   = g.form.centroid;
-      r.report.build_points        = g.build_points;
-      r.report.vertex_count        = r.hull->vertex_count;
-      r.report.face_count          = r.hull->face_count;
-      r.report.dimension           = r.hull->dimension;
-      r.report.error               = g.error;
-      r.report.overshoot           = g.overshoot;
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // the form; in one arena the hull lies above it
-      }
-      return r;
+      return helpers::convex_hull_of( points, count, out, scratch, options );
     }
 
     inline hull_data_reported make_hull_data_reported(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const usize                    mark = scratch.pos();
-      const helpers::hull_lean_built b =
-        helpers::hull_lean_grid( points, count, out, scratch, options, false );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.lean, b.centroid, b.report };
+      return helpers::hull_data_of( points, count, out, scratch, options );
     }
 
     inline polygon_hull_reported make_polygon_hull_reported(
       const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const usize                        mark = scratch.pos();
-      const helpers::hull_polygons_built b =
-        helpers::hull_polygons_grid( points, count, out, scratch, options, false );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.polygons, b.centroid, b.report };
+      return helpers::polygon_hull_of( points, count, out, scratch, options );
+    }
+
+    inline convex_hull_reported make_convex_hull_reported(
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      return helpers::convex_hull_of( points, count, out, scratch, options );
+    }
+
+    inline hull_data_reported make_hull_data_reported(
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      return helpers::hull_data_of( points, count, out, scratch, options );
+    }
+
+    inline polygon_hull_reported make_polygon_hull_reported(
+      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
+      const support_sample_options &options
+    ) {
+      return helpers::polygon_hull_of( points, count, out, scratch, options );
     }
 
     inline const hull_dataf *convert_hull_dataf( const hull_data &h, mem::arena_ref out ) {
@@ -384,19 +303,11 @@ namespace styx {
       r->vertex_neighbours = out.push_array<uint32>( h.vertex_neighbours, nbs );
       r->vertex_across =
         h.vertex_across != nullptr ? out.push_array<uint32>( h.vertex_across, nbs ) : nullptr;
-      r->face_gap     = helpers::hull_copy_gaps( h.face_gap, h.face_count, out );
-      r->vertex_count = h.vertex_count;
-      r->padded_count = h.padded_count;
-      r->face_count   = h.face_count;
-      r->dimension    = h.dimension;
+      r->face_gap = helpers::hull_copy_gaps( h.face_gap, h.face_count, out );
+      helpers::hull_copy_numbers( *r, h );
       for( int k = 0; k < 27; ++k ) {
         r->starts[k] = h.starts[k];
       }
-      r->volume      = h.volume;
-      r->area        = h.area;
-      r->mean_width  = h.mean_width;
-      r->solid       = h.solid;
-      r->surface     = h.surface;
       r->piece_first = h.piece_first;
       return r;
     }
@@ -443,16 +354,8 @@ namespace styx {
       r->face_first        = out.push_array<uint32>( h.face_first, h.face_count + 1 );
       r->face_vertices     = out.push_array<uint32>( h.face_vertices, corners );
       r->face_gap          = helpers::hull_copy_gaps( h.face_gap, h.face_count, out );
-      r->vertex_count      = h.vertex_count;
-      r->padded_count      = h.padded_count;
-      r->face_count        = h.face_count;
       r->face_padded_count = h.face_padded_count;
-      r->dimension         = h.dimension;
-      r->volume            = h.volume;
-      r->area              = h.area;
-      r->mean_width        = h.mean_width;
-      r->solid             = h.solid;
-      r->surface           = h.surface;
+      helpers::hull_copy_numbers( *r, h );
       return r;
     }
 
@@ -632,58 +535,6 @@ namespace styx {
       }
     }
 
-    // ---- Support sampling -------------------------------------------------------------------
-
-    inline convex_hull_reported make_convex_hull_reported(
-      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-      const support_sample_options &sample
-    ) {
-      convex_hull_reported r = { nullptr, vec3( 0, 0, 0 ), { count, 0, 0, 0, 0, -1, false } };
-      if( count == 0 ) {
-        return r;
-      }
-      // The support points in scratch, then Quickhull's build of them into out.
-      const usize              mark = scratch.pos();
-      const helpers::ss_points s    = helpers::ss_sample( points, count, sample.steps, scratch );
-      r                             = make_convex_hull_reported(
-        s.points, s.count, out, scratch, helpers::ss_build_options( sample )
-      );
-      helpers::ss_report( r.report, count, s, sample );
-      if( sample.measure_error ) {
-        r.report.error = helpers::hull_error_full( *r.hull, r.centroid, points, count, scratch );
-      }
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above them
-      }
-      return r;
-    }
-
-    inline hull_data_reported make_hull_data_reported(
-      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-      const support_sample_options &options
-    ) {
-      const usize                    mark = scratch.pos();
-      const helpers::hull_lean_built b =
-        helpers::hull_lean_sample( points, count, out, scratch, options, false );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.lean, b.centroid, b.report };
-    }
-
-    inline polygon_hull_reported make_polygon_hull_reported(
-      const vec3 *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
-      const support_sample_options &options
-    ) {
-      const usize                        mark = scratch.pos();
-      const helpers::hull_polygons_built b =
-        helpers::hull_polygons_sample( points, count, out, scratch, options, false );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.polygons, b.centroid, b.report };
-    }
-
     // ---- The plain names ---------------------------------------------------------------------
 
     inline convex_hull_placed make_convex_hull(
@@ -769,16 +620,6 @@ namespace styx {
 
     // ---- Float hulls of fp32 points ----------------------------------------------------------
 
-    namespace helpers {
-      inline const vec3 *hull_widened( const vec3f *points, usize count, mem::arena_ref scratch ) {
-        vec3 *w = scratch.push_array<vec3>( count );
-        for( usize i = 0; i < count; ++i ) {
-          w[i] = vec3( points[i].x, points[i].y, points[i].z );
-        }
-        return w;
-      }
-    } // namespace helpers
-
     inline hull_dataf_placed make_hull_dataf(
       const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       hull_interior interior, fp64 tolerance
@@ -793,28 +634,14 @@ namespace styx {
       const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const usize                    mark = scratch.pos();
-      const vec3                    *w    = helpers::hull_widened( points, count, scratch );
-      const helpers::hull_lean_built b =
-        helpers::hull_lean_quickhull( w, count, out, scratch, options, true, false );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.leanf, b.centroid, b.report };
+      return helpers::hull_dataf_of( points, count, out, scratch, options );
     }
 
     inline polygon_hullf_reported make_polygon_hullf_reported(
       const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const quickhull_options &options
     ) {
-      const usize                        mark = scratch.pos();
-      const vec3                        *w    = helpers::hull_widened( points, count, scratch );
-      const helpers::hull_polygons_built b =
-        helpers::hull_polygons_quickhull( w, count, out, scratch, options, true );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.polygonsf, b.centroid, b.report };
+      return helpers::polygon_hullf_of( points, count, out, scratch, options );
     }
 
     inline hull_dataf_placed make_hull_dataf(
@@ -839,28 +666,14 @@ namespace styx {
       const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const usize                    mark = scratch.pos();
-      const vec3                    *w    = helpers::hull_widened( points, count, scratch );
-      const helpers::hull_lean_built b =
-        helpers::hull_lean_grid( w, count, out, scratch, options, true );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.leanf, b.centroid, b.report };
+      return helpers::hull_dataf_of( points, count, out, scratch, options );
     }
 
     inline polygon_hullf_reported make_polygon_hullf_reported(
       const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const grid_hull_options &options
     ) {
-      const usize                        mark = scratch.pos();
-      const vec3                        *w    = helpers::hull_widened( points, count, scratch );
-      const helpers::hull_polygons_built b =
-        helpers::hull_polygons_grid( w, count, out, scratch, options, true );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.polygonsf, b.centroid, b.report };
+      return helpers::polygon_hullf_of( points, count, out, scratch, options );
     }
 
     inline hull_dataf_placed make_hull_dataf(
@@ -885,28 +698,14 @@ namespace styx {
       const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
-      const usize                    mark = scratch.pos();
-      const vec3                    *w    = helpers::hull_widened( points, count, scratch );
-      const helpers::hull_lean_built b =
-        helpers::hull_lean_sample( w, count, out, scratch, options, true );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.leanf, b.centroid, b.report };
+      return helpers::hull_dataf_of( points, count, out, scratch, options );
     }
 
     inline polygon_hullf_reported make_polygon_hullf_reported(
       const vec3f *points, usize count, mem::arena_ref out, mem::arena_ref scratch,
       const support_sample_options &options
     ) {
-      const usize                        mark = scratch.pos();
-      const vec3                        *w    = helpers::hull_widened( points, count, scratch );
-      const helpers::hull_polygons_built b =
-        helpers::hull_polygons_sample( w, count, out, scratch, options, true );
-      if( !out.same_arena( scratch ) ) {
-        scratch.pop( scratch.pos() - mark ); // in one arena the hull lies above it
-      }
-      return { b.polygonsf, b.centroid, b.report };
+      return helpers::polygon_hullf_of( points, count, out, scratch, options );
     }
 
     inline hull_dataf_placed make_hull_dataf(
@@ -969,6 +768,15 @@ namespace styx {
         return shift_from( hull_data_moments( h, r, false, scratch ), h.solid, h.surface );
       }
 
+      // A solid's measures change with the move; a flat hull's stay.
+      template <class H> inline void hull_set_moved( H &h, const rounded_shift &t ) {
+        if( h.dimension == 3 ) {
+          h.mean_width = t.mean_width;
+          h.solid      = t.solid;
+          h.surface    = t.surface;
+        }
+      }
+
       // The vertices less s, padding included, in out.
       inline fp64 *shifted_coords( const fp64 *c, uint32 count, fp64 s, mem::arena_ref out ) {
         fp64 *res = out.push_array<fp64>( count );
@@ -1017,11 +825,7 @@ namespace styx {
       c->x = x;
       c->y = y;
       c->z = z;
-      if( h.dimension == 3 ) {
-        c->mean_width = t.mean_width;
-        c->solid      = t.solid;
-        c->surface    = t.surface;
-      }
+      helpers::hull_set_moved( *c, t );
       return { c, base.centroid + t.s };
     }
 
@@ -1043,11 +847,7 @@ namespace styx {
         offsets[f] = h.offsets[f] - ( h.nx[f] * t.s.x + h.ny[f] * t.s.y + h.nz[f] * t.s.z );
       }
       c->offsets = offsets;
-      if( h.dimension == 3 ) {
-        c->mean_width = t.mean_width;
-        c->solid      = t.solid;
-        c->surface    = t.surface;
-      }
+      helpers::hull_set_moved( *c, t );
       return { c, base.centroid + t.s };
     }
 
@@ -1071,11 +871,7 @@ namespace styx {
       c->y     = y;
       c->z     = z;
       c->bound = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
-      if( h.dimension == 3 ) {
-        c->mean_width = t.mean_width;
-        c->solid      = t.solid;
-        c->surface    = t.surface;
-      }
+      helpers::hull_set_moved( *c, t );
       return { c, base.centroid + t.s };
     }
 
@@ -1094,11 +890,7 @@ namespace styx {
       c->z                           = helpers::shifted_coords( h.z, h.padded_count, t.s.z, out );
       c->bound                       = helpers::coords_bound( c->x, c->y, c->z, h.padded_count );
       c->offsets                     = helpers::hull_rounded_offsets( *c, out );
-      if( h.dimension == 3 ) {
-        c->mean_width = t.mean_width;
-        c->solid      = t.solid;
-        c->surface    = t.surface;
-      }
+      helpers::hull_set_moved( *c, t );
       return { c, base.centroid + t.s };
     }
 

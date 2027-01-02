@@ -749,13 +749,10 @@ namespace {
       }
       polys.close( sum / len( sum ) );
     }
-    const geometric::helpers::qh_mass   mass   = geometric::helpers::qh_mass_of( p, polys );
-    const geometric::helpers::qh_target target = { scratch, false, b.tol, 0, 0, true, false };
-    const geometric::helpers::hull_form form =
-      geometric::helpers::qh_write(
-        p, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, target, scratch
-      )
-        .form;
+    const geometric::helpers::qh_mass   mass = geometric::helpers::qh_mass_of( p, polys );
+    const geometric::helpers::hull_form form = geometric::helpers::qh_form(
+      p, n, polys, nullptr, 0, 3, mass.volume, mass.centroid, scratch
+    );
     const polygon_hull *r = geometric::helpers::hull_form_polygons( form, out, scratch );
     if( !out.same_arena( scratch ) ) {
       scratch.pop( scratch.pos() - mark );

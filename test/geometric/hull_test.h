@@ -2150,11 +2150,10 @@ namespace styx {
       const usize counts[2] = { n, 8 };
       for( int c = 0; c < 2; ++c ) {
         for( int full = 0; full < 2; ++full ) {
-          const quickhull_options             opt;
+          quickhull_options opt;
+          opt.tolerance = full == 1 ? 0 : opt.tolerance;
           const geometric::helpers::hull_form f =
-            geometric::helpers::quickhull( sets[c], counts[c], o, full == 1, opt, s, true )
-              .hull.form;
-          CHECK( o.pos() == 0 ); // the form writes nothing to out
+            geometric::helpers::quickhull( sets[c], counts[c], opt, s ).form;
           REQUIRE( f.dimension == 3 );
           // Every half-edge has a twin running the other way, and twins pair.
           const uint32 *twin  = geometric::helpers::hull_form_twins( f, s );
