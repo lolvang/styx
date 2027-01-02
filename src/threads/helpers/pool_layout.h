@@ -24,6 +24,11 @@ namespace styx {
       constexpr uint32 queue_room = 64; // single jobs of one thread that can lie in its queue
       constexpr uint32 stack_room = 64; // branches of one thread that can be under way
 
+      // The data that goes along with a piece_fn: copied as a whole.
+      struct message {
+        alignas( 8 ) unsigned char bytes[message_room];
+      };
+
       // What one thread is told about a group, and what it tells back. There is one for each
       // thread in each slot.
       struct alignas( 64 ) line {
@@ -33,8 +38,8 @@ namespace styx {
         // These belong to the group whose pieces are above. Read only by one who has taken a piece
         // and not yet counted it as done: until then the group can't end, and nobody writes them.
         piece_fn fn;
-        alignas( 8 ) unsigned char what[message_room];
-        uint32 count, grain;
+        message  what;
+        uint32   count, grain;
         // For the thread itself:
         std::atomic<uint16> look; // whose parts to look through after its own: all below this
         std::atomic<uint16> turn; // changes when there is something new
@@ -63,7 +68,7 @@ namespace styx {
         // In a mailbox: 1 while its thread looks for work. Only that thread writes it.
         std::atomic<uint32> idle;
         piece_fn            fn;
-        alignas( 8 ) unsigned char what[message_room];
+        message             what;
         // Written by the one who takes it, for the one who waits: which jobs it had started before,
         // and who it is, see taker_of(). 0 in `taker` until then.
         uint64              older;

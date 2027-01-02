@@ -10,8 +10,6 @@
 namespace styx {
   namespace thr {
     namespace helpers {
-      inline uint64 ends_of( uint32 first, uint32 end ) { return uint64( end ) << 32 | first; }
-
       // Shares the lower half of what only this thread knows of.
       inline void share( pool &p, seat &own ) {
         const uint32 more = ( own.height - own.split + 1 ) / 2;
@@ -19,24 +17,24 @@ namespace styx {
         // Those who sleep have asked too, and go on asking.
         const bool some_sleep = p.dozing.load( std::memory_order_relaxed ) != 0;
         own.asked.store( some_sleep ? 1 : 0, std::memory_order_relaxed );
-        own.ends.fetch_add( uint64( more ) << 32, std::memory_order_seq_cst );
+        own.ends.fetch_add( packed( 0, more ), std::memory_order_seq_cst );
         wake( p, all_threads, 1 );
       }
 
       inline bool take_branch( seat &other, uint32 from, worker &me ) {
-        uint64       seen  = other.ends.load( std::memory_order_acquire );
-        const uint32 first = uint32( seen ), end = uint32( seen >> 32 );
-        if( first >= end ) {
+        uint64     seen   = other.ends.load( std::memory_order_acquire );
+        const ends shared = unpacked( seen );
+        if( shared.first >= shared.end ) {
           ask( other );
           return false;
         }
-        if( first < from || !other.ends.compare_exchange_strong( seen, seen + 1 ) ) {
+        if( shared.first < from || !other.ends.compare_exchange_strong( seen, seen + 1 ) ) {
           return false;
         }
-        branch &b = other.stack[first];
+        branch &b = other.stack[shared.first];
         b.older   = me.of->seats[me.index].queue_taken;
         b.state.store( taker_of( me ), std::memory_order_release );
-        if( first + 1 < end ) {
+        if( shared.first + 1 < shared.end ) {
           wake( *me.of, all_threads, 1 ); // there is more, so the woken wake others
         }
         const usize mark = me.scratch.pos();
@@ -102,7 +100,7 @@ namespace styx {
         while( uint32( seen ) <= at ) {
           // Nobody has it. It and half of the others are private again.
           const uint32 first = uint32( seen ), end = first + ( at - first ) / 2;
-          if( own.ends.compare_exchange_weak( seen, ends_of( first, end ) ) ) {
+          if( own.ends.compare_exchange_weak( seen, packed( first, end ) ) ) {
             own.split  = end;
             own.height = at;
             return true;
@@ -113,7 +111,7 @@ namespace styx {
         // All shared ones were taken, so nobody else changes `ends` now.
         own.height = at;
         own.split  = at;
-        own.ends.store( ends_of( at, at ), std::memory_order_release );
+        own.ends.store( packed( at, at ), std::memory_order_release );
         return false;
       }
 

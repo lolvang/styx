@@ -14,12 +14,12 @@ namespace styx {
         std::is_trivially_copyable<A>::value
       ) {
         const with_args c = { fn, result, args };
-        *w                = helpers::open_single( me, with_args::piece, &c, sizeof( c ) );
+        *w                = helpers::open_single( me, with_args::piece, helpers::message_of( c ) );
       } else {
         typedef helpers::many_call<R, A> call;
         const A   *copy = new( arena.push_bytes( sizeof( A ), alignof( A ) ) ) A( args );
         const call c    = { fn, nullptr, copy, result };
-        *w              = helpers::open_single( me, call::piece, &c, sizeof( c ) );
+        *w              = helpers::open_single( me, call::piece, helpers::message_of( c ) );
       }
       return helpers::job_of<R>( w, result );
     }
@@ -34,10 +34,12 @@ namespace styx {
       helpers::work                   *w     = arena.push_array<helpers::work>( 1 );
       const call c = { fn, ahead, args.data, helpers::room_for<R>( count, arena ) };
       if( count == 1 ) {
-        *w = helpers::open_single( me, call::piece, &c, sizeof( c ) );
+        *w = helpers::open_single( me, call::piece, helpers::message_of( c ) );
       } else {
         grain = helpers::grain_for( count, grain, me.of->threads );
-        *w    = helpers::open_group( me, call::piece, &c, sizeof( c ), count, grain, ~0u, false );
+        *w    = helpers::open_group(
+          me, call::piece, helpers::message_of( c ), count, grain, ~0u, false
+        );
       }
       if constexpr( std::is_void<R>::value ) {
         return jobs<R>{ w, count };
@@ -75,7 +77,7 @@ namespace styx {
       const bool  pushed = helpers::push_branch( me, call::run, &c );
       const usize mark   = me.scratch.pos();
       const R     first  = fn( a, me );
-      me.scratch.pop( me.scratch.pos() - mark );
+      helpers::put_back( me, mark );
       helpers::end_both( me, c, pushed );
       return two<R>{ first, *reinterpret_cast<R *>( c.result ) };
     }
@@ -89,7 +91,7 @@ namespace styx {
       const bool                          pushed = helpers::push_branch( me, call::run, &c );
       const usize                         mark   = me.scratch.pos();
       fn( a, me );
-      me.scratch.pop( me.scratch.pos() - mark );
+      helpers::put_back( me, mark );
       helpers::end_both( me, c, pushed );
     }
 

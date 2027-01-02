@@ -54,13 +54,10 @@ namespace styx {
     void run_pieces(
       worker &me, piece_fn fn, const D &data, uint32 count, uint32 grain, uint32 most_threads
     ) {
-      static_assert(
-        sizeof( D ) <= message_room && std::is_trivially_copyable<D>::value,
-        "data is copied into each thread's line: give a pointer to something larger"
+      grain           = helpers::grain_for( count, grain, me.of->threads );
+      helpers::work w = helpers::open_group(
+        me, fn, helpers::message_of( data ), count, grain, most_threads, true
       );
-      grain = helpers::grain_for( count, grain, me.of->threads );
-      helpers::work w =
-        helpers::open_group( me, fn, &data, sizeof( D ), count, grain, most_threads, true );
       helpers::wait_for( me, w );
     }
 

@@ -1116,52 +1116,53 @@ namespace styx {
       CloseHandle( reinterpret_cast<void *>( t.handle ) );
     }
 
+    namespace helpers {
+      inline cpu_set own_cpus() {
+        styx_win32_size own = 0, all = 0;
+        GetProcessAffinityMask( GetCurrentProcess(), &own, &all );
+        cpu_set s = {};
+        s.bits[0] = own;
+        return s;
+      }
+
+      // Which CPUs share what, as Windows tells it: asked once for a whole search.
+      struct topology {
+        win32_processor_info info[512]; // 64 CPUs at most, and what they share
+        uint32               count;
+      };
+      inline topology read_topology() {
+        topology      t;
+        unsigned long bytes = sizeof( t.info );
+        if( !GetLogicalProcessorInformation(
+              reinterpret_cast<struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION *>( t.info ), &bytes
+            ) ) {
+          bytes = 0;
+        }
+        t.count = uint32( bytes / sizeof( t.info[0] ) );
+        return t;
+      }
+
+      // The CPUs that share this one's core, with itself.
+      inline cpu_set siblings_of( uint32 cpu, const topology &t ) {
+        const styx_win32_size bit = styx_win32_size( 1 ) << cpu;
+        cpu_set               s   = {};
+        s.bits[0]                 = bit;
+        for( uint32 i = 0; i < t.count; ++i ) {
+          if( t.info[i].relation == 0 && ( t.info[i].cpus & bit ) != 0 ) {
+            s.bits[0] = t.info[i].cpus;
+          }
+        }
+        return s;
+      }
+    } // namespace helpers
+
     inline uint32 cpu_count() {
-      styx_win32_size own = 0, all = 0;
-      GetProcessAffinityMask( GetCurrentProcess(), &own, &all );
       uint32 n = 0;
-      for( ; own != 0; own &= own - 1 ) {
+      for( uint64 own = helpers::own_cpus().bits[0]; own != 0; own &= own - 1 ) {
         ++n;
       }
       return n != 0 ? n : 1;
     }
-
-    namespace helpers {
-      struct core {
-        cpu_set cpus;
-        uint32  below; // how many cores come before it; all of them when there is no such core
-      };
-
-      inline core find_core( uint32 index ) {
-        core            c   = { {}, 0 };
-        styx_win32_size own = 0, all = 0;
-        GetProcessAffinityMask( GetCurrentProcess(), &own, &all );
-        win32_processor_info info[512]; // 64 CPUs at most, and what they share
-        unsigned long        bytes = sizeof( info );
-        if( !GetLogicalProcessorInformation(
-              reinterpret_cast<struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION *>( info ), &bytes
-            ) ) {
-          bytes = 0;
-        }
-        const uint32 n = uint32( bytes / sizeof( info[0] ) );
-        while( own != 0 ) {
-          const styx_win32_size lowest = own & ( ~own + 1 );
-          styx_win32_size       shared = lowest;
-          for( uint32 i = 0; i < n; ++i ) {
-            if( info[i].relation == 0 && ( info[i].cpus & lowest ) != 0 ) {
-              shared = info[i].cpus & own;
-            }
-          }
-          if( c.below == index ) {
-            c.cpus.bits[0] = shared;
-            return c;
-          }
-          ++c.below;
-          own &= ~shared;
-        }
-        return c;
-      }
-    } // namespace helpers
 
     inline cpu_set stay_on( const cpu_set &cpus ) {
       cpu_set before = {};
@@ -1296,12 +1297,11 @@ namespace styx {
         return s;
       }
 
-      inline bool has_cpu( const cpu_set &s, uint32 cpu ) {
-        return ( s.bits[cpu / 64] >> ( cpu % 64 ) & 1 ) != 0;
-      }
+      struct topology {}; // each CPU has a file of its own, read when it is asked for
+      inline topology read_topology() { return {}; }
 
       // The CPUs that share this one's core, with itself; from a list such as "0,16" or "0-1".
-      inline cpu_set siblings_of( uint32 cpu ) {
+      inline cpu_set siblings_of( uint32 cpu, const topology & ) {
         cpu_set s = {};
         char    text[256];
         std::snprintf(
@@ -1334,32 +1334,6 @@ namespace styx {
         }
         s.bits[cpu / 64] |= uint64( 1 ) << ( cpu % 64 );
         return s;
-      }
-
-      struct core {
-        cpu_set cpus;
-        uint32  below; // how many cores come before it; all of them when there is no such core
-      };
-
-      inline core find_core( uint32 index ) {
-        core    c    = { {}, 0 };
-        cpu_set left = own_cpus();
-        for( uint32 cpu = 0; cpu < 1024; ++cpu ) {
-          if( !has_cpu( left, cpu ) ) {
-            continue;
-          }
-          cpu_set shared = siblings_of( cpu );
-          for( uint32 i = 0; i < 16; ++i ) {
-            shared.bits[i] &= left.bits[i];
-            left.bits[i] &= ~shared.bits[i];
-          }
-          if( c.below == index ) {
-            c.cpus = shared;
-            return c;
-          }
-          ++c.below;
-        }
-        return c;
       }
     } // namespace helpers
 
@@ -1409,6 +1383,39 @@ namespace styx {
 namespace styx {
   namespace os {
 #if !defined( __APPLE__ )
+    namespace helpers {
+      inline bool has_cpu( const cpu_set &s, uint32 cpu ) {
+        return ( s.bits[cpu / 64] >> ( cpu % 64 ) & 1 ) != 0;
+      }
+
+      struct core {
+        cpu_set cpus;
+        uint32  below; // how many cores come before it; all of them when there is no such core
+      };
+
+      inline core find_core( uint32 index ) {
+        core           c      = { {}, 0 };
+        cpu_set        left   = own_cpus();
+        const topology shares = read_topology();
+        for( uint32 cpu = 0; cpu < 1024; ++cpu ) {
+          if( !has_cpu( left, cpu ) ) {
+            continue;
+          }
+          cpu_set shared = siblings_of( cpu, shares );
+          for( uint32 i = 0; i < 16; ++i ) {
+            shared.bits[i] &= left.bits[i];
+            left.bits[i] &= ~shared.bits[i];
+          }
+          if( c.below == index ) {
+            c.cpus = shared;
+            return c;
+          }
+          ++c.below;
+        }
+        return c;
+      }
+    } // namespace helpers
+
     inline uint32 core_count() {
       const uint32 n = helpers::find_core( ~0u ).below;
       return n != 0 ? n : cpu_count();

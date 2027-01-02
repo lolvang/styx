@@ -1116,52 +1116,53 @@ namespace styx {
       CloseHandle( reinterpret_cast<void *>( t.handle ) );
     }
 
+    namespace helpers {
+      inline cpu_set own_cpus() {
+        styx_win32_size own = 0, all = 0;
+        GetProcessAffinityMask( GetCurrentProcess(), &own, &all );
+        cpu_set s = {};
+        s.bits[0] = own;
+        return s;
+      }
+
+      // Which CPUs share what, as Windows tells it: asked once for a whole search.
+      struct topology {
+        win32_processor_info info[512]; // 64 CPUs at most, and what they share
+        uint32               count;
+      };
+      inline topology read_topology() {
+        topology      t;
+        unsigned long bytes = sizeof( t.info );
+        if( !GetLogicalProcessorInformation(
+              reinterpret_cast<struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION *>( t.info ), &bytes
+            ) ) {
+          bytes = 0;
+        }
+        t.count = uint32( bytes / sizeof( t.info[0] ) );
+        return t;
+      }
+
+      // The CPUs that share this one's core, with itself.
+      inline cpu_set siblings_of( uint32 cpu, const topology &t ) {
+        const styx_win32_size bit = styx_win32_size( 1 ) << cpu;
+        cpu_set               s   = {};
+        s.bits[0]                 = bit;
+        for( uint32 i = 0; i < t.count; ++i ) {
+          if( t.info[i].relation == 0 && ( t.info[i].cpus & bit ) != 0 ) {
+            s.bits[0] = t.info[i].cpus;
+          }
+        }
+        return s;
+      }
+    } // namespace helpers
+
     inline uint32 cpu_count() {
-      styx_win32_size own = 0, all = 0;
-      GetProcessAffinityMask( GetCurrentProcess(), &own, &all );
       uint32 n = 0;
-      for( ; own != 0; own &= own - 1 ) {
+      for( uint64 own = helpers::own_cpus().bits[0]; own != 0; own &= own - 1 ) {
         ++n;
       }
       return n != 0 ? n : 1;
     }
-
-    namespace helpers {
-      struct core {
-        cpu_set cpus;
-        uint32  below; // how many cores come before it; all of them when there is no such core
-      };
-
-      inline core find_core( uint32 index ) {
-        core            c   = { {}, 0 };
-        styx_win32_size own = 0, all = 0;
-        GetProcessAffinityMask( GetCurrentProcess(), &own, &all );
-        win32_processor_info info[512]; // 64 CPUs at most, and what they share
-        unsigned long        bytes = sizeof( info );
-        if( !GetLogicalProcessorInformation(
-              reinterpret_cast<struct _SYSTEM_LOGICAL_PROCESSOR_INFORMATION *>( info ), &bytes
-            ) ) {
-          bytes = 0;
-        }
-        const uint32 n = uint32( bytes / sizeof( info[0] ) );
-        while( own != 0 ) {
-          const styx_win32_size lowest = own & ( ~own + 1 );
-          styx_win32_size       shared = lowest;
-          for( uint32 i = 0; i < n; ++i ) {
-            if( info[i].relation == 0 && ( info[i].cpus & lowest ) != 0 ) {
-              shared = info[i].cpus & own;
-            }
-          }
-          if( c.below == index ) {
-            c.cpus.bits[0] = shared;
-            return c;
-          }
-          ++c.below;
-          own &= ~shared;
-        }
-        return c;
-      }
-    } // namespace helpers
 
     inline cpu_set stay_on( const cpu_set &cpus ) {
       cpu_set before = {};
@@ -1296,12 +1297,11 @@ namespace styx {
         return s;
       }
 
-      inline bool has_cpu( const cpu_set &s, uint32 cpu ) {
-        return ( s.bits[cpu / 64] >> ( cpu % 64 ) & 1 ) != 0;
-      }
+      struct topology {}; // each CPU has a file of its own, read when it is asked for
+      inline topology read_topology() { return {}; }
 
       // The CPUs that share this one's core, with itself; from a list such as "0,16" or "0-1".
-      inline cpu_set siblings_of( uint32 cpu ) {
+      inline cpu_set siblings_of( uint32 cpu, const topology & ) {
         cpu_set s = {};
         char    text[256];
         std::snprintf(
@@ -1334,32 +1334,6 @@ namespace styx {
         }
         s.bits[cpu / 64] |= uint64( 1 ) << ( cpu % 64 );
         return s;
-      }
-
-      struct core {
-        cpu_set cpus;
-        uint32  below; // how many cores come before it; all of them when there is no such core
-      };
-
-      inline core find_core( uint32 index ) {
-        core    c    = { {}, 0 };
-        cpu_set left = own_cpus();
-        for( uint32 cpu = 0; cpu < 1024; ++cpu ) {
-          if( !has_cpu( left, cpu ) ) {
-            continue;
-          }
-          cpu_set shared = siblings_of( cpu );
-          for( uint32 i = 0; i < 16; ++i ) {
-            shared.bits[i] &= left.bits[i];
-            left.bits[i] &= ~shared.bits[i];
-          }
-          if( c.below == index ) {
-            c.cpus = shared;
-            return c;
-          }
-          ++c.below;
-        }
-        return c;
       }
     } // namespace helpers
 
@@ -1409,6 +1383,39 @@ namespace styx {
 namespace styx {
   namespace os {
 #if !defined( __APPLE__ )
+    namespace helpers {
+      inline bool has_cpu( const cpu_set &s, uint32 cpu ) {
+        return ( s.bits[cpu / 64] >> ( cpu % 64 ) & 1 ) != 0;
+      }
+
+      struct core {
+        cpu_set cpus;
+        uint32  below; // how many cores come before it; all of them when there is no such core
+      };
+
+      inline core find_core( uint32 index ) {
+        core           c      = { {}, 0 };
+        cpu_set        left   = own_cpus();
+        const topology shares = read_topology();
+        for( uint32 cpu = 0; cpu < 1024; ++cpu ) {
+          if( !has_cpu( left, cpu ) ) {
+            continue;
+          }
+          cpu_set shared = siblings_of( cpu, shares );
+          for( uint32 i = 0; i < 16; ++i ) {
+            shared.bits[i] &= left.bits[i];
+            left.bits[i] &= ~shared.bits[i];
+          }
+          if( c.below == index ) {
+            c.cpus = shared;
+            return c;
+          }
+          ++c.below;
+        }
+        return c;
+      }
+    } // namespace helpers
+
     inline uint32 core_count() {
       const uint32 n = helpers::find_core( ~0u ).below;
       return n != 0 ? n : cpu_count();
@@ -7968,6 +7975,11 @@ namespace styx {
       constexpr uint32 queue_room = 64; // single jobs of one thread that can lie in its queue
       constexpr uint32 stack_room = 64; // branches of one thread that can be under way
 
+      // The data that goes along with a piece_fn: copied as a whole.
+      struct message {
+        alignas( 8 ) unsigned char bytes[message_room];
+      };
+
       // What one thread is told about a group, and what it tells back. There is one for each
       // thread in each slot.
       struct alignas( 64 ) line {
@@ -7977,8 +7989,8 @@ namespace styx {
         // These belong to the group whose pieces are above. Read only by one who has taken a piece
         // and not yet counted it as done: until then the group can't end, and nobody writes them.
         piece_fn fn;
-        alignas( 8 ) unsigned char what[message_room];
-        uint32 count, grain;
+        message  what;
+        uint32   count, grain;
         // For the thread itself:
         std::atomic<uint16> look; // whose parts to look through after its own: all below this
         std::atomic<uint16> turn; // changes when there is something new
@@ -8007,7 +8019,7 @@ namespace styx {
         // In a mailbox: 1 while its thread looks for work. Only that thread writes it.
         std::atomic<uint32> idle;
         piece_fn            fn;
-        alignas( 8 ) unsigned char what[message_room];
+        message             what;
         // Written by the one who takes it, for the one who waits: which jobs it had started before,
         // and who it is, see taker_of(). 0 in `taker` until then.
         uint64              older;
@@ -8209,6 +8221,29 @@ namespace styx {
         return fp64( os::ticks() - s.start ) * os::tick_seconds() < most;
       }
 
+      // `data` as a message.
+      template <class D> message message_of( const D &data ) {
+        static_assert(
+          sizeof( D ) <= message_room && std::is_trivially_copyable<D>::value,
+          "data is copied into each thread's line: give a pointer to something larger"
+        );
+        message m;
+        std::memcpy( m.bytes, &data, sizeof( D ) );
+        return m;
+      }
+
+      // The first that nobody has taken and the end, of a thread's pieces or its shared branches.
+      // Both are in one atomic value: the first in its lower half, so that adding 1 takes it.
+      struct ends {
+        uint32 first, end;
+      };
+      inline uint64 packed( uint32 first, uint32 end ) { return uint64( end ) << 32 | first; }
+      inline ends   unpacked( uint64 both ) { return { uint32( both ), uint32( both >> 32 ) }; }
+      inline bool   any_left( uint64 both ) {
+        const ends e = unpacked( both );
+        return e.first < e.end;
+      }
+
       inline line &line_of( pool &p, uint32 slot, uint32 thread ) {
         return p.lines[slot * p.threads + thread];
       }
@@ -8241,8 +8276,8 @@ namespace styx {
 
       inline bool any_queued( const pool &p, std::memory_order o ) {
         for( uint32 i = 0; i < p.threads; ++i ) {
-          const uint64 e = p.seats[i].ends.load( o );
-          if( p.seats[i].queued.load( o ) != 0 || uint32( e ) < uint32( e >> 32 ) ) {
+          const bool shared = any_left( p.seats[i].ends.load( o ) );
+          if( p.seats[i].queued.load( o ) != 0 || shared ) {
             return true;
           }
         }
@@ -8301,36 +8336,34 @@ namespace styx {
       // ---- Groups ----
 
       inline void do_piece(
-        piece_fn fn, void *what, uint32 from, uint32 count, uint32 grain, worker &me
+        piece_fn fn, message &what, uint32 from, uint32 count, uint32 grain, worker &me
       ) {
         const usize mark = me.scratch.pos();
-        fn( what, from, count - from < grain ? count : from + grain, me );
+        fn( what.bytes, from, count - from < grain ? count : from + grain, me );
         put_back( me, mark );
       }
 
       // Takes pieces from one thread's part until none are left. Returns how many.
       inline uint32 take_from( line &l, worker &me ) {
-        uint32                     n     = 0;
-        piece_fn                   fn    = nullptr;
-        uint32                     count = 0, grain = 0;
-        alignas( 8 ) unsigned char what[message_room];
+        uint32   n     = 0;
+        piece_fn fn    = nullptr;
+        uint32   count = 0, grain = 0;
+        message  what;
         for( ;; ) {
-          const uint64 before = l.pieces.load( std::memory_order_relaxed );
-          if( uint32( before ) >= uint32( before >> 32 ) ) {
+          if( !any_left( l.pieces.load( std::memory_order_relaxed ) ) ) {
             return n;
           }
-          const uint64 now   = l.pieces.fetch_add( 1, std::memory_order_acquire );
-          const uint32 piece = uint32( now );
-          if( piece >= uint32( now >> 32 ) ) {
+          const ends now = unpacked( l.pieces.fetch_add( 1, std::memory_order_acquire ) );
+          if( now.first >= now.end ) {
             return n;
           }
           if( n++ == 0 ) {
             fn    = l.fn;
             count = l.count;
             grain = l.grain;
-            std::memcpy( what, l.what, message_room );
+            what  = l.what;
           }
-          do_piece( fn, what, piece * grain, count, grain, me );
+          do_piece( fn, what, now.first * grain, count, grain, me );
         }
       }
 
@@ -8371,8 +8404,8 @@ namespace styx {
       // Without others to help, or a slot, it does everything at once. `waits`: the caller goes on
       // to wait for it, so it gets a part too even when there are few pieces.
       inline work open_group(
-        worker &me, piece_fn fn, const void *what, usize bytes, uint32 count, uint32 grain,
-        uint32 most_threads, bool waits
+        worker &me, piece_fn fn, message what, uint32 count, uint32 grain, uint32 most_threads,
+        bool waits
       ) {
         pool        &p      = *me.of;
         const uint32 pieces = count / grain + ( count % grain != 0 ? 1 : 0 );
@@ -8392,10 +8425,8 @@ namespace styx {
           }
         }
         if( w.slot == no_slot ) {
-          alignas( 8 ) unsigned char copy[message_room];
-          std::memcpy( copy, what, bytes );
           for( uint32 i = 0; i < pieces; ++i ) {
-            do_piece( fn, copy, i * grain, count, grain, me );
+            do_piece( fn, what, i * grain, count, grain, me );
           }
           return w;
         }
@@ -8413,17 +8444,17 @@ namespace styx {
         w.most            = told;
         uint64 who        = 0; // those with a part
         for( uint32 k = told; k-- > 0; ) {
-          const uint64 from = k < parts ? uint64( pieces ) * k / parts : 0;
-          const uint64 to   = k < parts ? uint64( pieces ) * ( k + 1 ) / parts : 0;
+          const uint32 from = k < parts ? uint32( uint64( pieces ) * k / parts ) : 0;
+          const uint32 to   = k < parts ? uint32( uint64( pieces ) * ( k + 1 ) / parts ) : 0;
           const uint32 at   = ( k + shift ) % most;
           line        &l    = line_of( p, w.slot, at );
           who |= uint64( k < parts ? 1 : 0 ) << at;
           l.fn    = fn;
           l.count = count;
           l.grain = grain;
-          std::memcpy( l.what, what, bytes );
+          l.what  = what;
           l.look.store( uint16( look ), std::memory_order_relaxed );
-          l.pieces.store( to << 32 | from, std::memory_order_release );
+          l.pieces.store( packed( from, to ), std::memory_order_release );
           l.turn.store(
             uint16( l.turn.load( std::memory_order_relaxed ) + 1 ), std::memory_order_release
           );
@@ -8458,9 +8489,9 @@ namespace styx {
 
       // ---- Single jobs ----
 
-      inline void fill( box &b, piece_fn fn, const void *what, usize bytes, uint32 giver ) {
-        b.fn = fn;
-        std::memcpy( b.what, what, bytes );
+      inline void fill( box &b, piece_fn fn, const message &what, uint32 giver ) {
+        b.fn    = fn;
+        b.what  = what;
         b.giver = giver;
         b.taker.store( 0, std::memory_order_relaxed );
       }
@@ -8477,7 +8508,7 @@ namespace styx {
       inline bool take_branch( seat &other, uint32 from, worker &me );
 
       // Gives the job to a thread that looks for work. Null when there is none.
-      inline box *send( worker &me, piece_fn fn, const void *what, usize bytes ) {
+      inline box *send( worker &me, piece_fn fn, const message &what ) {
         pool        &p      = *me.of;
         uint32      &last   = p.seats[me.index].last_asked;
         const uint32 others = p.threads - 1;
@@ -8496,7 +8527,7 @@ namespace styx {
               ) ) {
             continue;
           }
-          fill( b, fn, what, bytes, me.index );
+          fill( b, fn, what, me.index );
           b.state.store( box_full, std::memory_order_seq_cst );
           last = at;
           // One that was falling asleep may have looked before the job was there.
@@ -8515,7 +8546,7 @@ namespace styx {
       }
 
       // Puts the job in the thread's own queue. Null when that is full.
-      inline box *enqueue( worker &me, piece_fn fn, const void *what, usize bytes ) {
+      inline box *enqueue( worker &me, piece_fn fn, const message &what ) {
         seat &own = me.of->seats[me.index];
         if( own.queue_taken == ~uint64( 0 ) ) {
           return nullptr;
@@ -8524,7 +8555,7 @@ namespace styx {
         const uint64 bit = uint64( 1 ) << i;
         box         &b   = own.queue[i];
         own.queue_taken |= bit;
-        fill( b, fn, what, bytes, me.index );
+        fill( b, fn, what, me.index );
         // The bit first, so that one who takes the job also clears its bit. A bit left behind would
         // keep all threads looking.
         own.queued.fetch_or( bit, std::memory_order_seq_cst );
@@ -8567,27 +8598,29 @@ namespace styx {
         return false;
       }
 
+      // The bit of a box in this thread's queue: 0 for a mailbox.
+      inline uint64 queue_bit( const seat &own, const box &b ) {
+        const bool queued = &b >= own.queue && &b < own.queue + queue_room;
+        return queued ? uint64( 1 ) << ( &b - own.queue ) : 0;
+      }
+
       // Gives the box back for the next job. Only for the one who gave the job.
       inline void clear_box( worker &me, box &b ) {
         seat &own = me.of->seats[me.index];
         b.state.store( box_free, std::memory_order_release );
-        if( &b >= own.queue && &b < own.queue + queue_room ) {
-          own.queue_taken &= ~( uint64( 1 ) << ( &b - own.queue ) );
-        }
+        own.queue_taken &= ~queue_bit( own, b );
       }
 
       // Takes the job back and runs it if nobody has begun with it, otherwise waits for it.
       inline void wait_single( worker &me, box &b ) {
         pool &p = *me.of;
         if( take_job( b ) ) {
-          seat &own = p.seats[me.index];
-          if( &b >= own.queue && &b < own.queue + queue_room ) {
-            own.queued
-              .fetch_and( ~( uint64( 1 ) << ( &b - own.queue ) ), std::memory_order_relaxed );
+          const uint64 bit = queue_bit( p.seats[me.index], b );
+          if( bit != 0 ) {
+            p.seats[me.index].queued.fetch_and( ~bit, std::memory_order_relaxed );
           }
-          const piece_fn             fn = b.fn;
-          alignas( 8 ) unsigned char what[message_room];
-          std::memcpy( what, b.what, message_room );
+          const piece_fn fn   = b.fn;
+          message        what = b.what;
           clear_box( me, b );
           do_piece( fn, what, 0, 1, 1, me );
           return;
@@ -8615,21 +8648,19 @@ namespace styx {
 
       // ---- Both ----
 
-      inline work open_single( worker &me, piece_fn fn, const void *what, usize bytes ) {
+      inline work open_single( worker &me, piece_fn fn, message what ) {
         work w = { nullptr, no_slot, 0, 0 };
         if( me.of->threads > 1 ) {
           // With older jobs in its queue it lies behind them: in a tree of jobs they are larger.
           if( me.of->seats[me.index].queued.load( std::memory_order_relaxed ) == 0 ) {
-            w.single = send( me, fn, what, bytes );
+            w.single = send( me, fn, what );
           }
           if( w.single == nullptr ) {
-            w.single = enqueue( me, fn, what, bytes );
+            w.single = enqueue( me, fn, what );
           }
         }
         if( w.single == nullptr ) {
-          alignas( 8 ) unsigned char copy[message_room];
-          std::memcpy( copy, what, bytes );
-          do_piece( fn, copy, 0, 1, 1, me );
+          do_piece( fn, what, 0, 1, 1, me );
         }
         return w;
       }
@@ -8701,10 +8732,9 @@ namespace styx {
                     b.state.load( std::memory_order_relaxed ) == box_full;
             // Two of the queues each time: to look at all of them would double what a loop costs.
             for( uint32 k = 0; k < 2 && !found; ++k ) {
-              at                 = at + 1 < p.threads ? at + 1 : 0;
-              seat        &other = p.seats[at];
-              const uint64 e     = other.ends.load( std::memory_order_relaxed );
-              const bool   some  = uint32( e ) < uint32( e >> 32 );
+              at               = at + 1 < p.threads ? at + 1 : 0;
+              seat      &other = p.seats[at];
+              const bool some  = any_left( other.ends.load( std::memory_order_relaxed ) );
               if( some || other.queued.load( std::memory_order_relaxed ) != 0 ) {
                 b.idle.store( 0, std::memory_order_relaxed );
                 if( !some || !take_branch( other, 0, me ) ) {
@@ -8769,8 +8799,6 @@ namespace styx {
 namespace styx {
   namespace thr {
     namespace helpers {
-      inline uint64 ends_of( uint32 first, uint32 end ) { return uint64( end ) << 32 | first; }
-
       // Shares the lower half of what only this thread knows of.
       inline void share( pool &p, seat &own ) {
         const uint32 more = ( own.height - own.split + 1 ) / 2;
@@ -8778,24 +8806,24 @@ namespace styx {
         // Those who sleep have asked too, and go on asking.
         const bool some_sleep = p.dozing.load( std::memory_order_relaxed ) != 0;
         own.asked.store( some_sleep ? 1 : 0, std::memory_order_relaxed );
-        own.ends.fetch_add( uint64( more ) << 32, std::memory_order_seq_cst );
+        own.ends.fetch_add( packed( 0, more ), std::memory_order_seq_cst );
         wake( p, all_threads, 1 );
       }
 
       inline bool take_branch( seat &other, uint32 from, worker &me ) {
-        uint64       seen  = other.ends.load( std::memory_order_acquire );
-        const uint32 first = uint32( seen ), end = uint32( seen >> 32 );
-        if( first >= end ) {
+        uint64     seen   = other.ends.load( std::memory_order_acquire );
+        const ends shared = unpacked( seen );
+        if( shared.first >= shared.end ) {
           ask( other );
           return false;
         }
-        if( first < from || !other.ends.compare_exchange_strong( seen, seen + 1 ) ) {
+        if( shared.first < from || !other.ends.compare_exchange_strong( seen, seen + 1 ) ) {
           return false;
         }
-        branch &b = other.stack[first];
+        branch &b = other.stack[shared.first];
         b.older   = me.of->seats[me.index].queue_taken;
         b.state.store( taker_of( me ), std::memory_order_release );
-        if( first + 1 < end ) {
+        if( shared.first + 1 < shared.end ) {
           wake( *me.of, all_threads, 1 ); // there is more, so the woken wake others
         }
         const usize mark = me.scratch.pos();
@@ -8861,7 +8889,7 @@ namespace styx {
         while( uint32( seen ) <= at ) {
           // Nobody has it. It and half of the others are private again.
           const uint32 first = uint32( seen ), end = first + ( at - first ) / 2;
-          if( own.ends.compare_exchange_weak( seen, ends_of( first, end ) ) ) {
+          if( own.ends.compare_exchange_weak( seen, packed( first, end ) ) ) {
             own.split  = end;
             own.height = at;
             return true;
@@ -8872,7 +8900,7 @@ namespace styx {
         // All shared ones were taken, so nobody else changes `ends` now.
         own.height = at;
         own.split  = at;
-        own.ends.store( ends_of( at, at ), std::memory_order_release );
+        own.ends.store( packed( at, at ), std::memory_order_release );
         return false;
       }
 
@@ -8965,13 +8993,10 @@ namespace styx {
     void run_pieces(
       worker &me, piece_fn fn, const D &data, uint32 count, uint32 grain, uint32 most_threads
     ) {
-      static_assert(
-        sizeof( D ) <= message_room && std::is_trivially_copyable<D>::value,
-        "data is copied into each thread's line: give a pointer to something larger"
+      grain           = helpers::grain_for( count, grain, me.of->threads );
+      helpers::work w = helpers::open_group(
+        me, fn, helpers::message_of( data ), count, grain, most_threads, true
       );
-      grain = helpers::grain_for( count, grain, me.of->threads );
-      helpers::work w =
-        helpers::open_group( me, fn, &data, sizeof( D ), count, grain, most_threads, true );
       helpers::wait_for( me, w );
     }
 
@@ -9216,12 +9241,12 @@ namespace styx {
         std::is_trivially_copyable<A>::value
       ) {
         const with_args c = { fn, result, args };
-        *w                = helpers::open_single( me, with_args::piece, &c, sizeof( c ) );
+        *w                = helpers::open_single( me, with_args::piece, helpers::message_of( c ) );
       } else {
         typedef helpers::many_call<R, A> call;
         const A   *copy = new( arena.push_bytes( sizeof( A ), alignof( A ) ) ) A( args );
         const call c    = { fn, nullptr, copy, result };
-        *w              = helpers::open_single( me, call::piece, &c, sizeof( c ) );
+        *w              = helpers::open_single( me, call::piece, helpers::message_of( c ) );
       }
       return helpers::job_of<R>( w, result );
     }
@@ -9236,10 +9261,12 @@ namespace styx {
       helpers::work                   *w     = arena.push_array<helpers::work>( 1 );
       const call c = { fn, ahead, args.data, helpers::room_for<R>( count, arena ) };
       if( count == 1 ) {
-        *w = helpers::open_single( me, call::piece, &c, sizeof( c ) );
+        *w = helpers::open_single( me, call::piece, helpers::message_of( c ) );
       } else {
         grain = helpers::grain_for( count, grain, me.of->threads );
-        *w    = helpers::open_group( me, call::piece, &c, sizeof( c ), count, grain, ~0u, false );
+        *w    = helpers::open_group(
+          me, call::piece, helpers::message_of( c ), count, grain, ~0u, false
+        );
       }
       if constexpr( std::is_void<R>::value ) {
         return jobs<R>{ w, count };
@@ -9277,7 +9304,7 @@ namespace styx {
       const bool  pushed = helpers::push_branch( me, call::run, &c );
       const usize mark   = me.scratch.pos();
       const R     first  = fn( a, me );
-      me.scratch.pop( me.scratch.pos() - mark );
+      helpers::put_back( me, mark );
       helpers::end_both( me, c, pushed );
       return two<R>{ first, *reinterpret_cast<R *>( c.result ) };
     }
@@ -9291,7 +9318,7 @@ namespace styx {
       const bool                          pushed = helpers::push_branch( me, call::run, &c );
       const usize                         mark   = me.scratch.pos();
       fn( a, me );
-      me.scratch.pop( me.scratch.pos() - mark );
+      helpers::put_back( me, mark );
       helpers::end_both( me, c, pushed );
     }
 
