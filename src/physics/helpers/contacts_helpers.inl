@@ -55,13 +55,14 @@ namespace styx {
       STYX_FORCE_INLINE uint32 within_reach(
         const search_bodies &s, const batch::helpers::lanes::reg at[4], fp64 reach, uint32 j
       ) {
-        using lanes            = batch::helpers::lanes;
-        const lanes::reg dx    = lanes::sub( at[0], lanes::loadu( s.x + j ) );
-        const lanes::reg dy    = lanes::sub( at[1], lanes::loadu( s.y + j ) );
-        const lanes::reg dz    = lanes::sub( at[2], lanes::loadu( s.z + j ) );
+        using lanes                    = batch::helpers::lanes;
+        const batch::helpers::lanes3 d = {
+          lanes::sub( at[0], lanes::loadu( s.x + j ) ),
+          lanes::sub( at[1], lanes::loadu( s.y + j ) ), lanes::sub( at[2], lanes::loadu( s.z + j ) )
+        };
         const lanes::reg bound = lanes::add( at[3], lanes::loadu( s.bound + j ) );
         const lanes::reg most  = lanes::add( bound, lanes::set1( reach ) );
-        const lanes::reg d2    = batch::helpers::dot_lanes( dx, dy, dz, dx, dy, dz );
+        const lanes::reg d2    = batch::helpers::dot_lanes( d, d );
         return ~lanes::bits( lanes::gt( d2, lanes::mul( most, most ) ) ) &
                ( ( 1u << lanes::width ) - 1 );
       }

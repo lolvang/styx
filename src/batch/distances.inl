@@ -11,9 +11,8 @@ namespace styx {
       const vec3 *points, usize n, const vec3 &a, const vec3 &u, fp64 *distances
     ) {
       const helpers::from_vec3s    pts = { points };
-      const helpers::line_distance m   = { a, u };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::line_distance m( a, u );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_line(
@@ -21,18 +20,16 @@ namespace styx {
       fp64 *distances
     ) {
       const helpers::from_arrays   pts = { x, y, z };
-      const helpers::line_distance m   = { a, u };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::line_distance m( a, u );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_plane(
       const vec3 *points, usize n, const vec3 &a, const vec3 &normal, fp64 *distances
     ) {
       const helpers::from_vec3s     pts = { points };
-      const helpers::plane_distance m   = { a, normal };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::plane_distance m( a, normal );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_plane(
@@ -40,16 +37,15 @@ namespace styx {
       fp64 *distances
     ) {
       const helpers::from_arrays    pts = { x, y, z };
-      const helpers::plane_distance m   = { a, normal };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::plane_distance m( a, normal );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_plane(
       const vec3 *points, usize n, const vec3 &normal, fp64 offset
     ) {
       const helpers::from_vec3s   pts = { points };
-      const helpers::plane_height m   = { normal, offset };
+      const helpers::plane_height m( normal, offset );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -57,7 +53,7 @@ namespace styx {
       const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &normal, fp64 offset
     ) {
       const helpers::from_arrays  pts = { x, y, z };
-      const helpers::plane_height m   = { normal, offset };
+      const helpers::plane_height m( normal, offset );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -65,7 +61,7 @@ namespace styx {
       const vec3 *points, usize n, const vec3 &a, const vec3 &b
     ) {
       const helpers::from_vec3s    pts = { points };
-      const helpers::triangle_size m   = { a, b - a };
+      const helpers::triangle_size m( a, b - a );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -73,7 +69,7 @@ namespace styx {
       const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &a, const vec3 &b
     ) {
       const helpers::from_arrays   pts = { x, y, z };
-      const helpers::triangle_size m   = { a, b - a };
+      const helpers::triangle_size m( a, b - a );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -96,7 +92,7 @@ namespace styx {
       const vec3 *points, usize n, const vec3 &c, const fp64 *values, fp64 floor
     ) {
       const helpers::from_vec3s     pts = { points };
-      const helpers::point_distance m   = { c, values, floor };
+      const helpers::point_distance m( c, values, floor );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -105,7 +101,7 @@ namespace styx {
       fp64 floor
     ) {
       const helpers::from_arrays    pts = { x, y, z };
-      const helpers::point_distance m   = { c, values, floor };
+      const helpers::point_distance m( c, values, floor );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
   } // namespace batch

@@ -15,30 +15,21 @@ namespace styx {
         const vec3 *points, const uint32 *edges, usize stride, uint32 c, usize n, vec3 *normals,
         fp64 *offsets
       ) {
-        const lanes::reg cx = lanes::set1( points[c].x ), cy = lanes::set1( points[c].y ),
-                         cz = lanes::set1( points[c].z );
+        const lanes3 pc = spread( points[c] );
         for( usize i = 0; i < n; i += lanes::width ) {
           const uint32 *e = edges + i * stride;
-          lanes::reg    ax, ay, az, bx, by, bz;
-          lanes::gather_aos_full( points, e, stride, ax, ay, az );
-          lanes::gather_aos_full( points, e + 1, stride, bx, by, bz );
-          const lanes::reg ux = lanes::sub( bx, ax ), uy = lanes::sub( by, ay ),
-                           uz = lanes::sub( bz, az );
-          const lanes::reg vx = lanes::sub( cx, ax ), vy = lanes::sub( cy, ay ),
-                           vz = lanes::sub( cz, az );
-          const lanes::reg nx = lanes::fmsub( uy, vz, lanes::mul( uz, vy ) );
-          const lanes::reg ny = lanes::fmsub( uz, vx, lanes::mul( ux, vz ) );
-          const lanes::reg nz = lanes::fmsub( ux, vy, lanes::mul( uy, vx ) );
-          const lanes::reg l  = lanes::sqrt(
-            lanes::add( lanes::fmadd( nx, nx, lanes::mul( ny, ny ) ), lanes::mul( nz, nz ) )
-          );
-          const lanes::mask some = lanes::gt( l, lanes::zero() );
-          const lanes::reg  mx   = lanes::select( some, lanes::div( nx, l ), lanes::zero() );
-          const lanes::reg  my   = lanes::select( some, lanes::div( ny, l ), lanes::zero() );
-          const lanes::reg  mz   = lanes::select( some, lanes::div( nz, l ), lanes::zero() );
-          const lanes::reg  o =
-            lanes::add( lanes::fmadd( mx, ax, lanes::mul( my, ay ) ), lanes::mul( mz, az ) );
-          lanes::store_aos( normals + i, lanes::width, mx, my, mz );
+          lanes3        a, b;
+          lanes::gather_aos_full( points, e, stride, a.x, a.y, a.z );
+          lanes::gather_aos_full( points, e + 1, stride, b.x, b.y, b.z );
+          const lanes3      normal = cross_lanes( sub_lanes( b, a ), sub_lanes( pc, a ) );
+          const lanes::reg  l      = lanes::sqrt( dot_lanes( normal, normal ) );
+          const lanes::mask some   = lanes::gt( l, lanes::zero() );
+          const lanes3      unit =
+            { lanes::select( some, lanes::div( normal.x, l ), lanes::zero() ),
+              lanes::select( some, lanes::div( normal.y, l ), lanes::zero() ),
+              lanes::select( some, lanes::div( normal.z, l ), lanes::zero() ) };
+          const lanes::reg o = dot_lanes( unit, a );
+          lanes::store_aos( normals + i, lanes::width, unit.x, unit.y, unit.z );
           lanes::store( offsets + i, lanes::width, o );
         }
       }

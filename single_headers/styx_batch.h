@@ -19665,208 +19665,162 @@ namespace styx {
 } // namespace styx
 #endif
 
+namespace styx {
+  namespace batch {
+    namespace helpers {
+      // Vectors in lanes: one vector in every lane, or a point in each. The formulas are vecmath's:
+      // dot is fmadd( ax, bx, ay by ) + az bz, each element of cross fmsub( a, b, c d ), fused with
+      // VECMATH_HAS_FMA. Passed by value, MSVC keeps one register more free in the scans.
+      struct lanes3 {
+        lanes::reg x, y, z;
+      };
+      STYX_FORCE_INLINE lanes3 spread( const vec3 &v ) {
+        return lanes3{ lanes::set1( v.x ), lanes::set1( v.y ), lanes::set1( v.z ) };
+      }
+      STYX_FORCE_INLINE lanes3 sub_lanes( lanes3 a, lanes3 b ) {
+        return lanes3{ lanes::sub( a.x, b.x ), lanes::sub( a.y, b.y ), lanes::sub( a.z, b.z ) };
+      }
+      STYX_FORCE_INLINE lanes3 mul_lanes( lanes3 a, lanes::reg s ) {
+        return lanes3{ lanes::mul( a.x, s ), lanes::mul( a.y, s ), lanes::mul( a.z, s ) };
+      }
+      STYX_FORCE_INLINE lanes::reg dot_lanes( lanes3 a, lanes3 b ) {
+        return lanes::add(
+          lanes::fmadd( a.x, b.x, lanes::mul( a.y, b.y ) ), lanes::mul( a.z, b.z )
+        );
+      }
+      STYX_FORCE_INLINE lanes3 cross_lanes( lanes3 a, lanes3 b ) {
+        return lanes3{
+          lanes::fmsub( a.y, b.z, lanes::mul( a.z, b.y ) ),
+          lanes::fmsub( a.z, b.x, lanes::mul( a.x, b.z ) ),
+          lanes::fmsub( a.x, b.y, lanes::mul( a.y, b.x ) )
+        };
+      }
+      STYX_FORCE_INLINE lanes::reg abs_lanes( lanes::reg h ) {
+        return lanes::emax( h, lanes::sub( lanes::zero(), h ) );
+      }
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
 
 // The scans for the furthest point (namespace styx::batch::helpers, not part of the API), written
-// once over the level's lanes. The formulas are vecmath's: dot is fmadd( ax, bx, ay by ) + az bz,
-// fused with VECMATH_HAS_FMA, so the distances equal the per-value code's bit for bit.
+// once over the level's lanes. The formulas are vecmath's (helpers/lanes.inl), so the distances
+// equal the per-value code's bit for bit.
 
 namespace styx {
   namespace batch {
     namespace helpers {
 
-      STYX_FORCE_INLINE lanes::reg dot_lanes(
-        const lanes::reg &ax, const lanes::reg &ay, const lanes::reg &az, const lanes::reg &bx,
-        const lanes::reg &by, const lanes::reg &bz
-      ) {
-        return lanes::add( lanes::fmadd( ax, bx, lanes::mul( ay, by ) ), lanes::mul( az, bz ) );
-      }
-
       // The two layouts: lanes::width points from i (past n, point i again), the same with them
       // all there, and point i alone.
       struct from_vec3s {
-        const vec3            *p;
-        STYX_FORCE_INLINE void load(
-          usize i, usize n, lanes::reg &x, lanes::reg &y, lanes::reg &z
-        ) const {
-          lanes::load_aos( p, i, n, x, y, z );
+        const vec3              *p;
+        STYX_FORCE_INLINE lanes3 load( usize i, usize n ) const {
+          lanes3 r;
+          lanes::load_aos( p, i, n, r.x, r.y, r.z );
+          return r;
         }
-        STYX_FORCE_INLINE void full( usize i, lanes::reg &x, lanes::reg &y, lanes::reg &z ) const {
-          lanes::load_aos_full( p, i, x, y, z );
+        STYX_FORCE_INLINE lanes3 full( usize i ) const {
+          lanes3 r;
+          lanes::load_aos_full( p, i, r.x, r.y, r.z );
+          return r;
         }
         STYX_FORCE_INLINE vec3 at( usize i ) const { return p[i]; }
       };
 
       struct from_arrays {
-        const fp64            *px, *py, *pz;
-        STYX_FORCE_INLINE void load(
-          usize i, usize n, lanes::reg &x, lanes::reg &y, lanes::reg &z
-        ) const {
-          x = lanes::load( px, i, n );
-          y = lanes::load( py, i, n );
-          z = lanes::load( pz, i, n );
+        const fp64              *px, *py, *pz;
+        STYX_FORCE_INLINE lanes3 load( usize i, usize n ) const {
+          return lanes3{
+            lanes::load( px, i, n ), lanes::load( py, i, n ), lanes::load( pz, i, n )
+          };
         }
-        STYX_FORCE_INLINE void full( usize i, lanes::reg &x, lanes::reg &y, lanes::reg &z ) const {
-          x = lanes::loadu( px + i );
-          y = lanes::loadu( py + i );
-          z = lanes::loadu( pz + i );
+        STYX_FORCE_INLINE lanes3 full( usize i ) const {
+          return lanes3{ lanes::loadu( px + i ), lanes::loadu( py + i ), lanes::loadu( pz + i ) };
         }
         STYX_FORCE_INLINE vec3 at( usize i ) const { return vec3( px[i], py[i], pz[i] ); }
       };
 
-      // What a scan measures: `all` the values it needs in every lane, `of` the distances of
-      // lanes::width points from i (past n, point i again).
+      // What a scan measures: made from what it needs, which it keeps in every lane, and `of` the
+      // distances of the lanes::width points p from i (past n, point i again).
       struct line_distance {
-        vec3 a, u;
-        struct all {
-          lanes::reg ax, ay, az, ux, uy, uz;
-        };
-        STYX_FORCE_INLINE all spread() const {
-          all r;
-          r.ax = lanes::set1( a.x );
-          r.ay = lanes::set1( a.y );
-          r.az = lanes::set1( a.z );
-          r.ux = lanes::set1( u.x );
-          r.uy = lanes::set1( u.y );
-          r.uz = lanes::set1( u.z );
-          return r;
-        }
-        STYX_FORCE_INLINE lanes::reg of(
-          const all &s, const lanes::reg &x, const lanes::reg &y, const lanes::reg &z, usize, usize
-        ) const {
-          const lanes::reg dx = lanes::sub( x, s.ax );
-          const lanes::reg dy = lanes::sub( y, s.ay );
-          const lanes::reg dz = lanes::sub( z, s.az );
-          const lanes::reg t  = dot_lanes( dx, dy, dz, s.ux, s.uy, s.uz );
-          const lanes::reg ex = lanes::sub( dx, lanes::mul( s.ux, t ) );
-          const lanes::reg ey = lanes::sub( dy, lanes::mul( s.uy, t ) );
-          const lanes::reg ez = lanes::sub( dz, lanes::mul( s.uz, t ) );
-          return lanes::sqrt( dot_lanes( ex, ey, ez, ex, ey, ez ) );
+        lanes3 a, u;
+        line_distance( const vec3 &at, const vec3 &along )
+        : a( spread( at ) ), u( spread( along ) ) {}
+        STYX_FORCE_INLINE lanes::reg of( const lanes3 &p, usize, usize ) const {
+          const lanes3 d = sub_lanes( p, a );
+          const lanes3 e = sub_lanes( d, mul_lanes( u, dot_lanes( d, u ) ) );
+          return lanes::sqrt( dot_lanes( e, e ) );
         }
       };
 
       struct plane_distance {
-        vec3 a, normal;
-        struct all {
-          lanes::reg ax, ay, az, nx, ny, nz;
-        };
-        STYX_FORCE_INLINE all spread() const {
-          all r;
-          r.ax = lanes::set1( a.x );
-          r.ay = lanes::set1( a.y );
-          r.az = lanes::set1( a.z );
-          r.nx = lanes::set1( normal.x );
-          r.ny = lanes::set1( normal.y );
-          r.nz = lanes::set1( normal.z );
-          return r;
-        }
-        STYX_FORCE_INLINE lanes::reg of(
-          const all &s, const lanes::reg &x, const lanes::reg &y, const lanes::reg &z, usize, usize
-        ) const {
-          const lanes::reg h = dot_lanes(
-            lanes::sub( x, s.ax ), lanes::sub( y, s.ay ), lanes::sub( z, s.az ), s.nx, s.ny, s.nz
-          );
-          return lanes::emax( h, lanes::sub( lanes::zero(), h ) ); // | h |
+        lanes3 a, normal;
+        plane_distance( const vec3 &at, const vec3 &n )
+        : a( spread( at ) ), normal( spread( n ) ) {}
+        STYX_FORCE_INLINE lanes::reg of( const lanes3 &p, usize, usize ) const {
+          return abs_lanes( dot_lanes( sub_lanes( p, a ), normal ) );
         }
       };
 
       // The same from a plane given by its offset.
       struct plane_height {
-        vec3 normal;
-        fp64 offset;
-        struct all {
-          lanes::reg nx, ny, nz, offset;
-        };
-        STYX_FORCE_INLINE all spread() const {
-          all r;
-          r.nx     = lanes::set1( normal.x );
-          r.ny     = lanes::set1( normal.y );
-          r.nz     = lanes::set1( normal.z );
-          r.offset = lanes::set1( offset );
-          return r;
-        }
-        STYX_FORCE_INLINE lanes::reg of(
-          const all &s, const lanes::reg &x, const lanes::reg &y, const lanes::reg &z, usize, usize
-        ) const {
-          const lanes::reg h = lanes::sub( dot_lanes( s.nx, s.ny, s.nz, x, y, z ), s.offset );
-          return lanes::emax( h, lanes::sub( lanes::zero(), h ) );
+        lanes3     normal;
+        lanes::reg offset;
+        plane_height( const vec3 &n, fp64 d ) : normal( spread( n ) ), offset( lanes::set1( d ) ) {}
+        STYX_FORCE_INLINE lanes::reg of( const lanes3 &p, usize, usize ) const {
+          return abs_lanes( lanes::sub( dot_lanes( normal, p ), offset ) );
         }
       };
 
-      // cross( e, p - a ) as vecmath's: each element fmsub( a, b, c d ).
+      // The squared length of cross( e, p - a ).
       struct triangle_size {
-        vec3 a, e;
-        struct all {
-          lanes::reg ax, ay, az, ex, ey, ez;
-        };
-        STYX_FORCE_INLINE all spread() const {
-          all r;
-          r.ax = lanes::set1( a.x );
-          r.ay = lanes::set1( a.y );
-          r.az = lanes::set1( a.z );
-          r.ex = lanes::set1( e.x );
-          r.ey = lanes::set1( e.y );
-          r.ez = lanes::set1( e.z );
-          return r;
-        }
-        STYX_FORCE_INLINE lanes::reg of(
-          const all &s, const lanes::reg &x, const lanes::reg &y, const lanes::reg &z, usize, usize
-        ) const {
-          const lanes::reg dx = lanes::sub( x, s.ax );
-          const lanes::reg dy = lanes::sub( y, s.ay );
-          const lanes::reg dz = lanes::sub( z, s.az );
-          const lanes::reg cx = lanes::fmsub( s.ey, dz, lanes::mul( s.ez, dy ) );
-          const lanes::reg cy = lanes::fmsub( s.ez, dx, lanes::mul( s.ex, dz ) );
-          const lanes::reg cz = lanes::fmsub( s.ex, dy, lanes::mul( s.ey, dx ) );
-          return dot_lanes( cx, cy, cz, cx, cy, cz );
+        lanes3 a, e;
+        triangle_size( const vec3 &at, const vec3 &edge )
+        : a( spread( at ) ), e( spread( edge ) ) {}
+        STYX_FORCE_INLINE lanes::reg of( const lanes3 &p, usize, usize ) const {
+          const lanes3 c = cross_lanes( e, sub_lanes( p, a ) );
+          return dot_lanes( c, c );
         }
       };
 
+#if defined( _MSC_VER )
+#pragma warning( push )
+#pragma warning( disable : 4324 ) // the padding to the lanes' alignment is meant
+#endif
       // -1 for a point whose value is below the floor.
       struct point_distance {
-        vec3        c;
+        lanes3      c;
         const fp64 *values;
-        fp64        floor;
-        struct all {
-          lanes::reg cx, cy, cz, floor, none;
-        };
-        STYX_FORCE_INLINE all spread() const {
-          all r;
-          r.cx    = lanes::set1( c.x );
-          r.cy    = lanes::set1( c.y );
-          r.cz    = lanes::set1( c.z );
-          r.floor = lanes::set1( floor );
-          r.none  = lanes::set1( -1 );
-          return r;
+        lanes::reg  floor, none;
+        point_distance( const vec3 &at, const fp64 *v, fp64 least )
+        : c( spread( at ) ), values( v ), floor( lanes::set1( least ) ), none( lanes::set1( -1 ) ) {
         }
-        STYX_FORCE_INLINE lanes::reg of(
-          const all &s, const lanes::reg &x, const lanes::reg &y, const lanes::reg &z, usize i,
-          usize n
-        ) const {
-          const lanes::reg dx = lanes::sub( x, s.cx );
-          const lanes::reg dy = lanes::sub( y, s.cy );
-          const lanes::reg dz = lanes::sub( z, s.cz );
-          const lanes::reg v  = lanes::load( values, i, n );
-          return lanes::select(
-            lanes::lt( v, s.floor ), s.none, dot_lanes( dx, dy, dz, dx, dy, dz )
-          );
+        STYX_FORCE_INLINE lanes::reg of( const lanes3 &p, usize i, usize n ) const {
+          const lanes3     d = sub_lanes( p, c );
+          const lanes::reg v = lanes::load( values, i, n ); // before the distance: MSVC is faster
+          return lanes::select( lanes::lt( v, floor ), none, dot_lanes( d, d ) );
         }
       };
+#if defined( _MSC_VER )
+#pragma warning( pop )
+#endif
 
       // lanes::width points at a time, each lane keeping its largest distance and the index of the
       // first point that reached it (strictly greater replaces, from -1, so a distance that isn't
       // a number is passed over); then of the lanes that reach the overall largest, the lowest
-      // index. The groups go round C chains (8 lanes in all, at least 2 chains), as in
-      // furthest_along_chains. Store: writes every point's distance to out.
+      // index. The groups go round C chains, as in furthest_along_chains: 8 lanes in all with 2 or 4
+      // lanes a register, and 4 chains with one, as more don't fit in the registers. Store: writes
+      // every point's distance to out.
       template <bool Store, class Points, class Measure>
       STYX_FORCE_INLINE furthest_point
         furthest_measured( const Points &pts, const Measure &m, usize n, fp64 *out ) {
-        typedef lanes               L;
-        typedef L::reg              reg;
-        constexpr usize             W = L::width, C = W >= 4 ? 2 : 8 / W;
-        const typename Measure::all s    = m.spread();
-        const reg                   iota = L::indices( 0, W );
-        const reg                   step = L::set1( fp64( C * W ) );
-        reg                         best[C], best_at[C], at[C];
+        typedef lanes   L;
+        typedef L::reg  reg;
+        constexpr usize W = L::width, C = W >= 4 ? 2 : 4;
+        const reg       iota = L::indices( 0, W );
+        const reg       step = L::set1( fp64( C * W ) );
+        reg             best[C], best_at[C], at[C];
         for( usize c = 0; c < C; ++c ) {
           best[c]    = L::set1( -1 );
           best_at[c] = L::zero();
@@ -19875,24 +19829,20 @@ namespace styx {
         usize i = 0;
         for( ; i + C * W <= n; i += C * W ) {
           for( usize c = 0; c < C; ++c ) {
-            const usize k = i + c * W;
-            reg         x, y, z;
-            pts.full( k, x, y, z );
-            const reg v = m.of( s, x, y, z, k, n );
-            if( Store ) {
-              L::store( out + k, v );
-            }
+            const usize   k  = i + c * W;
+            const reg     v  = m.of( pts.full( k ), k, n );
             const L::mask up = L::gt( v, best[c] );
             best[c]          = L::select( up, v, best[c] );
             best_at[c]       = L::select( up, at[c], best_at[c] );
             at[c]            = L::add( at[c], step );
+            if( Store ) { // last, as clang then has registers enough for the rest
+              L::store( out + k, v );
+            }
           }
         }
         // The last groups: full ones on the chain whose indices come next, then a short one.
         for( usize c = 0; i + W <= n; i += W, ++c ) {
-          reg x, y, z;
-          pts.full( i, x, y, z );
-          const reg v = m.of( s, x, y, z, i, n );
+          const reg v = m.of( pts.full( i ), i, n );
           if( Store ) {
             L::store( out + i, v );
           }
@@ -19901,9 +19851,7 @@ namespace styx {
           best_at[c]       = L::select( up, at[c], best_at[c] );
         }
         if( i < n ) {
-          reg x, y, z;
-          pts.load( i, n, x, y, z );
-          const reg v = m.of( s, x, y, z, i, n );
+          const reg v = m.of( pts.load( i, n ), i, n );
           if( Store ) {
             L::store( out + i, n - i, v );
           }
@@ -19925,6 +19873,14 @@ namespace styx {
         return r;
       }
 
+      // The same, with the distances written to out unless it is nullptr.
+      template <class Points, class Measure>
+      STYX_FORCE_INLINE furthest_point
+        furthest_written( const Points &pts, const Measure &m, usize n, fp64 *out ) {
+        return out != nullptr ? furthest_measured<true>( pts, m, n, out ) :
+                                furthest_measured<false>( pts, m, n, out );
+      }
+
       // The largest squared distance from c per side and lane, as furthest_measured. A group with
       // no point at a side, the common one, is passed over after one test. Its indices count on
       // past the end and it is not inlined, both as in direction_extremes_lanes.
@@ -19934,8 +19890,8 @@ namespace styx {
       ) {
         typedef lanes   L;
         typedef L::reg  reg;
-        constexpr usize W  = L::width;
-        const reg       cx = L::set1( c.x ), cy = L::set1( c.y ), cz = L::set1( c.z );
+        constexpr usize W      = L::width;
+        const lanes3    middle = spread( c );
         const reg       none = L::set1( -1 ), zero = L::zero(), step = L::set1( fp64( W ) );
         const uint32    full = ( 1u << W ) - 1;
         reg             s[6], best[6], best_at[6];
@@ -19949,23 +19905,18 @@ namespace styx {
           best_at[k]   = L::set1( fp64( from[k] ) );
         }
         for( usize i = 0; i < n; i += W, at = L::add( at, step ) ) {
-          reg x, y, z;
-          if( i + W <= n ) {
-            pts.full( i, x, y, z );
-          } else {
-            pts.load( i, n, x, y, z );
-          }
+          const lanes3 p = i + W <= n ? pts.full( i ) : pts.load( i, n );
           // How far inside each side: above 0 for all six, the point is at none.
-          const reg in[6] = { L::sub( x, s[0] ), L::sub( s[1], x ), L::sub( y, s[2] ),
-                              L::sub( s[3], y ), L::sub( z, s[4] ), L::sub( s[5], z ) };
+          const reg in[6] = { L::sub( p.x, s[0] ), L::sub( s[1], p.x ), L::sub( p.y, s[2] ),
+                              L::sub( s[3], p.y ), L::sub( p.z, s[4] ), L::sub( s[5], p.z ) };
           const reg least = L::emin(
             L::emin( L::emin( in[0], in[1] ), L::emin( in[2], in[3] ) ), L::emin( in[4], in[5] )
           );
           if( L::bits( L::gt( least, zero ) ) == full ) {
             continue;
           }
-          const reg dx = L::sub( x, cx ), dy = L::sub( y, cy ), dz = L::sub( z, cz );
-          const reg v = dot_lanes( dx, dy, dz, dx, dy, dz );
+          const lanes3 d = sub_lanes( p, middle );
+          const reg    v = dot_lanes( d, d );
           for( int k = 0; k < 6; ++k ) {
             const reg     w  = L::select( L::gt( in[k], zero ), none, v );
             const L::mask up = L::gt( w, best[k] );
@@ -20030,9 +19981,8 @@ namespace styx {
       const vec3 *points, usize n, const vec3 &a, const vec3 &u, fp64 *distances
     ) {
       const helpers::from_vec3s    pts = { points };
-      const helpers::line_distance m   = { a, u };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::line_distance m( a, u );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_line(
@@ -20040,18 +19990,16 @@ namespace styx {
       fp64 *distances
     ) {
       const helpers::from_arrays   pts = { x, y, z };
-      const helpers::line_distance m   = { a, u };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::line_distance m( a, u );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_plane(
       const vec3 *points, usize n, const vec3 &a, const vec3 &normal, fp64 *distances
     ) {
       const helpers::from_vec3s     pts = { points };
-      const helpers::plane_distance m   = { a, normal };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::plane_distance m( a, normal );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_plane(
@@ -20059,16 +20007,15 @@ namespace styx {
       fp64 *distances
     ) {
       const helpers::from_arrays    pts = { x, y, z };
-      const helpers::plane_distance m   = { a, normal };
-      return distances != nullptr ? helpers::furthest_measured<true>( pts, m, n, distances ) :
-                                    helpers::furthest_measured<false>( pts, m, n, distances );
+      const helpers::plane_distance m( a, normal );
+      return helpers::furthest_written( pts, m, n, distances );
     }
 
     inline furthest_point furthest_from_plane(
       const vec3 *points, usize n, const vec3 &normal, fp64 offset
     ) {
       const helpers::from_vec3s   pts = { points };
-      const helpers::plane_height m   = { normal, offset };
+      const helpers::plane_height m( normal, offset );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -20076,7 +20023,7 @@ namespace styx {
       const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &normal, fp64 offset
     ) {
       const helpers::from_arrays  pts = { x, y, z };
-      const helpers::plane_height m   = { normal, offset };
+      const helpers::plane_height m( normal, offset );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -20084,7 +20031,7 @@ namespace styx {
       const vec3 *points, usize n, const vec3 &a, const vec3 &b
     ) {
       const helpers::from_vec3s    pts = { points };
-      const helpers::triangle_size m   = { a, b - a };
+      const helpers::triangle_size m( a, b - a );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -20092,7 +20039,7 @@ namespace styx {
       const fp64 *x, const fp64 *y, const fp64 *z, usize n, const vec3 &a, const vec3 &b
     ) {
       const helpers::from_arrays   pts = { x, y, z };
-      const helpers::triangle_size m   = { a, b - a };
+      const helpers::triangle_size m( a, b - a );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -20115,7 +20062,7 @@ namespace styx {
       const vec3 *points, usize n, const vec3 &c, const fp64 *values, fp64 floor
     ) {
       const helpers::from_vec3s     pts = { points };
-      const helpers::point_distance m   = { c, values, floor };
+      const helpers::point_distance m( c, values, floor );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
 
@@ -20124,7 +20071,7 @@ namespace styx {
       fp64 floor
     ) {
       const helpers::from_arrays    pts = { x, y, z };
-      const helpers::point_distance m   = { c, values, floor };
+      const helpers::point_distance m( c, values, floor );
       return helpers::furthest_measured<false>( pts, m, n, nullptr );
     }
   } // namespace batch
@@ -21391,30 +21338,21 @@ namespace styx {
         const vec3 *points, const uint32 *edges, usize stride, uint32 c, usize n, vec3 *normals,
         fp64 *offsets
       ) {
-        const lanes::reg cx = lanes::set1( points[c].x ), cy = lanes::set1( points[c].y ),
-                         cz = lanes::set1( points[c].z );
+        const lanes3 pc = spread( points[c] );
         for( usize i = 0; i < n; i += lanes::width ) {
           const uint32 *e = edges + i * stride;
-          lanes::reg    ax, ay, az, bx, by, bz;
-          lanes::gather_aos_full( points, e, stride, ax, ay, az );
-          lanes::gather_aos_full( points, e + 1, stride, bx, by, bz );
-          const lanes::reg ux = lanes::sub( bx, ax ), uy = lanes::sub( by, ay ),
-                           uz = lanes::sub( bz, az );
-          const lanes::reg vx = lanes::sub( cx, ax ), vy = lanes::sub( cy, ay ),
-                           vz = lanes::sub( cz, az );
-          const lanes::reg nx = lanes::fmsub( uy, vz, lanes::mul( uz, vy ) );
-          const lanes::reg ny = lanes::fmsub( uz, vx, lanes::mul( ux, vz ) );
-          const lanes::reg nz = lanes::fmsub( ux, vy, lanes::mul( uy, vx ) );
-          const lanes::reg l  = lanes::sqrt(
-            lanes::add( lanes::fmadd( nx, nx, lanes::mul( ny, ny ) ), lanes::mul( nz, nz ) )
-          );
-          const lanes::mask some = lanes::gt( l, lanes::zero() );
-          const lanes::reg  mx   = lanes::select( some, lanes::div( nx, l ), lanes::zero() );
-          const lanes::reg  my   = lanes::select( some, lanes::div( ny, l ), lanes::zero() );
-          const lanes::reg  mz   = lanes::select( some, lanes::div( nz, l ), lanes::zero() );
-          const lanes::reg  o =
-            lanes::add( lanes::fmadd( mx, ax, lanes::mul( my, ay ) ), lanes::mul( mz, az ) );
-          lanes::store_aos( normals + i, lanes::width, mx, my, mz );
+          lanes3        a, b;
+          lanes::gather_aos_full( points, e, stride, a.x, a.y, a.z );
+          lanes::gather_aos_full( points, e + 1, stride, b.x, b.y, b.z );
+          const lanes3      normal = cross_lanes( sub_lanes( b, a ), sub_lanes( pc, a ) );
+          const lanes::reg  l      = lanes::sqrt( dot_lanes( normal, normal ) );
+          const lanes::mask some   = lanes::gt( l, lanes::zero() );
+          const lanes3      unit =
+            { lanes::select( some, lanes::div( normal.x, l ), lanes::zero() ),
+              lanes::select( some, lanes::div( normal.y, l ), lanes::zero() ),
+              lanes::select( some, lanes::div( normal.z, l ), lanes::zero() ) };
+          const lanes::reg o = dot_lanes( unit, a );
+          lanes::store_aos( normals + i, lanes::width, unit.x, unit.y, unit.z );
           lanes::store( offsets + i, lanes::width, o );
         }
       }
