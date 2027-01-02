@@ -161,6 +161,16 @@ namespace styx {
         return { points, first, corners, normals, source, np, nf };
       }
 
+      // The same faces with their points moved by `by`.
+      inline cut_faces move_faces( cut_faces f, const vec3 &by, mem::arena_ref scratch ) {
+        vec3 *points = scratch.push_array<vec3>( f.point_count );
+        for( uint32 i = 0; i < f.point_count; ++i ) {
+          points[i] = f.points[i] + by;
+        }
+        f.points = points;
+        return f;
+      }
+
       // The columns with `steps` to a quarter, the quarters moved apart to a rectangle's corners.
       inline ring_column *make_columns(
         uint32 steps, fp64 half_x, fp64 half_z, mem::arena_ref scratch
@@ -183,145 +193,192 @@ namespace styx {
         return c;
       }
 
+      // A core as a stack of rings round y: half a box or rectangle, the caps' heights and radii,
+      // and the radius when that is the body. An ellipsoid is the unit sphere, stretched by
+      // `scale`: its faces stay flat.
+      struct core_stack {
+        fp64 half_x = 0, half_z = 0, bottom = 0, top = 0, bottom_radius = 0, top_radius = 0;
+        fp64 r = 0;
+        vec3 scale;
+      };
+
+      inline core_stack core_stack_of( const shape_core &core ) {
+        const shape_params &p = core.params;
+        core_stack          s;
+        s.r     = core_is_solid( core ) ? 0 : core.radius;
+        s.scale = vec3( 1, 1, 1 );
+        switch( core.type ) {
+          case shape_segment: {
+            s.bottom = -p.segment.half_length;
+            s.top    = p.segment.half_length;
+          } break;
+          case shape_rectangle: {
+            s.half_x = p.rectangle.half_x;
+            s.half_z = p.rectangle.half_z;
+          } break;
+          case shape_disc: {
+            s.bottom_radius = s.top_radius = p.disc.radius;
+          } break;
+          case shape_ellipse: {
+            s.bottom_radius = s.top_radius =
+              p.ellipse.radius_x > p.ellipse.radius_z ? p.ellipse.radius_x : p.ellipse.radius_z;
+          } break;
+          case shape_box: {
+            s.half_x = p.box.half_x;
+            s.half_z = p.box.half_z;
+            s.bottom = -p.box.half_y;
+            s.top    = p.box.half_y;
+          } break;
+          case shape_ellipsoid: {
+            s.r     = 1;
+            s.scale = vec3( p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z );
+          } break;
+          case shape_cylinder: {
+            s.bottom        = -p.cylinder.half_height;
+            s.top           = p.cylinder.half_height;
+            s.bottom_radius = s.top_radius = p.cylinder.radius;
+          } break;
+          case shape_frustum: {
+            s.bottom        = p.frustum.bottom_y;
+            s.top           = p.frustum.top_y;
+            s.bottom_radius = p.frustum.bottom_radius;
+            s.top_radius    = p.frustum.top_radius;
+          } break;
+          default: {
+          } break;
+        }
+        return s;
+      }
+
+      // The steps to a quarter turn: round y, and over the rounding from a pole to the core's rim,
+      // 0 without one.
+      struct stack_steps {
+        uint32 around;
+        uint32 over;
+      };
+
+      // How many corners the stack gets with them.
+      inline uint32 stack_corners( const core_stack &s, const stack_steps &n ) {
+        const uint32 wide = s.half_x > 0 ? 1 : 0, deep = s.half_z > 0 ? 1 : 0;
+        const uint32 pole = ( 1 + wide ) * ( 1 + deep );
+        const uint32 turn = 4 * n.around + 2 * ( wide + deep );
+        const uint32 ends =
+          ( s.bottom_radius > 0 ? turn : pole ) + ( s.top_radius > 0 ? turn : pole );
+        const uint32 stacked = n.over == 0 ? 0 : 2 * n.over - ( s.bottom == s.top ? 1 : 0 );
+        return ends + stacked * turn;
+      }
+
+      // By the options' max_error, then fewer for max_corners, one at a time, each where it adds
+      // the least error.
+      inline stack_steps choose_stack_steps(
+        const core_stack &s, const shape_cut_options &options
+      ) {
+        const fp64 longest = fmax( s.scale.x, fmax( s.scale.y, s.scale.z ) );
+        const fp64 widest =
+          ( s.bottom_radius > s.top_radius ? s.bottom_radius : s.top_radius ) + s.r;
+        // Over a rounding the errors along and across it add up, so each gets half.
+        const fp64  whole = options.max_error > 0 ? options.max_error / longest : 0.03 * widest;
+        const fp64  error = s.r > 0 ? whole / 2 : whole;
+        stack_steps n;
+        n.around = widest > 0 ? quarter_steps( error / widest ) : 1;
+        n.over   = s.r > 0 ? quarter_steps( error / s.r ) : 0;
+        if( options.max_corners == 0 ) {
+          return n;
+        }
+        while( stack_corners( s, n ) > options.max_corners && ( n.around > 1 || n.over > 1 ) ) {
+          const fp64 a = widest * step_error( n.around - 1 );
+          const fp64 b = s.r * step_error( n.over > 0 ? n.over - 1 : 0 );
+          if( n.over <= 1 || ( n.around > 1 && a <= b ) ) {
+            --n.around;
+          } else {
+            --n.over;
+          }
+        }
+        return n;
+      }
+
+      struct cut_rings {
+        cut_ring *rings; // from the bottom up
+        uint32    count;
+      };
+
+      inline cut_rings make_rings( const core_stack &s, uint32 over, mem::arena_ref scratch ) {
+        cut_rings r;
+        r.count = 2 * over + 2;
+        r.rings = scratch.push_array<cut_ring>( r.count );
+        for( uint32 i = 0; i <= over; ++i ) {
+          // from the pole to the core's rim, below, and the same mirrored above
+          const fp64 a = over > 0 ? 1.5707963267948966 * i / over : 0;
+          const fp64 u = i == over ? 1 : sin( a ), v = i == over ? 0 : cos( a );
+          const fp64 out            = s.r * ( i == 0 && over > 0 ? 0 : u );
+          r.rings[i]                = { s.bottom - s.r * v, s.bottom_radius + out };
+          r.rings[2 * over + 1 - i] = { s.top + s.r * v, s.top_radius + out };
+        }
+        // the two rims are one when the core has no height
+        const cut_ring &below = r.rings[over], &above = r.rings[over + 1];
+        if( below.y == above.y && below.radius == above.radius ) {
+          for( uint32 i = over + 1; i + 1 < r.count; ++i ) {
+            r.rings[i] = r.rings[i + 1];
+          }
+          --r.count;
+        }
+        return r;
+      }
+
+      // The faces of an ellipse with a radius. Its corners go out along the ellipse's own normals,
+      // so the stack's faces would bend: the hull of its corners instead.
+      inline cut_faces ellipse_faces(
+        const core_stack &s, const shape_core &core, const cut_rings &rings,
+        const ring_column *columns, uint32 column_count, mem::arena_ref scratch
+      ) {
+        const uint32 n      = rings.count * column_count;
+        vec3        *points = scratch.push_array<vec3>( n );
+        const vec3   radii( core.params.ellipse.radius_x, 0, core.params.ellipse.radius_z );
+        for( uint32 j = 0; j < rings.count; ++j ) {
+          const cut_ring &ring = rings.rings[j];
+          for( uint32 i = 0; i < column_count; ++i ) {
+            const vec3 d( columns[i].x, 0, columns[i].z );
+            points[j * column_count + i] = ellipsoid_support( radii, d ) +
+                                           d * ( ring.radius - s.top_radius ) +
+                                           vec3( 0, ring.y, 0 );
+          }
+        }
+        const hull_data_placed h =
+          make_hull_data( points, n, scratch, scratch, hull_interior_unknown, 1e-9 );
+        cut_faces f      = move_faces( hull_open( *h.hull, scratch ), h.centroid, scratch );
+        uint32   *source = scratch.push_array<uint32>( f.face_count );
+        for( uint32 i = 0; i < f.face_count; ++i ) {
+          const fp64 y = f.normals[i].y;
+          source[i]    = shape_part_round;
+          if( y > 1 - 1e-9 ) {
+            source[i] = shape_part_y_up;
+          } else if( y < -1 + 1e-9 ) {
+            source[i] = shape_part_y_down;
+          }
+        }
+        f.source = source;
+        return f;
+      }
+
       // The faces of a core, or of the core and its radius when that is the body, moved to
       // `centre`, by the options' max_error and max_corners.
       inline cut_faces core_faces(
         const shape_core &core, const vec3 &centre, const shape_cut_options &options,
         mem::arena_ref scratch
       ) {
-        const shape_params &p = core.params;
-        // half a box or rectangle, the caps' heights and radii, and the radius when it is the body
-        fp64 half_x = 0, half_z = 0, bottom = 0, top = 0, bottom_radius = 0, top_radius = 0;
-        fp64 r = core_is_solid( core ) ? 0 : core.radius;
-        vec3 scale( 1, 1, 1 );
-        switch( core.type ) {
-          case shape_segment: {
-            bottom = -p.segment.half_length;
-            top    = p.segment.half_length;
-          } break;
-          case shape_rectangle: {
-            half_x = p.rectangle.half_x;
-            half_z = p.rectangle.half_z;
-          } break;
-          case shape_disc: {
-            bottom_radius = top_radius = p.disc.radius;
-          } break;
-          case shape_ellipse: {
-            bottom_radius = top_radius =
-              p.ellipse.radius_x > p.ellipse.radius_z ? p.ellipse.radius_x : p.ellipse.radius_z;
-          } break;
-          case shape_box: {
-            half_x = p.box.half_x;
-            half_z = p.box.half_z;
-            bottom = -p.box.half_y;
-            top    = p.box.half_y;
-          } break;
-          case shape_ellipsoid: {
-            // the unit sphere, stretched: its faces stay flat
-            r     = 1;
-            scale = vec3( p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z );
-          } break;
-          case shape_cylinder: {
-            bottom        = -p.cylinder.half_height;
-            top           = p.cylinder.half_height;
-            bottom_radius = top_radius = p.cylinder.radius;
-          } break;
-          case shape_frustum: {
-            bottom        = p.frustum.bottom_y;
-            top           = p.frustum.top_y;
-            bottom_radius = p.frustum.bottom_radius;
-            top_radius    = p.frustum.top_radius;
-          } break;
-          default: {
-          } break;
-        }
-        const fp64 longest = fmax( scale.x, fmax( scale.y, scale.z ) );
-        const fp64 widest  = ( bottom_radius > top_radius ? bottom_radius : top_radius ) + r;
-        // Over a rounding the errors along and across it add up, so each gets half.
-        const fp64 whole  = options.max_error > 0 ? options.max_error / longest : 0.03 * widest;
-        const fp64 error  = r > 0 ? whole / 2 : whole;
-        uint32     around = widest > 0 ? quarter_steps( error / widest ) : 1;
-        uint32     over   = r > 0 ? quarter_steps( error / r ) : 0;
-        // Fewer steps for max_corners, one at a time, each where it adds the least error.
-        const uint32 pole = ( half_x > 0 ? 2 : 1 ) * ( half_z > 0 ? 2 : 1 ); // a pole's corners
-        for( ;; ) {
-          const uint32 turn = 4 * around + 2 * ( ( half_x > 0 ? 1 : 0 ) + ( half_z > 0 ? 1 : 0 ) );
-          const uint32 ends =
-            ( bottom_radius > 0 ? turn : pole ) + ( top_radius > 0 ? turn : pole );
-          const uint32 stacked = over == 0 ? 0 : 2 * over - ( bottom == top ? 1 : 0 );
-          const fp64   a       = widest * step_error( around - 1 ),
-                       b       = r * step_error( over > 0 ? over - 1 : 0 );
-          if(
-            options.max_corners == 0 || ends + stacked * turn <= options.max_corners ||
-            ( around <= 1 && over <= 1 )
-          ) {
-            break;
-          }
-          if( over <= 1 || ( around > 1 && a <= b ) ) {
-            --around;
-          } else {
-            --over;
-          }
-        }
-        ring_column *columns = make_columns( around, half_x, half_z, scratch );
-        cut_ring    *rings   = scratch.push_array<cut_ring>( 2 * usize( over ) + 2 );
-        for( uint32 i = 0; i <= over; ++i ) {
-          // from the pole to the core's rim, below, and the same mirrored above
-          const fp64 a = over > 0 ? 1.5707963267948966 * i / over : 0;
-          const fp64 u = i == over ? 1 : sin( a ), v = i == over ? 0 : cos( a );
-          rings[i] = { bottom - r * v, bottom_radius + r * ( i == 0 && over > 0 ? 0 : u ) };
-          rings[2 * over + 1 - i] =
-            { top + r * v, top_radius + r * ( i == 0 && over > 0 ? 0 : u ) };
-        }
-        uint32 ring_count = 2 * over + 2;
-        if( rings[over].y == rings[over + 1].y && rings[over].radius == rings[over + 1].radius ) {
-          for( uint32 i = over + 1; i + 1 < ring_count; ++i ) {
-            rings[i] = rings[i + 1];
-          }
-          --ring_count;
-        }
+        const core_stack   s       = core_stack_of( core );
+        const stack_steps  n       = choose_stack_steps( s, options );
+        const uint32       count   = 4 * ( n.around + 1 );
+        const ring_column *columns = make_columns( n.around, s.half_x, s.half_z, scratch );
+        const cut_rings    rings   = make_rings( s, n.over, scratch );
+        cut_faces          f;
         if( core.type == shape_ellipse ) {
-          // Its corners go out along the ellipse's own normals, so the stack's faces would bend:
-          // the hull of its corners instead.
-          const uint32 n      = ring_count * 4 * ( around + 1 );
-          vec3        *points = scratch.push_array<vec3>( n );
-          const vec3   radii( p.ellipse.radius_x, 0, p.ellipse.radius_z );
-          for( uint32 j = 0; j < ring_count; ++j ) {
-            for( uint32 i = 0; i < 4 * ( around + 1 ); ++i ) {
-              const vec3 d( columns[i].x, 0, columns[i].z );
-              const fp64 out = rings[j].radius - top_radius;
-              points[j * 4 * ( around + 1 ) + i] =
-                ellipsoid_support( radii, d ) + d * out + vec3( 0, rings[j].y, 0 );
-            }
-          }
-          const hull_data_placed h =
-            make_hull_data( points, n, scratch, scratch, hull_interior_unknown, 1e-9 );
-          cut_faces f      = hull_open( *h.hull, scratch );
-          vec3     *moved  = scratch.push_array<vec3>( f.point_count );
-          uint32   *source = scratch.push_array<uint32>( f.face_count );
-          for( uint32 i = 0; i < f.point_count; ++i ) {
-            moved[i] = f.points[i] + h.centroid + centre;
-          }
-          for( uint32 i = 0; i < f.face_count; ++i ) {
-            const fp64 y = f.normals[i].y;
-            source[i]    = shape_part_round;
-            if( y > 1 - 1e-9 ) {
-              source[i] = shape_part_y_up;
-            } else if( y < -1 + 1e-9 ) {
-              source[i] = shape_part_y_down;
-            }
-          }
-          f.points = moved;
-          f.source = source;
-          return f;
+          f = ellipse_faces( s, core, rings, columns, count, scratch );
+        } else {
+          f = ring_faces( rings.rings, rings.count, columns, count, s.scale, scratch );
         }
-        cut_faces f = ring_faces( rings, ring_count, columns, 4 * ( around + 1 ), scale, scratch );
         if( centre.x != 0 || centre.y != 0 || centre.z != 0 ) {
-          vec3 *moved = scratch.push_array<vec3>( f.point_count );
-          for( uint32 i = 0; i < f.point_count; ++i ) {
-            moved[i] = f.points[i] + centre;
-          }
-          f.points = moved;
+          f = move_faces( f, centre, scratch );
         }
         return f;
       }

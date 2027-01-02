@@ -1745,6 +1745,181 @@ namespace styx {
         return true;
       }
 
+      // Each corner's face.
+      inline uint32 *hull_form_face_of( const hull_form &h, mem::arena_ref scratch ) {
+        uint32 *r = scratch.push_array<uint32>( h.face_first[h.face_count] );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            r[k] = f;
+          }
+        }
+        return r;
+      }
+
+      inline fp64 *hull_form_areas( const hull_form &h, mem::arena_ref scratch ) {
+        fp64 *r = scratch.push_array<fp64>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b  = h.face_first[f];
+          const vec3   p0 = hull_form_vertex( h, h.corners[b] );
+          vec3         s( 0, 0, 0 );
+          for( uint32 k = b + 1; k + 1 < h.face_first[f + 1]; ++k ) {
+            s += cross(
+              hull_form_vertex( h, h.corners[k] ) - p0, hull_form_vertex( h, h.corners[k + 1] ) - p0
+            );
+          }
+          r[f] = 0.5 * dot( s, h.normals[f] );
+        }
+        return r;
+      }
+
+      inline hull_merge_work hull_merge_begin(
+        const hull_form &h, const uint32 *twin, fp64 distance, mem::arena_ref scratch
+      ) {
+        const uint32    total = h.face_first[h.face_count];
+        hull_merge_work w;
+        w.h            = &h;
+        w.face_of      = hull_form_face_of( h, scratch );
+        w.twin         = twin;
+        w.group        = scratch.push_array<uint32>( h.face_count );
+        w.rim          = scratch.push_array<uint32>( h.vertex_count );
+        w.next_outline = scratch.push_array<uint32>( total );
+        w.next_loop    = scratch.push_array<uint32>( total );
+        w.distance     = distance;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          w.group[f] = qh_none;
+        }
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          w.rim[v] = qh_none;
+        }
+        return w;
+      }
+
+      // The groups' polygons, one after the other, and their normals.
+      struct hull_merged_groups {
+        uint32 *first; // count + 1
+        uint32 *loops;
+        vec3   *normals;
+        uint32  count;
+      };
+
+      // What growing a group needs: the faces' areas, the cosine of the largest angle, and room for
+      // the group's faces and, per face, the last group that it was tried for.
+      struct hull_merge_growth {
+        const fp64 *area;
+        fp64        cos_angle;
+        uint32     *members;
+        uint32     *tried;
+      };
+
+      // Grows group g from a face over its edges, and returns its normal: the area-weighted mean of
+      // its faces', of length 1.
+      inline vec3 hull_grow_group(
+        hull_merge_work &w, hull_merge_group &a, const hull_merge_growth &grow, uint32 g,
+        uint32 seed
+      ) {
+        const hull_form &h   = *w.h;
+        vec3             sum = h.normals[seed] * grow.area[seed];
+        vec3             now = h.normals[seed];
+        hull_start_group( w, a, g, seed );
+        uint32 count          = 0;
+        grow.members[count++] = seed;
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 m = grow.members[i];
+          for( uint32 k = h.face_first[m]; k < h.face_first[m + 1]; ++k ) {
+            const uint32 f = w.face_of[w.twin[k]];
+            if( w.group[f] != qh_none || grow.tried[f] == g ) {
+              continue;
+            }
+            grow.tried[f] = g;
+            if( dot( h.normals[f], now ) < grow.cos_angle ) {
+              continue;
+            }
+            const vec3 joined = sum + h.normals[f] * grow.area[f];
+            const vec3 n      = norm( joined );
+            if( hull_try_face( w, a, g, f, n ) ) {
+              sum                   = joined;
+              now                   = n;
+              grow.members[count++] = f;
+            }
+          }
+        }
+        return now;
+      }
+
+      // Groups all the faces, from the largest down.
+      inline hull_merged_groups hull_merge_faces(
+        hull_merge_work &w, fp64 cos_angle, mem::arena_ref scratch
+      ) {
+        const hull_form &h     = *w.h;
+        const uint32     nf    = h.face_count;
+        const uint32     total = h.face_first[nf];
+        const fp64      *area  = hull_form_areas( h, scratch );
+        hull_merge_group a;
+        a.outline  = scratch.push_array<uint32>( total );
+        a.vertices = scratch.push_array<uint32>( h.vertex_count );
+        a.loop     = scratch.push_array<uint32>( total );
+
+        const hull_merge_growth grow =
+          { area, cos_angle, scratch.push_array<uint32>( nf ), scratch.push_array<uint32>( nf ) };
+        for( uint32 f = 0; f < nf; ++f ) {
+          grow.tried[f] = qh_none;
+        }
+        uint32 *order = scratch.push_array<uint32>( nf );
+        uint32  buckets[65];
+        hull_order_down( order, area, nf, buckets );
+
+        hull_merged_groups r;
+        r.first    = scratch.push_array<uint32>( usize( nf ) + 1 );
+        r.loops    = scratch.push_array<uint32>( total );
+        r.normals  = scratch.push_array<vec3>( nf );
+        r.count    = 0;
+        r.first[0] = 0;
+        for( uint32 o = 0; o < nf; ++o ) {
+          if( w.group[order[o]] != qh_none ) {
+            continue;
+          }
+          const uint32 g = r.count++;
+          r.normals[g]   = hull_grow_group( w, a, grow, g, order[o] );
+          for( uint32 k = 0; k < a.corners; ++k ) {
+            r.loops[r.first[g] + k] = a.loop[k];
+          }
+          r.first[g + 1] = r.first[g] + a.corners;
+        }
+        return r;
+      }
+
+      // The form with the groups as its faces, in the order of each group's first face. `group`:
+      // per face of h.
+      inline hull_form hull_form_of_groups(
+        const hull_form &h, const uint32 *group, const hull_merged_groups &groups,
+        mem::arena_ref scratch
+      ) {
+        bool   *taken   = scratch.push_array_zeroed<bool>( groups.count );
+        uint32 *first   = scratch.push_array<uint32>( usize( groups.count ) + 1 );
+        uint32 *corners = scratch.push_array<uint32>( groups.first[groups.count] );
+        vec3   *normals = scratch.push_array<vec3>( groups.count );
+        uint32  at = 0, made = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 g = group[f];
+          if( taken[g] ) {
+            continue;
+          }
+          taken[g]        = true;
+          first[made]     = at;
+          normals[made++] = groups.normals[g];
+          for( uint32 k = groups.first[g]; k < groups.first[g + 1]; ++k ) {
+            corners[at++] = groups.loops[k];
+          }
+        }
+        first[groups.count] = at;
+        hull_form r         = h;
+        r.normals           = normals;
+        r.face_first        = first;
+        r.corners           = corners;
+        r.face_count        = groups.count;
+        return r;
+      }
+
       // The form with its faces merged by angle (quickhull_options::merge_angle): from the
       // largest face down, each face not yet taken starts a group, which grows over its edges
       // to each neighbour whose normal is within the angle of the group's (the area-weighted
@@ -1758,124 +1933,15 @@ namespace styx {
         if( h.dimension != 3 || h.face_count < 2 || angle <= 0 ) {
           return h;
         }
-        const uint32 nf      = h.face_count;
-        const uint32 total   = h.face_first[nf];
-        const fp64   cos_a   = sin_cos( angle ).cos;
-        uint32      *face_of = scratch.push_array<uint32>( total );
-        fp64        *area    = scratch.push_array<fp64>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
-          vec3         s( 0, 0, 0 );
-          const vec3   p0 = hull_form_vertex( h, h.corners[b] );
-          for( uint32 k = b; k < e; ++k ) {
-            face_of[k] = f;
-          }
-          for( uint32 k = b + 1; k + 1 < e; ++k ) {
-            s += cross(
-              hull_form_vertex( h, h.corners[k] ) - p0, hull_form_vertex( h, h.corners[k + 1] ) - p0
-            );
-          }
-          area[f] = 0.5 * dot( s, h.normals[f] );
-        }
         const uint32 *twin = hull_form_twins( h, scratch );
-        for( uint32 k = 0; k < total; ++k ) {
+        for( uint32 k = 0; k < h.face_first[h.face_count]; ++k ) {
           if( twin[k] == qh_none ) {
             return h; // not closed: left as it is
           }
         }
-        hull_merge_work w;
-        w.h            = &h;
-        w.face_of      = face_of;
-        w.twin         = twin;
-        w.group        = scratch.push_array<uint32>( nf );
-        w.rim          = scratch.push_array<uint32>( h.vertex_count );
-        w.next_outline = scratch.push_array<uint32>( total );
-        w.next_loop    = scratch.push_array<uint32>( total );
-        w.distance     = distance;
-        hull_merge_group a;
-        a.outline       = scratch.push_array<uint32>( total );
-        a.vertices      = scratch.push_array<uint32>( h.vertex_count );
-        a.loop          = scratch.push_array<uint32>( total );
-        uint32 *order   = scratch.push_array<uint32>( nf );
-        uint32 *members = scratch.push_array<uint32>( nf );
-        uint32 *tried   = scratch.push_array<uint32>( nf );
-        // the groups' polygons, one after the other, and their normals
-        uint32 *loops      = scratch.push_array<uint32>( total );
-        uint32 *loop_first = scratch.push_array<uint32>( usize( nf ) + 1 );
-        vec3   *along      = scratch.push_array<vec3>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          w.group[f] = qh_none;
-          tried[f]   = qh_none;
-        }
-        for( uint32 v = 0; v < h.vertex_count; ++v ) {
-          w.rim[v] = qh_none;
-        }
-        uint32 buckets[65];
-        hull_order_down( order, area, nf, buckets );
-        uint32 groups = 0;
-        loop_first[0] = 0;
-        for( uint32 o = 0; o < nf; ++o ) {
-          const uint32 seed = order[o];
-          if( w.group[seed] != qh_none ) {
-            continue;
-          }
-          const uint32 g = groups++;
-          hull_start_group( w, a, g, seed );
-          vec3   sum       = h.normals[seed] * area[seed]; // its area-weighted normal
-          vec3   now       = h.normals[seed];              // the same, of length 1
-          uint32 count     = 0;
-          members[count++] = seed;
-          for( uint32 i = 0; i < count; ++i ) {
-            const uint32 m = members[i];
-            for( uint32 k = h.face_first[m]; k < h.face_first[m + 1]; ++k ) {
-              const uint32 f = face_of[twin[k]];
-              if( w.group[f] != qh_none || tried[f] == g ) {
-                continue;
-              }
-              tried[f] = g;
-              if( dot( h.normals[f], now ) < cos_a ) {
-                continue;
-              }
-              const vec3 joined = sum + h.normals[f] * area[f];
-              const vec3 n      = norm( joined );
-              if( hull_try_face( w, a, g, f, n ) ) {
-                sum              = joined;
-                now              = n;
-                members[count++] = f;
-              }
-            }
-          }
-          for( uint32 k = 0; k < a.corners; ++k ) {
-            loops[loop_first[g] + k] = a.loop[k];
-          }
-          loop_first[g + 1] = loop_first[g] + a.corners;
-          along[g]          = now;
-        }
-        // The merged faces, in the order of each group's first face.
-        bool   *taken   = scratch.push_array_zeroed<bool>( groups );
-        uint32 *ffirst  = scratch.push_array<uint32>( usize( groups ) + 1 );
-        uint32 *corners = scratch.push_array<uint32>( loop_first[groups] );
-        vec3   *normals = scratch.push_array<vec3>( groups );
-        uint32  at = 0, made = 0;
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 g = w.group[f];
-          if( taken[g] ) {
-            continue;
-          }
-          taken[g]        = true;
-          ffirst[made]    = at;
-          normals[made++] = along[g];
-          for( uint32 k = loop_first[g]; k < loop_first[g + 1]; ++k ) {
-            corners[at++] = loops[k];
-          }
-        }
-        ffirst[groups] = at;
-        hull_form r    = h;
-        r.normals      = normals;
-        r.face_first   = ffirst;
-        r.corners      = corners;
-        r.face_count   = groups;
-        return r;
+        hull_merge_work          w = hull_merge_begin( h, twin, distance, scratch );
+        const hull_merged_groups r = hull_merge_faces( w, sin_cos( angle ).cos, scratch );
+        return hull_form_of_groups( h, w.group, r, scratch );
       }
 
       // Half the vertices' bounding box diagonal: what the merge distance and a thin face's width

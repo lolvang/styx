@@ -38007,6 +38007,181 @@ namespace styx {
         return true;
       }
 
+      // Each corner's face.
+      inline uint32 *hull_form_face_of( const hull_form &h, mem::arena_ref scratch ) {
+        uint32 *r = scratch.push_array<uint32>( h.face_first[h.face_count] );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            r[k] = f;
+          }
+        }
+        return r;
+      }
+
+      inline fp64 *hull_form_areas( const hull_form &h, mem::arena_ref scratch ) {
+        fp64 *r = scratch.push_array<fp64>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 b  = h.face_first[f];
+          const vec3   p0 = hull_form_vertex( h, h.corners[b] );
+          vec3         s( 0, 0, 0 );
+          for( uint32 k = b + 1; k + 1 < h.face_first[f + 1]; ++k ) {
+            s += cross(
+              hull_form_vertex( h, h.corners[k] ) - p0, hull_form_vertex( h, h.corners[k + 1] ) - p0
+            );
+          }
+          r[f] = 0.5 * dot( s, h.normals[f] );
+        }
+        return r;
+      }
+
+      inline hull_merge_work hull_merge_begin(
+        const hull_form &h, const uint32 *twin, fp64 distance, mem::arena_ref scratch
+      ) {
+        const uint32    total = h.face_first[h.face_count];
+        hull_merge_work w;
+        w.h            = &h;
+        w.face_of      = hull_form_face_of( h, scratch );
+        w.twin         = twin;
+        w.group        = scratch.push_array<uint32>( h.face_count );
+        w.rim          = scratch.push_array<uint32>( h.vertex_count );
+        w.next_outline = scratch.push_array<uint32>( total );
+        w.next_loop    = scratch.push_array<uint32>( total );
+        w.distance     = distance;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          w.group[f] = qh_none;
+        }
+        for( uint32 v = 0; v < h.vertex_count; ++v ) {
+          w.rim[v] = qh_none;
+        }
+        return w;
+      }
+
+      // The groups' polygons, one after the other, and their normals.
+      struct hull_merged_groups {
+        uint32 *first; // count + 1
+        uint32 *loops;
+        vec3   *normals;
+        uint32  count;
+      };
+
+      // What growing a group needs: the faces' areas, the cosine of the largest angle, and room for
+      // the group's faces and, per face, the last group that it was tried for.
+      struct hull_merge_growth {
+        const fp64 *area;
+        fp64        cos_angle;
+        uint32     *members;
+        uint32     *tried;
+      };
+
+      // Grows group g from a face over its edges, and returns its normal: the area-weighted mean of
+      // its faces', of length 1.
+      inline vec3 hull_grow_group(
+        hull_merge_work &w, hull_merge_group &a, const hull_merge_growth &grow, uint32 g,
+        uint32 seed
+      ) {
+        const hull_form &h   = *w.h;
+        vec3             sum = h.normals[seed] * grow.area[seed];
+        vec3             now = h.normals[seed];
+        hull_start_group( w, a, g, seed );
+        uint32 count          = 0;
+        grow.members[count++] = seed;
+        for( uint32 i = 0; i < count; ++i ) {
+          const uint32 m = grow.members[i];
+          for( uint32 k = h.face_first[m]; k < h.face_first[m + 1]; ++k ) {
+            const uint32 f = w.face_of[w.twin[k]];
+            if( w.group[f] != qh_none || grow.tried[f] == g ) {
+              continue;
+            }
+            grow.tried[f] = g;
+            if( dot( h.normals[f], now ) < grow.cos_angle ) {
+              continue;
+            }
+            const vec3 joined = sum + h.normals[f] * grow.area[f];
+            const vec3 n      = norm( joined );
+            if( hull_try_face( w, a, g, f, n ) ) {
+              sum                   = joined;
+              now                   = n;
+              grow.members[count++] = f;
+            }
+          }
+        }
+        return now;
+      }
+
+      // Groups all the faces, from the largest down.
+      inline hull_merged_groups hull_merge_faces(
+        hull_merge_work &w, fp64 cos_angle, mem::arena_ref scratch
+      ) {
+        const hull_form &h     = *w.h;
+        const uint32     nf    = h.face_count;
+        const uint32     total = h.face_first[nf];
+        const fp64      *area  = hull_form_areas( h, scratch );
+        hull_merge_group a;
+        a.outline  = scratch.push_array<uint32>( total );
+        a.vertices = scratch.push_array<uint32>( h.vertex_count );
+        a.loop     = scratch.push_array<uint32>( total );
+
+        const hull_merge_growth grow =
+          { area, cos_angle, scratch.push_array<uint32>( nf ), scratch.push_array<uint32>( nf ) };
+        for( uint32 f = 0; f < nf; ++f ) {
+          grow.tried[f] = qh_none;
+        }
+        uint32 *order = scratch.push_array<uint32>( nf );
+        uint32  buckets[65];
+        hull_order_down( order, area, nf, buckets );
+
+        hull_merged_groups r;
+        r.first    = scratch.push_array<uint32>( usize( nf ) + 1 );
+        r.loops    = scratch.push_array<uint32>( total );
+        r.normals  = scratch.push_array<vec3>( nf );
+        r.count    = 0;
+        r.first[0] = 0;
+        for( uint32 o = 0; o < nf; ++o ) {
+          if( w.group[order[o]] != qh_none ) {
+            continue;
+          }
+          const uint32 g = r.count++;
+          r.normals[g]   = hull_grow_group( w, a, grow, g, order[o] );
+          for( uint32 k = 0; k < a.corners; ++k ) {
+            r.loops[r.first[g] + k] = a.loop[k];
+          }
+          r.first[g + 1] = r.first[g] + a.corners;
+        }
+        return r;
+      }
+
+      // The form with the groups as its faces, in the order of each group's first face. `group`:
+      // per face of h.
+      inline hull_form hull_form_of_groups(
+        const hull_form &h, const uint32 *group, const hull_merged_groups &groups,
+        mem::arena_ref scratch
+      ) {
+        bool   *taken   = scratch.push_array_zeroed<bool>( groups.count );
+        uint32 *first   = scratch.push_array<uint32>( usize( groups.count ) + 1 );
+        uint32 *corners = scratch.push_array<uint32>( groups.first[groups.count] );
+        vec3   *normals = scratch.push_array<vec3>( groups.count );
+        uint32  at = 0, made = 0;
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 g = group[f];
+          if( taken[g] ) {
+            continue;
+          }
+          taken[g]        = true;
+          first[made]     = at;
+          normals[made++] = groups.normals[g];
+          for( uint32 k = groups.first[g]; k < groups.first[g + 1]; ++k ) {
+            corners[at++] = groups.loops[k];
+          }
+        }
+        first[groups.count] = at;
+        hull_form r         = h;
+        r.normals           = normals;
+        r.face_first        = first;
+        r.corners           = corners;
+        r.face_count        = groups.count;
+        return r;
+      }
+
       // The form with its faces merged by angle (quickhull_options::merge_angle): from the
       // largest face down, each face not yet taken starts a group, which grows over its edges
       // to each neighbour whose normal is within the angle of the group's (the area-weighted
@@ -38020,124 +38195,15 @@ namespace styx {
         if( h.dimension != 3 || h.face_count < 2 || angle <= 0 ) {
           return h;
         }
-        const uint32 nf      = h.face_count;
-        const uint32 total   = h.face_first[nf];
-        const fp64   cos_a   = sin_cos( angle ).cos;
-        uint32      *face_of = scratch.push_array<uint32>( total );
-        fp64        *area    = scratch.push_array<fp64>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 b = h.face_first[f], e = h.face_first[f + 1];
-          vec3         s( 0, 0, 0 );
-          const vec3   p0 = hull_form_vertex( h, h.corners[b] );
-          for( uint32 k = b; k < e; ++k ) {
-            face_of[k] = f;
-          }
-          for( uint32 k = b + 1; k + 1 < e; ++k ) {
-            s += cross(
-              hull_form_vertex( h, h.corners[k] ) - p0, hull_form_vertex( h, h.corners[k + 1] ) - p0
-            );
-          }
-          area[f] = 0.5 * dot( s, h.normals[f] );
-        }
         const uint32 *twin = hull_form_twins( h, scratch );
-        for( uint32 k = 0; k < total; ++k ) {
+        for( uint32 k = 0; k < h.face_first[h.face_count]; ++k ) {
           if( twin[k] == qh_none ) {
             return h; // not closed: left as it is
           }
         }
-        hull_merge_work w;
-        w.h            = &h;
-        w.face_of      = face_of;
-        w.twin         = twin;
-        w.group        = scratch.push_array<uint32>( nf );
-        w.rim          = scratch.push_array<uint32>( h.vertex_count );
-        w.next_outline = scratch.push_array<uint32>( total );
-        w.next_loop    = scratch.push_array<uint32>( total );
-        w.distance     = distance;
-        hull_merge_group a;
-        a.outline       = scratch.push_array<uint32>( total );
-        a.vertices      = scratch.push_array<uint32>( h.vertex_count );
-        a.loop          = scratch.push_array<uint32>( total );
-        uint32 *order   = scratch.push_array<uint32>( nf );
-        uint32 *members = scratch.push_array<uint32>( nf );
-        uint32 *tried   = scratch.push_array<uint32>( nf );
-        // the groups' polygons, one after the other, and their normals
-        uint32 *loops      = scratch.push_array<uint32>( total );
-        uint32 *loop_first = scratch.push_array<uint32>( usize( nf ) + 1 );
-        vec3   *along      = scratch.push_array<vec3>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          w.group[f] = qh_none;
-          tried[f]   = qh_none;
-        }
-        for( uint32 v = 0; v < h.vertex_count; ++v ) {
-          w.rim[v] = qh_none;
-        }
-        uint32 buckets[65];
-        hull_order_down( order, area, nf, buckets );
-        uint32 groups = 0;
-        loop_first[0] = 0;
-        for( uint32 o = 0; o < nf; ++o ) {
-          const uint32 seed = order[o];
-          if( w.group[seed] != qh_none ) {
-            continue;
-          }
-          const uint32 g = groups++;
-          hull_start_group( w, a, g, seed );
-          vec3   sum       = h.normals[seed] * area[seed]; // its area-weighted normal
-          vec3   now       = h.normals[seed];              // the same, of length 1
-          uint32 count     = 0;
-          members[count++] = seed;
-          for( uint32 i = 0; i < count; ++i ) {
-            const uint32 m = members[i];
-            for( uint32 k = h.face_first[m]; k < h.face_first[m + 1]; ++k ) {
-              const uint32 f = face_of[twin[k]];
-              if( w.group[f] != qh_none || tried[f] == g ) {
-                continue;
-              }
-              tried[f] = g;
-              if( dot( h.normals[f], now ) < cos_a ) {
-                continue;
-              }
-              const vec3 joined = sum + h.normals[f] * area[f];
-              const vec3 n      = norm( joined );
-              if( hull_try_face( w, a, g, f, n ) ) {
-                sum              = joined;
-                now              = n;
-                members[count++] = f;
-              }
-            }
-          }
-          for( uint32 k = 0; k < a.corners; ++k ) {
-            loops[loop_first[g] + k] = a.loop[k];
-          }
-          loop_first[g + 1] = loop_first[g] + a.corners;
-          along[g]          = now;
-        }
-        // The merged faces, in the order of each group's first face.
-        bool   *taken   = scratch.push_array_zeroed<bool>( groups );
-        uint32 *ffirst  = scratch.push_array<uint32>( usize( groups ) + 1 );
-        uint32 *corners = scratch.push_array<uint32>( loop_first[groups] );
-        vec3   *normals = scratch.push_array<vec3>( groups );
-        uint32  at = 0, made = 0;
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 g = w.group[f];
-          if( taken[g] ) {
-            continue;
-          }
-          taken[g]        = true;
-          ffirst[made]    = at;
-          normals[made++] = along[g];
-          for( uint32 k = loop_first[g]; k < loop_first[g + 1]; ++k ) {
-            corners[at++] = loops[k];
-          }
-        }
-        ffirst[groups] = at;
-        hull_form r    = h;
-        r.normals      = normals;
-        r.face_first   = ffirst;
-        r.corners      = corners;
-        r.face_count   = groups;
-        return r;
+        hull_merge_work          w = hull_merge_begin( h, twin, distance, scratch );
+        const hull_merged_groups r = hull_merge_faces( w, sin_cos( angle ).cos, scratch );
+        return hull_form_of_groups( h, w.group, r, scratch );
       }
 
       // Half the vertices' bounding box diagonal: what the merge distance and a thin face's width
@@ -41936,6 +42002,205 @@ namespace styx {
         uint32 next;
       };
 
+      // Which side of a plane a hull's points are on.
+      struct cut_sides {
+        fp64  *s;            // per point: how far above the plane, 0 when on it
+        uint32 above, below; // points
+        fp64   high, low;    // the furthest above and below, 0 without any
+      };
+
+      inline cut_sides hull_cut_sides(
+        const cut_faces &in, const hull_plane &plane, fp64 on, mem::arena_ref scratch
+      ) {
+        cut_sides r = { scratch.push_array<fp64>( in.point_count ), 0, 0, 0, 0 };
+        for( uint32 v = 0; v < in.point_count; ++v ) {
+          const fp64 t = dot( plane.normal, in.points[v] ) - plane.offset;
+          const fp64 s = fabs( t ) <= on ? 0 : t;
+          r.s[v]       = s;
+          r.above += s > 0 ? 1 : 0;
+          r.below += s < 0 ? 1 : 0;
+          r.high = s > r.high ? s : r.high;
+          r.low  = s < r.low ? s : r.low;
+        }
+        return r;
+      }
+
+      // The part below a plane while it is made. The points that stay come first, then those made
+      // on the crossed edges.
+      struct cut_work {
+        vec3         *points;
+        uint32       *first;
+        uint32       *corners;
+        vec3         *normals;
+        uint32       *source;
+        uint32       *to;   // per old point: its new number, or qh_none above the plane
+        uint32       *head; // per old point: the last crossing on its edges, or qh_none
+        cut_crossing *cuts;
+        uint32        point_count, cut_count, face_count, corner_count;
+      };
+
+      // With the points that are on the plane or below it.
+      inline cut_work hull_cut_begin(
+        const cut_faces &in, const cut_sides &sides, mem::arena_ref scratch
+      ) {
+        const uint32 nv = in.point_count, old = in.first[in.face_count];
+        cut_work     w;
+        w.points       = scratch.push_array<vec3>( nv + old / 2 );
+        w.first        = scratch.push_array<uint32>( in.face_count + 2 );
+        w.corners      = scratch.push_array<uint32>( 2 * old + in.face_count );
+        w.normals      = scratch.push_array<vec3>( in.face_count + 1 );
+        w.source       = scratch.push_array<uint32>( in.face_count + 1 );
+        w.to           = scratch.push_array<uint32>( nv );
+        w.head         = scratch.push_array<uint32>( nv );
+        w.cuts         = scratch.push_array<cut_crossing>( old / 2 );
+        w.point_count  = 0;
+        w.cut_count    = 0;
+        w.face_count   = 0;
+        w.corner_count = 0;
+        w.first[0]     = 0;
+        for( uint32 v = 0; v < nv; ++v ) {
+          w.head[v] = qh_none;
+          w.to[v]   = qh_none;
+          if( sides.s[v] <= 0 ) {
+            w.to[v]                   = w.point_count;
+            w.points[w.point_count++] = in.points[v];
+          }
+        }
+        return w;
+      }
+
+      // The point where the edge between u and v crosses the plane, made when the first of its two
+      // faces asks for it.
+      inline uint32 hull_cut_edge(
+        cut_work &w, const vec3 *points, const fp64 *s, uint32 u, uint32 v
+      ) {
+        const uint32 kept = s[u] < 0 ? u : v, gone = s[u] < 0 ? v : u;
+        for( uint32 c = w.head[kept]; c != qh_none; c = w.cuts[c].next ) {
+          if( w.cuts[c].gone == gone ) {
+            return w.cuts[c].point;
+          }
+        }
+        const uint32 a = u < v ? u : v, b = u < v ? v : u;
+        const uint32 p      = w.point_count++;
+        w.cuts[w.cut_count] = cut_crossing{ gone, p, w.head[kept] };
+        w.head[kept]        = w.cut_count++;
+        w.points[p]         = points[a] + ( points[b] - points[a] ) * ( s[a] / ( s[a] - s[b] ) );
+        return p;
+      }
+
+      // Adds what is left of face f, if it has a corner below the plane.
+      STYX_FORCE_INLINE void hull_cut_face(
+        cut_work &w, const cut_faces &in, const fp64 *s, uint32 f
+      ) {
+        const uint32 b = in.first[f], e = in.first[f + 1];
+        uint32       under = 0, over = 0;
+        for( uint32 k = b; k < e; ++k ) {
+          under += s[in.corners[k]] < 0 ? 1 : 0;
+          over += s[in.corners[k]] > 0 ? 1 : 0;
+        }
+        if( under == 0 ) {
+          return;
+        }
+        uint32 nc = w.corner_count;
+        uint32 u  = in.corners[e - 1];
+        for( uint32 k = b; k < e; ++k ) {
+          const uint32 v = in.corners[k];
+          if( over != 0 && s[u] * s[v] < 0 ) {
+            w.corners[nc++] = hull_cut_edge( w, in.points, s, u, v );
+          }
+          if( s[v] <= 0 ) {
+            w.corners[nc++] = w.to[v];
+          }
+          u = v;
+        }
+        w.corner_count          = nc;
+        w.normals[w.face_count] = in.normals[f];
+        w.source[w.face_count]  = in.source[f];
+        w.first[++w.face_count] = nc;
+      }
+
+      // Per new point: whether it is on the plane.
+      inline const bool *hull_cut_on_plane(
+        const cut_work &w, const cut_faces &in, const fp64 *s, mem::arena_ref scratch
+      ) {
+        bool *r = scratch.push_array_zeroed<bool>( w.point_count );
+        for( uint32 v = 0; v < in.point_count; ++v ) {
+          if( s[v] == 0 ) {
+            r[w.to[v]] = true;
+          }
+        }
+        for( uint32 p = w.point_count - w.cut_count; p < w.point_count; ++p ) {
+          r[p] = true; // made on an edge
+        }
+        return r;
+      }
+
+      // The rim: the edges along the plane that only one kept face has. The new face has them the
+      // other way round.
+      struct cut_rim {
+        uint32 *after; // per new point: the rim's next, or qh_none
+        uint32  count;
+        bool    single; // no point has two
+      };
+
+      inline cut_rim hull_cut_rim(
+        const cut_work &w, const bool *on_plane, mem::arena_ref scratch
+      ) {
+        cut_rim r = { scratch.push_array<uint32>( w.point_count ), 0, true };
+        for( uint32 p = 0; p < w.point_count; ++p ) {
+          r.after[p] = qh_none;
+        }
+        for( uint32 f = 0; f < w.face_count; ++f ) {
+          const uint32 e = w.first[f + 1];
+          uint32       u = w.corners[e - 1];
+          for( uint32 k = w.first[f]; k < e; ++k ) {
+            const uint32 v = w.corners[k];
+            if( on_plane[u] && on_plane[v] ) {
+              if( r.after[v] == u ) {
+                r.after[v] = qh_none;
+                --r.count;
+              } else if( r.after[u] != qh_none ) {
+                r.single = false;
+              } else {
+                r.after[u] = v;
+                ++r.count;
+              }
+            }
+            u = v;
+          }
+        }
+        return r;
+      }
+
+      // Adds the new face along the rim. False, and no face, when the rim isn't one closed loop of
+      // three edges or more.
+      inline bool hull_cut_close(
+        cut_work &w, const cut_rim &rim, const vec3 &normal, uint32 made
+      ) {
+        if( !rim.single || rim.count < 3 ) {
+          return false;
+        }
+        uint32 start = 0;
+        while( rim.after[start] == qh_none ) {
+          ++start;
+        }
+        const uint32 end = w.corner_count + rim.count;
+        uint32       at = start, got = 0;
+        do {
+          ++got;
+          w.corners[end - got] = at;
+          at                   = rim.after[at];
+        } while( at != qh_none && at != start && got < rim.count );
+        if( at != start || got != rim.count ) {
+          return false;
+        }
+        w.corner_count          = end;
+        w.normals[w.face_count] = normal;
+        w.source[w.face_count]  = made;
+        w.first[++w.face_count] = end;
+        return true;
+      }
+
       // The part below the plane. A point within `on` of the plane counts as on it and stays
       // where it is: no piece then gets an edge much shorter than that, and both sides of a plane
       // share the point. A new corner is worked out from its edge's ends in the same order for both
@@ -41947,149 +42212,26 @@ namespace styx {
       inline cut_faces hull_cut_faces(
         const cut_faces &in, const hull_plane &plane, fp64 on, uint32 made, mem::arena_ref scratch
       ) {
-        const vec3   n     = plane.normal;
-        const uint32 nv    = in.point_count;
-        fp64        *s     = scratch.push_array<fp64>( nv );
-        uint32       above = 0, below = 0;
-        fp64         high = 0, low = 0;
-        for( uint32 v = 0; v < nv; ++v ) {
-          const fp64 t = dot( n, in.points[v] ) - plane.offset;
-          s[v]         = fabs( t ) <= on ? 0 : t;
-          above += s[v] > 0 ? 1 : 0;
-          below += s[v] < 0 ? 1 : 0;
-          high = s[v] > high ? s[v] : high;
-          low  = s[v] < low ? s[v] : low;
+        cut_faces nothing  = in;
+        nothing.face_count = 0;
+
+        const cut_sides sides = hull_cut_sides( in, plane, on, scratch );
+        if( sides.above == 0 ) {
+          return in;
         }
-        cut_faces r = in;
-        if( above == 0 ) {
-          return r;
+        if( sides.below == 0 ) {
+          return nothing;
         }
-        r.face_count = 0;
-        if( below == 0 ) {
-          return r;
-        }
-        const uint32  old = in.first[in.face_count], room = nv + old / 2;
-        vec3         *points  = scratch.push_array<vec3>( room );
-        uint32       *first   = scratch.push_array<uint32>( in.face_count + 2 );
-        uint32       *corners = scratch.push_array<uint32>( 2 * old + in.face_count );
-        vec3         *normals = scratch.push_array<vec3>( in.face_count + 1 );
-        uint32       *source  = scratch.push_array<uint32>( in.face_count + 1 );
-        uint32       *to      = scratch.push_array<uint32>( nv );
-        uint32       *head    = scratch.push_array<uint32>( nv );
-        cut_crossing *cuts    = scratch.push_array<cut_crossing>( old / 2 );
-        uint32       *after = scratch.push_array<uint32>( room ); // the rim, on the plane's points
-        uint32        np = 0, nx = 0, nf = 0, nc = 0;
-        for( uint32 v = 0; v < nv; ++v ) {
-          head[v] = qh_none;
-          to[v]   = qh_none;
-          if( s[v] <= 0 ) {
-            to[v]        = np;
-            after[np]    = qh_none;
-            points[np++] = in.points[v];
-          }
-        }
-        const uint32 kept = np;
-        first[0]          = 0;
+        cut_work w = hull_cut_begin( in, sides, scratch );
         for( uint32 f = 0; f < in.face_count; ++f ) {
-          const uint32 b = in.first[f], e = in.first[f + 1];
-          uint32       under = 0, over = 0;
-          for( uint32 k = b; k < e; ++k ) {
-            under += s[in.corners[k]] < 0 ? 1 : 0;
-            over += s[in.corners[k]] > 0 ? 1 : 0;
-          }
-          if( under == 0 ) {
-            continue;
-          }
-          uint32 u = in.corners[e - 1];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 v = in.corners[k];
-            if( over != 0 && s[u] * s[v] < 0 ) {
-              const uint32 a = s[u] < 0 ? u : v, g = s[u] < 0 ? v : u;
-              uint32       c = head[a];
-              while( c != qh_none && cuts[c].gone != g ) {
-                c = cuts[c].next;
-              }
-              if( c == qh_none ) {
-                const uint32 lo = u < v ? u : v, hi = u < v ? v : u;
-                c         = nx++;
-                cuts[c]   = cut_crossing{ g, np, head[a] };
-                head[a]   = c;
-                after[np] = qh_none;
-                points[np++] =
-                  in.points[lo] + ( in.points[hi] - in.points[lo] ) * ( s[lo] / ( s[lo] - s[hi] ) );
-              }
-              corners[nc++] = cuts[c].point;
-            }
-            if( s[v] <= 0 ) {
-              corners[nc++] = to[v];
-            }
-            u = v;
-          }
-          normals[nf] = in.normals[f];
-          source[nf]  = in.source[f];
-          first[++nf] = nc;
+          hull_cut_face( w, in, sides.s, f );
         }
-        bool *on_plane = scratch.push_array_zeroed<bool>( np );
-        for( uint32 v = 0; v < nv; ++v ) {
-          if( s[v] == 0 ) {
-            on_plane[to[v]] = true;
-          }
+        const bool   *on_plane = hull_cut_on_plane( w, in, sides.s, scratch );
+        const cut_rim rim      = hull_cut_rim( w, on_plane, scratch );
+        if( !hull_cut_close( w, rim, plane.normal, made ) ) {
+          return -sides.low >= sides.high ? in : nothing;
         }
-        for( uint32 p = kept; p < np; ++p ) {
-          on_plane[p] = true;
-        }
-        // The rim: the edges along the plane that only one kept face has. The new face has them the
-        // other way round.
-        uint32 rim = 0, start = qh_none;
-        bool   closed = true;
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 e = first[f + 1];
-          uint32       u = corners[e - 1];
-          for( uint32 k = first[f]; k < e; ++k ) {
-            const uint32 v = corners[k];
-            if( on_plane[u] && on_plane[v] ) {
-              if( after[v] == u ) {
-                after[v] = qh_none;
-                --rim;
-              } else if( after[u] != qh_none ) {
-                closed = false;
-              } else {
-                after[u] = v;
-                ++rim;
-              }
-            }
-            u = v;
-          }
-        }
-        for( uint32 p = 0; p < np && start == qh_none; ++p ) {
-          start = after[p] != qh_none ? p : qh_none;
-        }
-        closed = closed && rim >= 3 && start != qh_none;
-        if( closed ) {
-          uint32 at = start, got = 0;
-          do {
-            ++got;
-            corners[nc + rim - got] = at;
-            at                      = after[at];
-          } while( at != qh_none && at != start && got < rim );
-          closed = at == start && got == rim;
-        }
-        if( !closed ) {
-          r.face_count = -low >= high ? in.face_count : 0;
-          return r;
-        }
-        nc += rim;
-        normals[nf]   = n;
-        source[nf]    = made;
-        first[++nf]   = nc;
-        r.points      = points;
-        r.first       = first;
-        r.corners     = corners;
-        r.normals     = normals;
-        r.source      = source;
-        r.point_count = np;
-        r.face_count  = nf;
-        return r;
+        return { w.points, w.first, w.corners, w.normals, w.source, w.point_count, w.face_count };
       }
     } // namespace helpers
   } // namespace geometric
@@ -42287,6 +42429,147 @@ namespace styx {
         return r;
       }
 
+      // The planes of the form's faces, about its centroid: each through the corner that is
+      // furthest out along the normal.
+      inline hull_plane *hull_form_planes( const hull_form &h, mem::arena_ref scratch ) {
+        hull_plane *planes = scratch.push_array<hull_plane>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            const fp64 d = dot( h.normals[f], hull_form_vertex( h, h.corners[k] ) );
+            o            = d > o ? d : o;
+          }
+          planes[f] = { h.normals[f], o };
+        }
+        return planes;
+      }
+
+      // How many faces and corners the cropped box may have: at least the 6 and 8 it starts with.
+      struct hull_crop_budget {
+        uint32 faces;
+        uint32 corners;
+      };
+
+      inline hull_crop_budget hull_choose_crop_budget(
+        uint32 exact_faces, const quickhull_options &options
+      ) {
+        hull_crop_budget r;
+        r.faces = exact_faces + 6;
+        if( options.face_limit != 0 && options.face_limit < r.faces ) {
+          r.faces = options.face_limit < 6 ? 6 : options.face_limit;
+        }
+        r.corners = 2 * r.faces;
+        if( options.vertex_limit != 0 && options.vertex_limit < r.corners ) {
+          r.corners = options.vertex_limit < 8 ? 8 : options.vertex_limit;
+        }
+        return r;
+      }
+
+      // The box round the form on those axes, about its centroid.
+      struct hull_axis_box {
+        vec3 middle;
+        fp64 half[3];
+        fp64 longest; // its longest side
+      };
+
+      inline hull_axis_box hull_box_on_axes( const hull_form &h, const hull_axes &axes ) {
+        hull_axis_box r;
+        r.middle  = vec3( 0, 0, 0 );
+        r.longest = 0;
+        for( int i = 0; i < 3; ++i ) {
+          fp64 high = -DBL_MAX, low = DBL_MAX;
+          for( uint32 v = 0; v < h.vertex_count; ++v ) {
+            const fp64 d = dot( axes.axis[i], hull_form_vertex( h, v ) );
+            high         = d > high ? d : high;
+            low          = d < low ? d : low;
+          }
+          r.half[i] = 0.5 * ( high - low );
+          r.middle  = r.middle + axes.axis[i] * ( 0.5 * ( high + low ) );
+          r.longest = high - low > r.longest ? high - low : r.longest;
+        }
+        return r;
+      }
+
+      typedef col::heap<uint32, hull_deepest, col::fixed_array<uint32>> hull_plane_heap;
+
+      // The plane that the corners stand furthest beyond, taken off the heap, or qh_none when they
+      // stand beyond none by more than `flat`.
+      //
+      // The heap has the planes by `depth`, how far the corners stood beyond each when last
+      // measured. Cuts only shrink the shape, so a measure is an upper bound: the top is measured
+      // again, and taken when it still stands out at least as far as the next.
+      inline uint32 hull_next_crop(
+        hull_plane_heap &heap, fp64 *depth, const hull_plane *planes, const cut_faces &shape,
+        fp64 flat
+      ) {
+        while( heap.count() > 0 ) {
+          const uint32 top = heap.top();
+          const fp64   d   = hull_crop_depth( planes[top], shape.points, shape.point_count );
+          if( d <= flat ) {
+            heap.pop();
+            continue;
+          }
+          // the next largest bound: the larger of the top's children
+          fp64 next_bound = -DBL_MAX;
+          if( heap.count() > 1 ) {
+            next_bound = depth[heap.items[1]];
+          }
+          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
+            next_bound = depth[heap.items[2]];
+          }
+          if( d >= next_bound ) {
+            heap.pop();
+            return top;
+          }
+          depth[top] = d;
+          heap.settle_top();
+        }
+        return qh_none;
+      }
+
+      struct hull_cropped {
+        cut_faces shape; // in the room
+        bool      full;  // a cut was refused for the budget
+      };
+
+      // Cuts the box by the planes, the one that it stands furthest beyond each time. `flat`: how
+      // far it may stand beyond a plane, `on`: as for hull_cut_faces.
+      inline hull_cropped hull_crop_by_planes(
+        const hull_crop_room &room, cut_faces shape, const hull_plane *planes, uint32 plane_count,
+        const hull_crop_budget &most, fp64 flat, fp64 on, mem::arena_ref scratch
+      ) {
+        fp64           *depth = scratch.push_array<fp64>( plane_count );
+        hull_plane_heap heap(
+          col::fixed_array<uint32>( scratch, plane_count ), hull_deepest{ depth }
+        );
+        for( uint32 f = 0; f < plane_count; ++f ) {
+          const fp64 d = hull_crop_depth( planes[f], shape.points, shape.point_count );
+          if( d > flat ) {
+            depth[f] = d;
+            heap.items.push( f );
+          }
+        }
+        heap.settle();
+        while( shape.face_count < most.faces ) {
+          const uint32 next = hull_next_crop( heap, depth, planes, shape, flat );
+          if( next == qh_none ) {
+            break;
+          }
+          const usize     mark = scratch.pos();
+          const cut_faces cut  = hull_cut_faces( shape, planes[next], on, 6 + next, scratch );
+          if( cut.points != shape.points ) { // else it cuts off less than a proper face
+            const hull_crop_corners left = hull_count_corners( cut, scratch );
+            if( left.count > most.corners ) {
+              scratch.pop( scratch.pos() - mark );
+              return { shape, true };
+            }
+            shape = hull_keep_crop( room, cut, left );
+          }
+          scratch.pop( scratch.pos() - mark );
+        }
+        return { shape, false };
+      }
+
       // Crop (hull_cover_crop, PhysX's default): the box round the input on the exact hull's
       // principal axes, cut each time by the exact hull's plane it stands furthest beyond,
       // until the next cut would take it over the budget or none stands out. In scratch.
@@ -42305,112 +42588,28 @@ namespace styx {
         if( h.dimension != 3 ) {
           return r;
         }
-        const uint32 nf     = h.face_count;
-        hull_plane  *planes = scratch.push_array<hull_plane>( nf ); // about h's centroid
-        for( uint32 f = 0; f < nf; ++f ) {
-          fp64 o = -DBL_MAX;
-          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
-            const uint32 v = h.corners[k];
-            const fp64   d = dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) );
-            o              = d > o ? d : o;
-          }
-          planes[f] = { h.normals[f], o };
-        }
-        // The budgets are for the cropped box: at least the 6 faces and 8 corners it starts with.
-        uint32 most_faces = nf + 6;
-        if( options.face_limit != 0 && options.face_limit < most_faces ) {
-          most_faces = options.face_limit < 6 ? 6 : options.face_limit;
-        }
-        uint32 most_corners = 2 * most_faces;
-        if( options.vertex_limit != 0 && options.vertex_limit < most_corners ) {
-          most_corners = options.vertex_limit < 8 ? 8 : options.vertex_limit;
-        }
-        const hull_axes axes  = hull_principal_axes( h );
-        fp64            scale = 0;
-        fp64            half[3];
-        vec3            middle( 0, 0, 0 );
-        for( int i = 0; i < 3; ++i ) {
-          fp64 hi = -DBL_MAX, lo = DBL_MAX;
-          for( uint32 v = 0; v < h.vertex_count; ++v ) {
-            const fp64 d = dot( axes.axis[i], vec3( h.x[v], h.y[v], h.z[v] ) );
-            hi           = d > hi ? d : hi;
-            lo           = d < lo ? d : lo;
-          }
-          half[i] = 0.5 * ( hi - lo );
-          middle  = middle + axes.axis[i] * ( 0.5 * ( hi + lo ) );
-          scale   = hi - lo > scale ? hi - lo : scale;
-        }
-        const hull_crop_room room  = hull_make_crop_room( most_faces, scratch );
-        cut_faces            shape = hull_crop_box( room, axes.axis, middle, half );
-        // A max-heap of the planes by how far the corners stood beyond each when last
-        // measured. Cuts only shrink the shape, so a measure is an upper bound: the top is
-        // measured again, and taken when it still stands out at least as far as the next.
-        // Below `flat` a plane no longer cuts: the tolerance, as for the lean build (relative to
-        // half the vertices' bounding box diagonal), and rounding.
-        vec3 lo( h.x[0], h.y[0], h.z[0] ), hi = lo;
-        for( uint32 v = 1; v < h.vertex_count; ++v ) {
-          const vec3 p( h.x[v], h.y[v], h.z[v] );
-          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
-          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
-        }
-        const fp64                       within = options.tolerance * 0.5 * len( hi - lo );
-        const fp64                       on     = 1e-12 * scale;
-        const fp64                       flat   = within > on ? within : on;
-        bool                             full   = false; // a cut was refused for the budget
-        fp64                            *depth  = scratch.push_array<fp64>( nf );
-        typedef col::fixed_array<uint32> planes_left;
-        col::heap<uint32, hull_deepest, planes_left> heap(
-          planes_left( scratch, nf ), hull_deepest{ depth }
-        );
-        for( uint32 f = 0; f < nf; ++f ) {
-          const fp64 d = hull_crop_depth( planes[f], shape.points, shape.point_count );
-          if( d > flat ) {
-            depth[f] = d;
-            heap.items.push( f );
-          }
-        }
-        heap.settle();
-        while( shape.face_count < most_faces && heap.count() > 0 ) {
-          const uint32 top = heap.top();
-          const fp64   d   = hull_crop_depth( planes[top], shape.points, shape.point_count );
-          if( d <= flat ) {
-            heap.pop();
-            continue;
-          }
-          // the next largest bound: the larger of the top's children
-          fp64 next_bound = -DBL_MAX;
-          if( heap.count() > 1 ) {
-            next_bound = depth[heap.items[1]];
-          }
-          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
-            next_bound = depth[heap.items[2]];
-          }
-          if( d < next_bound ) {
-            depth[top] = d;
-            heap.settle_top();
-            continue;
-          }
-          heap.pop();
-          const usize     mark = scratch.pos();
-          const cut_faces cut  = hull_cut_faces( shape, planes[top], on, 6 + top, scratch );
-          if( cut.points != shape.points ) { // else it cuts off less than a proper face
-            const hull_crop_corners left = hull_count_corners( cut, scratch );
-            full                         = left.count > most_corners;
-            shape                        = full ? shape : hull_keep_crop( room, cut, left );
-          }
-          scratch.pop( scratch.pos() - mark );
-          if( full ) {
-            break;
-          }
-        }
-        for( uint32 k = 0; k < shape.point_count; ++k ) {
+        const hull_plane      *planes = hull_form_planes( h, scratch );
+        const hull_crop_budget most   = hull_choose_crop_budget( h.face_count, options );
+        const hull_axes        axes   = hull_principal_axes( h );
+        const hull_axis_box    box    = hull_box_on_axes( h, axes );
+        const hull_crop_room   room   = hull_make_crop_room( most.faces, scratch );
+        const cut_faces        start  = hull_crop_box( room, axes.axis, box.middle, box.half );
+        // Below `flat` a plane no longer cuts: the tolerance, as for the lean build, and rounding.
+        const fp64 within = options.tolerance * hull_half_diagonal( h.x, h.y, h.z, h.vertex_count );
+        const fp64 on     = 1e-12 * box.longest;
+        const fp64 flat   = within > on ? within : on;
+
+        const hull_cropped c =
+          hull_crop_by_planes( room, start, planes, h.face_count, most, flat, on, scratch );
+        for( uint32 k = 0; k < c.shape.point_count; ++k ) {
           room.points[k] = h.centroid + room.points[k];
         }
-        r.points         = room.points;
-        r.count          = shape.point_count;
-        r.build_points   = b.build_points;
-        r.exact          = h;
-        r.budget_reached = full || ( options.face_limit != 0 && shape.face_count >= most_faces );
+        r.points       = room.points;
+        r.count        = c.shape.point_count;
+        r.build_points = b.build_points;
+        r.exact        = h;
+        r.budget_reached =
+          c.full || ( options.face_limit != 0 && c.shape.face_count >= most.faces );
         return r;
       }
 
@@ -53270,6 +53469,16 @@ namespace styx {
         return { points, first, corners, normals, source, np, nf };
       }
 
+      // The same faces with their points moved by `by`.
+      inline cut_faces move_faces( cut_faces f, const vec3 &by, mem::arena_ref scratch ) {
+        vec3 *points = scratch.push_array<vec3>( f.point_count );
+        for( uint32 i = 0; i < f.point_count; ++i ) {
+          points[i] = f.points[i] + by;
+        }
+        f.points = points;
+        return f;
+      }
+
       // The columns with `steps` to a quarter, the quarters moved apart to a rectangle's corners.
       inline ring_column *make_columns(
         uint32 steps, fp64 half_x, fp64 half_z, mem::arena_ref scratch
@@ -53292,145 +53501,192 @@ namespace styx {
         return c;
       }
 
+      // A core as a stack of rings round y: half a box or rectangle, the caps' heights and radii,
+      // and the radius when that is the body. An ellipsoid is the unit sphere, stretched by
+      // `scale`: its faces stay flat.
+      struct core_stack {
+        fp64 half_x = 0, half_z = 0, bottom = 0, top = 0, bottom_radius = 0, top_radius = 0;
+        fp64 r = 0;
+        vec3 scale;
+      };
+
+      inline core_stack core_stack_of( const shape_core &core ) {
+        const shape_params &p = core.params;
+        core_stack          s;
+        s.r     = core_is_solid( core ) ? 0 : core.radius;
+        s.scale = vec3( 1, 1, 1 );
+        switch( core.type ) {
+          case shape_segment: {
+            s.bottom = -p.segment.half_length;
+            s.top    = p.segment.half_length;
+          } break;
+          case shape_rectangle: {
+            s.half_x = p.rectangle.half_x;
+            s.half_z = p.rectangle.half_z;
+          } break;
+          case shape_disc: {
+            s.bottom_radius = s.top_radius = p.disc.radius;
+          } break;
+          case shape_ellipse: {
+            s.bottom_radius = s.top_radius =
+              p.ellipse.radius_x > p.ellipse.radius_z ? p.ellipse.radius_x : p.ellipse.radius_z;
+          } break;
+          case shape_box: {
+            s.half_x = p.box.half_x;
+            s.half_z = p.box.half_z;
+            s.bottom = -p.box.half_y;
+            s.top    = p.box.half_y;
+          } break;
+          case shape_ellipsoid: {
+            s.r     = 1;
+            s.scale = vec3( p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z );
+          } break;
+          case shape_cylinder: {
+            s.bottom        = -p.cylinder.half_height;
+            s.top           = p.cylinder.half_height;
+            s.bottom_radius = s.top_radius = p.cylinder.radius;
+          } break;
+          case shape_frustum: {
+            s.bottom        = p.frustum.bottom_y;
+            s.top           = p.frustum.top_y;
+            s.bottom_radius = p.frustum.bottom_radius;
+            s.top_radius    = p.frustum.top_radius;
+          } break;
+          default: {
+          } break;
+        }
+        return s;
+      }
+
+      // The steps to a quarter turn: round y, and over the rounding from a pole to the core's rim,
+      // 0 without one.
+      struct stack_steps {
+        uint32 around;
+        uint32 over;
+      };
+
+      // How many corners the stack gets with them.
+      inline uint32 stack_corners( const core_stack &s, const stack_steps &n ) {
+        const uint32 wide = s.half_x > 0 ? 1 : 0, deep = s.half_z > 0 ? 1 : 0;
+        const uint32 pole = ( 1 + wide ) * ( 1 + deep );
+        const uint32 turn = 4 * n.around + 2 * ( wide + deep );
+        const uint32 ends =
+          ( s.bottom_radius > 0 ? turn : pole ) + ( s.top_radius > 0 ? turn : pole );
+        const uint32 stacked = n.over == 0 ? 0 : 2 * n.over - ( s.bottom == s.top ? 1 : 0 );
+        return ends + stacked * turn;
+      }
+
+      // By the options' max_error, then fewer for max_corners, one at a time, each where it adds
+      // the least error.
+      inline stack_steps choose_stack_steps(
+        const core_stack &s, const shape_cut_options &options
+      ) {
+        const fp64 longest = fmax( s.scale.x, fmax( s.scale.y, s.scale.z ) );
+        const fp64 widest =
+          ( s.bottom_radius > s.top_radius ? s.bottom_radius : s.top_radius ) + s.r;
+        // Over a rounding the errors along and across it add up, so each gets half.
+        const fp64  whole = options.max_error > 0 ? options.max_error / longest : 0.03 * widest;
+        const fp64  error = s.r > 0 ? whole / 2 : whole;
+        stack_steps n;
+        n.around = widest > 0 ? quarter_steps( error / widest ) : 1;
+        n.over   = s.r > 0 ? quarter_steps( error / s.r ) : 0;
+        if( options.max_corners == 0 ) {
+          return n;
+        }
+        while( stack_corners( s, n ) > options.max_corners && ( n.around > 1 || n.over > 1 ) ) {
+          const fp64 a = widest * step_error( n.around - 1 );
+          const fp64 b = s.r * step_error( n.over > 0 ? n.over - 1 : 0 );
+          if( n.over <= 1 || ( n.around > 1 && a <= b ) ) {
+            --n.around;
+          } else {
+            --n.over;
+          }
+        }
+        return n;
+      }
+
+      struct cut_rings {
+        cut_ring *rings; // from the bottom up
+        uint32    count;
+      };
+
+      inline cut_rings make_rings( const core_stack &s, uint32 over, mem::arena_ref scratch ) {
+        cut_rings r;
+        r.count = 2 * over + 2;
+        r.rings = scratch.push_array<cut_ring>( r.count );
+        for( uint32 i = 0; i <= over; ++i ) {
+          // from the pole to the core's rim, below, and the same mirrored above
+          const fp64 a = over > 0 ? 1.5707963267948966 * i / over : 0;
+          const fp64 u = i == over ? 1 : sin( a ), v = i == over ? 0 : cos( a );
+          const fp64 out            = s.r * ( i == 0 && over > 0 ? 0 : u );
+          r.rings[i]                = { s.bottom - s.r * v, s.bottom_radius + out };
+          r.rings[2 * over + 1 - i] = { s.top + s.r * v, s.top_radius + out };
+        }
+        // the two rims are one when the core has no height
+        const cut_ring &below = r.rings[over], &above = r.rings[over + 1];
+        if( below.y == above.y && below.radius == above.radius ) {
+          for( uint32 i = over + 1; i + 1 < r.count; ++i ) {
+            r.rings[i] = r.rings[i + 1];
+          }
+          --r.count;
+        }
+        return r;
+      }
+
+      // The faces of an ellipse with a radius. Its corners go out along the ellipse's own normals,
+      // so the stack's faces would bend: the hull of its corners instead.
+      inline cut_faces ellipse_faces(
+        const core_stack &s, const shape_core &core, const cut_rings &rings,
+        const ring_column *columns, uint32 column_count, mem::arena_ref scratch
+      ) {
+        const uint32 n      = rings.count * column_count;
+        vec3        *points = scratch.push_array<vec3>( n );
+        const vec3   radii( core.params.ellipse.radius_x, 0, core.params.ellipse.radius_z );
+        for( uint32 j = 0; j < rings.count; ++j ) {
+          const cut_ring &ring = rings.rings[j];
+          for( uint32 i = 0; i < column_count; ++i ) {
+            const vec3 d( columns[i].x, 0, columns[i].z );
+            points[j * column_count + i] = ellipsoid_support( radii, d ) +
+                                           d * ( ring.radius - s.top_radius ) +
+                                           vec3( 0, ring.y, 0 );
+          }
+        }
+        const hull_data_placed h =
+          make_hull_data( points, n, scratch, scratch, hull_interior_unknown, 1e-9 );
+        cut_faces f      = move_faces( hull_open( *h.hull, scratch ), h.centroid, scratch );
+        uint32   *source = scratch.push_array<uint32>( f.face_count );
+        for( uint32 i = 0; i < f.face_count; ++i ) {
+          const fp64 y = f.normals[i].y;
+          source[i]    = shape_part_round;
+          if( y > 1 - 1e-9 ) {
+            source[i] = shape_part_y_up;
+          } else if( y < -1 + 1e-9 ) {
+            source[i] = shape_part_y_down;
+          }
+        }
+        f.source = source;
+        return f;
+      }
+
       // The faces of a core, or of the core and its radius when that is the body, moved to
       // `centre`, by the options' max_error and max_corners.
       inline cut_faces core_faces(
         const shape_core &core, const vec3 &centre, const shape_cut_options &options,
         mem::arena_ref scratch
       ) {
-        const shape_params &p = core.params;
-        // half a box or rectangle, the caps' heights and radii, and the radius when it is the body
-        fp64 half_x = 0, half_z = 0, bottom = 0, top = 0, bottom_radius = 0, top_radius = 0;
-        fp64 r = core_is_solid( core ) ? 0 : core.radius;
-        vec3 scale( 1, 1, 1 );
-        switch( core.type ) {
-          case shape_segment: {
-            bottom = -p.segment.half_length;
-            top    = p.segment.half_length;
-          } break;
-          case shape_rectangle: {
-            half_x = p.rectangle.half_x;
-            half_z = p.rectangle.half_z;
-          } break;
-          case shape_disc: {
-            bottom_radius = top_radius = p.disc.radius;
-          } break;
-          case shape_ellipse: {
-            bottom_radius = top_radius =
-              p.ellipse.radius_x > p.ellipse.radius_z ? p.ellipse.radius_x : p.ellipse.radius_z;
-          } break;
-          case shape_box: {
-            half_x = p.box.half_x;
-            half_z = p.box.half_z;
-            bottom = -p.box.half_y;
-            top    = p.box.half_y;
-          } break;
-          case shape_ellipsoid: {
-            // the unit sphere, stretched: its faces stay flat
-            r     = 1;
-            scale = vec3( p.ellipsoid.radius_x, p.ellipsoid.radius_y, p.ellipsoid.radius_z );
-          } break;
-          case shape_cylinder: {
-            bottom        = -p.cylinder.half_height;
-            top           = p.cylinder.half_height;
-            bottom_radius = top_radius = p.cylinder.radius;
-          } break;
-          case shape_frustum: {
-            bottom        = p.frustum.bottom_y;
-            top           = p.frustum.top_y;
-            bottom_radius = p.frustum.bottom_radius;
-            top_radius    = p.frustum.top_radius;
-          } break;
-          default: {
-          } break;
-        }
-        const fp64 longest = fmax( scale.x, fmax( scale.y, scale.z ) );
-        const fp64 widest  = ( bottom_radius > top_radius ? bottom_radius : top_radius ) + r;
-        // Over a rounding the errors along and across it add up, so each gets half.
-        const fp64 whole  = options.max_error > 0 ? options.max_error / longest : 0.03 * widest;
-        const fp64 error  = r > 0 ? whole / 2 : whole;
-        uint32     around = widest > 0 ? quarter_steps( error / widest ) : 1;
-        uint32     over   = r > 0 ? quarter_steps( error / r ) : 0;
-        // Fewer steps for max_corners, one at a time, each where it adds the least error.
-        const uint32 pole = ( half_x > 0 ? 2 : 1 ) * ( half_z > 0 ? 2 : 1 ); // a pole's corners
-        for( ;; ) {
-          const uint32 turn = 4 * around + 2 * ( ( half_x > 0 ? 1 : 0 ) + ( half_z > 0 ? 1 : 0 ) );
-          const uint32 ends =
-            ( bottom_radius > 0 ? turn : pole ) + ( top_radius > 0 ? turn : pole );
-          const uint32 stacked = over == 0 ? 0 : 2 * over - ( bottom == top ? 1 : 0 );
-          const fp64   a       = widest * step_error( around - 1 ),
-                       b       = r * step_error( over > 0 ? over - 1 : 0 );
-          if(
-            options.max_corners == 0 || ends + stacked * turn <= options.max_corners ||
-            ( around <= 1 && over <= 1 )
-          ) {
-            break;
-          }
-          if( over <= 1 || ( around > 1 && a <= b ) ) {
-            --around;
-          } else {
-            --over;
-          }
-        }
-        ring_column *columns = make_columns( around, half_x, half_z, scratch );
-        cut_ring    *rings   = scratch.push_array<cut_ring>( 2 * usize( over ) + 2 );
-        for( uint32 i = 0; i <= over; ++i ) {
-          // from the pole to the core's rim, below, and the same mirrored above
-          const fp64 a = over > 0 ? 1.5707963267948966 * i / over : 0;
-          const fp64 u = i == over ? 1 : sin( a ), v = i == over ? 0 : cos( a );
-          rings[i] = { bottom - r * v, bottom_radius + r * ( i == 0 && over > 0 ? 0 : u ) };
-          rings[2 * over + 1 - i] =
-            { top + r * v, top_radius + r * ( i == 0 && over > 0 ? 0 : u ) };
-        }
-        uint32 ring_count = 2 * over + 2;
-        if( rings[over].y == rings[over + 1].y && rings[over].radius == rings[over + 1].radius ) {
-          for( uint32 i = over + 1; i + 1 < ring_count; ++i ) {
-            rings[i] = rings[i + 1];
-          }
-          --ring_count;
-        }
+        const core_stack   s       = core_stack_of( core );
+        const stack_steps  n       = choose_stack_steps( s, options );
+        const uint32       count   = 4 * ( n.around + 1 );
+        const ring_column *columns = make_columns( n.around, s.half_x, s.half_z, scratch );
+        const cut_rings    rings   = make_rings( s, n.over, scratch );
+        cut_faces          f;
         if( core.type == shape_ellipse ) {
-          // Its corners go out along the ellipse's own normals, so the stack's faces would bend:
-          // the hull of its corners instead.
-          const uint32 n      = ring_count * 4 * ( around + 1 );
-          vec3        *points = scratch.push_array<vec3>( n );
-          const vec3   radii( p.ellipse.radius_x, 0, p.ellipse.radius_z );
-          for( uint32 j = 0; j < ring_count; ++j ) {
-            for( uint32 i = 0; i < 4 * ( around + 1 ); ++i ) {
-              const vec3 d( columns[i].x, 0, columns[i].z );
-              const fp64 out = rings[j].radius - top_radius;
-              points[j * 4 * ( around + 1 ) + i] =
-                ellipsoid_support( radii, d ) + d * out + vec3( 0, rings[j].y, 0 );
-            }
-          }
-          const hull_data_placed h =
-            make_hull_data( points, n, scratch, scratch, hull_interior_unknown, 1e-9 );
-          cut_faces f      = hull_open( *h.hull, scratch );
-          vec3     *moved  = scratch.push_array<vec3>( f.point_count );
-          uint32   *source = scratch.push_array<uint32>( f.face_count );
-          for( uint32 i = 0; i < f.point_count; ++i ) {
-            moved[i] = f.points[i] + h.centroid + centre;
-          }
-          for( uint32 i = 0; i < f.face_count; ++i ) {
-            const fp64 y = f.normals[i].y;
-            source[i]    = shape_part_round;
-            if( y > 1 - 1e-9 ) {
-              source[i] = shape_part_y_up;
-            } else if( y < -1 + 1e-9 ) {
-              source[i] = shape_part_y_down;
-            }
-          }
-          f.points = moved;
-          f.source = source;
-          return f;
+          f = ellipse_faces( s, core, rings, columns, count, scratch );
+        } else {
+          f = ring_faces( rings.rings, rings.count, columns, count, s.scale, scratch );
         }
-        cut_faces f = ring_faces( rings, ring_count, columns, 4 * ( around + 1 ), scale, scratch );
         if( centre.x != 0 || centre.y != 0 || centre.z != 0 ) {
-          vec3 *moved = scratch.push_array<vec3>( f.point_count );
-          for( uint32 i = 0; i < f.point_count; ++i ) {
-            moved[i] = f.points[i] + centre;
-          }
-          f.points = moved;
+          f = move_faces( f, centre, scratch );
         }
         return f;
       }

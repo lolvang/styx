@@ -194,6 +194,147 @@ namespace styx {
         return r;
       }
 
+      // The planes of the form's faces, about its centroid: each through the corner that is
+      // furthest out along the normal.
+      inline hull_plane *hull_form_planes( const hull_form &h, mem::arena_ref scratch ) {
+        hull_plane *planes = scratch.push_array<hull_plane>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          fp64 o = -DBL_MAX;
+          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
+            const fp64 d = dot( h.normals[f], hull_form_vertex( h, h.corners[k] ) );
+            o            = d > o ? d : o;
+          }
+          planes[f] = { h.normals[f], o };
+        }
+        return planes;
+      }
+
+      // How many faces and corners the cropped box may have: at least the 6 and 8 it starts with.
+      struct hull_crop_budget {
+        uint32 faces;
+        uint32 corners;
+      };
+
+      inline hull_crop_budget hull_choose_crop_budget(
+        uint32 exact_faces, const quickhull_options &options
+      ) {
+        hull_crop_budget r;
+        r.faces = exact_faces + 6;
+        if( options.face_limit != 0 && options.face_limit < r.faces ) {
+          r.faces = options.face_limit < 6 ? 6 : options.face_limit;
+        }
+        r.corners = 2 * r.faces;
+        if( options.vertex_limit != 0 && options.vertex_limit < r.corners ) {
+          r.corners = options.vertex_limit < 8 ? 8 : options.vertex_limit;
+        }
+        return r;
+      }
+
+      // The box round the form on those axes, about its centroid.
+      struct hull_axis_box {
+        vec3 middle;
+        fp64 half[3];
+        fp64 longest; // its longest side
+      };
+
+      inline hull_axis_box hull_box_on_axes( const hull_form &h, const hull_axes &axes ) {
+        hull_axis_box r;
+        r.middle  = vec3( 0, 0, 0 );
+        r.longest = 0;
+        for( int i = 0; i < 3; ++i ) {
+          fp64 high = -DBL_MAX, low = DBL_MAX;
+          for( uint32 v = 0; v < h.vertex_count; ++v ) {
+            const fp64 d = dot( axes.axis[i], hull_form_vertex( h, v ) );
+            high         = d > high ? d : high;
+            low          = d < low ? d : low;
+          }
+          r.half[i] = 0.5 * ( high - low );
+          r.middle  = r.middle + axes.axis[i] * ( 0.5 * ( high + low ) );
+          r.longest = high - low > r.longest ? high - low : r.longest;
+        }
+        return r;
+      }
+
+      typedef col::heap<uint32, hull_deepest, col::fixed_array<uint32>> hull_plane_heap;
+
+      // The plane that the corners stand furthest beyond, taken off the heap, or qh_none when they
+      // stand beyond none by more than `flat`.
+      //
+      // The heap has the planes by `depth`, how far the corners stood beyond each when last
+      // measured. Cuts only shrink the shape, so a measure is an upper bound: the top is measured
+      // again, and taken when it still stands out at least as far as the next.
+      inline uint32 hull_next_crop(
+        hull_plane_heap &heap, fp64 *depth, const hull_plane *planes, const cut_faces &shape,
+        fp64 flat
+      ) {
+        while( heap.count() > 0 ) {
+          const uint32 top = heap.top();
+          const fp64   d   = hull_crop_depth( planes[top], shape.points, shape.point_count );
+          if( d <= flat ) {
+            heap.pop();
+            continue;
+          }
+          // the next largest bound: the larger of the top's children
+          fp64 next_bound = -DBL_MAX;
+          if( heap.count() > 1 ) {
+            next_bound = depth[heap.items[1]];
+          }
+          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
+            next_bound = depth[heap.items[2]];
+          }
+          if( d >= next_bound ) {
+            heap.pop();
+            return top;
+          }
+          depth[top] = d;
+          heap.settle_top();
+        }
+        return qh_none;
+      }
+
+      struct hull_cropped {
+        cut_faces shape; // in the room
+        bool      full;  // a cut was refused for the budget
+      };
+
+      // Cuts the box by the planes, the one that it stands furthest beyond each time. `flat`: how
+      // far it may stand beyond a plane, `on`: as for hull_cut_faces.
+      inline hull_cropped hull_crop_by_planes(
+        const hull_crop_room &room, cut_faces shape, const hull_plane *planes, uint32 plane_count,
+        const hull_crop_budget &most, fp64 flat, fp64 on, mem::arena_ref scratch
+      ) {
+        fp64           *depth = scratch.push_array<fp64>( plane_count );
+        hull_plane_heap heap(
+          col::fixed_array<uint32>( scratch, plane_count ), hull_deepest{ depth }
+        );
+        for( uint32 f = 0; f < plane_count; ++f ) {
+          const fp64 d = hull_crop_depth( planes[f], shape.points, shape.point_count );
+          if( d > flat ) {
+            depth[f] = d;
+            heap.items.push( f );
+          }
+        }
+        heap.settle();
+        while( shape.face_count < most.faces ) {
+          const uint32 next = hull_next_crop( heap, depth, planes, shape, flat );
+          if( next == qh_none ) {
+            break;
+          }
+          const usize     mark = scratch.pos();
+          const cut_faces cut  = hull_cut_faces( shape, planes[next], on, 6 + next, scratch );
+          if( cut.points != shape.points ) { // else it cuts off less than a proper face
+            const hull_crop_corners left = hull_count_corners( cut, scratch );
+            if( left.count > most.corners ) {
+              scratch.pop( scratch.pos() - mark );
+              return { shape, true };
+            }
+            shape = hull_keep_crop( room, cut, left );
+          }
+          scratch.pop( scratch.pos() - mark );
+        }
+        return { shape, false };
+      }
+
       // Crop (hull_cover_crop, PhysX's default): the box round the input on the exact hull's
       // principal axes, cut each time by the exact hull's plane it stands furthest beyond,
       // until the next cut would take it over the budget or none stands out. In scratch.
@@ -212,112 +353,28 @@ namespace styx {
         if( h.dimension != 3 ) {
           return r;
         }
-        const uint32 nf     = h.face_count;
-        hull_plane  *planes = scratch.push_array<hull_plane>( nf ); // about h's centroid
-        for( uint32 f = 0; f < nf; ++f ) {
-          fp64 o = -DBL_MAX;
-          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
-            const uint32 v = h.corners[k];
-            const fp64   d = dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) );
-            o              = d > o ? d : o;
-          }
-          planes[f] = { h.normals[f], o };
-        }
-        // The budgets are for the cropped box: at least the 6 faces and 8 corners it starts with.
-        uint32 most_faces = nf + 6;
-        if( options.face_limit != 0 && options.face_limit < most_faces ) {
-          most_faces = options.face_limit < 6 ? 6 : options.face_limit;
-        }
-        uint32 most_corners = 2 * most_faces;
-        if( options.vertex_limit != 0 && options.vertex_limit < most_corners ) {
-          most_corners = options.vertex_limit < 8 ? 8 : options.vertex_limit;
-        }
-        const hull_axes axes  = hull_principal_axes( h );
-        fp64            scale = 0;
-        fp64            half[3];
-        vec3            middle( 0, 0, 0 );
-        for( int i = 0; i < 3; ++i ) {
-          fp64 hi = -DBL_MAX, lo = DBL_MAX;
-          for( uint32 v = 0; v < h.vertex_count; ++v ) {
-            const fp64 d = dot( axes.axis[i], vec3( h.x[v], h.y[v], h.z[v] ) );
-            hi           = d > hi ? d : hi;
-            lo           = d < lo ? d : lo;
-          }
-          half[i] = 0.5 * ( hi - lo );
-          middle  = middle + axes.axis[i] * ( 0.5 * ( hi + lo ) );
-          scale   = hi - lo > scale ? hi - lo : scale;
-        }
-        const hull_crop_room room  = hull_make_crop_room( most_faces, scratch );
-        cut_faces            shape = hull_crop_box( room, axes.axis, middle, half );
-        // A max-heap of the planes by how far the corners stood beyond each when last
-        // measured. Cuts only shrink the shape, so a measure is an upper bound: the top is
-        // measured again, and taken when it still stands out at least as far as the next.
-        // Below `flat` a plane no longer cuts: the tolerance, as for the lean build (relative to
-        // half the vertices' bounding box diagonal), and rounding.
-        vec3 lo( h.x[0], h.y[0], h.z[0] ), hi = lo;
-        for( uint32 v = 1; v < h.vertex_count; ++v ) {
-          const vec3 p( h.x[v], h.y[v], h.z[v] );
-          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
-          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
-        }
-        const fp64                       within = options.tolerance * 0.5 * len( hi - lo );
-        const fp64                       on     = 1e-12 * scale;
-        const fp64                       flat   = within > on ? within : on;
-        bool                             full   = false; // a cut was refused for the budget
-        fp64                            *depth  = scratch.push_array<fp64>( nf );
-        typedef col::fixed_array<uint32> planes_left;
-        col::heap<uint32, hull_deepest, planes_left> heap(
-          planes_left( scratch, nf ), hull_deepest{ depth }
-        );
-        for( uint32 f = 0; f < nf; ++f ) {
-          const fp64 d = hull_crop_depth( planes[f], shape.points, shape.point_count );
-          if( d > flat ) {
-            depth[f] = d;
-            heap.items.push( f );
-          }
-        }
-        heap.settle();
-        while( shape.face_count < most_faces && heap.count() > 0 ) {
-          const uint32 top = heap.top();
-          const fp64   d   = hull_crop_depth( planes[top], shape.points, shape.point_count );
-          if( d <= flat ) {
-            heap.pop();
-            continue;
-          }
-          // the next largest bound: the larger of the top's children
-          fp64 next_bound = -DBL_MAX;
-          if( heap.count() > 1 ) {
-            next_bound = depth[heap.items[1]];
-          }
-          if( heap.count() > 2 && depth[heap.items[2]] > next_bound ) {
-            next_bound = depth[heap.items[2]];
-          }
-          if( d < next_bound ) {
-            depth[top] = d;
-            heap.settle_top();
-            continue;
-          }
-          heap.pop();
-          const usize     mark = scratch.pos();
-          const cut_faces cut  = hull_cut_faces( shape, planes[top], on, 6 + top, scratch );
-          if( cut.points != shape.points ) { // else it cuts off less than a proper face
-            const hull_crop_corners left = hull_count_corners( cut, scratch );
-            full                         = left.count > most_corners;
-            shape                        = full ? shape : hull_keep_crop( room, cut, left );
-          }
-          scratch.pop( scratch.pos() - mark );
-          if( full ) {
-            break;
-          }
-        }
-        for( uint32 k = 0; k < shape.point_count; ++k ) {
+        const hull_plane      *planes = hull_form_planes( h, scratch );
+        const hull_crop_budget most   = hull_choose_crop_budget( h.face_count, options );
+        const hull_axes        axes   = hull_principal_axes( h );
+        const hull_axis_box    box    = hull_box_on_axes( h, axes );
+        const hull_crop_room   room   = hull_make_crop_room( most.faces, scratch );
+        const cut_faces        start  = hull_crop_box( room, axes.axis, box.middle, box.half );
+        // Below `flat` a plane no longer cuts: the tolerance, as for the lean build, and rounding.
+        const fp64 within = options.tolerance * hull_half_diagonal( h.x, h.y, h.z, h.vertex_count );
+        const fp64 on     = 1e-12 * box.longest;
+        const fp64 flat   = within > on ? within : on;
+
+        const hull_cropped c =
+          hull_crop_by_planes( room, start, planes, h.face_count, most, flat, on, scratch );
+        for( uint32 k = 0; k < c.shape.point_count; ++k ) {
           room.points[k] = h.centroid + room.points[k];
         }
-        r.points         = room.points;
-        r.count          = shape.point_count;
-        r.build_points   = b.build_points;
-        r.exact          = h;
-        r.budget_reached = full || ( options.face_limit != 0 && shape.face_count >= most_faces );
+        r.points       = room.points;
+        r.count        = c.shape.point_count;
+        r.build_points = b.build_points;
+        r.exact        = h;
+        r.budget_reached =
+          c.full || ( options.face_limit != 0 && c.shape.face_count >= most.faces );
         return r;
       }
 

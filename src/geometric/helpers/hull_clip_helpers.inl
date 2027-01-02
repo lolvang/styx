@@ -26,6 +26,205 @@ namespace styx {
         uint32 next;
       };
 
+      // Which side of a plane a hull's points are on.
+      struct cut_sides {
+        fp64  *s;            // per point: how far above the plane, 0 when on it
+        uint32 above, below; // points
+        fp64   high, low;    // the furthest above and below, 0 without any
+      };
+
+      inline cut_sides hull_cut_sides(
+        const cut_faces &in, const hull_plane &plane, fp64 on, mem::arena_ref scratch
+      ) {
+        cut_sides r = { scratch.push_array<fp64>( in.point_count ), 0, 0, 0, 0 };
+        for( uint32 v = 0; v < in.point_count; ++v ) {
+          const fp64 t = dot( plane.normal, in.points[v] ) - plane.offset;
+          const fp64 s = fabs( t ) <= on ? 0 : t;
+          r.s[v]       = s;
+          r.above += s > 0 ? 1 : 0;
+          r.below += s < 0 ? 1 : 0;
+          r.high = s > r.high ? s : r.high;
+          r.low  = s < r.low ? s : r.low;
+        }
+        return r;
+      }
+
+      // The part below a plane while it is made. The points that stay come first, then those made
+      // on the crossed edges.
+      struct cut_work {
+        vec3         *points;
+        uint32       *first;
+        uint32       *corners;
+        vec3         *normals;
+        uint32       *source;
+        uint32       *to;   // per old point: its new number, or qh_none above the plane
+        uint32       *head; // per old point: the last crossing on its edges, or qh_none
+        cut_crossing *cuts;
+        uint32        point_count, cut_count, face_count, corner_count;
+      };
+
+      // With the points that are on the plane or below it.
+      inline cut_work hull_cut_begin(
+        const cut_faces &in, const cut_sides &sides, mem::arena_ref scratch
+      ) {
+        const uint32 nv = in.point_count, old = in.first[in.face_count];
+        cut_work     w;
+        w.points       = scratch.push_array<vec3>( nv + old / 2 );
+        w.first        = scratch.push_array<uint32>( in.face_count + 2 );
+        w.corners      = scratch.push_array<uint32>( 2 * old + in.face_count );
+        w.normals      = scratch.push_array<vec3>( in.face_count + 1 );
+        w.source       = scratch.push_array<uint32>( in.face_count + 1 );
+        w.to           = scratch.push_array<uint32>( nv );
+        w.head         = scratch.push_array<uint32>( nv );
+        w.cuts         = scratch.push_array<cut_crossing>( old / 2 );
+        w.point_count  = 0;
+        w.cut_count    = 0;
+        w.face_count   = 0;
+        w.corner_count = 0;
+        w.first[0]     = 0;
+        for( uint32 v = 0; v < nv; ++v ) {
+          w.head[v] = qh_none;
+          w.to[v]   = qh_none;
+          if( sides.s[v] <= 0 ) {
+            w.to[v]                   = w.point_count;
+            w.points[w.point_count++] = in.points[v];
+          }
+        }
+        return w;
+      }
+
+      // The point where the edge between u and v crosses the plane, made when the first of its two
+      // faces asks for it.
+      inline uint32 hull_cut_edge(
+        cut_work &w, const vec3 *points, const fp64 *s, uint32 u, uint32 v
+      ) {
+        const uint32 kept = s[u] < 0 ? u : v, gone = s[u] < 0 ? v : u;
+        for( uint32 c = w.head[kept]; c != qh_none; c = w.cuts[c].next ) {
+          if( w.cuts[c].gone == gone ) {
+            return w.cuts[c].point;
+          }
+        }
+        const uint32 a = u < v ? u : v, b = u < v ? v : u;
+        const uint32 p      = w.point_count++;
+        w.cuts[w.cut_count] = cut_crossing{ gone, p, w.head[kept] };
+        w.head[kept]        = w.cut_count++;
+        w.points[p]         = points[a] + ( points[b] - points[a] ) * ( s[a] / ( s[a] - s[b] ) );
+        return p;
+      }
+
+      // Adds what is left of face f, if it has a corner below the plane.
+      STYX_FORCE_INLINE void hull_cut_face(
+        cut_work &w, const cut_faces &in, const fp64 *s, uint32 f
+      ) {
+        const uint32 b = in.first[f], e = in.first[f + 1];
+        uint32       under = 0, over = 0;
+        for( uint32 k = b; k < e; ++k ) {
+          under += s[in.corners[k]] < 0 ? 1 : 0;
+          over += s[in.corners[k]] > 0 ? 1 : 0;
+        }
+        if( under == 0 ) {
+          return;
+        }
+        uint32 nc = w.corner_count;
+        uint32 u  = in.corners[e - 1];
+        for( uint32 k = b; k < e; ++k ) {
+          const uint32 v = in.corners[k];
+          if( over != 0 && s[u] * s[v] < 0 ) {
+            w.corners[nc++] = hull_cut_edge( w, in.points, s, u, v );
+          }
+          if( s[v] <= 0 ) {
+            w.corners[nc++] = w.to[v];
+          }
+          u = v;
+        }
+        w.corner_count          = nc;
+        w.normals[w.face_count] = in.normals[f];
+        w.source[w.face_count]  = in.source[f];
+        w.first[++w.face_count] = nc;
+      }
+
+      // Per new point: whether it is on the plane.
+      inline const bool *hull_cut_on_plane(
+        const cut_work &w, const cut_faces &in, const fp64 *s, mem::arena_ref scratch
+      ) {
+        bool *r = scratch.push_array_zeroed<bool>( w.point_count );
+        for( uint32 v = 0; v < in.point_count; ++v ) {
+          if( s[v] == 0 ) {
+            r[w.to[v]] = true;
+          }
+        }
+        for( uint32 p = w.point_count - w.cut_count; p < w.point_count; ++p ) {
+          r[p] = true; // made on an edge
+        }
+        return r;
+      }
+
+      // The rim: the edges along the plane that only one kept face has. The new face has them the
+      // other way round.
+      struct cut_rim {
+        uint32 *after; // per new point: the rim's next, or qh_none
+        uint32  count;
+        bool    single; // no point has two
+      };
+
+      inline cut_rim hull_cut_rim(
+        const cut_work &w, const bool *on_plane, mem::arena_ref scratch
+      ) {
+        cut_rim r = { scratch.push_array<uint32>( w.point_count ), 0, true };
+        for( uint32 p = 0; p < w.point_count; ++p ) {
+          r.after[p] = qh_none;
+        }
+        for( uint32 f = 0; f < w.face_count; ++f ) {
+          const uint32 e = w.first[f + 1];
+          uint32       u = w.corners[e - 1];
+          for( uint32 k = w.first[f]; k < e; ++k ) {
+            const uint32 v = w.corners[k];
+            if( on_plane[u] && on_plane[v] ) {
+              if( r.after[v] == u ) {
+                r.after[v] = qh_none;
+                --r.count;
+              } else if( r.after[u] != qh_none ) {
+                r.single = false;
+              } else {
+                r.after[u] = v;
+                ++r.count;
+              }
+            }
+            u = v;
+          }
+        }
+        return r;
+      }
+
+      // Adds the new face along the rim. False, and no face, when the rim isn't one closed loop of
+      // three edges or more.
+      inline bool hull_cut_close(
+        cut_work &w, const cut_rim &rim, const vec3 &normal, uint32 made
+      ) {
+        if( !rim.single || rim.count < 3 ) {
+          return false;
+        }
+        uint32 start = 0;
+        while( rim.after[start] == qh_none ) {
+          ++start;
+        }
+        const uint32 end = w.corner_count + rim.count;
+        uint32       at = start, got = 0;
+        do {
+          ++got;
+          w.corners[end - got] = at;
+          at                   = rim.after[at];
+        } while( at != qh_none && at != start && got < rim.count );
+        if( at != start || got != rim.count ) {
+          return false;
+        }
+        w.corner_count          = end;
+        w.normals[w.face_count] = normal;
+        w.source[w.face_count]  = made;
+        w.first[++w.face_count] = end;
+        return true;
+      }
+
       // The part below the plane. A point within `on` of the plane counts as on it and stays
       // where it is: no piece then gets an edge much shorter than that, and both sides of a plane
       // share the point. A new corner is worked out from its edge's ends in the same order for both
@@ -37,149 +236,26 @@ namespace styx {
       inline cut_faces hull_cut_faces(
         const cut_faces &in, const hull_plane &plane, fp64 on, uint32 made, mem::arena_ref scratch
       ) {
-        const vec3   n     = plane.normal;
-        const uint32 nv    = in.point_count;
-        fp64        *s     = scratch.push_array<fp64>( nv );
-        uint32       above = 0, below = 0;
-        fp64         high = 0, low = 0;
-        for( uint32 v = 0; v < nv; ++v ) {
-          const fp64 t = dot( n, in.points[v] ) - plane.offset;
-          s[v]         = fabs( t ) <= on ? 0 : t;
-          above += s[v] > 0 ? 1 : 0;
-          below += s[v] < 0 ? 1 : 0;
-          high = s[v] > high ? s[v] : high;
-          low  = s[v] < low ? s[v] : low;
+        cut_faces nothing  = in;
+        nothing.face_count = 0;
+
+        const cut_sides sides = hull_cut_sides( in, plane, on, scratch );
+        if( sides.above == 0 ) {
+          return in;
         }
-        cut_faces r = in;
-        if( above == 0 ) {
-          return r;
+        if( sides.below == 0 ) {
+          return nothing;
         }
-        r.face_count = 0;
-        if( below == 0 ) {
-          return r;
-        }
-        const uint32  old = in.first[in.face_count], room = nv + old / 2;
-        vec3         *points  = scratch.push_array<vec3>( room );
-        uint32       *first   = scratch.push_array<uint32>( in.face_count + 2 );
-        uint32       *corners = scratch.push_array<uint32>( 2 * old + in.face_count );
-        vec3         *normals = scratch.push_array<vec3>( in.face_count + 1 );
-        uint32       *source  = scratch.push_array<uint32>( in.face_count + 1 );
-        uint32       *to      = scratch.push_array<uint32>( nv );
-        uint32       *head    = scratch.push_array<uint32>( nv );
-        cut_crossing *cuts    = scratch.push_array<cut_crossing>( old / 2 );
-        uint32       *after = scratch.push_array<uint32>( room ); // the rim, on the plane's points
-        uint32        np = 0, nx = 0, nf = 0, nc = 0;
-        for( uint32 v = 0; v < nv; ++v ) {
-          head[v] = qh_none;
-          to[v]   = qh_none;
-          if( s[v] <= 0 ) {
-            to[v]        = np;
-            after[np]    = qh_none;
-            points[np++] = in.points[v];
-          }
-        }
-        const uint32 kept = np;
-        first[0]          = 0;
+        cut_work w = hull_cut_begin( in, sides, scratch );
         for( uint32 f = 0; f < in.face_count; ++f ) {
-          const uint32 b = in.first[f], e = in.first[f + 1];
-          uint32       under = 0, over = 0;
-          for( uint32 k = b; k < e; ++k ) {
-            under += s[in.corners[k]] < 0 ? 1 : 0;
-            over += s[in.corners[k]] > 0 ? 1 : 0;
-          }
-          if( under == 0 ) {
-            continue;
-          }
-          uint32 u = in.corners[e - 1];
-          for( uint32 k = b; k < e; ++k ) {
-            const uint32 v = in.corners[k];
-            if( over != 0 && s[u] * s[v] < 0 ) {
-              const uint32 a = s[u] < 0 ? u : v, g = s[u] < 0 ? v : u;
-              uint32       c = head[a];
-              while( c != qh_none && cuts[c].gone != g ) {
-                c = cuts[c].next;
-              }
-              if( c == qh_none ) {
-                const uint32 lo = u < v ? u : v, hi = u < v ? v : u;
-                c         = nx++;
-                cuts[c]   = cut_crossing{ g, np, head[a] };
-                head[a]   = c;
-                after[np] = qh_none;
-                points[np++] =
-                  in.points[lo] + ( in.points[hi] - in.points[lo] ) * ( s[lo] / ( s[lo] - s[hi] ) );
-              }
-              corners[nc++] = cuts[c].point;
-            }
-            if( s[v] <= 0 ) {
-              corners[nc++] = to[v];
-            }
-            u = v;
-          }
-          normals[nf] = in.normals[f];
-          source[nf]  = in.source[f];
-          first[++nf] = nc;
+          hull_cut_face( w, in, sides.s, f );
         }
-        bool *on_plane = scratch.push_array_zeroed<bool>( np );
-        for( uint32 v = 0; v < nv; ++v ) {
-          if( s[v] == 0 ) {
-            on_plane[to[v]] = true;
-          }
+        const bool   *on_plane = hull_cut_on_plane( w, in, sides.s, scratch );
+        const cut_rim rim      = hull_cut_rim( w, on_plane, scratch );
+        if( !hull_cut_close( w, rim, plane.normal, made ) ) {
+          return -sides.low >= sides.high ? in : nothing;
         }
-        for( uint32 p = kept; p < np; ++p ) {
-          on_plane[p] = true;
-        }
-        // The rim: the edges along the plane that only one kept face has. The new face has them the
-        // other way round.
-        uint32 rim = 0, start = qh_none;
-        bool   closed = true;
-        for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 e = first[f + 1];
-          uint32       u = corners[e - 1];
-          for( uint32 k = first[f]; k < e; ++k ) {
-            const uint32 v = corners[k];
-            if( on_plane[u] && on_plane[v] ) {
-              if( after[v] == u ) {
-                after[v] = qh_none;
-                --rim;
-              } else if( after[u] != qh_none ) {
-                closed = false;
-              } else {
-                after[u] = v;
-                ++rim;
-              }
-            }
-            u = v;
-          }
-        }
-        for( uint32 p = 0; p < np && start == qh_none; ++p ) {
-          start = after[p] != qh_none ? p : qh_none;
-        }
-        closed = closed && rim >= 3 && start != qh_none;
-        if( closed ) {
-          uint32 at = start, got = 0;
-          do {
-            ++got;
-            corners[nc + rim - got] = at;
-            at                      = after[at];
-          } while( at != qh_none && at != start && got < rim );
-          closed = at == start && got == rim;
-        }
-        if( !closed ) {
-          r.face_count = -low >= high ? in.face_count : 0;
-          return r;
-        }
-        nc += rim;
-        normals[nf]   = n;
-        source[nf]    = made;
-        first[++nf]   = nc;
-        r.points      = points;
-        r.first       = first;
-        r.corners     = corners;
-        r.normals     = normals;
-        r.source      = source;
-        r.point_count = np;
-        r.face_count  = nf;
-        return r;
+        return { w.points, w.first, w.corners, w.normals, w.source, w.point_count, w.face_count };
       }
     } // namespace helpers
   } // namespace geometric
