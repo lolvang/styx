@@ -12,7 +12,6 @@
 
 namespace styx {
 
-
   inline vec2f::vec2f( fp32 x, fp32 y ) {
     this->x = x;
     this->y = y;
@@ -82,18 +81,9 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f vec2f::to128() const { return *this; }
   inline vec_union   vec2f::to256d() const { return helpers::make_vec_union( x, y, 0, 0 ); }
 
-  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
-
   inline bool operator==( const vec2f &a, const vec2f &b ) { return a.x == b.x && a.y == b.y; }
-
-  inline bool operator!=( const vec2f &a, const vec2f &b ) { return !( a == b ); }
-
-  inline bool close( const vec2f &a, const vec2f &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y );
-  }
 
   inline vec2f operator-( const vec2f &v ) { return vec2f( -v.x, -v.y ); }
 
@@ -128,8 +118,6 @@ namespace styx {
   }
 
   inline fp32 len( const vec2f &a ) { return sqrtf( dot( a, a ) ); }
-
-  inline fp32 len_sqr( const vec2f &a ) { return dot( a, a ); }
 
   inline vec2f norm( const vec2f &a ) {
     vec2f r;

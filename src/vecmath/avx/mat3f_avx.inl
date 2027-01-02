@@ -96,36 +96,12 @@ namespace styx {
     return *this;
   }
 
-  inline vec3f mat3f::operator()( uint32 n ) const { return *( (const vec3f *)&_r[n] ); }
-
-  inline void mat3f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
-  inline fp32 mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat3f mat3f::identity() {
-    return avx::m3f_result( _mm256_setr_ps( 1, 0, 0, 0, 0, 1, 0, 0 ), _mm_setr_ps( 0, 0, 1, 0 ) );
-  }
-
   // All four lanes of every row, as the scalar version (w is +0 in both); NaN compares unequal.
   inline bool operator==( const mat3f &a, const mat3f &b ) {
     __m128 e0 = _mm_cmpeq_ps( a._r[0].s, b._r[0].s );
     __m128 e1 = _mm_cmpeq_ps( a._r[1].s, b._r[1].s );
     __m128 e2 = _mm_cmpeq_ps( a._r[2].s, b._r[2].s );
     return _mm_movemask_ps( _mm_and_ps( _mm_and_ps( e0, e1 ), e2 ) ) == 0xF;
-  }
-
-  inline bool operator!=( const mat3f &a, const mat3f &b ) {
-    __m128 n0 = _mm_cmpneq_ps( a._r[0].s, b._r[0].s );
-    __m128 n1 = _mm_cmpneq_ps( a._r[1].s, b._r[1].s );
-    __m128 n2 = _mm_cmpneq_ps( a._r[2].s, b._r[2].s );
-    return _mm_movemask_ps( _mm_or_ps( _mm_or_ps( n0, n1 ), n2 ) ) != 0;
-  }
-
-  inline bool close( const mat3f &a, const mat3f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
   }
 
   // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x, y and z only: w stays +0.
@@ -210,8 +186,6 @@ namespace styx {
     avx::mat3f_regs r = avx::m3f_mul( avx::m3f_load( m ), avx::m3f_set1( v ) );
     return avx::m3f_result( avx::m3f_and( r, avx::m3f_mask_xyz_regs() ) );
   }
-
-  inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
 
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     avx::mat3f_regs r = avx::m3f_div( avx::m3f_load( m ), avx::m3f_set1( s ) );

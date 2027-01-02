@@ -384,6 +384,7 @@ namespace styx {
 #include "scalar/vec4_double.inl"
 #endif
 
+#include "common.inl"
 #include "conversions.inl"
 #include "rotations.inl"
 

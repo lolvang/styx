@@ -54,23 +54,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f vec3f::to128() const { return *this; }
   inline vec_union   vec3f::to256d() const { return helpers::cvt_vec_union( s ); }
-
-  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3f &a, const vec3f &b ) {
     __m128 t = _mm_cmpeq_ps( a.s, b.s );
     return ( ( ( _mm_movemask_ps( t ) & 7 ) == 7 ) != 0 );
-  }
-
-  inline bool operator!=( const vec3f &a, const vec3f &b ) {
-    __m128 t = _mm_cmpeq_ps( a.s, b.s );
-    return ( ( ( _mm_movemask_ps( t ) & 7 ) != 7 ) != 0 );
-  }
-
-  inline bool close( const vec3f &a, const vec3f &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
   namespace avx {
@@ -149,7 +137,6 @@ namespace styx {
   inline fp32 len( const vec3f &a ) {
     return _mm_cvtss_f32( _mm_sqrt_ss( helpers::dot3_ss( a.s, a.s ) ) );
   }
-  inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
 #if !defined( VECMATH_HAS_FMA )
     // dpps puts the sum in every lane, so no broadcast; here it is faster than dot3_ss with one

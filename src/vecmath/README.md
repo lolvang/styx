@@ -321,6 +321,7 @@ FMA (6-7% faster without).
 | `vecmath.h` | the header to include: shared definitions, the speed options, and the includes that pick each type's code for the level |
 | `level.h` | the CPU level selection and the `VECMATH_HAS_...` instruction sets |
 | `vec2.h` ... `mat4f.h` | the types' declarations, one header per type |
+| `common.inl` | what needs nothing of the level: element access, `close`, `!=`, the identities and the rotations `quat` and `quatf` make |
 | `conversions.inl` | the explicit conversions every level shares (from the float storage, between the matrix precisions, and from quaternions to matrices) |
 | `rotations.inl` | operations on `vec3`, `quat` and `quatf` that every level shares, such as `rotation_step` |
 | `sincos.inl` | `sin_cos`, shared by every level |

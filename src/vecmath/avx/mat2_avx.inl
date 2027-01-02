@@ -71,23 +71,9 @@ namespace styx {
     return r;
   }
 
-  inline void mat2::set( uint32 row, uint32 col, fp64 v ) { _m.a[2 * row + col] = v; }
-  inline fp64 mat2::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
-
-  inline mat2 mat2::identity() { return mat2( 1, 0, 0, 1 ); }
-
   // NaN compares unequal, as in the scalar version.
   inline bool operator==( const mat2 &a, const mat2 &b ) {
     return _mm256_movemask_pd( _mm256_cmp_pd( a._m.s, b._m.s, _CMP_EQ_OQ ) ) == 0xF;
-  }
-
-  inline bool operator!=( const mat2 &a, const mat2 &b ) {
-    return _mm256_movemask_pd( _mm256_cmp_pd( a._m.s, b._m.s, _CMP_NEQ_UQ ) ) != 0;
-  }
-
-  inline bool close( const mat2 &a, const mat2 &b ) {
-    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
-           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
   }
 
   // -x as the scalar version (a sign flip, so -( +0 ) = -0).
@@ -158,8 +144,6 @@ namespace styx {
     r._m.s = _mm256_mul_pd( m._m.s, _mm256_set1_pd( v ) );
     return r;
   }
-
-  inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
 
   inline mat2 operator/( const mat2 &m, const fp64 &v ) {
     mat2 r;

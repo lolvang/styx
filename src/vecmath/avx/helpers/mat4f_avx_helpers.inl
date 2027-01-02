@@ -258,18 +258,6 @@ namespace styx {
 #endif
     }
 
-    // Whether any element of a differs from the one in b (true where either is NaN).
-    inline bool m4_any_not_equal( const mat4f_regs &a, const mat4f_regs &b ) {
-#if defined( VECMATH_HAS_AVX512 )
-      return _mm512_cmp_ps_mask( a.z, b.z, _CMP_NEQ_UQ ) != 0;
-#else
-      __m256 ne = _mm256_or_ps(
-        _mm256_cmp_ps( a.lo, b.lo, _CMP_NEQ_UQ ), _mm256_cmp_ps( a.hi, b.hi, _CMP_NEQ_UQ )
-      );
-      return _mm256_movemask_ps( ne ) != 0;
-#endif
-    }
-
   } // namespace avx
 
 } // namespace styx

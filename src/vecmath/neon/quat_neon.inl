@@ -104,36 +104,9 @@ namespace styx {
   }
   inline vec_union quat::to256d() const { return *this; }
 
-  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
-
-  inline quat quat::identity() { return quat( 0.0, 0.0, 0.0, 1.0 ); }
-  inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
-    sincos_res64 sc = sin_cos( radians * 0.5 );
-    return neon::quat_raw(
-      vmulq_n_f64( unit_axel.h[0], sc.sin ),
-      neon::make_f64x2( vgetq_lane_f64( unit_axel.h[1], 0 ) * sc.sin, sc.cos )
-    );
-  }
-  inline quat quat::rotation_x( fp64 radians ) {
-    sincos_res64 sc = sin_cos( radians * 0.5 );
-    return quat( sc.sin, 0.0, 0.0, sc.cos );
-  }
-  inline quat quat::rotation_y( fp64 radians ) {
-    sincos_res64 sc = sin_cos( radians * 0.5 );
-    return quat( 0.0, sc.sin, 0.0, sc.cos );
-  }
-  inline quat quat::rotation_z( fp64 radians ) {
-    sincos_res64 sc = sin_cos( radians * 0.5 );
-    return quat( 0.0, 0.0, sc.sin, sc.cos );
-  }
-
   inline bool operator==( const quat &a, const quat &b ) {
     uint64x2_t eq = vandq_u64( vceqq_f64( a.h[0], b.h[0] ), vceqq_f64( a.h[1], b.h[1] ) );
     return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
-  }
-  inline bool operator!=( const quat &a, const quat &b ) { return !( a == b ); }
-  inline bool close( const quat &a, const quat &b ) {
-    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
 
   inline quat operator-( const quat &v ) {
@@ -161,7 +134,6 @@ namespace styx {
     return neon::dot4_f64( a.h[0], a.h[1], b.h[0], b.h[1] );
   }
   inline fp64 len( const quat &a ) { return std::sqrt( dot( a, a ) ); }
-  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
   inline quat norm( const quat &a ) {
     float64x2_t l = vdupq_n_f64( std::sqrt( dot( a, a ) ) );
     return neon::quat_raw( vdivq_f64( a.h[0], l ), vdivq_f64( a.h[1], l ) );

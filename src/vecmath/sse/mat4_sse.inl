@@ -110,22 +110,6 @@ namespace styx {
     return *this;
   }
 
-  inline vec4 mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
-
-  inline void mat4::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  // clang-format off
-  inline mat4 mat4::identity() {
-    return mat4(
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0, 0, 0, 1
-    );
-  }
-  // clang-format on
-
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat4 &a, const mat4 &b ) {
     __m128d t = _mm_setzero_pd();
@@ -136,21 +120,6 @@ namespace styx {
     }
     return _mm_movemask_pd( t ) == 0;
   }
-
-  inline bool operator!=( const mat4 &a, const mat4 &b ) { return !( a == b ); }
-
-  inline bool close( const mat4 &a, const mat4 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
-  }
-
-  inline mat4 operator+( const mat4 &m ) { return m; }
 
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
@@ -237,8 +206,6 @@ namespace styx {
     }
     return r;
   }
-
-  inline mat4 operator*( const fp64 v, const mat4 &m ) { return m * v; }
 
   // Multiplies by 1 / s, as the scalar version does.
   inline mat4 operator/( const mat4 &m, const fp64 &s ) { return m * ( 1 / s ); }

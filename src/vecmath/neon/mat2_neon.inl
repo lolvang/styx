@@ -73,19 +73,10 @@ namespace styx {
   }
 
   inline vec2 mat2::operator()( uint32 n ) const { return neon::vec2_xy( _m.h[n] ); }
-  inline void mat2::set( uint32 row, uint32 col, fp64 v ) { _m.a[2 * row + col] = v; }
-  inline fp64 mat2::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
-
-  inline mat2 mat2::identity() { return mat2( 1.0, 0.0, 0.0, 1.0 ); }
 
   inline bool operator==( const mat2 &a, const mat2 &b ) {
     uint64x2_t eq = vandq_u64( vceqq_f64( a._m.h[0], b._m.h[0] ), vceqq_f64( a._m.h[1], b._m.h[1] ) );
     return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
-  }
-  inline bool operator!=( const mat2 &a, const mat2 &b ) { return !( a == b ); }
-  inline bool close( const mat2 &a, const mat2 &b ) {
-    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
-           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
   }
 
   inline mat2 operator-( const mat2 &m ) {
@@ -111,7 +102,6 @@ namespace styx {
   inline mat2 operator*( const mat2 &m, const fp64 v ) {
     return neon::mat2_rows( vmulq_n_f64( m._m.h[0], v ), vmulq_n_f64( m._m.h[1], v ) );
   }
-  inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
   inline mat2 operator/( const mat2 &m, const fp64 &s ) {
     float64x2_t ss = vdupq_n_f64( s );
     return neon::mat2_rows( vdivq_f64( m._m.h[0], ss ), vdivq_f64( m._m.h[1], ss ) );

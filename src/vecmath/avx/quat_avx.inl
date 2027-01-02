@@ -63,37 +63,10 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
-
-  inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
-  inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
-    const sincos_res64 sc = sin_cos( radians * 0.5 );
-    return quat( unit_axel * sc.sin, sc.cos );
-  }
-  inline quat quat::rotation_x( fp64 radians ) {
-    const sincos_res64 sc = sin_cos( radians * 0.5 );
-    return quat( sc.sin, 0, 0, sc.cos );
-  }
-  inline quat quat::rotation_y( fp64 radians ) {
-    const sincos_res64 sc = sin_cos( radians * 0.5 );
-    return quat( 0, sc.sin, 0, sc.cos );
-  }
-  inline quat quat::rotation_z( fp64 radians ) {
-    const sincos_res64 sc = sin_cos( radians * 0.5 );
-    return quat( 0, 0, sc.sin, sc.cos );
-  }
-
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const quat &a, const quat &b ) {
     __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return _mm256_movemask_pd( t ) == 0;
-  }
-  inline bool operator!=( const quat &a, const quat &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
-    return _mm256_movemask_pd( t ) != 0;
-  }
-  inline bool close( const quat &a, const quat &b ) {
-    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
 
   // Unary operators
@@ -128,7 +101,6 @@ namespace styx {
     __m128d s = avx::dot4_sd( a.s, a.s );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
 #if defined( VECMATH_HAS_AVX2 )
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline quat norm( const quat &a ) {

@@ -12,7 +12,6 @@
 
 namespace styx {
 
-
   inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) {
     this->x = x;
     this->y = y;
@@ -86,19 +85,10 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f vec3f::to128() const { return *this; }
   inline vec_union   vec3f::to256d() const { return helpers::make_vec_union( x, y, z, 0 ); }
-
-  inline fp32 vec3f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec3f &a, const vec3f &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z;
-  }
-
-  inline bool operator!=( const vec3f &a, const vec3f &b ) { return !( a == b ); }
-
-  inline bool close( const vec3f &a, const vec3f &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
   inline vec3f operator-( const vec3f &v ) { return vec3f( -v.x, -v.y, -v.z ); }
@@ -168,8 +158,6 @@ namespace styx {
   }
 
   inline fp32 len( const vec3f &a ) { return sqrtf( dot( a, a ) ); }
-
-  inline fp32 len_sqr( const vec3f &a ) { return dot( a, a ); }
 
   inline vec3f norm( const vec3f &a ) {
     vec3f ret;

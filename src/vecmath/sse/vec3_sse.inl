@@ -87,23 +87,11 @@ namespace styx {
   }
   inline vec_union vec3::to256d() const { return *this; }
 
-  inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
-
   // The compares of one lane keep a's w above it, which must not count.
   inline bool operator==( const vec3 &a, const vec3 &b ) {
     const __m128d z = helpers::zero_hi_pd( _mm_cmpneq_sd( a.h[1], b.h[1] ) );
     const __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), z );
     return _mm_movemask_pd( t ) == 0;
-  }
-
-  inline bool operator!=( const vec3 &a, const vec3 &b ) {
-    const __m128d z = helpers::zero_hi_pd( _mm_cmpneq_sd( a.h[1], b.h[1] ) );
-    const __m128d t = _mm_or_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ), z );
-    return _mm_movemask_pd( t ) != 0;
-  }
-
-  inline bool close( const vec3 &a, const vec3 &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
   inline vec3 operator-( const vec3 &v ) {
@@ -196,8 +184,6 @@ namespace styx {
     __m128d s = sse::sum3_sd( _mm_mul_pd( a.h[0], a.h[0] ), _mm_mul_sd( a.h[1], a.h[1] ) );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-
-  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
 
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec3 norm( const vec3 &a ) {

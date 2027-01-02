@@ -165,21 +165,6 @@ namespace styx {
     return *this;
   }
 
-  inline vec4 mat4::operator()( uint32 n ) const { return neon::vec4_raw( _r[n].h[0], _r[n].h[1] ); }
-  inline void mat4::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat4 mat4::identity() {
-    // clang-format off
-    return mat4(
-      1, 0, 0, 0,
-      0, 1, 0, 0,
-      0, 0, 1, 0,
-      0, 0, 0, 1
-    );
-    // clang-format on
-  }
-
   inline bool operator==( const mat4 &a, const mat4 &b ) {
     uint64x2_t eq = vdupq_n_u64( 0xFFFFFFFFFFFFFFFFull );
     VECMATH_UNROLL
@@ -189,19 +174,7 @@ namespace styx {
     }
     return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
   }
-  inline bool operator!=( const mat4 &a, const mat4 &b ) { return !( a == b ); }
-  inline bool close( const mat4 &a, const mat4 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
-  }
 
-  inline mat4 operator+( const mat4 &m ) { return m; }
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
     VECMATH_UNROLL
@@ -270,7 +243,6 @@ namespace styx {
     }
     return r;
   }
-  inline mat4 operator*( const fp64 v, const mat4 &m ) { return m * v; }
   inline mat4 operator/( const mat4 &m, const fp64 &s ) { return m * ( 1.0 / s ); }
 
   inline mat4 transpose( const mat4 &m ) {

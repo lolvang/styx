@@ -121,12 +121,6 @@ namespace styx {
     return *this;
   }
 
-  inline vec3 mat3::operator()( uint32 n ) const { return neon::vec3_raw( _r[n].h[0], _r[n].h[1] ); }
-  inline void mat3::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat3 mat3::identity() { return mat3( 1, 0, 0, 0, 1, 0, 0, 0, 1 ); }
-
   inline bool operator==( const mat3 &a, const mat3 &b ) {
     uint64x2_t eq = vdupq_n_u64( 0xFFFFFFFFFFFFFFFFull );
     VECMATH_UNROLL
@@ -135,14 +129,6 @@ namespace styx {
       eq = vandq_u64( eq, vceqq_f64( a._r[i].h[1], b._r[i].h[1] ) );
     }
     return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
-  }
-  inline bool operator!=( const mat3 &a, const mat3 &b ) { return !( a == b ); }
-  inline bool close( const mat3 &a, const mat3 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
   }
 
   inline mat3 operator-( const mat3 &m ) {
@@ -208,7 +194,6 @@ namespace styx {
     }
     return r;
   }
-  inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     float64x2_t ss = vdupq_n_f64( s );
     mat3        r;
@@ -230,19 +215,6 @@ namespace styx {
     r._r[2].h[0] = vzip1q_f64( m._r[0].h[1], m._r[1].h[1] ); // [ m02 m12 ]
     r._r[2].h[1] = m._r[2].h[1];                             // [ m22 0   ]
     return r;
-  }
-
-  inline fp64 determinant( const mat3 &m ) {
-    // clang-format off
-    fp64 a = m._r[0].x, b = m._r[0].y, c = m._r[0].z;
-    fp64 d = m._r[1].x, e = m._r[1].y, f = m._r[1].z;
-    fp64 g = m._r[2].x, h = m._r[2].y, i = m._r[2].z;
-    fp64 s = helpers::fmadd( a * e, i, b * f * g );
-    s      = helpers::fmadd( c * d, h, s );
-    s      = helpers::fnmadd( c * e, g, s );
-    s      = helpers::fnmadd( b * d, i, s );
-    return helpers::fnmadd( a * f, h, s );
-    // clang-format on
   }
 
   inline mat3 inverse( const mat3 &m ) {

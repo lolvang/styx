@@ -4,7 +4,6 @@
 
 namespace styx {
 
-
   struct vec3;
 
   inline quat::quat( fp64 i, fp64 j, fp64 k, fp64 r ) {
@@ -80,37 +79,9 @@ namespace styx {
   }
   inline vec_union quat::to256d() const { return *this; }
 
-  inline fp64 quat::operator()( uint32 n ) const { return a[n]; }
-
-  inline quat quat::identity() { return quat( 0, 0, 0, 1 ); }
-  inline quat quat::rotation( const vec3 &unit_axel, fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
-    return quat( unit_axel * sc.sin, sc.cos );
-  }
-  inline quat quat::rotation_x( fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
-    return quat( sc.sin, 0, 0, sc.cos );
-  }
-  inline quat quat::rotation_y( fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
-    return quat( 0, sc.sin, 0, sc.cos );
-  }
-  inline quat quat::rotation_z( fp64 radians ) {
-    fp64         a  = radians * 0.5;
-    sincos_res64 sc = sin_cos( a );
-    return quat( 0, 0, sc.sin, sc.cos );
-  }
-
   // Comparison operators
   inline bool operator==( const quat &a, const quat &b ) {
     return a.i == b.i && a.j == b.j && a.k == b.k && a.r == b.r;
-  }
-  inline bool operator!=( const quat &a, const quat &b ) { return !( a == b ); }
-  inline bool close( const quat &a, const quat &b ) {
-    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
 
   // Unary operators
@@ -159,7 +130,6 @@ namespace styx {
     return ( helpers::fmadd( a.i, b.i, a.j * b.j ) + k ) + r;
   }
   inline fp64 len( const quat &a ) { return sqrt( dot( a, a ) ); }
-  inline fp64 len_sqr( const quat &a ) { return dot( a, a ); }
   inline quat norm( const quat &a ) {
     fp64 l = sqrt( dot( a, a ) );
     return quat( a.i / l, a.j / l, a.k / l, a.r / l );

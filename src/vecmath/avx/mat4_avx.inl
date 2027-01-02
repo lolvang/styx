@@ -79,43 +79,10 @@ namespace styx {
     return *this;
   }
 
-  inline vec4 mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
-
-  inline void mat4::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat4 mat4::identity() {
-    // clang-format off
-    return avx::m4_result( avx::m4_from_rows(
-      _mm256_setr_pd( 1, 0, 0, 0 ),
-      _mm256_setr_pd( 0, 1, 0, 0 ),
-      _mm256_setr_pd( 0, 0, 1, 0 ),
-      _mm256_setr_pd( 0, 0, 0, 1 )
-    ) );
-    // clang-format on
-  }
-
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat4 &a, const mat4 &b ) {
     return !avx::m4_any_not_equal( avx::m4_load( a ), avx::m4_load( b ) );
   }
-
-  inline bool operator!=( const mat4 &a, const mat4 &b ) {
-    return avx::m4_any_not_equal( avx::m4_load( a ), avx::m4_load( b ) );
-  }
-
-  inline bool close( const mat4 &a, const mat4 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
-  }
-
-  inline mat4 operator+( const mat4 &m ) { return m; }
 
   inline mat4 operator-( const mat4 &m ) {
     return avx::m4_result( avx::m4_neg( avx::m4_load( m ) ) );
@@ -262,10 +229,6 @@ namespace styx {
 
   inline mat4 operator*( const mat4 &m, const fp64 v ) {
     return avx::m4_result( avx::m4_mul( avx::m4_load( m ), avx::m4_set1( v ) ) );
-  }
-
-  inline mat4 operator*( const fp64 v, const mat4 &m ) {
-    return avx::m4_result( avx::m4_mul( avx::m4_set1( v ), avx::m4_load( m ) ) );
   }
 
   inline mat4 operator/( const mat4 &m, const fp64 &s ) {

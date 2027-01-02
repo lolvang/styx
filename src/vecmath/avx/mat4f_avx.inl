@@ -95,42 +95,9 @@ namespace styx {
     return *this;
   }
 
-  inline vec4f mat4f::operator()( uint32 n ) const { return *( (const vec4f *)&_r[n] ); }
-
-  inline void mat4f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
-  inline fp32 mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat4f mat4f::identity() {
-    // clang-format off
-    return avx::m4_result( avx::m4_from_rows(
-      _mm_setr_ps( 1, 0, 0, 0 ),
-      _mm_setr_ps( 0, 1, 0, 0 ),
-      _mm_setr_ps( 0, 0, 1, 0 ),
-      _mm_setr_ps( 0, 0, 0, 1 )
-    ) );
-    // clang-format on
-  }
-
   inline bool operator==( const mat4f &a, const mat4f &b ) {
     return avx::m4_all_equal( avx::m4_load( a ), avx::m4_load( b ) );
   }
-
-  inline bool operator!=( const mat4f &a, const mat4f &b ) {
-    return avx::m4_any_not_equal( avx::m4_load( a ), avx::m4_load( b ) );
-  }
-
-  inline bool close( const mat4f &a, const mat4f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
-  }
-
-  inline mat4f operator+( const mat4f &m ) { return m; }
 
   inline mat4f operator-( const mat4f &m ) {
     return avx::m4_result( avx::m4_neg( avx::m4_load( m ) ) );
@@ -244,10 +211,6 @@ namespace styx {
 
   inline mat4f operator*( const mat4f &m, const fp32 v ) {
     return avx::m4_result( avx::m4_mul( avx::m4_load( m ), avx::m4_set1( v ) ) );
-  }
-
-  inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    return avx::m4_result( avx::m4_mul( avx::m4_set1( v ), avx::m4_load( m ) ) );
   }
 
   inline mat4f operator/( const mat4f &m, const fp32 &s ) {

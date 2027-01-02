@@ -51,38 +51,11 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f quatf::to128() const { return *this; }
   inline vec_union   quatf::to256d() const { return helpers::cvt_vec_union( s ); }
-
-  inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
-
-  inline quatf quatf::identity() { return quatf( 0, 0, 0, 1 ); }
-  inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
-    const sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( unit_axel * sc.sin, sc.cos );
-  }
-  inline quatf quatf::rotation_x( fp32 radians ) {
-    const sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( sc.sin, 0, 0, sc.cos );
-  }
-  inline quatf quatf::rotation_y( fp32 radians ) {
-    const sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( 0, sc.sin, 0, sc.cos );
-  }
-  inline quatf quatf::rotation_z( fp32 radians ) {
-    const sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( 0, 0, sc.sin, sc.cos );
-  }
 
   // Comparison operators
   inline bool operator==( const quatf &a, const quatf &b ) {
     return ( ( _mm_movemask_ps( _mm_cmpeq_ps( a.s, b.s ) ) == 0x0f ) != 0 );
-  }
-  inline bool operator!=( const quatf &a, const quatf &b ) {
-    return ( ( _mm_movemask_ps( _mm_cmpneq_ps( a.s, b.s ) ) ) != 0 );
-  }
-  inline bool close( const quatf &a, const quatf &b ) {
-    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
 
   // Unary operators
@@ -119,7 +92,6 @@ namespace styx {
   inline fp32 len( const quatf &a ) {
     return _mm_cvtss_f32( _mm_sqrt_ss( helpers::dot4_ss( a.s, a.s ) ) );
   }
-  inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
     return quatf( _mm_div_ps( a.s, helpers::sqrt_all_ps( helpers::dot4_ss( a.s, a.s ) ) ) );
   }

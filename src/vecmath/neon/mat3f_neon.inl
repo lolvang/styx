@@ -110,32 +110,12 @@ namespace styx {
     return *this;
   }
 
-  inline vec3f mat3f::operator()( uint32 n ) const { return neon::vec3f_raw( _r[n].s ); }
-  inline void  mat3f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
-  inline fp32  mat3f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat3f mat3f::identity() {
-    mat3f r;
-    r._r[0].s = neon::make_f32x4( 1.0f, 0.0f, 0.0f, 0.0f );
-    r._r[1].s = neon::make_f32x4( 0.0f, 1.0f, 0.0f, 0.0f );
-    r._r[2].s = neon::make_f32x4( 0.0f, 0.0f, 1.0f, 0.0f );
-    return r;
-  }
-
   inline bool operator==( const mat3f &a, const mat3f &b ) {
     uint32x4_t e = vandq_u32(
       vandq_u32( vceqq_f32( a._r[0].s, b._r[0].s ), vceqq_f32( a._r[1].s, b._r[1].s ) ),
       vceqq_f32( a._r[2].s, b._r[2].s )
     );
     return vminvq_u32( e ) == 0xFFFFFFFFu;
-  }
-  inline bool operator!=( const mat3f &a, const mat3f &b ) { return !( a == b ); }
-  inline bool close( const mat3f &a, const mat3f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
   }
 
   inline mat3f operator-( const mat3f &m ) {
@@ -185,7 +165,6 @@ namespace styx {
     r._r[2].s = neon::keep_xyz_f32( vmulq_n_f32( m._r[2].s, v ) );
     return r;
   }
-  inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     float32x4_t sv = vdupq_n_f32( s );
     mat3f       r;
@@ -199,19 +178,6 @@ namespace styx {
     mat3f r;
     neon::transpose3_f32( m._r[0].s, m._r[1].s, m._r[2].s, r._r[0].s, r._r[1].s, r._r[2].s );
     return r;
-  }
-
-  inline fp32 determinant( const mat3f &m ) {
-    // clang-format off
-    fp32 a = m._r[0].x, b = m._r[0].y, c = m._r[0].z;
-    fp32 d = m._r[1].x, e = m._r[1].y, f = m._r[1].z;
-    fp32 g = m._r[2].x, h = m._r[2].y, i = m._r[2].z;
-    fp32 s = helpers::fmadd( a * e, i, b * f * g );
-    s      = helpers::fmadd( c * d, h, s );
-    s      = helpers::fnmadd( c * e, g, s );
-    s      = helpers::fnmadd( b * d, i, s );
-    return helpers::fnmadd( a * f, h, s );
-    // clang-format on
   }
 
   inline mat3f inverse( const mat3f &m ) {

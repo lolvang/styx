@@ -107,46 +107,12 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec4f mat4f::operator()( uint32 n ) const { return *( (const vec4f *)&_r[n] ); }
-
-  inline void mat4f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
-  inline fp32 mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat4f mat4f::identity() {
-    mat4f r;
-    r._r[0].s = _mm_set_ps( 0, 0, 0, 1 );
-    r._r[1].s = _mm_set_ps( 0, 0, 1, 0 );
-    r._r[2].s = _mm_set_ps( 0, 1, 0, 0 );
-    r._r[3].s = _mm_set_ps( 1, 0, 0, 0 );
-    return r;
-  }
-
   inline bool operator==( const mat4f &a, const mat4f &b ) {
     return ( ( _mm_movemask_ps( _mm_cmpeq_ps( a._r[0].s, b._r[0].s ) ) == 0x0f ) != 0 ) &&
            ( ( _mm_movemask_ps( _mm_cmpeq_ps( a._r[1].s, b._r[1].s ) ) == 0x0f ) != 0 ) &&
            ( ( _mm_movemask_ps( _mm_cmpeq_ps( a._r[2].s, b._r[2].s ) ) == 0x0f ) != 0 ) &&
            ( ( _mm_movemask_ps( _mm_cmpeq_ps( a._r[3].s, b._r[3].s ) ) == 0x0f ) != 0 );
   }
-
-  inline bool operator!=( const mat4f &a, const mat4f &b ) {
-    return ( ( _mm_movemask_ps( _mm_cmpneq_ps( a._r[0].s, b._r[0].s ) ) ) != 0 ) ||
-           ( ( _mm_movemask_ps( _mm_cmpneq_ps( a._r[1].s, b._r[1].s ) ) ) != 0 ) ||
-           ( ( _mm_movemask_ps( _mm_cmpneq_ps( a._r[2].s, b._r[2].s ) ) ) != 0 ) ||
-           ( ( _mm_movemask_ps( _mm_cmpneq_ps( a._r[3].s, b._r[3].s ) ) ) != 0 );
-  }
-
-  inline bool close( const mat4f &a, const mat4f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
-  }
-
-  inline mat4f operator+( const mat4f &m ) { return m; }
 
   inline mat4f operator-( const mat4f &m ) {
     mat4f  r;
@@ -247,16 +213,6 @@ namespace styx {
     r._r[1].s = _mm_mul_ps( m._r[1].s, vs );
     r._r[2].s = _mm_mul_ps( m._r[2].s, vs );
     r._r[3].s = _mm_mul_ps( m._r[3].s, vs );
-    return r;
-  }
-
-  inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    mat4f  r;
-    __m128 vs = _mm_set_ps1( v );
-    r._r[0].s = _mm_mul_ps( vs, m._r[0].s );
-    r._r[1].s = _mm_mul_ps( vs, m._r[1].s );
-    r._r[2].s = _mm_mul_ps( vs, m._r[2].s );
-    r._r[3].s = _mm_mul_ps( vs, m._r[3].s );
     return r;
   }
 

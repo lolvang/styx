@@ -70,21 +70,10 @@ namespace styx {
     return ret;
   }
 
-  inline fp64 vec3::operator()( uint32 n ) const { return a[n]; }
-
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const vec3 &a, const vec3 &b ) {
     __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
     return ( _mm256_movemask_pd( t ) & 7 ) == 0;
-  }
-
-  inline bool operator!=( const vec3 &a, const vec3 &b ) {
-    __m256d t = _mm256_cmp_pd( a.s, b.s, _CMP_NEQ_UQ );
-    return ( _mm256_movemask_pd( t ) & 7 ) != 0;
-  }
-
-  inline bool close( const vec3 &a, const vec3 &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
   namespace avx {
@@ -175,8 +164,6 @@ namespace styx {
     __m128d s = avx::dot3_sd( a.s, a.s );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-
-  inline fp64 len_sqr( const vec3 &a ) { return dot( a, a ); }
 
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec3 norm( const vec3 &a ) {

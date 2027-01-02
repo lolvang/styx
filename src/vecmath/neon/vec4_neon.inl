@@ -92,15 +92,9 @@ namespace styx {
   }
   inline vec_union vec4::to256d() const { return *this; }
 
-  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
-
   inline bool operator==( const vec4 &a, const vec4 &b ) {
     uint64x2_t eq = vandq_u64( vceqq_f64( a.h[0], b.h[0] ), vceqq_f64( a.h[1], b.h[1] ) );
     return ( vgetq_lane_u64( eq, 0 ) & vgetq_lane_u64( eq, 1 ) ) == 0xFFFFFFFFFFFFFFFFull;
-  }
-  inline bool operator!=( const vec4 &a, const vec4 &b ) { return !( a == b ); }
-  inline bool close( const vec4 &a, const vec4 &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
   inline vec4 operator-( const vec4 &v ) {
@@ -157,7 +151,6 @@ namespace styx {
     return neon::dot4_f64( a.h[0], a.h[1], b.h[0], b.h[1] );
   }
   inline fp64 len( const vec4 &a ) { return std::sqrt( dot( a, a ) ); }
-  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
   inline vec4 norm( const vec4 &a ) {
     float64x2_t l = vdupq_n_f64( std::sqrt( dot( a, a ) ) );
     return neon::vec4_raw( vdivq_f64( a.h[0], l ), vdivq_f64( a.h[1], l ) );

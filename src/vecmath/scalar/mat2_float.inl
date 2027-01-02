@@ -23,7 +23,6 @@ namespace styx {
     _m.a[2] = r1.x; _m.a[3] = r1.y;
   }
 
-
   inline mat2f::mat2f( const vec_union &r0, const vec_union &r1 ) {
     _m.a[0] = fp32( r0.a[0] ); _m.a[1] = fp32( r0.a[1] );
     _m.a[2] = fp32( r1.a[0] ); _m.a[3] = fp32( r1.a[1] );
@@ -73,21 +72,9 @@ namespace styx {
 
   inline vec2f mat2f::operator()( uint32 n ) const { return vec2f( _m.a[2 * n], _m.a[2 * n + 1] ); }
 
-  inline void mat2f::set( uint32 row, uint32 col, fp32 v ) { _m.a[2 * row + col] = v; }
-  inline fp32 mat2f::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
-
-  inline mat2f mat2f::identity() { return mat2f( 1, 0, 0, 1 ); }
-
   inline bool operator==( const mat2f &a, const mat2f &b ) {
     return a._m.a[0] == b._m.a[0] && a._m.a[1] == b._m.a[1] && a._m.a[2] == b._m.a[2] &&
            a._m.a[3] == b._m.a[3];
-  }
-
-  inline bool operator!=( const mat2f &a, const mat2f &b ) { return !( a == b ); }
-
-  inline bool close( const mat2f &a, const mat2f &b ) {
-    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
-           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
   }
 
   inline mat2f operator-( const mat2f &m ) {
@@ -133,8 +120,6 @@ namespace styx {
   inline mat2f operator*( const mat2f &m, const fp32 v ) {
     return mat2f( m._m.a[0] * v, m._m.a[1] * v, m._m.a[2] * v, m._m.a[3] * v );
   }
-
-  inline mat2f operator*( const fp32 v, const mat2f &m ) { return m * v; }
 
   inline mat2f operator/( const mat2f &m, const fp32 &s ) {
     return mat2f( m._m.a[0] / s, m._m.a[1] / s, m._m.a[2] / s, m._m.a[3] / s );

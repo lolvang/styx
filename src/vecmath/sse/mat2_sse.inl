@@ -82,27 +82,11 @@ namespace styx {
     return r;
   }
 
-  inline void mat2::set( uint32 row, uint32 col, fp64 v ) { _m.a[2 * row + col] = v; }
-  inline fp64 mat2::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
-
-  inline mat2 mat2::identity() { return mat2( 1, 0, 0, 1 ); }
-
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat2 &a, const mat2 &b ) {
     __m128d t =
       _mm_or_pd( _mm_cmpneq_pd( a._m.h[0], b._m.h[0] ), _mm_cmpneq_pd( a._m.h[1], b._m.h[1] ) );
     return _mm_movemask_pd( t ) == 0;
-  }
-
-  inline bool operator!=( const mat2 &a, const mat2 &b ) {
-    __m128d t =
-      _mm_or_pd( _mm_cmpneq_pd( a._m.h[0], b._m.h[0] ), _mm_cmpneq_pd( a._m.h[1], b._m.h[1] ) );
-    return _mm_movemask_pd( t ) != 0;
-  }
-
-  inline bool close( const mat2 &a, const mat2 &b ) {
-    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
-           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
   }
 
   inline mat2 operator-( const mat2 &m ) {
@@ -145,8 +129,6 @@ namespace styx {
     __m128d vv = _mm_set1_pd( v );
     return sse::mat2_rows( _mm_mul_pd( m._m.h[0], vv ), _mm_mul_pd( m._m.h[1], vv ) );
   }
-
-  inline mat2 operator*( const fp64 v, const mat2 &m ) { return m * v; }
 
   inline mat2 operator/( const mat2 &m, const fp64 &s ) {
     __m128d ss = _mm_set1_pd( s );

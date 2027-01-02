@@ -60,21 +60,10 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f vec4f::to128() const { return *this; }
   inline vec_union   vec4f::to256d() const { return helpers::cvt_vec_union( s ); }
-
-  inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4f &a, const vec4f &b ) {
     return ( ( _mm_movemask_ps( _mm_cmpeq_ps( a.s, b.s ) ) == 0x0f ) != 0 );
-  }
-
-  inline bool operator!=( const vec4f &a, const vec4f &b ) {
-    return ( ( _mm_movemask_ps( _mm_cmpneq_ps( a.s, b.s ) ) ) != 0 );
-  }
-
-  inline bool close( const vec4f &a, const vec4f &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
   inline vec4f operator-( const vec4f &v ) {
@@ -128,7 +117,6 @@ namespace styx {
   inline fp32 len( const vec4f &a ) {
     return _mm_cvtss_f32( _mm_sqrt_ss( helpers::dot4_ss( a.s, a.s ) ) );
   }
-  inline fp32  len_sqr( const vec4f &a ) { return dot( a, a ); }
   inline vec4f norm( const vec4f &a ) {
     return vec4f( _mm_div_ps( a.s, helpers::sqrt_all_ps( helpers::dot4_ss( a.s, a.s ) ) ) );
   }

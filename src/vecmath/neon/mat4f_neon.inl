@@ -129,37 +129,12 @@ namespace styx {
     return *this;
   }
 
-  inline vec4f mat4f::operator()( uint32 n ) const { return vec4f( _r[n].s ); }
-  inline void  mat4f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
-  inline fp32  mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat4f mat4f::identity() {
-    mat4f r;
-    r._r[0].s = neon::make_f32x4( 1.0f, 0.0f, 0.0f, 0.0f );
-    r._r[1].s = neon::make_f32x4( 0.0f, 1.0f, 0.0f, 0.0f );
-    r._r[2].s = neon::make_f32x4( 0.0f, 0.0f, 1.0f, 0.0f );
-    r._r[3].s = neon::make_f32x4( 0.0f, 0.0f, 0.0f, 1.0f );
-    return r;
-  }
-
   inline bool operator==( const mat4f &a, const mat4f &b ) {
     uint32x4_t e01 = vandq_u32( vceqq_f32( a._r[0].s, b._r[0].s ), vceqq_f32( a._r[1].s, b._r[1].s ) );
     uint32x4_t e23 = vandq_u32( vceqq_f32( a._r[2].s, b._r[2].s ), vceqq_f32( a._r[3].s, b._r[3].s ) );
     return vminvq_u32( vandq_u32( e01, e23 ) ) == 0xFFFFFFFFu;
   }
-  inline bool operator!=( const mat4f &a, const mat4f &b ) { return !( a == b ); }
-  inline bool close( const mat4f &a, const mat4f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
-  }
 
-  inline mat4f operator+( const mat4f &m ) { return m; }
   inline mat4f operator-( const mat4f &m ) {
     mat4f r;
     r._r[0].s = vnegq_f32( m._r[0].s );
@@ -212,7 +187,6 @@ namespace styx {
     r._r[3].s = vmulq_n_f32( m._r[3].s, v );
     return r;
   }
-  inline mat4f operator*( const fp32 v, const mat4f &m ) { return m * v; }
   inline mat4f operator/( const mat4f &m, const fp32 &s ) { return m * ( 1.0f / s ); }
 
   inline mat4f transpose( const mat4f &m ) {

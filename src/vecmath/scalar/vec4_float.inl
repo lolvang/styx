@@ -12,7 +12,6 @@
 
 namespace styx {
 
-
   inline vec4f::vec4f( fp32 x, fp32 y, fp32 z, fp32 w ) {
     this->x = x;
     this->y = y;
@@ -103,19 +102,10 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f vec4f::to128() const { return *this; }
   inline vec_union   vec4f::to256d() const { return helpers::make_vec_union( x, y, z, w ); }
-
-  inline fp32 vec4f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec4f &a, const vec4f &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
-  }
-
-  inline bool operator!=( const vec4f &a, const vec4f &b ) { return !( a == b ); }
-
-  inline bool close( const vec4f &a, const vec4f &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
   inline vec4f operator-( const vec4f &v ) { return vec4f( -v.x, -v.y, -v.z, -v.w ); }
@@ -172,8 +162,6 @@ namespace styx {
   }
 
   inline fp32 len( const vec4f &a ) { return sqrtf( dot( a, a ) ); }
-
-  inline fp32 len_sqr( const vec4f &a ) { return dot( a, a ); }
 
   inline vec4f norm( const vec4f &a ) {
     vec4f ret;

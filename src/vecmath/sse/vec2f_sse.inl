@@ -56,33 +56,10 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f vec2f::to128() const { return *this; }
-  inline vec_union   vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
+  inline vec_union vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
 
-  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
-
-#if defined( VECMATH_HAS_SSE4 )
   inline bool operator==( const vec2f &a, const vec2f &b ) {
-    __m128 t = _mm_cmpeq_ps( a.s, b.s );
-    return ( ( ( _mm_movemask_ps( t ) & 7 ) == 7 ) != 0 );
-  }
-  inline bool operator!=( const vec2f &a, const vec2f &b ) {
-    __m128 t = _mm_cmpeq_ps( a.s, b.s );
-    return ( ( ( _mm_movemask_ps( t ) & 7 ) != 7 ) != 0 );
-  }
-#else
-  inline bool operator==( const vec2f &a, const vec2f &b ) {
-    __m128 t = _mm_cmpeq_ps( a.s, b.s );
-    return ( ( ( _mm_movemask_ps( t ) & 3 ) == 3 ) != 0 );
-  }
-  inline bool operator!=( const vec2f &a, const vec2f &b ) {
-    __m128 t = _mm_cmpeq_ps( a.s, b.s );
-    return ( ( ( _mm_movemask_ps( t ) & 3 ) != 3 ) != 0 );
-  }
-#endif
-
-  inline bool close( const vec2f &a, const vec2f &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y );
+    return ( _mm_movemask_ps( _mm_cmpeq_ps( a.s, b.s ) ) & 3 ) == 3;
   }
 
   namespace sse {
@@ -153,7 +130,6 @@ namespace styx {
   inline fp32 len( const vec2f &a ) {
     return _mm_cvtss_f32( _mm_sqrt_ss( helpers::dot2_ss( a.s, a.s ) ) );
   }
-  inline fp32  len_sqr( const vec2f &a ) { return dot( a, a ); }
   inline vec2f norm( const vec2f &a ) {
     return vec2f( _mm_div_ps( a.s, helpers::sqrt_all_ps( helpers::dot2_ss( a.s, a.s ) ) ) );
   }

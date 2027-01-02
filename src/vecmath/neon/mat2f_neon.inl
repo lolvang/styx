@@ -64,20 +64,9 @@ namespace styx {
       vcombine_f32( n == 0 ? vget_low_f32( _m.s ) : vget_high_f32( _m.s ), vdup_n_f32( 0.0f ) )
     );
   }
-  inline void mat2f::set( uint32 row, uint32 col, fp32 v ) { _m.a[2 * row + col] = v; }
-  inline fp32 mat2f::operator()( uint32 row, uint32 col ) const { return _m.a[2 * row + col]; }
-
-  inline mat2f mat2f::identity() { return mat2f( 1.0f, 0.0f, 0.0f, 1.0f ); }
 
   inline bool operator==( const mat2f &a, const mat2f &b ) {
     return neon::all_eq_f32( a._m.s, b._m.s );
-  }
-  inline bool operator!=( const mat2f &a, const mat2f &b ) {
-    return !neon::all_eq_f32( a._m.s, b._m.s );
-  }
-  inline bool close( const mat2f &a, const mat2f &b ) {
-    return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
-           close( a._m.a[2], b._m.a[2] ) && close( a._m.a[3], b._m.a[3] );
   }
 
   inline mat2f operator-( const mat2f &m ) { return neon::mat2f_raw( vnegq_f32( m._m.s ) ); }
@@ -103,9 +92,6 @@ namespace styx {
     return neon::vec2f_raw( vcombine_f32( r, vdup_n_f32( 0.0f ) ) );
   }
   inline mat2f operator*( const mat2f &m, const fp32 v ) {
-    return neon::mat2f_raw( vmulq_n_f32( m._m.s, v ) );
-  }
-  inline mat2f operator*( const fp32 v, const mat2f &m ) {
     return neon::mat2f_raw( vmulq_n_f32( m._m.s, v ) );
   }
   inline mat2f operator/( const mat2f &m, const fp32 &s ) {

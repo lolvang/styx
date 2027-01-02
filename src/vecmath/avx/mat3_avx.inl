@@ -96,40 +96,12 @@ namespace styx {
     return *this;
   }
 
-  inline vec3 mat3::operator()( uint32 n ) const { return *( (const vec3 *)&_r[n] ); }
-
-  inline void mat3::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat3 mat3::identity() {
-    mat3 r;
-    r._r[0].s = _mm256_setr_pd( 1, 0, 0, 0 );
-    r._r[1].s = _mm256_setr_pd( 0, 1, 0, 0 );
-    r._r[2].s = _mm256_setr_pd( 0, 0, 1, 0 );
-    return r;
-  }
-
   // All four lanes of every row, as the scalar version (w is +0 in both); NaN compares unequal.
   inline bool operator==( const mat3 &a, const mat3 &b ) {
     __m256d e0 = avx::cmp_eq_pd( a._r[0].s, b._r[0].s );
     __m256d e1 = avx::cmp_eq_pd( a._r[1].s, b._r[1].s );
     __m256d e2 = avx::cmp_eq_pd( a._r[2].s, b._r[2].s );
     return _mm256_movemask_pd( _mm256_and_pd( _mm256_and_pd( e0, e1 ), e2 ) ) == 0xF;
-  }
-
-  inline bool operator!=( const mat3 &a, const mat3 &b ) {
-    __m256d n0 = avx::cmp_neq_pd( a._r[0].s, b._r[0].s );
-    __m256d n1 = avx::cmp_neq_pd( a._r[1].s, b._r[1].s );
-    __m256d n2 = avx::cmp_neq_pd( a._r[2].s, b._r[2].s );
-    return _mm256_movemask_pd( _mm256_or_pd( _mm256_or_pd( n0, n1 ), n2 ) ) != 0;
-  }
-
-  inline bool close( const mat3 &a, const mat3 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
   }
 
   // -x as the scalar version (a sign flip, so -( +0 ) = -0), on x, y and z only: w stays +0.
@@ -226,8 +198,6 @@ namespace styx {
     r._r[2].s = avx::keep_xyz_pd( _mm256_mul_pd( m._r[2].s, s ) );
     return r;
   }
-
-  inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     __m256d sv = _mm256_set1_pd( s );

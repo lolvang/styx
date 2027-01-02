@@ -62,37 +62,10 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f quatf::to128() const { return *this; }
   inline vec_union   quatf::to256d() const { return helpers::cvt_vec_union( s ); }
-
-  inline fp32 quatf::operator()( uint32 n ) const { return a[n]; }
-
-  inline quatf quatf::identity() { return quatf( 0.0f, 0.0f, 0.0f, 1.0f ); }
-  inline quatf quatf::rotation( const vec3f &unit_axel, fp32 radians ) {
-    sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( vsetq_lane_f32( sc.cos, vmulq_n_f32( unit_axel.s, sc.sin ), 3 ) );
-  }
-  inline quatf quatf::rotation_x( fp32 radians ) {
-    sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( sc.sin, 0.0f, 0.0f, sc.cos );
-  }
-  inline quatf quatf::rotation_y( fp32 radians ) {
-    sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( 0.0f, sc.sin, 0.0f, sc.cos );
-  }
-  inline quatf quatf::rotation_z( fp32 radians ) {
-    sincos_res32 sc = sin_cos( radians * 0.5f );
-    return quatf( 0.0f, 0.0f, sc.sin, sc.cos );
-  }
 
   inline bool operator==( const quatf &a, const quatf &b ) {
     return neon::all_eq_f32( a.s, b.s );
-  }
-  inline bool operator!=( const quatf &a, const quatf &b ) {
-    return !neon::all_eq_f32( a.s, b.s );
-  }
-  inline bool close( const quatf &a, const quatf &b ) {
-    return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
 
   inline quatf operator-( const quatf &v ) { return quatf( vnegq_f32( v.s ) ); }
@@ -109,7 +82,6 @@ namespace styx {
 
   inline fp32  dot( const quatf &a, const quatf &b ) { return neon::dot4_f32( a.s, b.s ); }
   inline fp32  len( const quatf &a ) { return std::sqrt( dot( a, a ) ); }
-  inline fp32  len_sqr( const quatf &a ) { return dot( a, a ); }
   inline quatf norm( const quatf &a ) {
     return quatf( vdivq_f32( a.s, vdupq_n_f32( std::sqrt( dot( a, a ) ) ) ) );
   }

@@ -12,7 +12,6 @@
 
 namespace styx {
 
-
   inline vec4::vec4( fp64 x, fp64 y, fp64 z, fp64 w ) {
     this->x = x;
     this->y = y;
@@ -103,16 +102,8 @@ namespace styx {
   }
   inline vec_union vec4::to256d() const { return *this; }
 
-  inline fp64 vec4::operator()( uint32 n ) const { return a[n]; }
-
   inline bool operator==( const vec4 &a, const vec4 &b ) {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
-  }
-
-  inline bool operator!=( const vec4 &a, const vec4 &b ) { return !( a == b ); }
-
-  inline bool close( const vec4 &a, const vec4 &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
   inline vec4 operator-( const vec4 &v ) { return vec4( -v.x, -v.y, -v.z, -v.w ); }
@@ -170,8 +161,6 @@ namespace styx {
   }
 
   inline fp64 len( const vec4 &a ) { return sqrt( dot( a, a ) ); }
-
-  inline fp64 len_sqr( const vec4 &a ) { return dot( a, a ); }
 
   inline vec4 norm( const vec4 &a ) {
     vec4 r;

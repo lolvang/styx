@@ -59,19 +59,10 @@ namespace styx {
     return *this;
   }
 
-  inline vec_union_f vec2f::to128() const { return *this; }
   inline vec_union   vec2f::to256d() const { return helpers::cvt_vec_union( s ); }
-
-  inline fp32 vec2f::operator()( uint32 n ) const { return a[n]; }
 
   inline bool operator==( const vec2f &a, const vec2f &b ) {
     return neon::all_eq_xy_f32( a.s, b.s );
-  }
-  inline bool operator!=( const vec2f &a, const vec2f &b ) {
-    return !neon::all_eq_xy_f32( a.s, b.s );
-  }
-  inline bool close( const vec2f &a, const vec2f &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y );
   }
 
   inline vec2f operator-( const vec2f &v ) {
@@ -120,7 +111,6 @@ namespace styx {
 
   inline fp32  dot( const vec2f &a, const vec2f &b ) { return neon::dot2_f32( a.s, b.s ); }
   inline fp32  len( const vec2f &a ) { return std::sqrt( dot( a, a ) ); }
-  inline fp32  len_sqr( const vec2f &a ) { return dot( a, a ); }
   inline vec2f norm( const vec2f &a ) {
     fp32 l = std::sqrt( dot( a, a ) );
     return neon::vec2f_raw( neon::keep_xy_f32( vdivq_f32( a.s, vdupq_n_f32( l ) ) ) );

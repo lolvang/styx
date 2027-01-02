@@ -2,7 +2,6 @@
 
 namespace styx {
 
-
   // clang-format off
     inline mat4f::mat4f(fp32 s) {
       _r[0].x = s; _r[0].y = s; _r[0].z = s; _r[0].w = s;
@@ -99,20 +98,6 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec4f mat4f::operator()( uint32 n ) const { return *( (const vec4f *)&_r[n] ); }
-
-  inline void mat4f::set( uint32 row, uint32 col, fp32 v ) { _r[row].a[col] = v; }
-  inline fp32 mat4f::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat4f mat4f::identity() {
-    mat4f r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
-    r._r[2].z = 1;
-    r._r[3].w = 1;
-    return r;
-  }
-
   inline bool operator==( const mat4f &a, const mat4f &b ) {
     return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[0].z == b._r[0].z &&
            a._r[0].w == b._r[0].w && a._r[1].x == b._r[1].x && a._r[1].y == b._r[1].y &&
@@ -121,15 +106,6 @@ namespace styx {
            a._r[3].x == b._r[3].x && a._r[3].y == b._r[3].y && a._r[3].z == b._r[3].z &&
            a._r[3].w == b._r[3].w;
   }
-
-  inline bool operator!=( const mat4f &a, const mat4f &b ) { return !( a == b ); }
-
-  inline bool close( const mat4f &a, const mat4f &b ) {
-    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) ) &&
-           close( a( 3 ), b( 3 ) );
-  }
-
-  inline mat4f operator+( const mat4f &m ) { return m; }
 
   inline mat4f operator-( const mat4f &m ) {
     mat4f r;
@@ -209,8 +185,6 @@ namespace styx {
       );
     // clang-format on
   }
-
-  inline mat4f operator*( const fp32 v, const mat4f &m ) { return m * v; }
 
   inline mat4f operator/( const mat4f &m, const fp32 &s ) { return m * ( 1 / s ); }
 

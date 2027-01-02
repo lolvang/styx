@@ -101,21 +101,6 @@ namespace styx {
     return *this;
   }
 
-  inline vec3 mat3::operator()( uint32 n ) const { return *( (const vec3 *)&_r[n] ); }
-
-  inline void mat3::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat3::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  // clang-format off
-  inline mat3 mat3::identity() {
-    return mat3(
-      1, 0, 0,
-      0, 1, 0,
-      0, 0, 1
-    );
-  }
-  // clang-format on
-
   // Unordered, so a NaN element makes == false and != true, as in the scalar code.
   inline bool operator==( const mat3 &a, const mat3 &b ) {
     __m128d t = _mm_setzero_pd();
@@ -125,16 +110,6 @@ namespace styx {
       t = _mm_or_pd( t, _mm_cmpneq_pd( a._r[i].h[1], b._r[i].h[1] ) );
     }
     return _mm_movemask_pd( t ) == 0;
-  }
-
-  inline bool operator!=( const mat3 &a, const mat3 &b ) { return !( a == b ); }
-
-  inline bool close( const mat3 &a, const mat3 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
   }
 
   inline mat3 operator-( const mat3 &m ) {
@@ -206,8 +181,6 @@ namespace styx {
 
   inline mat3 operator*( const mat3 &m, const fp64 v ) { return sse::mat3_mul_s( m, v ); }
 
-  inline mat3 operator*( const fp64 v, const mat3 &m ) { return sse::mat3_mul_s( m, v ); }
-
   inline mat3 operator/( const mat3 &m, const fp64 &s ) { return sse::mat3_div_s( m, s ); }
 
   inline mat3 transpose( const mat3 &m ) {
@@ -220,20 +193,6 @@ namespace styx {
     r._r[2].h[0] = _mm_unpacklo_pd( m._r[0].h[1], m._r[1].h[1] ); // [ m02 m12 ]
     r._r[2].h[1] = m._r[2].h[1];                                  // [ m22 0 ]
     return r;
-  }
-
-  // The scalar formula, as on every level: a chain of products and sums gains nothing in SSE.
-  inline fp64 determinant( const mat3 &m ) {
-    // clang-format off
-      fp64 a = m._r[0].x; fp64 b = m._r[0].y; fp64 c = m._r[0].z;
-      fp64 d = m._r[1].x; fp64 e = m._r[1].y; fp64 f = m._r[1].z;
-      fp64 g = m._r[2].x; fp64 h = m._r[2].y; fp64 i = m._r[2].z;
-      fp64 s = helpers::fmadd( a*e, i, b*f*g );
-      s = helpers::fmadd( c*d, h, s );
-      s = helpers::fnmadd( c*e, g, s );
-      s = helpers::fnmadd( b*d, i, s );
-      return helpers::fnmadd( a*f, h, s );
-    // clang-format on
   }
 
   // Column j of the inverse times det is the cross of the two other rows: d0 = cross( r1, r2 ),

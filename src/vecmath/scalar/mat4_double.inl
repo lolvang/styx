@@ -98,20 +98,6 @@ namespace styx {
     }
   // clang-format on
 
-  inline vec4 mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
-
-  inline void mat4::set( uint32 row, uint32 col, fp64 v ) { _r[row].a[col] = v; }
-  inline fp64 mat4::operator()( uint32 row, uint32 col ) const { return _r[row].a[col]; }
-
-  inline mat4 mat4::identity() {
-    mat4 r( 0 );
-    r._r[0].x = 1;
-    r._r[1].y = 1;
-    r._r[2].z = 1;
-    r._r[3].w = 1;
-    return r;
-  }
-
   inline bool operator==( const mat4 &a, const mat4 &b ) {
     return a._r[0].x == b._r[0].x && a._r[0].y == b._r[0].y && a._r[0].z == b._r[0].z &&
            a._r[0].w == b._r[0].w && a._r[1].x == b._r[1].x && a._r[1].y == b._r[1].y &&
@@ -120,15 +106,6 @@ namespace styx {
            a._r[3].x == b._r[3].x && a._r[3].y == b._r[3].y && a._r[3].z == b._r[3].z &&
            a._r[3].w == b._r[3].w;
   }
-
-  inline bool operator!=( const mat4 &a, const mat4 &b ) { return !( a == b ); }
-
-  inline bool close( const mat4 &a, const mat4 &b ) {
-    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) ) &&
-           close( a( 3 ), b( 3 ) );
-  }
-
-  inline mat4 operator+( const mat4 &m ) { return m; }
 
   inline mat4 operator-( const mat4 &m ) {
     mat4 r;
@@ -208,8 +185,6 @@ namespace styx {
       );
     // clang-format on
   }
-
-  inline mat4 operator*( const fp64 v, const mat4 &m ) { return m * v; }
 
   inline mat4 operator/( const mat4 &m, const fp64 &s ) { return m * ( 1 / s ); }
 

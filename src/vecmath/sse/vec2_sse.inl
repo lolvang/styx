@@ -74,18 +74,8 @@ namespace styx {
   }
   inline vec_union vec2::to256d() const { return *this; }
 
-  inline fp64 vec2::operator()( uint32 n ) const { return a[n]; }
-
   inline bool operator==( const vec2 &a, const vec2 &b ) {
     return _mm_movemask_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ) ) == 0;
-  }
-
-  inline bool operator!=( const vec2 &a, const vec2 &b ) {
-    return _mm_movemask_pd( _mm_cmpneq_pd( a.h[0], b.h[0] ) ) != 0;
-  }
-
-  inline bool close( const vec2 &a, const vec2 &b ) {
-    return close( a.x, b.x ) && close( a.y, b.y );
   }
 
   inline vec2 operator-( const vec2 &v ) {
@@ -140,8 +130,6 @@ namespace styx {
     __m128d s = sse::sum2_sd( _mm_mul_pd( a.h[0], a.h[0] ) );
     return _mm_cvtsd_f64( _mm_sqrt_sd( s, s ) );
   }
-
-  inline fp64 len_sqr( const vec2 &a ) { return dot( a, a ); }
 
   // a / l with l = sqrt of the sum, broadcast: one square root, then the scalar version's divides.
   inline vec2 norm( const vec2 &a ) {

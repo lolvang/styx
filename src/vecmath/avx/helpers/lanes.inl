@@ -65,13 +65,9 @@ namespace styx {
     inline __m256d ones_xyz_pd() { return _mm256_setr_pd( 1.0, 1.0, 1.0, 0.0 ); }
     inline __m256d ones_pd() { return _mm256_setr_pd( 1.0, 1.0, 1.0, 1.0 ); }
 
-    // Lane-wise x == y (ordered: false for NaN) and x != y (unordered: true for NaN), as the scalar
-    // == and !=.
+    // Lane-wise x == y (ordered: false for NaN), as the scalar ==.
     inline __m256d cmp_eq_pd( const __m256d &x, const __m256d &y ) {
       return _mm256_cmp_pd( x, y, _CMP_EQ_OQ );
-    }
-    inline __m256d cmp_neq_pd( const __m256d &x, const __m256d &y ) {
-      return _mm256_cmp_pd( x, y, _CMP_NEQ_UQ );
     }
 
   } // namespace avx
