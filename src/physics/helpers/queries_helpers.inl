@@ -143,40 +143,19 @@ namespace styx {
       // Goes through a node, the closest boxes first. `at` is the shape's own box.
       inline void find_closest_in_node(
         const searched_world &w, uint32 node, fp64 reach, const body_filter &f,
-        const geometric::axis_boxf &at, search_shape &q, closest_body &best
+        const geometric::axis_box &at, search_shape &q, closest_body &best
       ) {
-        const geometric::box_node &n = w.trees->nodes[node];
-        uint32                     child[8];
-        fp64                       gap[8]; // squared
-        uint32                     count = 0;
-        for( uint32 j = 0; j < 8; ++j ) {
-          if( n.child[j] == geometric::no_box ) {
-            continue;
-          }
-          fp64 sum = 0;
-          for( uint32 k = 0; k < 3; ++k ) {
-            const fp64 over  = fp64( n.lower[k][j] ) - at.upper.a[k];
-            const fp64 under = fp64( at.lower.a[k] ) - n.upper[k][j];
-            const fp64 d     = std::fmax( std::fmax( over, under ), 0.0 );
-            sum += d * d;
-          }
-          uint32 i = count++;
-          for( ; i > 0 && gap[i - 1] > sum; --i ) {
-            gap[i]   = gap[i - 1];
-            child[i] = child[i - 1];
-          }
-          gap[i]   = sum;
-          child[i] = n.child[j];
-        }
-        for( uint32 i = 0; i < count; ++i ) {
+        const geometric::helpers::near_children n =
+          geometric::helpers::children_by_gap( w.trees->nodes[node], at );
+        for( uint32 i = 0; i < n.count; ++i ) {
           const fp64 most = q.reach + linear_slop;
-          if( gap[i] > most * most ) {
+          if( n.gap[i] > most * most ) {
             return;
           }
-          if( ( child[i] & geometric::box_leaf ) != 0 ) {
-            try_closest( w, child[i] & ~geometric::box_leaf, reach, f, q, best );
+          if( geometric::helpers::is_node( n.child[i] ) ) {
+            find_closest_in_node( w, n.child[i], reach, f, at, q, best );
           } else {
-            find_closest_in_node( w, child[i], reach, f, at, q, best );
+            try_closest( w, n.child[i] & ~geometric::box_leaf, reach, f, q, best );
           }
         }
       }
@@ -302,7 +281,7 @@ namespace styx {
         best.part = 0;
         best.d    = geometric::distance_res{};
         if( w.trees != nullptr ) {
-          const geometric::axis_boxf at = geometric::rounded_out( box_of( s, 0 ) );
+          const geometric::axis_box at = box_of( s, 0 );
           for( uint32 tree = 0; tree < 2; ++tree ) {
             const uint32 kind = tree == 0 ? body_kinds_static : body_kinds_moving;
             const uint32 root = w.trees->tree[tree].root;

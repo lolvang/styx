@@ -512,87 +512,117 @@ namespace styx {
         scratch.pop( scratch.pos() - mark );
       }
 
-      // The boxes in a node and all below it, from the items' up. When the nodes are `fresh` from
-      // make_node, the items' own too, the places, and the areas to grow from.
-      inline axis_boxf refit( box_trees &s, box_tree &t, uint32 node, bool fresh ) {
+      // ---- Trees as a whole ----
+
+      // no_box has the leaf bit too, so this tells a node from both others.
+      inline bool is_node( uint32 child ) { return ( child & box_leaf ) == 0; }
+
+      // Brings the boxes in a node and all below it up to date, from the items' up, once those are
+      // right. Returns the node's own.
+      inline axis_boxf refit( box_trees &s, box_tree &t, uint32 node ) {
         for( uint32 j = 0; j < 8; ++j ) {
-          const uint32 c = s.nodes[node].child[j], place = node << 3 | j;
-          if( c != no_box && ( c & box_leaf ) == 0 ) {
-            set_box( s, place, refit( s, t, c, fresh ) );
-          } else if( fresh ) {
-            set_box( s, place, c == no_box ? empty_box() : s.items[c & ~box_leaf].box );
-          }
-          if( fresh ) {
-            hang( s, place, c );
+          const uint32 c = s.nodes[node].child[j];
+          if( is_node( c ) ) {
+            set_box( s, node << 3 | j, refit( s, t, c ) );
           }
         }
         const axis_boxf all = node_box( s, node );
         set_area( s, t, node, all );
-        if( fresh ) {
-          s.made_area[node] = s.area[node];
-        }
         return all;
       }
 
-      // Lists the items below a node from `count` on, frees the nodes there, and returns how many
-      // there are then.
-      inline uint32 empty_out(
-        box_trees &s, box_tree &t, uint32 node, uint32 *slots, uint32 count
+      // How many items are below a node. With `held`, each node's number goes there too.
+      inline uint32 count_items( const box_trees &s, uint32 node, uint32 *held = nullptr ) {
+        uint32 sum = 0;
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = s.nodes[node].child[j];
+          if( c != no_box ) {
+            sum += is_node( c ) ? count_items( s, c, held ) : 1;
+          }
+        }
+        if( held != nullptr ) {
+          held[node] = sum;
+        }
+        return sum;
+      }
+
+      // What nodes are made for: items, and nodes that stay whole, with their boxes.
+      struct box_groups {
+        uint32    *child; // as box_node::child
+        axis_boxf *box;
+        uint32     count;
+      };
+
+      // A node with at most so many items stays whole when a tree is rebuilt in parts.
+      constexpr uint32 group_items = 64;
+
+      // Takes the items below a node, and frees the nodes there. With `held` (count_items), those
+      // that hold at most group_items are taken whole.
+      inline void take_groups(
+        box_trees &s, box_tree &t, uint32 node, const uint32 *held, box_groups &g
       ) {
         for( uint32 j = 0; j < 8; ++j ) {
           const uint32 c = s.nodes[node].child[j];
           if( c == no_box ) {
             continue;
           }
-          if( ( c & box_leaf ) != 0 ) {
-            slots[count++] = c & ~box_leaf;
-          } else {
-            count = empty_out( s, t, c, slots, count );
+          if( is_node( c ) && ( held == nullptr || held[c] > group_items ) ) {
+            take_groups( s, t, c, held, g );
             free_node( s, t, c );
-          }
-        }
-        return count;
-      }
-
-      // Gives the leaves of make_node's nodes, items of a list, the slots that the list has there.
-      inline void name_items( box_trees &s, uint32 node, const uint32 *slots ) {
-        for( uint32 j = 0; j < 8; ++j ) {
-          uint32 &c = s.nodes[node].child[j];
-          if( c == no_box ) {
-            continue;
-          }
-          if( ( c & box_leaf ) != 0 ) {
-            c = box_leaf | slots[c & ~box_leaf];
           } else {
-            name_items( s, c, slots );
+            g.box[g.count]     = box_in( s, node << 3 | j );
+            g.child[g.count++] = c;
           }
         }
       }
 
-      // Makes all below a node anew, with more items in it, which the tree already counts. Returns
-      // how many items it then holds. Scratch holds 32 bytes for each in the tree, 64 with threads,
+      // Puts the groups in make_node's nodes, whose leaves are their numbers, and sets all boxes,
+      // places and areas there. Returns the node's own box.
+      inline axis_boxf hang_groups( box_trees &s, box_tree &t, uint32 node, const box_groups &g ) {
+        for( uint32 j = 0; j < 8; ++j ) {
+          const uint32 c = s.nodes[node].child[j], place = node << 3 | j;
+          if( c == no_box ) {
+            set_box( s, place, empty_box() );
+          } else if( is_node( c ) ) {
+            set_box( s, place, hang_groups( s, t, c, g ) );
+            hang( s, place, c );
+          } else {
+            set_box( s, place, g.box[c & ~box_leaf] );
+            hang( s, place, g.child[c & ~box_leaf] );
+          }
+        }
+        const axis_boxf all = node_box( s, node );
+        set_area( s, t, node, all );
+        s.made_area[node] = s.area[node];
+        return all;
+      }
+
+      // Makes all below a node anew, with more items in it, which the tree already counts, and of
+      // groups that stay whole when `held` is given (take_groups). Returns how many items and
+      // groups it made it of. Scratch holds 32 bytes for each item in the tree, 64 with threads,
       // and is given back.
       inline uint32 remake(
-        box_trees &s, box_tree &t, uint32 node, const uint32 *more, uint32 more_count,
-        mem::arena_ref scratch, thr::worker *threads
+        box_trees &s, box_tree &t, uint32 node, const uint32 *held, const uint32 *more,
+        uint32 more_count, mem::arena_ref scratch, thr::worker *threads
       ) {
-        const usize mark  = scratch.pos();
-        uint32     *slots = scratch.push_array<uint32>( t.count );
-        uint32      count = empty_out( s, t, node, slots, 0 );
+        const usize mark = scratch.pos();
+        box_groups  g;
+        g.child = scratch.push_array<uint32>( t.count );
+        g.box   = scratch.push_array<axis_boxf>( t.count );
+        g.count = 0;
+        take_groups( s, t, node, held, g );
         for( uint32 i = 0; i < more_count; ++i ) {
-          slots[count++] = more[i];
+          g.box[g.count]     = s.items[more[i]].box;
+          g.child[g.count++] = box_leaf | more[i];
         }
-        axis_boxf *box   = scratch.push_array<axis_boxf>( count );
-        uint32    *items = scratch.push_array<uint32>( count );
-        for( uint32 i = 0; i < count; ++i ) {
-          box[i]   = s.items[slots[i]].box;
-          items[i] = i;
+        uint32 *numbers = scratch.push_array<uint32>( g.count );
+        for( uint32 i = 0; i < g.count; ++i ) {
+          numbers[i] = i;
         }
-        make_node_on( threads, s, node, items, count, box, scratch );
-        name_items( s, node, slots );
-        climb( s, t, node, refit( s, t, node, true ) );
+        make_node_on( threads, s, node, numbers, g.count, g.box, scratch );
+        climb( s, t, node, hang_groups( s, t, node, g ) );
         scratch.pop( scratch.pos() - mark );
-        return count;
+        return g.count;
       }
 
       // Makes a whole tree anew, with more items, which are not in any (remake).
@@ -615,21 +645,10 @@ namespace styx {
           t.root          = empty_node( s );
           s.above[t.root] = no_box;
         }
-        remake( s, t, t.root, more, more_count, scratch, threads );
+        remake( s, t, t.root, nullptr, more, more_count, scratch, threads );
         t.added     = 0;
         t.moves     = 0;
         t.made_area = t.area;
-      }
-
-      inline uint32 items_below( const box_trees &s, uint32 node ) {
-        uint32 sum = 0;
-        for( uint32 j = 0; j < 8; ++j ) {
-          const uint32 c = s.nodes[node].child[j];
-          if( c != no_box ) {
-            sum += ( c & box_leaf ) != 0 ? 1 : items_below( s, c );
-          }
-        }
-        return sum;
       }
 
       // How many nodes above each other `items` may take: more than a tree made at once has.
@@ -638,18 +657,18 @@ namespace styx {
       // Makes the part of the tree that has become too deep at the item anew: from the first node
       // above it with too few items for the nodes on the way down to it.
       inline void flatten( box_trees &s, box_tree &t, uint32 slot, mem::arena_ref scratch ) {
-        uint32 node = s.items[slot].place >> 3, items = items_below( s, node );
+        uint32 node = s.items[slot].place >> 3, items = count_items( s, node );
         for( uint32 depth = 1;; ++depth ) {
           const uint32 place = s.above[node];
           if( depth > most_depth( items ) || place == no_box ) {
-            remake( s, t, node, nullptr, 0, scratch, nullptr );
+            remake( s, t, node, nullptr, nullptr, 0, scratch, nullptr );
             return;
           }
           const uint32 up = place >> 3;
           for( uint32 j = 0; j < 8; ++j ) {
             const uint32 c = s.nodes[up].child[j];
             if( c != no_box && c != node ) {
-              items += ( c & box_leaf ) != 0 ? 1 : items_below( s, c );
+              items += is_node( c ) ? count_items( s, c ) : 1;
             }
           }
           node = up;
@@ -665,7 +684,8 @@ namespace styx {
         }
       }
 
-      constexpr uint32 group_items = 64, part_items = 4096;
+      // The parts that a tree is rebuilt in hold at most so many items.
+      constexpr uint32 part_items = 4096;
 
       // Whether half of the tree came one by one, which leaves it worse than one made at once.
       inline bool is_patched( const box_tree &t ) { return t.added > t.count / 2 + 32; }
@@ -704,67 +724,10 @@ namespace styx {
       // anew, some at a time. A part holds many groups, so an item can change group. The tree is
       // whole after each of them.
 
-      // Each node's number of items, into `held`.
-      inline uint32 count_items( const box_trees &s, uint32 node, uint32 *held ) {
-        uint32 sum = 0;
-        for( uint32 j = 0; j < 8; ++j ) {
-          const uint32 c = s.nodes[node].child[j];
-          if( c != no_box ) {
-            sum += ( c & box_leaf ) != 0 ? 1 : count_items( s, c, held );
-          }
-        }
-        held[node] = sum;
-        return sum;
-      }
-
-      // The groups under a new top: nodes and items, with their boxes.
-      struct box_groups {
-        uint32    *child;
-        axis_boxf *box;
-        uint32     count;
-      };
-
-      inline void take_groups(
-        box_trees &s, box_tree &t, uint32 node, const uint32 *held, box_groups &g
-      ) {
-        for( uint32 j = 0; j < 8; ++j ) {
-          const uint32 c = s.nodes[node].child[j];
-          if( c == no_box ) {
-            continue;
-          }
-          if( ( c & box_leaf ) != 0 || held[c] <= group_items ) {
-            g.box[g.count]     = box_in( s, node << 3 | j );
-            g.child[g.count++] = c;
-          } else {
-            take_groups( s, t, c, held, g );
-            free_node( s, t, c );
-          }
-        }
-      }
-
-      inline axis_boxf hang_groups( box_trees &s, box_tree &t, uint32 node, const box_groups &g ) {
-        for( uint32 j = 0; j < 8; ++j ) {
-          const uint32 c = s.nodes[node].child[j], place = node << 3 | j;
-          if( c == no_box ) {
-            set_box( s, place, empty_box() );
-          } else if( ( c & box_leaf ) != 0 ) {
-            set_box( s, place, g.box[c & ~box_leaf] );
-            hang( s, place, g.child[c & ~box_leaf] );
-          } else {
-            set_box( s, place, hang_groups( s, t, c, g ) );
-            hang( s, place, c );
-          }
-        }
-        const axis_boxf all = node_box( s, node );
-        set_area( s, t, node, all );
-        s.made_area[node] = s.area[node];
-        return all;
-      }
-
       inline void list_parts( box_trees &s, uint32 node, const uint32 *held ) {
         for( uint32 j = 0; j < 8; ++j ) {
           const uint32 c = s.nodes[node].child[j];
-          if( c == no_box || ( c & box_leaf ) != 0 ) {
+          if( !is_node( c ) ) {
             continue;
           }
           if( held[c] <= part_items ) {
@@ -787,17 +750,7 @@ namespace styx {
         s.part_count     = 0;
         s.next_part      = 0;
         if( count_items( s, t.root, held ) > group_items ) {
-          box_groups g;
-          g.child = scratch.push_array<uint32>( t.count );
-          g.box   = scratch.push_array<axis_boxf>( t.count );
-          g.count = 0;
-          take_groups( s, t, t.root, held, g );
-          uint32 *items = scratch.push_array<uint32>( g.count );
-          for( uint32 i = 0; i < g.count; ++i ) {
-            items[i] = i;
-          }
-          make_node_on( threads, s, t.root, items, g.count, g.box, scratch );
-          hang_groups( s, t, t.root, g );
+          remake( s, t, t.root, held, nullptr, 0, scratch, threads );
           // the new top may have more nodes than the old one had
           scratch.pop( scratch.pos() - mark );
           held = scratch.push_array<uint32>( s.node_count );
@@ -826,7 +779,7 @@ namespace styx {
           if( s.area[n] < 0 || root_above( s, n ) != t.root ) {
             continue;
           }
-          const uint32 count = remake( s, t, n, nullptr, 0, scratch, threads );
+          const uint32 count = remake( s, t, n, nullptr, nullptr, 0, scratch, threads );
           work -= count * std::log2( fp64( count + 2 ) );
         }
         if( s.next_part == s.part_count ) {
@@ -835,26 +788,6 @@ namespace styx {
           t.moves      = 0;
           t.made_area  = t.area;
         }
-      }
-
-      // ---- Moving the origin ----
-
-      // The boxes below a node, once those of the items are moved. Returns the node's own.
-      inline axis_boxf shift_node( box_trees &s, box_tree &t, uint32 node ) {
-        for( uint32 j = 0; j < 8; ++j ) {
-          const uint32 c = s.nodes[node].child[j];
-          if( c == no_box ) {
-            continue;
-          }
-          if( ( c & box_leaf ) == 0 ) {
-            set_box( s, node << 3 | j, shift_node( s, t, c ) );
-          } else {
-            set_box( s, node << 3 | j, s.items[c & ~box_leaf].box );
-          }
-        }
-        const axis_boxf all = node_box( s, node );
-        set_area( s, t, node, all );
-        return all;
       }
 
       // ---- Searches ----
@@ -902,8 +835,9 @@ namespace styx {
         return p;
       }
 
-      // Adds those of a node's children that are met in time, the first to be met last.
-      inline void add_children( const box_node &n, box_search &q, fp32 until ) {
+      // Adds those of a node's children that are met in time, the first to be met last. Out of
+      // line, as MSVC makes slower code of it inside next_met's loop.
+      STYX_NOINLINE inline void add_children( const box_node &n, box_search &q, fp32 until ) {
         alignas( 32 ) fp32 time[8];
         const uint32       from = q.count;
         for( uint32 bits = boxes_passed( n, q.path, until, time ); bits != 0; bits &= bits - 1 ) {
@@ -916,6 +850,58 @@ namespace styx {
           q.time[i]  = time[j];
           q.child[i] = n.child[j];
         }
+      }
+
+      // The next item that the search meets, in the order of the boxes, not of the items in them.
+      inline box_met next_met( const box_node *nodes, box_search &q, fp64 until ) {
+        while( q.count > 0 ) {
+          const uint32 c = q.child[--q.count];
+          const fp32   t = q.time[q.count];
+          if( t > until ) {
+            continue;
+          }
+          if( !is_node( c ) ) {
+            return box_met{ c & ~box_leaf, t };
+          }
+          add_children( nodes[c], q, fp32( until ) );
+        }
+        return box_met{ no_box, 1 };
+      }
+
+      // A node's children, those first whose boxes are the closest to another.
+      struct near_children {
+        uint32 child[8];
+        fp64   gap[8]; // squared
+        uint32 count;
+      };
+      STYX_FORCE_INLINE near_children children_by_gap( const box_node &n, const axis_box &at ) {
+        near_children r;
+        uint32        count  = 0;
+        fp64          sum[8] = {};
+        for( uint32 k = 0; k < 3; ++k ) {
+          const fp64 low = at.lower.a[k], high = at.upper.a[k];
+          for( uint32 j = 0; j < 8; ++j ) {
+            const fp64 over  = fp64( n.lower[k][j] ) - high;
+            const fp64 under = low - fp64( n.upper[k][j] );
+            const fp64 more  = over > under ? over : under;
+            const fp64 d     = more > 0 ? more : 0;
+            sum[j] += d * d;
+          }
+        }
+        for( uint32 j = 0; j < 8; ++j ) {
+          if( n.child[j] == no_box ) {
+            continue;
+          }
+          uint32 i = count++;
+          for( ; i > 0 && r.gap[i - 1] > sum[j]; --i ) {
+            r.gap[i]   = r.gap[i - 1];
+            r.child[i] = r.child[i - 1];
+          }
+          r.gap[i]   = sum[j];
+          r.child[i] = n.child[j];
+        }
+        r.count = count;
+        return r;
       }
     } // namespace helpers
   } // namespace geometric

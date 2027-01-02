@@ -68,7 +68,7 @@ namespace styx {
         helpers::set_box( s, k.place, k.box );
       }
       if( 8 * usize( count ) > t.count ) {
-        helpers::refit( s, t, t.root, false );
+        helpers::refit( s, t, t.root );
       } else {
         uint32 last = no_box;
         for( uint32 i = 0; i < count; ++i ) {
@@ -91,11 +91,15 @@ namespace styx {
 
     inline void shift_trees( box_trees &s, uint32 count, const vec3 &by ) {
       for( uint32 i = 0; i < count; ++i ) {
-        shift_box( s.items[i].box, by );
+        tree_item &k = s.items[i];
+        shift_box( k.box, by );
+        if( k.tree != no_tree ) {
+          helpers::set_box( s, k.place, k.box );
+        }
       }
       for( box_tree &t : s.tree ) {
         if( t.root != no_box ) {
-          helpers::shift_node( s, t, t.root );
+          helpers::refit( s, t, t.root );
         }
       }
     }
@@ -167,18 +171,7 @@ namespace styx {
     }
 
     inline box_met next_met( const box_trees &s, box_search &q, fp64 until ) {
-      while( q.count > 0 ) {
-        const uint32 c = q.child[--q.count];
-        const fp32   t = q.time[q.count];
-        if( t > until ) {
-          continue;
-        }
-        if( ( c & box_leaf ) != 0 ) {
-          return box_met{ c & ~box_leaf, t };
-        }
-        helpers::add_children( s.nodes[c], q, fp32( until ) );
-      }
-      return box_met{ no_box, 1 };
+      return helpers::next_met( s.nodes, q, until );
     }
   } // namespace geometric
 } // namespace styx

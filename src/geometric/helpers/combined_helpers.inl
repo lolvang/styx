@@ -340,20 +340,6 @@ namespace styx {
         q.time[0]  = 0;
         return q;
       }
-      inline box_met next_part_met( const combined_shape &c, box_search &q, fp64 until ) {
-        while( q.count > 0 ) {
-          const uint32 child = q.child[--q.count];
-          const fp32   time  = q.time[q.count];
-          if( time > until ) {
-            continue;
-          }
-          if( ( child & box_leaf ) != 0 ) {
-            return box_met{ child & ~box_leaf, time };
-          }
-          add_children( c.nodes[child], q, fp32( until ) );
-        }
-        return box_met{ no_box, 1 };
-      }
 
       // Goes through a node, the closest boxes first; `at` is the shape's box in the parts' space.
       // What is found before leaves out what is further away.
@@ -361,39 +347,20 @@ namespace styx {
         const shape &s, const shape &c, uint32 node, const axis_box &at, fp64 reach,
         distance_res &best, uint32 &of
       ) {
-        const box_node &n = combined_of( c.core ).nodes[node];
-        uint32          child[8];
-        fp64            gap[8]; // squared
-        uint32          count = 0;
-        for( uint32 j = 0; j < 8 && n.child[j] != no_box; ++j ) {
-          fp64 sum = 0;
-          for( uint32 k = 0; k < 3; ++k ) {
-            const fp64 over  = fp64( n.lower[k][j] ) - at.upper.a[k];
-            const fp64 under = at.lower.a[k] - fp64( n.upper[k][j] );
-            const fp64 d     = std::fmax( std::fmax( over, under ), 0.0 );
-            sum += d * d;
-          }
-          uint32 i = count++;
-          for( ; i > 0 && gap[i - 1] > sum; --i ) {
-            gap[i]   = gap[i - 1];
-            child[i] = child[i - 1];
-          }
-          gap[i]   = sum;
-          child[i] = n.child[j];
-        }
-        for( uint32 i = 0; i < count && best.status != gjk_deep; ++i ) {
+        const near_children n = children_by_gap( combined_of( c.core ).nodes[node], at );
+        for( uint32 i = 0; i < n.count && best.status != gjk_deep; ++i ) {
           const fp64 most = of == no_part ? reach : std::fmin( reach, best.distance );
           // the last for rounding
           const fp64 slack =
             std::fmax( most + c.core.radius, 0.0 ) + 1e-6 * ( 1 + len( at.upper ) );
-          if( gap[i] > slack * slack ) {
+          if( n.gap[i] > slack * slack ) {
             return;
           }
-          if( ( child[i] & box_leaf ) == 0 ) {
-            find_closest_part( s, c, child[i], at, reach, best, of );
+          if( is_node( n.child[i] ) ) {
+            find_closest_part( s, c, n.child[i], at, reach, best, of );
             continue;
           }
-          const uint32       part = child[i] & ~box_leaf;
+          const uint32       part = n.child[i] & ~box_leaf;
           const distance_res d    = distance_within( s, part_of( c, part ), most );
           if(
             d.status != gjk_beyond &&
@@ -464,8 +431,8 @@ namespace styx {
         box_search     q    = search_parts( box, rotate( move, back ) );
         ray_res        best = { cast_missed, 0, 1, from + move, vec3( 0, 0, 0 ) };
         uint32         part = no_part;
-        box_met        m    = next_part_met( c, q, 1 );
-        for( ; m.slot != no_box; m = next_part_met( c, q, best.time ) ) {
+        box_met        m    = next_met( c.nodes, q, 1 );
+        for( ; m.slot != no_box; m = next_met( c.nodes, q, best.time ) ) {
           const ray_res r = cast_ray( from, move, part_of( s, m.slot ) );
           if( r.status != cast_missed && part_is_earlier( r.time, m.slot, best.time, part ) ) {
             best      = r;
@@ -526,8 +493,8 @@ namespace styx {
         box_search            q    = parts_in_the_way( a, move_a, b, move_b, o );
         cast_res              best = missed_cast();
         uint32                part = no_part;
-        box_met               m    = next_part_met( c, q, until );
-        for( ; m.slot != no_box; m = next_part_met( c, q, until ) ) {
+        box_met               m    = next_met( c.nodes, q, until );
+        for( ; m.slot != no_box; m = next_met( c.nodes, q, until ) ) {
           const cast_res r =
             cast( a, move_a, part_of( b, m.slot ), part_motion( b, move_b, m.slot ), o );
           if( r.status != cast_missed && part_is_earlier( r.time, m.slot, best.time, part ) ) {
@@ -556,8 +523,8 @@ namespace styx {
         box_search            q    = parts_in_the_way( b, move_b, a, move_a, o );
         cast_res              best = missed_cast();
         uint32                part = no_part;
-        box_met               m    = next_part_met( c, q, 1 );
-        for( ; m.slot != no_box; m = next_part_met( c, q, best.time ) ) {
+        box_met               m    = next_met( c.nodes, q, 1 );
+        for( ; m.slot != no_box; m = next_met( c.nodes, q, best.time ) ) {
           const cast_res r = cast_at_parts(
             part_of( a, m.slot ), part_motion( a, move_a, m.slot ), b, move_b, o, best.time
           );
@@ -612,8 +579,8 @@ namespace styx {
         const fp64            slop = 1e-6 * ( 1 + len( a.position - b.position ) );
         const axis_box box = grown( box_of( seen_from( b, a ) ), reach + b.core.radius + slop );
         box_search     q   = search_parts( box, vec3( 0, 0, 0 ) );
-        box_met        m   = next_part_met( c, q, 1 );
-        for( ; m.slot != no_box; m = next_part_met( c, q, 1 ) ) {
+        box_met        m   = next_met( c.nodes, q, 1 );
+        for( ; m.slot != no_box; m = next_met( c.nodes, q, 1 ) ) {
           if( gjk_within( a, part_of( b, m.slot ), reach ) ) {
             return true;
           }
