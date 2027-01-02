@@ -437,7 +437,6 @@ namespace styx {
         const fp64   *x; // padded_count each, the padding repeating vertex 0
         const fp64   *y;
         const fp64   *z;
-        const uint32 *input;      // vertex_count: each vertex's index in the input
         const vec3   *normals;    // face_count, outward, length 1
         const uint32 *face_first; // face_count + 1: face f's corners are
         const uint32 *corners;    // corners[face_first[f] .. face_first[f + 1]), vertex indices
@@ -499,7 +498,6 @@ namespace styx {
         fp64        *x      = scratch.push_array<fp64>( padded );
         fp64        *y      = scratch.push_array<fp64>( padded );
         fp64        *z      = scratch.push_array<fp64>( padded );
-        uint32      *input  = scratch.push_array<uint32>( nv );
         uint32       next   = 0;
         for( usize i = 0; i < n; ++i ) {
           if( remap[i] != qh_none ) {
@@ -507,7 +505,6 @@ namespace styx {
             x[next]      = p.x;
             y[next]      = p.y;
             z[next]      = p.z;
-            input[next]  = uint32( i );
             remap[i]     = next++;
           }
         }
@@ -529,8 +526,9 @@ namespace styx {
         for( uint32 f = 0; f < nf; ++f ) {
           normals[f] = polys.normals[f];
         }
-        return hull_form{ x,  y,      z,  input,     normals, ffirst,  corners,
-                          nv, padded, nf, dimension, volume,  centroid };
+        return hull_form{
+          x, y, z, normals, ffirst, corners, nv, padded, nf, dimension, volume, centroid
+        };
       }
 
       inline uint32 *hull_form_twins( const hull_form &h, mem::arena_ref scratch ) {
@@ -5091,8 +5089,7 @@ namespace styx {
 
       // The build with the given options. `full`: the full hull (convex_hull), else the lean one.
       // `form_only`: stop at the shared form (qh_result::form, in scratch) and write nothing to
-      // out. Its vertices' input indices are the caller's: after the filter, whose survivors keep
-      // their input order, one pass over both maps them back.
+      // out.
       inline qh_build quickhull(
         const vec3 *points, usize n, mem::arena_ref out, bool full,
         const quickhull_options &options, mem::arena_ref scratch, bool form_only = false
@@ -5128,27 +5125,8 @@ namespace styx {
           const uint32      left =
             qh_filter( points, uint32( n ), spread, kept, options.filter_levels, limits, scratch );
           if( left < n ) {
-            qh_result r =
+            const qh_result r =
               quickhull_closed( kept, left, spread, target, scratch, true, options.broad_points );
-            if( form_only ) {
-              uint32     *input = const_cast<uint32 *>( r.form.input ); // the form's, in scratch
-              usize i     = 0;                                    // in points
-              uint32      j     = 0;                                    // in kept
-              for( uint32 v = 0; v < r.form.vertex_count; ++v ) {
-                // the vertices are in kept's order; kept[j] is the next survivor at or after i
-                for( ;; ) {
-                  const bool same = mem::equal( &points[i], &kept[j], sizeof( vec3 ) );
-                  if( same && j == input[v] ) {
-                    break;
-                  }
-                  j += same ? 1 : 0;
-                  ++i;
-                }
-                input[v] = uint32( i );
-                ++i;
-                ++j;
-              }
-            }
             return qh_build{ r, left };
           }
           scratch.pop( scratch.pos() - mark ); // nothing dropped: the copy isn't needed

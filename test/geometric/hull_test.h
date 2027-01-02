@@ -2191,13 +2191,6 @@ namespace styx {
             CHECK( std::memcmp( h->face_edges, g->face_edges, 8 * usize( g->face_count ) ) == 0 );
             CHECK( std::memcmp( h->starts, g->starts, sizeof( g->starts ) ) == 0 );
           }
-          // Each vertex is the input point it names, the filter's or not.
-          bool named = true;
-          for( uint32 v = 0; v < f.vertex_count; ++v ) {
-            const vec3 p = vec3( f.x[v], f.y[v], f.z[v] ) + f.centroid;
-            named        = named && len( p - sets[c][f.input[v]] ) < 1e-12 * ( 1 + len( p ) );
-          }
-          CHECK( named );
           o.reset();
           s.reset();
         }
@@ -3253,45 +3246,6 @@ namespace styx {
         CHECK( same );
         CHECK( as_found );
       }
-    }
-
-    TEST_CASE( "hull: the form's input points after the filter in a used arena" ) {
-      mem::growing_arena o( 1 << 20, 1 << 20, 1 << 28 ), s( 1 << 20, 1 << 20, 1 << 28 );
-      xor_shift::Rng32   rng( 11 );
-      constexpr usize    n = 600;
-      // bytes that differ from place to place, then given back
-      const usize dirt  = usize( 1 ) << 20;
-      uint8      *bytes = static_cast<uint8 *>( s.push_bytes( dirt, 32 ) );
-      for( usize i = 0; i < dirt; ++i ) {
-        bytes[i] = uint8( rng.next() | 1 );
-      }
-      s.pop( dirt );
-      vec3 *cloud = s.push_array<vec3>( n );
-      for( usize i = 0; i < n; ++i ) {
-        vec3 d;
-        do {
-          d = vec3( rng.drand( -1, 1 ), rng.drand( -1, 1 ), rng.drand( -1, 1 ) );
-        } while( len( d ) > 1 || len( d ) < 0.1 );
-        cloud[i] = i % 2 == 0 ? d * 0.5 : norm( d ); // half well inside, half on the sphere
-      }
-      quickhull_options opt;
-      opt.filter_points = 100;
-      const geometric::helpers::qh_build b =
-        geometric::helpers::quickhull( cloud, n, o, false, opt, s, true );
-      const geometric::helpers::hull_form &f = b.hull.form;
-      CHECK( b.build_points < n ); // the filter dropped some
-      REQUIRE( f.dimension == 3 );
-      uint32 beyond = 0, other = 0;
-      for( uint32 v = 0; v < f.vertex_count; ++v ) {
-        if( f.input[v] >= n ) {
-          ++beyond;
-          continue;
-        }
-        const vec3 p = vec3( f.x[v], f.y[v], f.z[v] ) + f.centroid;
-        other += len( p - cloud[f.input[v]] ) < 1e-12 * ( 1 + len( p ) ) ? 0 : 1;
-      }
-      CHECK( beyond == 0 );
-      CHECK( other == 0 );
     }
 
     // A float polygon hull's planes: each goes through its face's furthest corner, so no corner of
