@@ -4,6 +4,8 @@
 // once over the level's lanes. The formulas are vecmath's (helpers/lanes.inl), so the distances
 // equal the per-value code's bit for bit.
 
+#include "best_lanes.inl"
+
 namespace styx {
   namespace batch {
     namespace helpers {
@@ -106,9 +108,9 @@ namespace styx {
       // lanes::width points at a time, each lane keeping its largest distance and the index of the
       // first point that reached it (strictly greater replaces, from -1, so a distance that isn't
       // a number is passed over); then of the lanes that reach the overall largest, the lowest
-      // index. The groups go round C chains, as in furthest_along_chains: 8 lanes in all with 2 or 4
-      // lanes a register, and 4 chains with one, as more don't fit in the registers. Store: writes
-      // every point's distance to out.
+      // index. The groups go round C chains, as in furthest_along_chains: 8 lanes in all with 2 or
+      // 4 lanes a register, and 4 chains with one, as more don't fit in the registers. Store:
+      // writes every point's distance to out.
       template <bool Store, class Points, class Measure>
       STYX_FORCE_INLINE furthest_point
         furthest_measured( const Points &pts, const Measure &m, usize n, fp64 *out ) {
@@ -126,12 +128,10 @@ namespace styx {
         usize i = 0;
         for( ; i + C * W <= n; i += C * W ) {
           for( usize c = 0; c < C; ++c ) {
-            const usize   k  = i + c * W;
-            const reg     v  = m.of( pts.full( k ), k, n );
-            const L::mask up = L::gt( v, best[c] );
-            best[c]          = L::select( up, v, best[c] );
-            best_at[c]       = L::select( up, at[c], best_at[c] );
-            at[c]            = L::add( at[c], step );
+            const usize k = i + c * W;
+            const reg   v = m.of( pts.full( k ), k, n );
+            take_more<L>( v, at[c], best[c], best_at[c] );
+            at[c] = L::add( at[c], step );
             if( Store ) { // last, as clang then has registers enough for the rest
               L::store( out + k, v );
             }
@@ -143,30 +143,17 @@ namespace styx {
           if( Store ) {
             L::store( out + i, v );
           }
-          const L::mask up = L::gt( v, best[c] );
-          best[c]          = L::select( up, v, best[c] );
-          best_at[c]       = L::select( up, at[c], best_at[c] );
+          take_more<L>( v, at[c], best[c], best_at[c] );
         }
         if( i < n ) {
           const reg v = m.of( pts.load( i, n ), i, n );
           if( Store ) {
             L::store( out + i, n - i, v );
           }
-          const L::mask up = L::gt( v, best[0] );
-          best[0]          = L::select( up, v, best[0] );
-          best_at[0]       = L::select( up, L::indices( i, n ), best_at[0] );
+          take_more<L>( v, L::indices( i, n ), best[0], best_at[0] );
         }
-        reg top = best[0];
-        for( usize c = 1; c < C; ++c ) {
-          top = L::emax( top, best[c] );
-        }
-        top           = L::hmax( top );
-        const reg big = L::set1( 4294967296.0 );
-        reg       low = L::select( L::eq( best[0], top ), best_at[0], big );
-        for( usize c = 1; c < C; ++c ) {
-          low = L::emin( low, L::select( L::eq( best[c], top ), best_at[c], big ) );
-        }
-        const furthest_point r = { uint32( L::first( L::hmin( low ) ) ), L::first( top ) };
+        const reg            top = top_of<L>( best );
+        const furthest_point r   = { lowest_at<L, C>( best, best_at, top ), L::first( top ) };
         return r;
       }
 
@@ -215,18 +202,14 @@ namespace styx {
           const lanes3 d = sub_lanes( p, middle );
           const reg    v = dot_lanes( d, d );
           for( int k = 0; k < 6; ++k ) {
-            const reg     w  = L::select( L::gt( in[k], zero ), none, v );
-            const L::mask up = L::gt( w, best[k] );
-            best[k]          = L::select( up, w, best[k] );
-            best_at[k]       = L::select( up, at, best_at[k] );
+            take_more<L>( L::select( L::gt( in[k], zero ), none, v ), at, best[k], best_at[k] );
           }
         }
         side_points r;
         for( int k = 0; k < 6; ++k ) {
-          const reg top = L::hmax( best[k] );
-          const reg low =
-            L::hmin( L::select( L::eq( best[k], top ), best_at[k], L::set1( 4294967296.0 ) ) );
-          r.index[k] = L::first( top ) > start[k] ? uint32( L::first( low ) ) : from[k];
+          const reg    top = L::hmax( best[k] );
+          const uint32 low = lowest_at<L, 1>( &best[k], &best_at[k], top );
+          r.index[k]       = L::first( top ) > start[k] ? low : from[k];
         }
         return r;
       }

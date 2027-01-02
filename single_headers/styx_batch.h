@@ -18114,6 +18114,65 @@ namespace styx {
 // once over the level's lanes. The formulas are vecmath's (helpers/lanes.inl), so the distances
 // equal the per-value code's bit for bit.
 
+
+// The largest or smallest value a lane has seen with its index, and the lowest index among the
+// lanes that hold the largest (namespace styx::batch::helpers, not part of the API). L is the
+// level's lanes, or wide_lanes; take_more also takes lanes_f.
+
+namespace styx {
+  namespace batch {
+    namespace helpers {
+
+      // v and its index at in the lanes where v is more, or less, than the best so far. Not where
+      // it is as large: the first point that reached it stays.
+      template <class L>
+      STYX_FORCE_INLINE void take_more(
+        const typename L::reg &v, const typename L::reg &at, typename L::reg &best,
+        typename L::reg &best_at
+      ) {
+        const typename L::mask up = L::gt( v, best );
+        best                      = L::select( up, v, best );
+        best_at                   = L::select( up, at, best_at );
+      }
+      template <class L>
+      STYX_FORCE_INLINE void take_less(
+        const typename L::reg &v, const typename L::reg &at, typename L::reg &best,
+        typename L::reg &best_at
+      ) {
+        const typename L::mask down = L::lt( v, best );
+        best                        = L::select( down, v, best );
+        best_at                     = L::select( down, at, best_at );
+      }
+
+      // The largest over every lane of C registers, in all lanes.
+      template <class L, usize C>
+      STYX_FORCE_INLINE typename L::reg top_of( const typename L::reg ( &best )[C] ) {
+        typename L::reg top = best[0];
+        for( usize c = 1; c < C; ++c ) {
+          top = L::emax( top, best[c] );
+        }
+        return L::hmax( top );
+      }
+
+      // The lowest index among the lanes of C registers that hold the value top: 0 if none does,
+      // only with NaN. Without a branch: which lane holds the largest is random, so testing them
+      // one after another mispredicted, up to a quarter of a small hull's build.
+      template <class L, usize C>
+      STYX_FORCE_INLINE uint32 lowest_at(
+        const typename L::reg *best, const typename L::reg *best_at, const typename L::reg &top
+      ) {
+        const typename L::reg big = L::set1( 4294967296.0 );
+        typename L::reg       low = L::select( L::eq( best[0], top ), best_at[0], big );
+        for( usize c = 1; c < C; ++c ) {
+          low = L::emin( low, L::select( L::eq( best[c], top ), best_at[c], big ) );
+        }
+        return uint32( int64( L::first( L::hmin( low ) ) ) ); // big becomes 0
+      }
+
+    } // namespace helpers
+  } // namespace batch
+} // namespace styx
+
 namespace styx {
   namespace batch {
     namespace helpers {
@@ -18216,9 +18275,9 @@ namespace styx {
       // lanes::width points at a time, each lane keeping its largest distance and the index of the
       // first point that reached it (strictly greater replaces, from -1, so a distance that isn't
       // a number is passed over); then of the lanes that reach the overall largest, the lowest
-      // index. The groups go round C chains, as in furthest_along_chains: 8 lanes in all with 2 or 4
-      // lanes a register, and 4 chains with one, as more don't fit in the registers. Store: writes
-      // every point's distance to out.
+      // index. The groups go round C chains, as in furthest_along_chains: 8 lanes in all with 2 or
+      // 4 lanes a register, and 4 chains with one, as more don't fit in the registers. Store:
+      // writes every point's distance to out.
       template <bool Store, class Points, class Measure>
       STYX_FORCE_INLINE furthest_point
         furthest_measured( const Points &pts, const Measure &m, usize n, fp64 *out ) {
@@ -18236,12 +18295,10 @@ namespace styx {
         usize i = 0;
         for( ; i + C * W <= n; i += C * W ) {
           for( usize c = 0; c < C; ++c ) {
-            const usize   k  = i + c * W;
-            const reg     v  = m.of( pts.full( k ), k, n );
-            const L::mask up = L::gt( v, best[c] );
-            best[c]          = L::select( up, v, best[c] );
-            best_at[c]       = L::select( up, at[c], best_at[c] );
-            at[c]            = L::add( at[c], step );
+            const usize k = i + c * W;
+            const reg   v = m.of( pts.full( k ), k, n );
+            take_more<L>( v, at[c], best[c], best_at[c] );
+            at[c] = L::add( at[c], step );
             if( Store ) { // last, as clang then has registers enough for the rest
               L::store( out + k, v );
             }
@@ -18253,30 +18310,17 @@ namespace styx {
           if( Store ) {
             L::store( out + i, v );
           }
-          const L::mask up = L::gt( v, best[c] );
-          best[c]          = L::select( up, v, best[c] );
-          best_at[c]       = L::select( up, at[c], best_at[c] );
+          take_more<L>( v, at[c], best[c], best_at[c] );
         }
         if( i < n ) {
           const reg v = m.of( pts.load( i, n ), i, n );
           if( Store ) {
             L::store( out + i, n - i, v );
           }
-          const L::mask up = L::gt( v, best[0] );
-          best[0]          = L::select( up, v, best[0] );
-          best_at[0]       = L::select( up, L::indices( i, n ), best_at[0] );
+          take_more<L>( v, L::indices( i, n ), best[0], best_at[0] );
         }
-        reg top = best[0];
-        for( usize c = 1; c < C; ++c ) {
-          top = L::emax( top, best[c] );
-        }
-        top           = L::hmax( top );
-        const reg big = L::set1( 4294967296.0 );
-        reg       low = L::select( L::eq( best[0], top ), best_at[0], big );
-        for( usize c = 1; c < C; ++c ) {
-          low = L::emin( low, L::select( L::eq( best[c], top ), best_at[c], big ) );
-        }
-        const furthest_point r = { uint32( L::first( L::hmin( low ) ) ), L::first( top ) };
+        const reg            top = top_of<L>( best );
+        const furthest_point r   = { lowest_at<L, C>( best, best_at, top ), L::first( top ) };
         return r;
       }
 
@@ -18325,18 +18369,14 @@ namespace styx {
           const lanes3 d = sub_lanes( p, middle );
           const reg    v = dot_lanes( d, d );
           for( int k = 0; k < 6; ++k ) {
-            const reg     w  = L::select( L::gt( in[k], zero ), none, v );
-            const L::mask up = L::gt( w, best[k] );
-            best[k]          = L::select( up, w, best[k] );
-            best_at[k]       = L::select( up, at, best_at[k] );
+            take_more<L>( L::select( L::gt( in[k], zero ), none, v ), at, best[k], best_at[k] );
           }
         }
         side_points r;
         for( int k = 0; k < 6; ++k ) {
-          const reg top = L::hmax( best[k] );
-          const reg low =
-            L::hmin( L::select( L::eq( best[k], top ), best_at[k], L::set1( 4294967296.0 ) ) );
-          r.index[k] = L::first( top ) > start[k] ? uint32( L::first( low ) ) : from[k];
+          const reg    top = L::hmax( best[k] );
+          const uint32 low = lowest_at<L, 1>( &best[k], &best_at[k], top );
+          r.index[k]       = L::first( top ) > start[k] ? low : from[k];
         }
         return r;
       }
@@ -18859,11 +18899,8 @@ namespace styx {
           pair_sums<Pairs, lanes>( x, y, z, v );
           at = lanes::add( at, step );
           for( int k = 0; k < Pairs; ++k ) {
-            const lanes::mask up = lanes::gt( v[k], hi[k] ), down = lanes::lt( v[k], lo[k] );
-            hi[k]    = lanes::select( up, v[k], hi[k] );
-            hi_at[k] = lanes::select( up, at, hi_at[k] );
-            lo[k]    = lanes::select( down, v[k], lo[k] );
-            lo_at[k] = lanes::select( down, at, lo_at[k] );
+            take_more<lanes>( v[k], at, hi[k], hi_at[k] );
+            take_less<lanes>( v[k], at, lo[k], lo_at[k] );
           }
         }
         direction_extremes_res r;
@@ -18871,15 +18908,8 @@ namespace styx {
           r.along[k] = r.against[k] = 0;
         }
         for( int k = 0; k < Pairs; ++k ) {
-          // Without a branch: which lane holds the largest is random, so testing them one after
-          // another mispredicted, up to a quarter of a small hull's build.
-          const lanes::reg  big = lanes::set1( 4294967296.0 );
-          const lanes::mask top = lanes::eq( hi[k], lanes::hmax( hi[k] ) );
-          const lanes::mask low = lanes::eq( lo[k], lanes::hmin( lo[k] ) );
-          const fp64 along   = lanes::first( lanes::hmin( lanes::select( top, hi_at[k], big ) ) );
-          const fp64 against = lanes::first( lanes::hmin( lanes::select( low, lo_at[k], big ) ) );
-          r.along[k]         = along < 4294967296.0 ? uint32( along ) : 0; // none only with NaN
-          r.against[k]       = against < 4294967296.0 ? uint32( against ) : 0;
+          r.along[k]   = lowest_at<lanes, 1>( &hi[k], &hi_at[k], lanes::hmax( hi[k] ) );
+          r.against[k] = lowest_at<lanes, 1>( &lo[k], &lo_at[k], lanes::hmin( lo[k] ) );
         }
         return r;
       }
@@ -19106,7 +19136,6 @@ namespace styx {
       STYX_FORCE_INLINE uint32 furthest_along_chains( const A &a, usize n, const vec3 &dv ) {
         typedef typename A::lanes_t L;
         typedef typename L::reg     reg;
-        typedef typename L::mask    mask;
         if( n == 0 ) {
           return 0;
         }
@@ -19124,37 +19153,20 @@ namespace styx {
         usize i = W;
         for( ; i + C * W <= n; i += C * W ) {
           for( usize c = 0; c < C; ++c ) {
-            const reg  v  = a.full( i + c * W, d );
-            const mask up = L::gt( v, best[c] );
-            best[c]       = L::select( up, v, best[c] );
-            best_at[c]    = L::select( up, at[c], best_at[c] );
-            at[c]         = L::add( at[c], step );
+            take_more<L>( a.full( i + c * W, d ), at[c], best[c], best_at[c] );
+            at[c] = L::add( at[c], step );
           }
         }
         // The last groups, on chain 0 (their indices follow its own), the index counted on except
         // in a short last group (converting a usize to a double is slow below AVX-512).
         reg tail_at = L::add( L::set1( fp64( uint32( i ) ) ), iota );
         for( ; i < n; i += W ) {
-          const reg  v   = a.at( i, n, d );
-          const reg  idx = i + W <= n ? tail_at : L::indices( i, n );
-          const mask up  = L::gt( v, best[0] );
-          best[0]        = L::select( up, v, best[0] );
-          best_at[0]     = L::select( up, idx, best_at[0] );
-          tail_at        = L::add( tail_at, L::set1( fp64( W ) ) );
+          take_more<L>(
+            a.at( i, n, d ), i + W <= n ? tail_at : L::indices( i, n ), best[0], best_at[0]
+          );
+          tail_at = L::add( tail_at, L::set1( fp64( W ) ) );
         }
-        // The largest over every lane, then the lowest index among the lanes that reach it.
-        reg top = best[0];
-        for( usize c = 1; c < C; ++c ) {
-          top = L::emax( top, best[c] );
-        }
-        top           = L::hmax( top );
-        const reg big = L::set1( 4294967296.0 );
-        reg       low = L::select( L::eq( best[0], top ), best_at[0], big );
-        for( usize c = 1; c < C; ++c ) {
-          low = L::emin( low, L::select( L::eq( best[c], top ), best_at[c], big ) );
-        }
-        const fp64 index = L::first( L::hmin( low ) );
-        return index < 4294967296.0 ? uint32( index ) : 0; // none equal only with NaN
+        return lowest_at<L, C>( best, best_at, top_of<L>( best ) );
       }
 
       // For few points: the largest dot product, then the first block with a lane that equals it,
@@ -19189,11 +19201,7 @@ namespace styx {
             top[r]        = L::emax( a.at( j, n, d ), top[r] );
           }
         }
-        reg t = top[0];
-        for( usize r = 1; r < R; ++r ) {
-          t = L::emax( t, top[r] );
-        }
-        t = L::hmax( t );
+        const reg t = top_of<L>( top );
         for( i = 0; i < n; i += 4 ) {
           uint32 b = 0;
           for( usize r = 0; r < R; ++r ) {
@@ -19433,7 +19441,6 @@ namespace styx {
       ) {
         typedef lanes_f L;
         typedef L::reg  reg;
-        typedef L::mask mask;
         // |d|_1 (between the largest component and 3 times it), without branches: MSVC compiles
         // a ?: on doubles as a branch, which mispredicts as directions change.
         const fp64 sum_d = std::fabs( d.x ) + std::fabs( d.y ) + std::fabs( d.z );
@@ -19464,19 +19471,14 @@ namespace styx {
         usize i = W;
         for( ; i + C * W <= n; i += C * W ) {
           for( usize c = 0; c < C; ++c ) {
-            const reg  v  = a.full( i + c * W );
-            const mask up = L::gt( v, best[c] );
-            best[c]       = L::select( up, v, best[c] );
-            best_at[c]    = L::select( up, at[c], best_at[c] );
-            at[c]         = L::add( at[c], step );
+            take_more<L>( a.full( i + c * W ), at[c], best[c], best_at[c] );
+            at[c] = L::add( at[c], step );
           }
         }
         for( ; i < n; i += W ) {
-          const reg  v   = i + W <= n ? a.full( i ) : a.few( i );
-          const reg  idx = i + W <= n ? L::add( L::set1( fp32( i ) ), iota ) : L::indices( i, n );
-          const mask up  = L::gt( v, best[0] );
-          best[0]        = L::select( up, v, best[0] );
-          best_at[0]     = L::select( up, idx, best_at[0] );
+          const reg v   = i + W <= n ? a.full( i ) : a.few( i );
+          const reg idx = i + W <= n ? L::add( L::set1( fp32( i ) ), iota ) : L::indices( i, n );
+          take_more<L>( v, idx, best[0], best_at[0] );
         }
         reg top = best[0];
         for( usize c = 1; c < C; ++c ) {
