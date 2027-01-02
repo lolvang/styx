@@ -95,36 +95,34 @@ namespace styx {
         }
 
 
-        // Points i to i + 3 of an array of vec3 (each [ x y z 0 ]), transposed into x, y and z;
-        // past e, point i again.
-        static STYX_FORCE_INLINE void load_aos(
-          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
+        // Four vec3s, each [ x y z 0 ], transposed into x, y and z.
+        static STYX_FORCE_INLINE void transpose(
+          const vec3 &p0, const vec3 &p1, const vec3 &p2, const vec3 &p3, reg &x, reg &y, reg &z
         ) {
-          const __m256d p0 = p[i].s;
-          const __m256d p1 = p[i + 1 < e ? i + 1 : i].s;
-          const __m256d p2 = p[i + 2 < e ? i + 2 : i].s;
-          const __m256d p3 = p[i + 3 < e ? i + 3 : i].s;
-          const __m256d t0 = _mm256_unpacklo_pd( p0, p1 ); // [ x0 x1 z0 z1 ]
-          const __m256d t1 = _mm256_unpackhi_pd( p0, p1 ); // [ y0 y1 0 0 ]
-          const __m256d t2 = _mm256_unpacklo_pd( p2, p3 ); // [ x2 x3 z2 z3 ]
-          const __m256d t3 = _mm256_unpackhi_pd( p2, p3 ); // [ y2 y3 0 0 ]
+          const __m256d t0 = _mm256_unpacklo_pd( p0.s, p1.s ); // [ x0 x1 z0 z1 ]
+          const __m256d t1 = _mm256_unpackhi_pd( p0.s, p1.s ); // [ y0 y1 0 0 ]
+          const __m256d t2 = _mm256_unpacklo_pd( p2.s, p3.s ); // [ x2 x3 z2 z3 ]
+          const __m256d t3 = _mm256_unpackhi_pd( p2.s, p3.s ); // [ y2 y3 0 0 ]
           x                = _mm256_permute2f128_pd( t0, t2, 0x20 );
           y                = _mm256_permute2f128_pd( t1, t3, 0x20 );
           z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
         }
 
+        // Points i to i + 3 of an array of vec3; past e, point i again.
+        static STYX_FORCE_INLINE void load_aos(
+          const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
+        ) {
+          transpose(
+            p[i], p[i + 1 < e ? i + 1 : i], p[i + 2 < e ? i + 2 : i], p[i + 3 < e ? i + 3 : i], x,
+            y, z
+          );
+        }
 
-        // Points i to i + 3, all there (no clamps), transposed as load_aos does.
+        // Points i to i + 3, all there (no clamps).
         static STYX_FORCE_INLINE void load_aos_full(
           const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
-          const __m256d t0 = _mm256_unpacklo_pd( p[i].s, p[i + 1].s );
-          const __m256d t1 = _mm256_unpackhi_pd( p[i].s, p[i + 1].s );
-          const __m256d t2 = _mm256_unpacklo_pd( p[i + 2].s, p[i + 3].s );
-          const __m256d t3 = _mm256_unpackhi_pd( p[i + 2].s, p[i + 3].s );
-          x                = _mm256_permute2f128_pd( t0, t2, 0x20 );
-          y                = _mm256_permute2f128_pd( t1, t3, 0x20 );
-          z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
+          transpose( p[i], p[i + 1], p[i + 2], p[i + 3], x, y, z );
         }
 
         // The same of vec3f, transposed as floats and then widened.
@@ -158,17 +156,7 @@ namespace styx {
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {
-          const __m256d p0 = p[idx[0]].s;
-          const __m256d p1 = p[idx[stride]].s;
-          const __m256d p2 = p[idx[2 * stride]].s;
-          const __m256d p3 = p[idx[3 * stride]].s;
-          const __m256d t0 = _mm256_unpacklo_pd( p0, p1 );
-          const __m256d t1 = _mm256_unpackhi_pd( p0, p1 );
-          const __m256d t2 = _mm256_unpacklo_pd( p2, p3 );
-          const __m256d t3 = _mm256_unpackhi_pd( p2, p3 );
-          x                = _mm256_permute2f128_pd( t0, t2, 0x20 );
-          y                = _mm256_permute2f128_pd( t1, t3, 0x20 );
-          z                = _mm256_permute2f128_pd( t0, t2, 0x31 );
+          transpose( p[idx[0]], p[idx[stride]], p[idx[2 * stride]], p[idx[3 * stride]], x, y, z );
         }
 
         // The first count (1 to 4) lanes of x, y and z as vec3s (w = 0), and of a as doubles.

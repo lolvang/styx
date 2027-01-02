@@ -56,27 +56,27 @@ namespace styx {
           return vld1q_f64( v );
         }
 
-        // Points i and i + 1 of an array of vec3 (halves [ x y ] [ z 0 ]) as x, y and z; past e,
-        // point i again.
+        // Two vec3s, halves [ x y ] [ z 0 ], transposed into x, y and z.
+        static STYX_FORCE_INLINE void transpose(
+          const vec3 &p0, const vec3 &p1, reg &x, reg &y, reg &z
+        ) {
+          x = vzip1q_f64( p0.h[0], p1.h[0] );
+          y = vzip2q_f64( p0.h[0], p1.h[0] );
+          z = vzip1q_f64( p0.h[1], p1.h[1] );
+        }
+
+        // Points i and i + 1 of an array of vec3; past e, point i again.
         static STYX_FORCE_INLINE void load_aos(
           const vec3 *p, usize i, usize e, reg &x, reg &y, reg &z
         ) {
-          const vec3 &p0 = p[i];
-          const vec3 &p1 = p[i + 1 < e ? i + 1 : i];
-          x              = vzip1q_f64( p0.h[0], p1.h[0] );
-          y              = vzip2q_f64( p0.h[0], p1.h[0] );
-          z              = vzip1q_f64( p0.h[1], p1.h[1] );
+          transpose( p[i], p[i + 1 < e ? i + 1 : i], x, y, z );
         }
 
         // Points i and i + 1, both there (no clamp).
         static STYX_FORCE_INLINE void load_aos_full(
           const vec3 *p, usize i, reg &x, reg &y, reg &z
         ) {
-          const vec3 &p0 = p[i];
-          const vec3 &p1 = p[i + 1];
-          x              = vzip1q_f64( p0.h[0], p1.h[0] );
-          y              = vzip2q_f64( p0.h[0], p1.h[0] );
-          z              = vzip1q_f64( p0.h[1], p1.h[1] );
+          transpose( p[i], p[i + 1], x, y, z );
         }
 
         // The same of vec3f, transposed as floats and then widened.
@@ -102,11 +102,7 @@ namespace styx {
         static STYX_FORCE_INLINE void gather_aos_full(
           const vec3 *p, const uint32 *idx, usize stride, reg &x, reg &y, reg &z
         ) {
-          const vec3 &p0 = p[idx[0]];
-          const vec3 &p1 = p[idx[stride]];
-          x              = vzip1q_f64( p0.h[0], p1.h[0] );
-          y              = vzip2q_f64( p0.h[0], p1.h[0] );
-          z              = vzip1q_f64( p0.h[1], p1.h[1] );
+          transpose( p[idx[0]], p[idx[stride]], x, y, z );
         }
 
         static STYX_FORCE_INLINE void store_aos(
