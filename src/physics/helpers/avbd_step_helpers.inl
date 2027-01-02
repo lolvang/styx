@@ -85,12 +85,10 @@ namespace styx {
         for( uint32 i = 0; i < js.count && all > 0; ++i ) {
           avbd_joint &r = js.items[i];
           if( is_free[r.a] || is_free[r.b] ) {
-            const uint32 last     = state.bodies[is_free[r.a] ? r.a : r.b].taken;
-            const fp64   own      = 1 - 1.0 / fp64( last > 0 ? last : j.free_iterations );
-            avbd_line   *lines[6] = { &r.pin[0],   &r.pin[1],   &r.pin[2],
-                                      &r.align[0], &r.align[1], &r.stop };
-            for( int k = 0; k < 6; ++k ) {
-              lines[k]->lambda *= own / all;
+            const uint32 last = state.bodies[is_free[r.a] ? r.a : r.b].taken;
+            const fp64   own  = 1 - 1.0 / fp64( last > 0 ? last : j.free_iterations );
+            for( uint32 k = 0; k < turn_from + turn_lean; ++k ) { // all but the tilt
+              r.line[k].lambda *= own / all;
             }
           }
         }

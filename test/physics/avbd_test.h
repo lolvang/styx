@@ -1303,14 +1303,12 @@ namespace styx {
             const fp64 sign    = b == 0 ? 1 : -1;
             const fp64 ramp[2] = { o.tuning.ramp, o.tuning.ramp * o.tuning.friction_ramp };
             const fp64 slid    = 1 - o.tuning.slip_left;
-            const help::avbd_line *one[5] =
-              { &c.drag[0], &c.drag[1], &c.twist, &c.roll[0], &c.roll[1] };
             const help::wide_line<F> *lanes[5] =
               { &p.drag[0], &p.drag[1], &p.twist, &p.roll[0], &p.roll[1] };
             const help::wide_line_rest<F> *rests[5] =
               { &p.drag_rest[0], &p.drag_rest[1], &p.twist_rest, &p.roll_rest[0], &p.roll_rest[1] };
             for( uint32 k = 0; k < 5 + c.count; ++k ) {
-              const help::avbd_line         &want = k < 5 ? *one[k] : c.point[k - 5].push;
+              const help::avbd_line         &want = k < 5 ? c.rub[k] : c.point[k - 5].push;
               const help::wide_line<F>      &got  = k < 5 ? *lanes[k] : push[k - 5].line;
               const help::wide_line_rest<F> &rest = k < 5 ? *rests[k] : push_rest[k - 5].line;
               const fp64 share = k < 5 ? slid : want.c0 < 0 ? 1 - o.tuning.overlap_left : 1;

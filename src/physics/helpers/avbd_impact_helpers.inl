@@ -163,13 +163,13 @@ namespace styx {
         const vec3 none( 0, 0, 0 );
         limit_rows out;
         out.count = 0;
-        for( uint32 k = 2; k < 4; ++k ) {
-          if( k == 2 ? j.side == 0 : !j.leans ) {
+        for( const uint32 k : { turn_stop, turn_lean } ) {
+          if( !j.has[k] ) {
             continue;
           }
           impact_row &r = out.row[out.count++];
           r        = impact_row_of( w, j.a, j.b, impact_push, none, j.turn[0][k], j.turn[1][k] );
-          r.target = -std::fmax( k == 2 ? j.stop.c0 : j.lean.c0, 0.0 ) / h;
+          r.target = -std::fmax( j.line[turn_from + k].c0, 0.0 ) / h;
         }
         return out;
       }

@@ -12,11 +12,15 @@ namespace styx {
     namespace helpers {
       using styx::helpers::pi;
 
-      // The values of the lines on a joint's turning: a hinge's two alignments, how far the angle
-      // is from the limit held and the tilt from its own, below 0 past them. 0 for those it doesn't
-      // have.
+      // The lines on a joint's turning, in their order: a hinge's two alignments, the limit held
+      // and a ball's tilt. Of all its lines they come after the anchors' three.
+      enum turn_line : uint32 { turn_align = 0, turn_stop = 2, turn_lean = 3, turn_lines = 4 };
+      constexpr uint32 turn_from = 3, joint_lines = turn_from + turn_lines;
+
+      // Their values: for the limits how far the angle and the tilt are from them, below 0 past
+      // them. 0 for those the joint doesn't have.
       struct turn_values {
-        fp64 align[2], stop, lean;
+        fp64 of[turn_lines];
       };
 
       // One joint as the step solves it: three lines on the difference of its anchors along x, y
@@ -27,13 +31,11 @@ namespace styx {
         uint32       a, b;
         uint32       index; // where it is stored back
         const joint *source;
-        bool         spring; // its stiffness fixed, and its damping in the multipliers
-        fp64         side;   // which limit is held: 1 the lower, -1 the upper, 0 none
-        bool         leans;  // whether its tilt is held
-        bool         turns;  // whether it has any of the lines on its turning
-        avbd_line    pin[3];
-        avbd_line    align[2];
-        avbd_line    stop, lean;
+        bool         spring;          // its stiffness fixed, and its damping in the multipliers
+        fp64         side;            // which limit is held: 1 the lower, -1 the upper, 0 none
+        bool         has[turn_lines]; // which lines it has on its turning
+        bool         turns;           // whether it has any
+        avbd_line    line[joint_lines];
         // The friction's lines, on how far A turns against B: about x, y and z, or for a hinge
         // about its axis as the step begins. A bound holds their forces together.
         uint32    rub_count; // 0 without friction
@@ -43,11 +45,11 @@ namespace styx {
         vec3      rub_force, rub_stiff; // at the latest evaluation, along the axes
         // the part of the errors at the step's start that is left for later steps
         vec3 pin_left;
-        fp64 align_left[2], stop_left, lean_left;
+        fp64 turn_left[turn_lines];
         // at the poses of the latest evaluation: the anchors' arms in the world, and the turning
         // lines' angular Jacobians per side
         vec3 arm[2];
-        vec3 turn[2][4];
+        vec3 turn[2][turn_lines];
         // Where a ball leans on its tilt's limit, turning it sideways along the cone tilts it more
         // too, by the square of the turn: the axis of that turn, the stiffness it gives for each
         // Nm of the limit's torque, and what it was at the latest evaluation.
@@ -90,18 +92,18 @@ namespace styx {
       inline turn_values turn_gap( const world &w, avbd_joint &r ) {
         const joint &j  = *r.source;
         const quat   qa = w.bodies[r.a].rotation, qb = w.bodies[r.b].rotation;
-        turn_values  c = { { 0, 0 }, 0, 0 };
-        for( int i = 0; i < 4; ++i ) {
+        turn_values  c = { { 0, 0, 0, 0 } };
+        for( uint32 i = 0; i < turn_lines; ++i ) {
           r.turn[0][i] = r.turn[1][i] = vec3( 0, 0, 0 );
         }
         const vec3 b = rotate( j.axis_b, qb );
         for( int i = 0; i < 2 && j.hinge; ++i ) {
           const vec3 p = rotate( j.perp_a[i], qa );
-          c.align[i]   = dot( p, b );
+          c.of[i]      = dot( p, b );
           r.turn[0][i] = cross( p, b );
           r.turn[1][i] = cross( b, p );
         }
-        if( r.side == 0 && !r.leans ) {
+        if( !r.has[turn_stop] && !r.has[turn_lean] ) {
           return c;
         }
         ball_turn t;
@@ -111,15 +113,15 @@ namespace styx {
         } else {
           t = ball_turn_of( w, j );
         }
-        if( r.side != 0 ) {
-          c.stop       = r.side > 0 ? t.twist - j.lower : j.upper - t.twist;
-          r.turn[0][2] = t.twist_axis * -r.side;
-          r.turn[1][2] = t.twist_axis * r.side;
+        if( r.has[turn_stop] ) {
+          c.of[turn_stop]      = r.side > 0 ? t.twist - j.lower : j.upper - t.twist;
+          r.turn[0][turn_stop] = t.twist_axis * -r.side;
+          r.turn[1][turn_stop] = t.twist_axis * r.side;
         }
-        if( r.leans ) {
-          c.lean                  = j.most_tilt - t.tilt;
-          r.turn[0][3]            = t.tilt_axis;
-          r.turn[1][3]            = -t.tilt_axis;
+        if( r.has[turn_lean] ) {
+          c.of[turn_lean]         = j.most_tilt - t.tilt;
+          r.turn[0][turn_lean]    = t.tilt_axis;
+          r.turn[1][turn_lean]    = -t.tilt_axis;
           r.sway_axis             = cross( t.twist_axis, t.tilt_axis );
           const fp64 l            = len( r.sway_axis );
           r.sway_axis             = l > 0 ? r.sway_axis / l : r.sway_axis;
@@ -135,10 +137,9 @@ namespace styx {
       }
       inline turn_values turn_error( const world &w, avbd_joint &j ) {
         turn_values c = turn_gap( w, j );
-        c.align[0] -= j.align_left[0];
-        c.align[1] -= j.align_left[1];
-        c.stop -= j.stop_left;
-        c.lean -= j.lean_left;
+        for( uint32 i = 0; i < turn_lines; ++i ) {
+          c.of[i] -= j.turn_left[i];
+        }
         return c;
       }
 
@@ -227,20 +228,20 @@ namespace styx {
         r.side         = 0;
         r.sway_stiff   = 0;
         r.pin_seen = r.built = r.turned_seen = 0;
-        r.leans                              = j.tilt_limit && !j.hinge;
         r.turns                              = holds_turns( j );
+        r.has[turn_align] = r.has[turn_align + 1] = j.hinge;
+        r.has[turn_stop]                          = j.limit;
+        r.has[turn_lean]                          = j.tilt_limit && !j.hinge;
         if( j.limit ) {
           const fp64 angle = j.hinge ? hinge_angle( w, j ) : twist_angle( w, j );
           r.side           = angle < 0.5 * ( j.lower + j.upper ) ? 1 : -1;
         }
-        const vec3        gap  = pin_gap( w, r );
-        const turn_values v    = turn_gap( w, r );
-        const fp64        c[7] = { gap.x, gap.y, gap.z, v.align[0], v.align[1], v.stop, v.lean };
-        avbd_line        *lines[7] = { &r.pin[0],   &r.pin[1], &r.pin[2], &r.align[0],
-                                       &r.align[1], &r.stop,   &r.lean };
-        for( uint32 i = 0; i < 7; ++i ) {
-          const fp64 lambda = i == 5 && m.side != r.side ? 0 : m.lambda[i];
-          *lines[i]         = line_of(
+        const vec3        gap     = pin_gap( w, r );
+        const turn_values v       = turn_gap( w, r );
+        const fp64 c[joint_lines] = { gap.x, gap.y, gap.z, v.of[0], v.of[1], v.of[2], v.of[3] };
+        for( uint32 i = 0; i < joint_lines; ++i ) {
+          const fp64 lambda = i == turn_from + turn_stop && m.side != r.side ? 0 : m.lambda[i];
+          r.line[i]         = line_of(
             c[i], lambda * keep, m.penalty[0][i] * t.joint_kept, m.penalty[1][i] * t.joint_kept
           );
         }
@@ -290,7 +291,7 @@ namespace styx {
           if( last != nullptr && last[j.b].has_last ) {
             moved += dot( tb, last[j.b].last_turned ) - dot( e, last[j.b].last_moved );
           }
-          avbd_line &l = j.pin[i];
+          avbd_line &l = j.line[i];
           l.lambda     = -d * ( l.c0 + moved / 3 ) / h;
           l.penalty[0] = l.penalty[1] = l.most[0] = l.most[1] = k + d / h;
           l.ramp[0] = l.ramp[1] = 0;
@@ -330,14 +331,14 @@ namespace styx {
         // a limit's stiffness starts at the mass, and anchors held far firmer than it make it lag
         const bool limited = j.source->limit || j.source->tilt_limit;
         for( uint32 i = 0; i < 3; ++i ) {
-          avbd_line &l = j.pin[i];
+          avbd_line &l = j.line[i];
           set_line_stiffness( l, ba, bb, pin_turn( j, i, 0 ), pin_turn( j, i, 1 ), 1, t, h, share );
           start_stiffer( l, limited ? 1 : t.joint_start, t );
         }
-        avbd_line *turning[4] = { &j.align[0], &j.align[1], &j.stop, &j.lean };
-        for( uint32 i = 0; i < 4 && j.turns; ++i ) {
+        for( uint32 i = 0; i < turn_lines && j.turns; ++i ) {
           // of a line that the joint doesn't have the Jacobians are 0, and so is all of it
-          set_line_stiffness( *turning[i], ba, bb, j.turn[0][i], j.turn[1][i], 0, t, h, share );
+          avbd_line &l = j.line[turn_from + i];
+          set_line_stiffness( l, ba, bb, j.turn[0][i], j.turn[1][i], 0, t, h, share );
         }
         for( uint32 i = 0; i < j.rub_count; ++i ) {
           avbd_line &l = j.rub[i];
@@ -346,11 +347,11 @@ namespace styx {
         }
         set_motor( j, w, h, last );
         const fp64 left = closed && !j.spring ? 1 : t.joint_left;
-        j.pin_left      = vec3( j.pin[0].c0, j.pin[1].c0, j.pin[2].c0 ) * ( j.spring ? 0 : left );
-        j.align_left[0] = left * j.align[0].c0;
-        j.align_left[1] = left * j.align[1].c0;
-        j.stop_left     = t.joint_left * std::fmin( j.stop.c0, 0.0 );
-        j.lean_left     = t.joint_left * std::fmin( j.lean.c0, 0.0 );
+        j.pin_left = vec3( j.line[0].c0, j.line[1].c0, j.line[2].c0 ) * ( j.spring ? 0 : left );
+        for( uint32 i = 0; i < turn_lines; ++i ) {
+          const fp64 c0  = j.line[turn_from + i].c0;
+          j.turn_left[i] = i < turn_stop ? left * c0 : t.joint_left * std::fmin( c0, 0.0 );
+        }
         if( j.spring ) {
           set_spring( j, w, h, last );
         }
@@ -367,11 +368,11 @@ namespace styx {
             j.pin_value = pin_error( w, j );
           }
           j.stiff = vec3(
-            stiffness_at( j.pin[0], side, within ), stiffness_at( j.pin[1], side, within ),
-            stiffness_at( j.pin[2], side, within )
+            stiffness_at( j.line[0], side, within ), stiffness_at( j.line[1], side, within ),
+            stiffness_at( j.line[2], side, within )
           );
           j.force =
-            j.stiff * j.pin_value + vec3( j.pin[0].lambda, j.pin[1].lambda, j.pin[2].lambda );
+            j.stiff * j.pin_value + vec3( j.line[0].lambda, j.line[1].lambda, j.line[2].lambda );
           evaluate_rub( j, st, t, side, within );
           j.built = pass;
         }
@@ -388,29 +389,27 @@ namespace styx {
           j.turned      = turn_error( w, j );
           j.turned_seen = pass;
         }
-        const turn_values &v = j.turned;
-        for( int i = 0; i < 2 && j.source->hinge; ++i ) {
-          const fp64 k = stiffness_at( j.align[i], side, within );
-          sum.add_turn( j.turn[side][i], k, k * v.align[i] + j.align[i].lambda );
+        for( uint32 i = 0; i < turn_lines; ++i ) {
+          if( j.has[i] ) {
+            const avbd_line &l = j.line[turn_from + i];
+            const fp64       k = stiffness_at( l, side, within );
+            const fp64       f = k * j.turned.of[i] + l.lambda;
+            sum.add_turn( j.turn[side][i], k, i < turn_stop ? f : std::fmin( f, 0.0 ) );
+          }
         }
-        if( j.side != 0 ) {
-          const fp64 k = stiffness_at( j.stop, side, within );
-          sum.add_turn( j.turn[side][2], k, std::fmin( k * v.stop + j.stop.lambda, 0.0 ) );
-        }
-        if( j.leans ) {
-          const fp64 k = stiffness_at( j.lean, side, within );
-          sum.add_turn( j.turn[side][3], k, std::fmin( k * v.lean + j.lean.lambda, 0.0 ) );
+        if( j.has[turn_lean] ) {
           // by the torque that the passes have settled on, as the rest of it jumps about in a long
           // step
-          j.sway_stiff = -j.lean.lambda * j.sway_share;
+          j.sway_stiff = -j.line[turn_from + turn_lean].lambda * j.sway_share;
           sum.add_turn( side == 0 ? j.sway_axis : -j.sway_axis, j.sway_stiff, 0 );
         }
       }
 
-      // The dual pass on a limit's line, which only pushes back.
-      inline void update_limit( avbd_line &l, fp64 c ) {
-        l.lambda = std::fmin( std::fmin( l.penalty[0], l.penalty[1] ) * c + l.lambda, 0.0 );
-        if( l.lambda < 0 ) {
+      // The dual pass on a line that a joint holds, both ways or for a limit by pushing back only.
+      inline void update_line( avbd_line &l, fp64 c, bool pushes ) {
+        const fp64 f = std::fmin( l.penalty[0], l.penalty[1] ) * c + l.lambda;
+        l.lambda     = pushes ? std::fmin( f, 0.0 ) : f;
+        if( !pushes || l.lambda < 0 ) {
           grow( l, c );
         }
       }
@@ -443,10 +442,8 @@ namespace styx {
           j.pin_value     = pin_error( w, j );
           j.pin_seen      = next;
           const fp64 c[3] = { j.pin_value.x, j.pin_value.y, j.pin_value.z };
-          for( int i = 0; i < 3; ++i ) {
-            avbd_line &l = j.pin[i];
-            l.lambda     = std::fmin( l.penalty[0], l.penalty[1] ) * c[i] + l.lambda;
-            grow( l, c[i] );
+          for( uint32 i = 0; i < 3; ++i ) {
+            update_line( j.line[i], c[i], false );
           }
         }
         if( !j.turns ) {
@@ -454,17 +451,10 @@ namespace styx {
         }
         j.turned      = turn_error( w, j );
         j.turned_seen = next;
-        for( int i = 0; i < 2 && j.source->hinge; ++i ) {
-          const fp64 c = j.turned.align[i];
-          avbd_line &l = j.align[i];
-          l.lambda     = std::fmin( l.penalty[0], l.penalty[1] ) * c + l.lambda;
-          grow( l, c );
-        }
-        if( j.side != 0 ) {
-          update_limit( j.stop, j.turned.stop );
-        }
-        if( j.leans ) {
-          update_limit( j.lean, j.turned.lean );
+        for( uint32 i = 0; i < turn_lines; ++i ) {
+          if( j.has[i] ) {
+            update_line( j.line[turn_from + i], j.turned.of[i], i >= turn_stop );
+          }
         }
       }
 
@@ -472,12 +462,10 @@ namespace styx {
       inline void store_joint(
         world &w, avbd_joint &j, const avbd_start &st, avbd_joint_memory &m, fp64 h
       ) {
-        const avbd_line *lines[7] = { &j.pin[0],   &j.pin[1], &j.pin[2], &j.align[0],
-                                      &j.align[1], &j.stop,   &j.lean };
-        for( int i = 0; i < 7; ++i ) {
-          m.lambda[i]     = lines[i]->lambda;
-          m.penalty[0][i] = lines[i]->penalty[0];
-          m.penalty[1][i] = lines[i]->penalty[1];
+        for( uint32 i = 0; i < joint_lines; ++i ) {
+          m.lambda[i]     = j.line[i].lambda;
+          m.penalty[0][i] = j.line[i].penalty[0];
+          m.penalty[1][i] = j.line[i].penalty[1];
         }
         m.side     = j.side;
         m.friction = vec3( 0, 0, 0 );
@@ -495,23 +483,25 @@ namespace styx {
         }
         m.holds = holds;
 
-        vec3 force = vec3( j.pin[0].lambda, j.pin[1].lambda, j.pin[2].lambda );
+        vec3 force = vec3( j.line[0].lambda, j.line[1].lambda, j.line[2].lambda );
         if( j.spring ) {
           // the multipliers are its damping alone
           const vec3 c = pin_error( w, j );
-          force =
-            force +
-            vec3( c.x * j.pin[0].penalty[0], c.y * j.pin[1].penalty[0], c.z * j.pin[2].penalty[0] );
+          force        = force + vec3(
+                                   c.x * j.line[0].penalty[0], c.y * j.line[1].penalty[0],
+                                   c.z * j.line[2].penalty[0]
+                                 );
         }
-        joint_impulse &to = w.joints[j.index].impulse;
-        to.force          = force * -h;
-        to.friction       = m.friction * -h;
+        joint_impulse &to        = w.joints[j.index].impulse;
+        to.force                 = force * -h;
+        to.friction              = m.friction * -h;
+        const avbd_line *turning = j.line + turn_from;
         if( j.source->hinge ) {
-          to.align[0] = j.align[0].lambda * h;
-          to.align[1] = j.align[1].lambda * h;
+          to.align[0] = turning[turn_align].lambda * h;
+          to.align[1] = turning[turn_align + 1].lambda * h;
         }
-        to.limit = j.stop.lambda * j.side * h;
-        to.tilt  = j.leans ? -j.lean.lambda * h : 0;
+        to.limit = turning[turn_stop].lambda * j.side * h;
+        to.tilt  = j.has[turn_lean] ? -turning[turn_lean].lambda * h : 0;
       }
     } // namespace helpers
   } // namespace physics

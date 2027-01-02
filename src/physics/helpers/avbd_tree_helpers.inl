@@ -41,12 +41,13 @@ namespace styx {
         if( grips( c ) ) {
           for( int i = 0; i < 2; ++i ) {
             out.line[out.count++] =
-              coupled_of( c.drag[i], c.tangent[i], c.slide[i][0], c.slide[i][1] );
+              coupled_of( c.rub[rub_slide + i], c.tangent[i], c.slide[i][0], c.slide[i][1] );
           }
-          out.line[out.count++] = coupled_of( c.twist, none, c.normal, -c.normal );
+          out.line[out.count++] = coupled_of( c.rub[rub_twist], none, c.normal, -c.normal );
         }
         for( int i = 0; i < 2 && c.bound_r > 0; ++i ) {
-          out.line[out.count++] = coupled_of( c.roll[i], none, c.tangent[i], -c.tangent[i] );
+          out.line[out.count++] =
+            coupled_of( c.rub[rub_roll + i], none, c.tangent[i], -c.tangent[i] );
         }
         return out;
       }
@@ -61,21 +62,19 @@ namespace styx {
             coupled_line{ world_axis( i ), { pin_turn( j, i, 0 ), pin_turn( j, i, 1 ) }, pin[i] };
         }
         const vec3 none( 0, 0, 0 );
-        for( uint32 i = 0; i < 2 && j.source->hinge; ++i ) {
-          out.line[out.count++] = coupled_of( j.align[i], none, j.turn[0][i], j.turn[1][i] );
+        for( uint32 i = 0; i < turn_lines; ++i ) {
+          if( j.has[i] ) {
+            out.line[out.count++] =
+              coupled_of( j.line[turn_from + i], none, j.turn[0][i], j.turn[1][i] );
+          }
         }
-        if( j.side != 0 ) {
-          out.line[out.count++] = coupled_of( j.stop, none, j.turn[0][2], j.turn[1][2] );
-        }
-        if( j.leans ) {
-          out.line[out.count++] = coupled_of( j.lean, none, j.turn[0][3], j.turn[1][3] );
+        if( j.has[turn_lean] ) {
           out.line[out.count++] = coupled_line{ none, { j.sway_axis, -j.sway_axis }, j.sway_stiff };
         }
         const fp64 rub[3] = { j.rub_stiff.x, j.rub_stiff.y, j.rub_stiff.z };
         for( uint32 i = 0; i < j.rub_count; ++i ) {
           out.line[out.count++] = coupled_line{ none, { j.rub_axis[i], -j.rub_axis[i] }, rub[i] };
         }
-
         return out;
       }
 

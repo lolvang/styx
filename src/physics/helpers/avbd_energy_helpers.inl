@@ -106,7 +106,7 @@ namespace styx {
         }
         for( uint32 k = 0; k < js.count; ++k ) {
           const avbd_joint &j = js.items[k];
-          if( j.spring || j.side != 0 || j.leans || j.rub_count > 0 ) {
+          if( j.spring || j.has[turn_stop] || j.has[turn_lean] || j.rub_count > 0 ) {
             keeps[j.a] = keeps[j.b] = 0;
           }
           if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {

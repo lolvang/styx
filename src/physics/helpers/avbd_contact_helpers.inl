@@ -62,6 +62,10 @@ namespace styx {
         fp64      lever; // its distance from the friction centre
       };
 
+      // A pair's friction lines, in their order: the slide along the two tangents, the twist, and
+      // the roll about the tangents.
+      enum rub_line : uint32 { rub_slide = 0, rub_twist = 2, rub_roll = 3, rub_lines = 5 };
+
       // A touching pair, for the bodies that are solved one at a time; those in lanes are built
       // straight from the contacts (avbd_wide_helpers.inl). Its points' normals, two tangents and
       // the twist at the friction centre, and the rolling resistance, the relative rotation about
@@ -79,9 +83,7 @@ namespace styx {
         vec3       normal; // from B towards A
         vec3       tangent[2];
         vec3       slide[2][2]; // the tangents' angular Jacobians per side
-        avbd_line  drag[2];
-        avbd_line  twist;
-        avbd_line  roll[2];
+        avbd_line  rub[rub_lines];
         avbd_point point[geometric::manifold_point_room];
         // what only the step's start and even_velocities read
         vec3 arm_a[geometric::manifold_point_room]; // the points from the centres of mass, world
@@ -160,19 +162,19 @@ namespace styx {
 
       // The friction lines' values: the slide along the tangents, the twist, the roll about them,
       // with the share `corrected` of what they started the step with.
-      struct slide_values {
-        fp64 drag[2], twist, roll[2];
+      struct rub_values {
+        fp64 of[rub_lines];
       };
 
-      inline slide_values slide_of( const avbd_contact &c, const pair_move &m, fp64 corrected ) {
-        slide_values v;
-        const vec3   turned = m.turned_a - m.turned_b;
+      inline rub_values rub_of( const avbd_contact &c, const pair_move &m, fp64 corrected ) {
+        rub_values v;
+        const vec3 turned = m.turned_a - m.turned_b;
         for( int i = 0; i < 2; ++i ) {
-          v.drag[i] = corrected * c.drag[i].c0 + dot( c.tangent[i], m.moved ) +
-                      dot( c.slide[i][0], m.turned_a ) + dot( c.slide[i][1], m.turned_b );
-          v.roll[i] = corrected * c.roll[i].c0 + dot( c.tangent[i], turned );
+          v.of[rub_slide + i] = corrected * c.rub[rub_slide + i].c0 + dot( c.tangent[i], m.moved ) +
+                                dot( c.slide[i][0], m.turned_a ) + dot( c.slide[i][1], m.turned_b );
+          v.of[rub_roll + i]  = corrected * c.rub[rub_roll + i].c0 + dot( c.tangent[i], turned );
         }
-        v.twist = corrected * c.twist.c0 + dot( c.normal, turned );
+        v.of[rub_twist] = corrected * c.rub[rub_twist].c0 + dot( c.normal, turned );
         return v;
       }
 
@@ -207,21 +209,22 @@ namespace styx {
         }
         set_friction_bounds( c );
         if( !grips( c ) ) {
-          c.drag[0].lambda = c.drag[1].lambda = c.twist.lambda = 0;
-          c.roll[0].lambda = c.roll[1].lambda = 0;
+          for( avbd_line &l : c.rub ) {
+            l.lambda = 0;
+          }
           return;
         }
-        const slide_values v = slide_of( c, m, 1 - o.tuning.slip_left );
-        update_pair( c.drag, v.drag, c.bound_t );
+        const rub_values v = rub_of( c, m, 1 - o.tuning.slip_left );
+        update_pair( c.rub + rub_slide, v.of + rub_slide, c.bound_t );
         if( c.rolling > 0 ) {
-          update_pair( c.roll, v.roll, c.bound_r );
+          update_pair( c.rub + rub_roll, v.of + rub_roll, c.bound_r );
         }
-        const fp64 w =
-          std::fmin( c.twist.penalty[0], c.twist.penalty[1] ) * v.twist + c.twist.lambda;
+        avbd_line &l = c.rub[rub_twist];
+        const fp64 w = std::fmin( l.penalty[0], l.penalty[1] ) * v.of[rub_twist] + l.lambda;
         if( std::fabs( w ) < c.bound_w ) {
-          grow( c.twist, v.twist );
+          grow( l, v.of[rub_twist] );
         }
-        c.twist.lambda = std::fmin( std::fmax( w, -c.bound_w ), c.bound_w );
+        l.lambda = std::fmin( std::fmax( w, -c.bound_w ), c.bound_w );
       }
 
       // The effective mass of a row with these Jacobians, from the bodies' inverse masses and world
@@ -330,16 +333,16 @@ namespace styx {
         const avbd_friction_memory &held = memory.friction;
         const fp64 keep_roll             = c.rolling > 0 ? keep : 0; // none once nothing resists it
         for( int i = 0; i < 2; ++i ) {
-          c.drag[i] = line_of(
+          c.rub[rub_slide + i] = line_of(
             dot( c.tangent[i], held.slid ), dot( held.lambda_t, c.tangent[i] ) * keep,
             held.penalty[0][i], held.penalty[1][i]
           );
-          c.roll[i] = line_of(
+          c.rub[rub_roll + i] = line_of(
             dot( held.rolled, c.tangent[i] ), dot( held.lambda_r, c.tangent[i] ) * keep_roll,
             held.rolling_penalty[0][i], held.rolling_penalty[1][i]
           );
         }
-        c.twist =
+        c.rub[rub_twist] =
           line_of( held.twisted, held.lambda_w * keep, held.penalty[0][2], held.penalty[1][2] );
         // the last step's pushes count less the faster the pair slides (avbd_tuning)
         const vec3 slip  = ba.velocity + cross( ba.angular_velocity, centre.a ) - bb.velocity -
@@ -403,21 +406,21 @@ namespace styx {
         const avbd_contact &c, const pair_move &m, avbd_friction_memory &to
       ) {
         // the step's own move, without what it started from
-        const slide_values v  = slide_of( c, m, 0 );
-        const fp64         f0 = c.drag[0].lambda, f1 = c.drag[1].lambda;
-        const fp64         r = std::hypot( c.roll[0].lambda, c.roll[1].lambda );
+        const rub_values v  = rub_of( c, m, 0 );
+        const fp64       f0 = c.rub[rub_slide + 0].lambda, f1 = c.rub[rub_slide + 1].lambda;
+        const fp64       r = std::hypot( c.rub[rub_roll + 0].lambda, c.rub[rub_roll + 1].lambda );
         to.slid = to.rolled = vec3( 0, 0, 0 );
         to.twisted          = 0;
         if( c.bound_t > 0 && std::sqrt( f0 * f0 + f1 * f1 ) < c.bound_t * below_bound ) {
-          to.slid = c.tangent[0] * ( c.drag[0].c0 + v.drag[0] ) +
-                    c.tangent[1] * ( c.drag[1].c0 + v.drag[1] );
+          to.slid = c.tangent[0] * ( c.rub[rub_slide + 0].c0 + v.of[rub_slide + 0] ) +
+                    c.tangent[1] * ( c.rub[rub_slide + 1].c0 + v.of[rub_slide + 1] );
         }
         if( r < c.bound_r * below_bound ) {
-          to.rolled = c.tangent[0] * ( c.roll[0].c0 + v.roll[0] ) +
-                      c.tangent[1] * ( c.roll[1].c0 + v.roll[1] );
+          to.rolled = c.tangent[0] * ( c.rub[rub_roll + 0].c0 + v.of[rub_roll + 0] ) +
+                      c.tangent[1] * ( c.rub[rub_roll + 1].c0 + v.of[rub_roll + 1] );
         }
-        if( std::fabs( c.twist.lambda ) < c.bound_w * below_bound ) {
-          to.twisted = c.twist.c0 + v.twist;
+        if( std::fabs( c.rub[rub_twist].lambda ) < c.bound_w * below_bound ) {
+          to.twisted = c.rub[rub_twist].c0 + v.of[rub_twist];
         }
       }
 
@@ -438,16 +441,17 @@ namespace styx {
           s.penalty[0] = l.penalty[0];
           s.penalty[1] = l.penalty[1];
         }
-        const fp64 f0 = c.drag[0].lambda, f1 = c.drag[1].lambda;
+        const fp64 f0 = c.rub[rub_slide + 0].lambda, f1 = c.rub[rub_slide + 1].lambda;
         to.friction.lambda_t = c.tangent[0] * f0 + c.tangent[1] * f1;
-        to.friction.lambda_w = c.twist.lambda;
-        to.friction.lambda_r = c.tangent[0] * c.roll[0].lambda + c.tangent[1] * c.roll[1].lambda;
+        to.friction.lambda_w = c.rub[rub_twist].lambda;
+        to.friction.lambda_r =
+          c.tangent[0] * c.rub[rub_roll + 0].lambda + c.tangent[1] * c.rub[rub_roll + 1].lambda;
         for( int side = 0; side < 2; ++side ) {
           for( int k = 0; k < 2; ++k ) {
-            to.friction.penalty[side][k]         = c.drag[k].penalty[side];
-            to.friction.rolling_penalty[side][k] = c.roll[k].penalty[side];
+            to.friction.penalty[side][k]         = c.rub[rub_slide + k].penalty[side];
+            to.friction.rolling_penalty[side][k] = c.rub[rub_roll + k].penalty[side];
           }
-          to.friction.penalty[side][2] = c.twist.penalty[side];
+          to.friction.penalty[side][2] = c.rub[rub_twist].penalty[side];
         }
         store_slip( c, m, to.friction );
       }

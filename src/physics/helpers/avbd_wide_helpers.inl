@@ -239,7 +239,7 @@ namespace styx {
           ramp[count]    = o.tuning.ramp;
         }
         for( int k = 0; k < 2; ++k, ++count ) {
-          line[count]    = &c.drag[k];
+          line[count]    = &c.rub[rub_slide + k];
           turn[0][count] = &c.slide[k][0];
           turn[1][count] = &c.slide[k][1];
           moves[count]   = 1;
@@ -247,7 +247,7 @@ namespace styx {
           ramp[count]    = o.tuning.ramp * o.tuning.friction_ramp;
         }
         for( int k = 0; k < 3; ++k, ++count ) {
-          line[count]    = k == 0 ? &c.twist : &c.roll[k - 1];
+          line[count]    = &c.rub[rub_twist + k];
           turn[0][count] = k == 0 ? &c.normal : &c.tangent[k - 1];
           turn[1][count] = turn[0][count];
           moves[count]   = 0;

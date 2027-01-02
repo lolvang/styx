@@ -73,27 +73,25 @@ namespace styx {
         void add_slide(
           const avbd_contact &c, int side, bool within, const pair_move &m, const avbd_tuning &t
         ) {
-          const slide_values v    = slide_of( c, m, 1 - t.slip_left );
-          const fp64         sign = side == 0 ? 1 : -1;
-          const avbd_line   *l[5] = { &c.drag[0], &c.drag[1], &c.twist, &c.roll[0], &c.roll[1] };
-          const fp64         x[5] = { v.drag[0], v.drag[1], v.twist, v.roll[0], v.roll[1] };
-          fp64               k[5], f[5];
-          for( int i = 0; i < 5; ++i ) {
-            k[i] = stiffness_at( *l[i], side, within );
-            f[i] = k[i] * x[i] + l[i]->lambda;
+          const rub_values v    = rub_of( c, m, 1 - t.slip_left );
+          const fp64       sign = side == 0 ? 1 : -1;
+          fp64             k[rub_lines], f[rub_lines];
+          for( uint32 i = 0; i < rub_lines; ++i ) {
+            k[i] = stiffness_at( c.rub[i], side, within );
+            f[i] = k[i] * v.of[i] + c.rub[i].lambda;
           }
-          const fp64 drag = held_share( f[0], f[1], c.bound_t );
-          f[2]            = std::fmin( std::fmax( f[2], -c.bound_w ), c.bound_w );
+          const fp64 drag = held_share( f[rub_slide], f[rub_slide + 1], c.bound_t );
+          f[rub_twist]    = std::fmin( std::fmax( f[rub_twist], -c.bound_w ), c.bound_w );
           for( int i = 0; i < 2; ++i ) {
             const vec3 ja = c.slide[i][side];
             add_turn( ja, k[i], f[i] * drag );
             add_shared( c.tangent[i] * sign, ja * k[i], k[i], f[i] * drag );
           }
-          add_turn( c.normal * sign, k[2], f[2] );
+          add_turn( c.normal * sign, k[rub_twist], f[rub_twist] );
           if( c.bound_r > 0 ) {
-            const fp64 roll = held_share( f[3], f[4], c.bound_r );
-            add_turn( c.tangent[0] * sign, k[3], f[3] * roll );
-            add_turn( c.tangent[1] * sign, k[4], f[4] * roll );
+            const fp64 roll = held_share( f[rub_roll], f[rub_roll + 1], c.bound_r );
+            add_turn( c.tangent[0] * sign, k[rub_roll], f[rub_roll] * roll );
+            add_turn( c.tangent[1] * sign, k[rub_roll + 1], f[rub_roll + 1] * roll );
           }
         }
         // The three lines that hold a joint's anchors at once, for the arm r, stiffnesses k along
