@@ -100,18 +100,14 @@ namespace styx {
         for( uint32 k = 0; k < pairs.count; ++k ) {
           const uint32 a = pairs.ends[k].a, b = pairs.ends[k].b;
           keeps[a] = keeps[b] = 0;
-          if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
-            algo::join( groups, a, b );
-          }
+          join_moving( groups, w, a, b );
         }
         for( uint32 k = 0; k < js.count; ++k ) {
           const avbd_joint &j = js.items[k];
           if( j.spring || j.has[turn_stop] || j.has[turn_lean] || j.rub_count > 0 ) {
             keeps[j.a] = keeps[j.b] = 0;
           }
-          if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( groups, j.a, j.b );
-          }
+          join_moving( groups, w, j.a, j.b );
         }
         algo::flatten( groups, listed_slots( w ) );
         s.group = groups.root.data;

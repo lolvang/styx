@@ -30,7 +30,7 @@ namespace styx {
         }
       }
       if( any ) {
-        helpers::spread_over_joints( w, out );
+        helpers::spread_over_joints( w, out, scratch );
       }
       kept = 0;
       for( uint32 at = 0; at < f.count; ++at ) {
@@ -55,26 +55,20 @@ namespace styx {
     inline col::slice<body_id> find_outside(
       const world &w, const geometric::axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
     ) {
-      const usize         mark   = scratch.pos();
-      uint8              *stays  = scratch.push_array_zeroed<uint8>( w.body_count );
-      algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
-      for( uint32 i = 0; i < w.joint_count; ++i ) {
-        if( w.joints[i].used ) {
-          algo::join( joined, w.joints[i].a, w.joints[i].b );
-        }
-      }
-      algo::flatten( joined );
+      const usize   mark   = scratch.pos();
+      uint8        *stays  = scratch.push_array_zeroed<uint8>( w.body_count );
+      const uint32 *joined = helpers::find_jointed( w, scratch );
       for( uint32 i = 0; i < w.body_count; ++i ) {
         const body &b = w.bodies[i];
         if( w.broad.options.enabled && w.broad.trees.items[i].tree != geometric::no_tree ) {
-          stays[joined.root[i]] |= geometric::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
+          stays[joined[i]] |= geometric::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
         } else if( b.used ) {
-          stays[joined.root[i]] |= geometric::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
+          stays[joined[i]] |= geometric::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
         }
       }
       col::slice<body_id> found{ nullptr, 0 };
       for( uint32 i = 0; i < w.body_count; ++i ) {
-        if( !stays[joined.root[i]] && w.bodies[i].used ) {
+        if( !stays[joined[i]] && w.bodies[i].used ) {
           body_id *place = arena.push_array<body_id>( 1 );
           *place         = id_of_body( w, i );
           found.data     = found.count == 0 ? place : found.data;

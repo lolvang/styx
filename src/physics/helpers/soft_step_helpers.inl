@@ -863,7 +863,7 @@ namespace styx {
         run_pass( pass_store, s, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
 #if STYX_PHYSICS_ENERGY_TOLD
-        check_energy( w, energy, energy_roots( w, scratch ), dt, false, nullptr, scratch );
+        check_energy( w, energy, find_islands( w, scratch ), dt, false, nullptr, scratch );
 #endif
         fill_hits( w, threads );
         scratch.pop( scratch.pos() - mark );

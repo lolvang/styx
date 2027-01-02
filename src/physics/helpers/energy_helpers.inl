@@ -1,8 +1,8 @@
 #pragma once
 
-#include "../../algo/disjoint_sets.h"
 #include "../avbd.h"
 #include "../world.h"
+#include "active_helpers.inl"
 #include "hooks.inl"
 
 // Contacts, friction and joints only take energy out of the bodies they act on. So bodies that
@@ -213,27 +213,7 @@ namespace styx {
         return any;
       }
 
-      // Per slot, the lowest one among the moving bodies that it touches or is joined to, straight
-      // or through others. 4 bytes each from scratch, for the caller to pop.
-      inline const uint32 *energy_roots( const world &w, mem::arena_ref scratch ) {
-        algo::disjoint_sets sets = listed_sets( w, scratch );
-        for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_key &c = w.contacts.keys[i];
-          if( c.count > 0 && w.bodies[c.a].inverse_mass > 0 && w.bodies[c.b].inverse_mass > 0 ) {
-            algo::join( sets, c.a, c.b );
-          }
-        }
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          if( j.used && w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( sets, j.a, j.b );
-          }
-        }
-        algo::flatten( sets, listed_slots( w ) );
-        return sets.root.data;
-      }
-
-      // After a step from `start` (note_energy). root: as energy_roots gives, for a solver that has
+      // After a step from `start` (note_energy). root: as find_islands gives, for a solver that has
       // no such groups of its own. `cap`: takes back what the groups have too much of. avbd: the
       // solver's memory, or nullptr, whose bodies then have no last move to go on from. From
       // scratch sizeof( energy_group ) per slot of the world.

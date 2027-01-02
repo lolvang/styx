@@ -56232,6 +56232,61 @@ namespace styx {
         return algo::make_disjoint_sets( w.body_count, listed_slots( w ), scratch );
       }
 
+      inline bool both_move( const world &w, uint32 a, uint32 b ) {
+        return w.bodies[a].inverse_mass != 0 && w.bodies[b].inverse_mass != 0;
+      }
+
+      // Joins two bodies' sets when both move: a static belongs to none, or the ground would make
+      // one set of everything on it.
+      inline void join_moving( algo::disjoint_sets &sets, const world &w, uint32 a, uint32 b ) {
+        if( both_move( w, a, b ) ) {
+          algo::join( sets, a, b );
+        }
+      }
+
+      // The same for all the bodies that touch, in contacts with points, and for all on joints.
+      inline void join_touching( algo::disjoint_sets &sets, const world &w ) {
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          const contact_key &c = w.contacts.keys[i];
+          if( c.count > 0 ) {
+            join_moving( sets, w, c.a, c.b );
+          }
+        }
+      }
+
+      inline void join_jointed( algo::disjoint_sets &sets, const world &w ) {
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used ) {
+            join_moving( sets, w, j.a, j.b );
+          }
+        }
+      }
+
+      // Per slot its island, named by the lowest one in it: the moving bodies that touch or are
+      // joined, straight or through others. Set only for the listed slots. 4 bytes per slot from
+      // scratch.
+      inline const uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
+        algo::disjoint_sets islands = listed_sets( w, scratch );
+        join_touching( islands, w );
+        join_jointed( islands, w );
+        algo::flatten( islands, listed_slots( w ) );
+        return islands.root.data;
+      }
+
+      // Per slot of the whole world the lowest one it is joined to, statics too, straight or
+      // through others. 4 bytes per slot from scratch.
+      inline const uint32 *find_jointed( const world &w, mem::arena_ref scratch ) {
+        algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          if( w.joints[i].used ) {
+            algo::join( joined, w.joints[i].a, w.joints[i].b );
+          }
+        }
+        algo::flatten( joined );
+        return joined.root.data;
+      }
+
       // The bodies on a contact, or on a joint with a body that moves, in rising order: most of a
       // step has nothing to do with the others. After list_touched, which has them all among the
       // active ones. 4 bytes for each active one from scratch.
@@ -60164,18 +60219,14 @@ namespace styx {
         for( uint32 k = 0; k < pairs.count; ++k ) {
           const uint32 a = pairs.ends[k].a, b = pairs.ends[k].b;
           keeps[a] = keeps[b] = 0;
-          if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
-            algo::join( groups, a, b );
-          }
+          join_moving( groups, w, a, b );
         }
         for( uint32 k = 0; k < js.count; ++k ) {
           const avbd_joint &j = js.items[k];
           if( j.spring || j.has[turn_stop] || j.has[turn_lean] || j.rub_count > 0 ) {
             keeps[j.a] = keeps[j.b] = 0;
           }
-          if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( groups, j.a, j.b );
-          }
+          join_moving( groups, w, j.a, j.b );
         }
         algo::flatten( groups, listed_slots( w ) );
         s.group = groups.root.data;
@@ -60842,9 +60893,7 @@ namespace styx {
           if( j.limit || j.tilt_limit || j.hertz > 0 || j.friction > 0 ) {
             held[j.a] = held[j.b] = 1;
           }
-          if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( trees, j.a, j.b );
-          }
+          join_moving( trees, w, j.a, j.b );
         }
         algo::flatten( trees, listed_slots( w ) );
         for( const uint32 i : touched ) {
@@ -61283,13 +61332,6 @@ namespace styx {
           move_machine( w, m, t, work, share );
         }
         return first;
-      }
-
-      // Joins two bodies' sets when both move.
-      inline void join_moving( algo::disjoint_sets &sets, const world &w, uint32 a, uint32 b ) {
-        if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
-          algo::join( sets, a, b );
-        }
       }
 
       // Projects the overlaps of jointed bodies apart, their joints held: passes over the machines,
@@ -64090,27 +64132,7 @@ namespace styx {
         return any;
       }
 
-      // Per slot, the lowest one among the moving bodies that it touches or is joined to, straight
-      // or through others. 4 bytes each from scratch, for the caller to pop.
-      inline const uint32 *energy_roots( const world &w, mem::arena_ref scratch ) {
-        algo::disjoint_sets sets = listed_sets( w, scratch );
-        for( uint32 i = 0; i < w.contacts.count; ++i ) {
-          const contact_key &c = w.contacts.keys[i];
-          if( c.count > 0 && w.bodies[c.a].inverse_mass > 0 && w.bodies[c.b].inverse_mass > 0 ) {
-            algo::join( sets, c.a, c.b );
-          }
-        }
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          if( j.used && w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( sets, j.a, j.b );
-          }
-        }
-        algo::flatten( sets, listed_slots( w ) );
-        return sets.root.data;
-      }
-
-      // After a step from `start` (note_energy). root: as energy_roots gives, for a solver that has
+      // After a step from `start` (note_energy). root: as find_islands gives, for a solver that has
       // no such groups of its own. `cap`: takes back what the groups have too much of. avbd: the
       // solver's memory, or nullptr, whose bodies then have no last move to go on from. From
       // scratch sizeof( energy_group ) per slot of the world.
@@ -64556,10 +64578,7 @@ namespace styx {
       ) {
         algo::disjoint_sets groups = listed_sets( w, scratch );
         for( uint32 i = 0; i < pairs.count; ++i ) {
-          const algo::edge e = pairs.ends[i];
-          if( w.bodies[e.a].inverse_mass > 0 && w.bodies[e.b].inverse_mass > 0 ) {
-            algo::join( groups, e.a, e.b );
-          }
+          join_moving( groups, w, pairs.ends[i].a, pairs.ends[i].b );
         }
         algo::flatten( groups, listed_slots( w ) );
         return groups.root.data;
@@ -65604,23 +65623,32 @@ namespace styx {
         return false;
       }
 
-      // Marks all that is joined to something marked, of the bodies that move or are frozen.
-      inline void spread_over_joints( const world &w, uint8 *marked ) {
-        bool more = true;
-        while( more ) {
-          more = false;
-          for( uint32 i = 0; i < w.joint_count; ++i ) {
-            const joint &j = w.joints[i];
-            if( !j.used || marked[j.a] == marked[j.b] ) {
-              continue;
-            }
-            const uint32 other = marked[j.a] ? j.b : j.a;
-            const body  &b     = w.bodies[other];
-            if( b.inverse_mass != 0 || b.frozen ) {
-              marked[other] = 1;
-              more          = true;
-            }
+      // Marks all that is joined to something marked, straight or through others, of the bodies
+      // that move or are frozen; only such may be marked. 4 bytes per slot from scratch.
+      inline void spread_over_joints( const world &w, uint8 *marked, mem::arena_ref scratch ) {
+        // only the places of bodies on joints are set, as the world may be large
+        algo::disjoint_sets sets = algo::make_disjoint_sets( w.body_count, {}, scratch );
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          sets.root[j.a] = j.a;
+          sets.root[j.b] = j.b;
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          const body  &a = w.bodies[j.a], &b = w.bodies[j.b];
+          if(
+            j.used && ( a.inverse_mass != 0 || a.frozen ) && ( b.inverse_mass != 0 || b.frozen )
+          ) {
+            // the first of a set has the mark of them all
+            const uint8 mark = marked[algo::find( sets, j.a )] | marked[algo::find( sets, j.b )];
+            algo::join( sets, j.a, j.b );
+            marked[algo::find( sets, j.a )] = mark;
           }
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          marked[j.a]    = marked[algo::find( sets, j.a )];
+          marked[j.b]    = marked[algo::find( sets, j.b )];
         }
       }
 
@@ -65684,7 +65712,7 @@ namespace styx {
         }
       }
       if( any ) {
-        helpers::spread_over_joints( w, out );
+        helpers::spread_over_joints( w, out, scratch );
       }
       kept = 0;
       for( uint32 at = 0; at < f.count; ++at ) {
@@ -65709,26 +65737,20 @@ namespace styx {
     inline col::slice<body_id> find_outside(
       const world &w, const geometric::axis_box &box, mem::arena_ref arena, mem::arena_ref scratch
     ) {
-      const usize         mark   = scratch.pos();
-      uint8              *stays  = scratch.push_array_zeroed<uint8>( w.body_count );
-      algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
-      for( uint32 i = 0; i < w.joint_count; ++i ) {
-        if( w.joints[i].used ) {
-          algo::join( joined, w.joints[i].a, w.joints[i].b );
-        }
-      }
-      algo::flatten( joined );
+      const usize   mark   = scratch.pos();
+      uint8        *stays  = scratch.push_array_zeroed<uint8>( w.body_count );
+      const uint32 *joined = helpers::find_jointed( w, scratch );
       for( uint32 i = 0; i < w.body_count; ++i ) {
         const body &b = w.bodies[i];
         if( w.broad.options.enabled && w.broad.trees.items[i].tree != geometric::no_tree ) {
-          stays[joined.root[i]] |= geometric::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
+          stays[joined[i]] |= geometric::boxes_meet( w.broad.exact[i], box ) ? 1 : 0;
         } else if( b.used ) {
-          stays[joined.root[i]] |= geometric::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
+          stays[joined[i]] |= geometric::boxes_meet( helpers::box_of( b, 0 ), box ) ? 1 : 0;
         }
       }
       col::slice<body_id> found{ nullptr, 0 };
       for( uint32 i = 0; i < w.body_count; ++i ) {
-        if( !stays[joined.root[i]] && w.bodies[i].used ) {
+        if( !stays[joined[i]] && w.bodies[i].used ) {
           body_id *place = arena.push_array<body_id>( 1 );
           *place         = id_of_body( w, i );
           found.data     = found.count == 0 ? place : found.data;
@@ -69277,19 +69299,13 @@ namespace styx {
       // Lists the bodies whose place isn't among the cells any more, sorted by place, with what is
       // joined side by side.
       inline void list_leaving( const world &w, cell_grid &g, mem::arena_ref scratch ) {
-        const usize         mark   = scratch.pos();
-        algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          if( w.joints[i].used ) {
-            algo::join( joined, w.joints[i].a, w.joints[i].b );
-          }
-        }
-        algo::flatten( joined );
+        const usize          mark   = scratch.pos();
+        const uint32        *joined = find_jointed( w, scratch );
         geometric::axis_box *box =
           scratch.push_array<geometric::axis_box>( w.body_count ); // of all that is joined
         uint32 n = 0;
         for( uint32 i = 0; i < w.body_count; ++i ) {
-          const uint32 root = joined.root[i]; // never above i
+          const uint32 root = joined[i]; // never above i
           const bool   known =
             w.broad.options.enabled && w.broad.trees.items[i].tree != geometric::no_tree;
           if( !w.bodies[i].used ) {
@@ -69305,9 +69321,9 @@ namespace styx {
         leaver *list = scratch.push_array<leaver>( w.body_count );
         for( uint32 i = 0; i < w.body_count; ++i ) {
           if( w.bodies[i].used ) {
-            const place_id p = place_of( g, box[joined.root[i]] );
+            const place_id p = place_of( g, box[joined[i]] );
             if( !is_round( g, p ) ) {
-              list[n++] = leaver{ p, joined.root[i], i };
+              list[n++] = leaver{ p, joined[i], i };
             }
           }
         }
@@ -70219,10 +70235,6 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      inline bool both_move( const world &w, uint32 a, uint32 b ) {
-        return w.bodies[a].inverse_mass != 0 && w.bodies[b].inverse_mass != 0;
-      }
-
       // The force between the bodies over the last step.
       inline fp64 force_of( const contact_set &s, uint32 i, fp64 dt ) {
         vec3 sum = s.impulses[i].friction;
@@ -70419,6 +70431,7 @@ namespace styx {
             wake_island( w, i );
           }
         }
+        // few passes: what is joined falls asleep together, so one that wakes wakes them all
         bool more = true;
         while( more ) {
           more = false;
@@ -70427,37 +70440,6 @@ namespace styx {
             more           = ( j.used && wake_other( w, j.a, j.b ) ) || more;
           }
         }
-      }
-
-      // Each awake body's island (the root of its set), from the contact points and joints; statics
-      // join nothing, or the ground would make one island of everything. Only the active slots'
-      // places are set.
-      inline const uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
-        const contact_set  &cs = w.contacts;
-        algo::disjoint_sets islands;
-        islands.root =
-          col::slice<uint32>{ scratch.push_array<uint32>( w.body_count ), w.body_count };
-        for( uint32 at = 0; at < w.active.count; ++at ) {
-          islands.root[w.active.slots[at]] = w.active.slots[at];
-        }
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_key &c = cs.keys[i];
-          if( c.count > 0 && both_move( w, c.a, c.b ) ) {
-            algo::join( islands, c.a, c.b );
-          }
-        }
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          if( j.used && both_move( w, j.a, j.b ) ) {
-            algo::join( islands, j.a, j.b );
-          }
-        }
-        // rising, so each one's root is known by the time it is reached
-        for( uint32 at = 0; at < w.active.count; ++at ) {
-          const uint32 i  = w.active.slots[at];
-          islands.root[i] = islands.root[islands.root[i]];
-        }
-        return islands.root.data;
       }
 
       // Which bodies fall asleep now, by slot: the islands that have been slow for long enough, and
@@ -70474,19 +70456,12 @@ namespace styx {
         const fp64 longer = o.time + o.gentle_wait;
         sleepers   r;
         r.sleeps = scratch.push_array<uint8>( w.body_count );
-        r.rings.root =
-          col::slice<uint32>{ scratch.push_array<uint32>( w.body_count ), w.body_count };
+        r.rings  = listed_sets( w, scratch );
         for( uint32 at = 0; at < w.active.count; ++at ) {
-          const uint32 i  = w.active.slots[at];
-          r.sleeps[i]     = w.bodies[i].sleep_time >= longer && o.gentle_speed > 0 ? 1 : 0;
-          r.rings.root[i] = i;
+          const uint32 i = w.active.slots[at];
+          r.sleeps[i]    = w.bodies[i].sleep_time >= longer && o.gentle_speed > 0 ? 1 : 0;
         }
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          if( j.used && both_move( w, j.a, j.b ) ) {
-            algo::join( r.rings, j.a, j.b );
-          }
-        }
+        join_jointed( r.rings, w );
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
           const contact_key &c = w.contacts.keys[i];
           if( c.count > 0 && both_move( w, c.a, c.b ) ) {
@@ -72103,7 +72078,7 @@ namespace styx {
         run_pass( pass_store, s, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
 #if STYX_PHYSICS_ENERGY_TOLD
-        check_energy( w, energy, energy_roots( w, scratch ), dt, false, nullptr, scratch );
+        check_energy( w, energy, find_islands( w, scratch ), dt, false, nullptr, scratch );
 #endif
         fill_hits( w, threads );
         scratch.pop( scratch.pos() - mark );

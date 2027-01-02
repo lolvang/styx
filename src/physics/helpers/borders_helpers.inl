@@ -34,23 +34,32 @@ namespace styx {
         return false;
       }
 
-      // Marks all that is joined to something marked, of the bodies that move or are frozen.
-      inline void spread_over_joints( const world &w, uint8 *marked ) {
-        bool more = true;
-        while( more ) {
-          more = false;
-          for( uint32 i = 0; i < w.joint_count; ++i ) {
-            const joint &j = w.joints[i];
-            if( !j.used || marked[j.a] == marked[j.b] ) {
-              continue;
-            }
-            const uint32 other = marked[j.a] ? j.b : j.a;
-            const body  &b     = w.bodies[other];
-            if( b.inverse_mass != 0 || b.frozen ) {
-              marked[other] = 1;
-              more          = true;
-            }
+      // Marks all that is joined to something marked, straight or through others, of the bodies
+      // that move or are frozen; only such may be marked. 4 bytes per slot from scratch.
+      inline void spread_over_joints( const world &w, uint8 *marked, mem::arena_ref scratch ) {
+        // only the places of bodies on joints are set, as the world may be large
+        algo::disjoint_sets sets = algo::make_disjoint_sets( w.body_count, {}, scratch );
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          sets.root[j.a] = j.a;
+          sets.root[j.b] = j.b;
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          const body  &a = w.bodies[j.a], &b = w.bodies[j.b];
+          if(
+            j.used && ( a.inverse_mass != 0 || a.frozen ) && ( b.inverse_mass != 0 || b.frozen )
+          ) {
+            // the first of a set has the mark of them all
+            const uint8 mark = marked[algo::find( sets, j.a )] | marked[algo::find( sets, j.b )];
+            algo::join( sets, j.a, j.b );
+            marked[algo::find( sets, j.a )] = mark;
           }
+        }
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          marked[j.a]    = marked[algo::find( sets, j.a )];
+          marked[j.b]    = marked[algo::find( sets, j.b )];
         }
       }
 

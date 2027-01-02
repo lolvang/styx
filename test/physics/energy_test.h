@@ -20,7 +20,7 @@ namespace styx {
 
       // The energy that is left of what the bodies may have, J.
       fp64 end( bool cap ) {
-        const uint32 *root = physics::helpers::energy_roots( w, scratch );
+        const uint32 *root = physics::helpers::find_islands( w, scratch );
         physics::helpers::check_energy( w, start, root, dt, cap, nullptr, scratch );
         fp64 left = 0;
         for( uint32 i = 0; i < w.body_count; ++i ) {

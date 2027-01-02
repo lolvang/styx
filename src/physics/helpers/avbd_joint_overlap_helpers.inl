@@ -54,9 +54,7 @@ namespace styx {
           if( j.limit || j.tilt_limit || j.hertz > 0 || j.friction > 0 ) {
             held[j.a] = held[j.b] = 1;
           }
-          if( w.bodies[j.a].inverse_mass > 0 && w.bodies[j.b].inverse_mass > 0 ) {
-            algo::join( trees, j.a, j.b );
-          }
+          join_moving( trees, w, j.a, j.b );
         }
         algo::flatten( trees, listed_slots( w ) );
         for( const uint32 i : touched ) {
@@ -495,13 +493,6 @@ namespace styx {
           move_machine( w, m, t, work, share );
         }
         return first;
-      }
-
-      // Joins two bodies' sets when both move.
-      inline void join_moving( algo::disjoint_sets &sets, const world &w, uint32 a, uint32 b ) {
-        if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
-          algo::join( sets, a, b );
-        }
       }
 
       // Projects the overlaps of jointed bodies apart, their joints held: passes over the machines,

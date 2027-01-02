@@ -314,10 +314,7 @@ namespace styx {
       ) {
         algo::disjoint_sets groups = listed_sets( w, scratch );
         for( uint32 i = 0; i < pairs.count; ++i ) {
-          const algo::edge e = pairs.ends[i];
-          if( w.bodies[e.a].inverse_mass > 0 && w.bodies[e.b].inverse_mass > 0 ) {
-            algo::join( groups, e.a, e.b );
-          }
+          join_moving( groups, w, pairs.ends[i].a, pairs.ends[i].b );
         }
         algo::flatten( groups, listed_slots( w ) );
         return groups.root.data;

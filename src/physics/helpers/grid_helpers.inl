@@ -111,19 +111,13 @@ namespace styx {
       // Lists the bodies whose place isn't among the cells any more, sorted by place, with what is
       // joined side by side.
       inline void list_leaving( const world &w, cell_grid &g, mem::arena_ref scratch ) {
-        const usize         mark   = scratch.pos();
-        algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          if( w.joints[i].used ) {
-            algo::join( joined, w.joints[i].a, w.joints[i].b );
-          }
-        }
-        algo::flatten( joined );
+        const usize          mark   = scratch.pos();
+        const uint32        *joined = find_jointed( w, scratch );
         geometric::axis_box *box =
           scratch.push_array<geometric::axis_box>( w.body_count ); // of all that is joined
         uint32 n = 0;
         for( uint32 i = 0; i < w.body_count; ++i ) {
-          const uint32 root = joined.root[i]; // never above i
+          const uint32 root = joined[i]; // never above i
           const bool   known =
             w.broad.options.enabled && w.broad.trees.items[i].tree != geometric::no_tree;
           if( !w.bodies[i].used ) {
@@ -139,9 +133,9 @@ namespace styx {
         leaver *list = scratch.push_array<leaver>( w.body_count );
         for( uint32 i = 0; i < w.body_count; ++i ) {
           if( w.bodies[i].used ) {
-            const place_id p = place_of( g, box[joined.root[i]] );
+            const place_id p = place_of( g, box[joined[i]] );
             if( !is_round( g, p ) ) {
-              list[n++] = leaver{ p, joined.root[i], i };
+              list[n++] = leaver{ p, joined[i], i };
             }
           }
         }

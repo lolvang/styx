@@ -8,10 +8,6 @@
 namespace styx {
   namespace physics {
     namespace helpers {
-      inline bool both_move( const world &w, uint32 a, uint32 b ) {
-        return w.bodies[a].inverse_mass != 0 && w.bodies[b].inverse_mass != 0;
-      }
-
       // The force between the bodies over the last step.
       inline fp64 force_of( const contact_set &s, uint32 i, fp64 dt ) {
         vec3 sum = s.impulses[i].friction;
@@ -208,6 +204,7 @@ namespace styx {
             wake_island( w, i );
           }
         }
+        // few passes: what is joined falls asleep together, so one that wakes wakes them all
         bool more = true;
         while( more ) {
           more = false;
@@ -216,37 +213,6 @@ namespace styx {
             more           = ( j.used && wake_other( w, j.a, j.b ) ) || more;
           }
         }
-      }
-
-      // Each awake body's island (the root of its set), from the contact points and joints; statics
-      // join nothing, or the ground would make one island of everything. Only the active slots'
-      // places are set.
-      inline const uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
-        const contact_set  &cs = w.contacts;
-        algo::disjoint_sets islands;
-        islands.root =
-          col::slice<uint32>{ scratch.push_array<uint32>( w.body_count ), w.body_count };
-        for( uint32 at = 0; at < w.active.count; ++at ) {
-          islands.root[w.active.slots[at]] = w.active.slots[at];
-        }
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_key &c = cs.keys[i];
-          if( c.count > 0 && both_move( w, c.a, c.b ) ) {
-            algo::join( islands, c.a, c.b );
-          }
-        }
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          if( j.used && both_move( w, j.a, j.b ) ) {
-            algo::join( islands, j.a, j.b );
-          }
-        }
-        // rising, so each one's root is known by the time it is reached
-        for( uint32 at = 0; at < w.active.count; ++at ) {
-          const uint32 i  = w.active.slots[at];
-          islands.root[i] = islands.root[islands.root[i]];
-        }
-        return islands.root.data;
       }
 
       // Which bodies fall asleep now, by slot: the islands that have been slow for long enough, and
@@ -263,19 +229,12 @@ namespace styx {
         const fp64 longer = o.time + o.gentle_wait;
         sleepers   r;
         r.sleeps = scratch.push_array<uint8>( w.body_count );
-        r.rings.root =
-          col::slice<uint32>{ scratch.push_array<uint32>( w.body_count ), w.body_count };
+        r.rings  = listed_sets( w, scratch );
         for( uint32 at = 0; at < w.active.count; ++at ) {
-          const uint32 i  = w.active.slots[at];
-          r.sleeps[i]     = w.bodies[i].sleep_time >= longer && o.gentle_speed > 0 ? 1 : 0;
-          r.rings.root[i] = i;
+          const uint32 i = w.active.slots[at];
+          r.sleeps[i]    = w.bodies[i].sleep_time >= longer && o.gentle_speed > 0 ? 1 : 0;
         }
-        for( uint32 i = 0; i < w.joint_count; ++i ) {
-          const joint &j = w.joints[i];
-          if( j.used && both_move( w, j.a, j.b ) ) {
-            algo::join( r.rings, j.a, j.b );
-          }
-        }
+        join_jointed( r.rings, w );
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
           const contact_key &c = w.contacts.keys[i];
           if( c.count > 0 && both_move( w, c.a, c.b ) ) {

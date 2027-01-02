@@ -106,6 +106,61 @@ namespace styx {
         return algo::make_disjoint_sets( w.body_count, listed_slots( w ), scratch );
       }
 
+      inline bool both_move( const world &w, uint32 a, uint32 b ) {
+        return w.bodies[a].inverse_mass != 0 && w.bodies[b].inverse_mass != 0;
+      }
+
+      // Joins two bodies' sets when both move: a static belongs to none, or the ground would make
+      // one set of everything on it.
+      inline void join_moving( algo::disjoint_sets &sets, const world &w, uint32 a, uint32 b ) {
+        if( both_move( w, a, b ) ) {
+          algo::join( sets, a, b );
+        }
+      }
+
+      // The same for all the bodies that touch, in contacts with points, and for all on joints.
+      inline void join_touching( algo::disjoint_sets &sets, const world &w ) {
+        for( uint32 i = 0; i < w.contacts.count; ++i ) {
+          const contact_key &c = w.contacts.keys[i];
+          if( c.count > 0 ) {
+            join_moving( sets, w, c.a, c.b );
+          }
+        }
+      }
+
+      inline void join_jointed( algo::disjoint_sets &sets, const world &w ) {
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          const joint &j = w.joints[i];
+          if( j.used ) {
+            join_moving( sets, w, j.a, j.b );
+          }
+        }
+      }
+
+      // Per slot its island, named by the lowest one in it: the moving bodies that touch or are
+      // joined, straight or through others. Set only for the listed slots. 4 bytes per slot from
+      // scratch.
+      inline const uint32 *find_islands( const world &w, mem::arena_ref scratch ) {
+        algo::disjoint_sets islands = listed_sets( w, scratch );
+        join_touching( islands, w );
+        join_jointed( islands, w );
+        algo::flatten( islands, listed_slots( w ) );
+        return islands.root.data;
+      }
+
+      // Per slot of the whole world the lowest one it is joined to, statics too, straight or
+      // through others. 4 bytes per slot from scratch.
+      inline const uint32 *find_jointed( const world &w, mem::arena_ref scratch ) {
+        algo::disjoint_sets joined = algo::make_disjoint_sets( w.body_count, scratch );
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
+          if( w.joints[i].used ) {
+            algo::join( joined, w.joints[i].a, w.joints[i].b );
+          }
+        }
+        algo::flatten( joined );
+        return joined.root.data;
+      }
+
       // The bodies on a contact, or on a joint with a body that moves, in rising order: most of a
       // step has nothing to do with the others. After list_touched, which has them all among the
       // active ones. 4 bytes for each active one from scratch.
