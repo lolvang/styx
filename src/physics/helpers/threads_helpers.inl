@@ -36,36 +36,39 @@ namespace styx {
         return ( count + threads - 1 ) / threads;
       }
 
-      // A part of a solver's step: do_pass( work, pass, from, to ) for the things from `first` on.
-      template <class W, class P> struct shared_part {
-        const W *work;
-        uint32   first;
-        P        pass;
+      // One pass over many things, which does those from `from` up to `to`. The work is all that it
+      // needs to know, and has the threads.
+      template <class W> using pass_fn = void ( * )( const W &work, uint32 from, uint32 to );
+
+      // What the threads get of a pass: its things start at `first`.
+      template <class W> struct shared_pass {
+        pass_fn<W> pass;
+        const W   *work;
+        uint32     first;
       };
 
-      template <class W, class P>
-      inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
-        const shared_part<W, P> &p = *static_cast<const shared_part<W, P> *>( data );
-        do_pass( *p.work, p.pass, p.first + from, p.first + to );
+      template <class W> inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
+        const shared_pass<W> &p = *static_cast<const shared_pass<W> *>( data );
+        p.pass( *p.work, p.first + from, p.first + to );
       }
 
       // A pass whose parts have nothing to do with each other, on so many threads.
-      template <class W, class P>
-      inline void run_on( uint32 threads, const W &s, P pass, uint32 from, uint32 to ) {
+      template <class W>
+      inline void run_on( uint32 threads, pass_fn<W> pass, const W &work, uint32 from, uint32 to ) {
         if( threads < 2 ) {
-          do_pass( s, pass, from, to );
+          pass( work, from, to );
           return;
         }
-        const shared_part<W, P> part = { &s, from, pass };
+        const shared_pass<W> part = { pass, &work, from };
         thr::run_pieces(
-          *s.threads, do_part<W, P>, part, to - from, piece_for( to - from, threads ), threads
+          *work.threads, do_part<W>, part, to - from, piece_for( to - from, threads ), threads
         );
       }
 
       // The same on as many as it is worth, each with `least` things to do or more.
-      template <class W, class P>
-      inline void run_pass( const W &s, P pass, uint32 from, uint32 to, uint32 least ) {
-        run_on( threads_for( s.threads, to - from, least ), s, pass, from, to );
+      template <class W>
+      inline void run_pass( pass_fn<W> pass, const W &work, uint32 from, uint32 to, uint32 least ) {
+        run_on( threads_for( work.threads, to - from, least ), pass, work, from, to );
       }
     } // namespace helpers
   } // namespace physics

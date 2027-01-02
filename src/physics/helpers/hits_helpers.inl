@@ -72,10 +72,9 @@ namespace styx {
         world       *w;
         thr::worker *threads;
       };
-      enum hits_pass : uint8 {
-        hits_fill // blocks of contact_set::hits
-      };
-      inline void do_pass( const hits_work &s, hits_pass, uint32 from, uint32 to ) {
+
+      // Blocks of contact_set::hits.
+      inline void fill_blocks( const hits_work &s, uint32 from, uint32 to ) {
         col::scan_array<contact_hit> &hits = s.w->contacts.hits;
         for( uint32 k = from; k < to; ++k ) {
           const col::slice<contact_hit> block = hits.block( k );
@@ -89,12 +88,12 @@ namespace styx {
       // How many blocks a thread should have at least: some tenths of a microsecond of work.
       constexpr uint32 least_hit_blocks = 2;
 
-      // For a solver to call once the contacts have all that they gave. By itself, after the
-      // solver's own passes: compilers make those slower with this among them.
+      // For a solver to call once the contacts have all that they gave.
       inline void fill_hits( world &w, thr::worker *threads ) {
         w.contacts.hits.resize( w.contacts.count );
         run_pass(
-          hits_work{ &w, threads }, hits_fill, 0, uint32( w.contacts.hits.blocks ), least_hit_blocks
+          fill_blocks, hits_work{ &w, threads }, 0, uint32( w.contacts.hits.blocks ),
+          least_hit_blocks
         );
       }
     } // namespace helpers

@@ -56948,36 +56948,39 @@ namespace styx {
         return ( count + threads - 1 ) / threads;
       }
 
-      // A part of a solver's step: do_pass( work, pass, from, to ) for the things from `first` on.
-      template <class W, class P> struct shared_part {
-        const W *work;
-        uint32   first;
-        P        pass;
+      // One pass over many things, which does those from `from` up to `to`. The work is all that it
+      // needs to know, and has the threads.
+      template <class W> using pass_fn = void ( * )( const W &work, uint32 from, uint32 to );
+
+      // What the threads get of a pass: its things start at `first`.
+      template <class W> struct shared_pass {
+        pass_fn<W> pass;
+        const W   *work;
+        uint32     first;
       };
 
-      template <class W, class P>
-      inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
-        const shared_part<W, P> &p = *static_cast<const shared_part<W, P> *>( data );
-        do_pass( *p.work, p.pass, p.first + from, p.first + to );
+      template <class W> inline void do_part( void *data, uint32 from, uint32 to, thr::worker & ) {
+        const shared_pass<W> &p = *static_cast<const shared_pass<W> *>( data );
+        p.pass( *p.work, p.first + from, p.first + to );
       }
 
       // A pass whose parts have nothing to do with each other, on so many threads.
-      template <class W, class P>
-      inline void run_on( uint32 threads, const W &s, P pass, uint32 from, uint32 to ) {
+      template <class W>
+      inline void run_on( uint32 threads, pass_fn<W> pass, const W &work, uint32 from, uint32 to ) {
         if( threads < 2 ) {
-          do_pass( s, pass, from, to );
+          pass( work, from, to );
           return;
         }
-        const shared_part<W, P> part = { &s, from, pass };
+        const shared_pass<W> part = { pass, &work, from };
         thr::run_pieces(
-          *s.threads, do_part<W, P>, part, to - from, piece_for( to - from, threads ), threads
+          *work.threads, do_part<W>, part, to - from, piece_for( to - from, threads ), threads
         );
       }
 
       // The same on as many as it is worth, each with `least` things to do or more.
-      template <class W, class P>
-      inline void run_pass( const W &s, P pass, uint32 from, uint32 to, uint32 least ) {
-        run_on( threads_for( s.threads, to - from, least ), s, pass, from, to );
+      template <class W>
+      inline void run_pass( pass_fn<W> pass, const W &work, uint32 from, uint32 to, uint32 least ) {
+        run_on( threads_for( work.threads, to - from, least ), pass, work, from, to );
       }
     } // namespace helpers
   } // namespace physics
@@ -57174,9 +57177,7 @@ namespace styx {
         uint32       kept;               // of the active ones
       };
 
-      enum box_pass : uint8 { do_look };
-
-      inline void do_pass( const box_update &s, box_pass, uint32 from, uint32 to ) {
+      inline void look_at_bodies( const box_update &s, uint32 from, uint32 to ) {
         for( uint32 at = from; at < to; ++at ) {
           const uint32 i = s.wider ? at : s.w->active.slots[at];
           s.fate[at]     = look_after( *s.w, s.w->broad, i, s.ahead, s.wider );
@@ -57234,7 +57235,7 @@ namespace styx {
         const uint32 most   = threads_for( threads, looked, least_bodies );
         s.fate              = most > 1 ? scratch.push_array<uint8>( looked ) : nullptr;
         if( most > 1 ) {
-          run_on( most, s, do_look, 0, looked );
+          run_on( most, look_at_bodies, s, 0, looked );
         }
         for( uint32 at = 0; at < looked; ++at ) {
           const uint32 i = wider ? at : w.active.slots[at];
@@ -64877,10 +64878,9 @@ namespace styx {
         world       *w;
         thr::worker *threads;
       };
-      enum hits_pass : uint8 {
-        hits_fill // blocks of contact_set::hits
-      };
-      inline void do_pass( const hits_work &s, hits_pass, uint32 from, uint32 to ) {
+
+      // Blocks of contact_set::hits.
+      inline void fill_blocks( const hits_work &s, uint32 from, uint32 to ) {
         col::scan_array<contact_hit> &hits = s.w->contacts.hits;
         for( uint32 k = from; k < to; ++k ) {
           const col::slice<contact_hit> block = hits.block( k );
@@ -64894,12 +64894,12 @@ namespace styx {
       // How many blocks a thread should have at least: some tenths of a microsecond of work.
       constexpr uint32 least_hit_blocks = 2;
 
-      // For a solver to call once the contacts have all that they gave. By itself, after the
-      // solver's own passes: compilers make those slower with this among them.
+      // For a solver to call once the contacts have all that they gave.
       inline void fill_hits( world &w, thr::worker *threads ) {
         w.contacts.hits.resize( w.contacts.count );
         run_pass(
-          hits_work{ &w, threads }, hits_fill, 0, uint32( w.contacts.hits.blocks ), least_hit_blocks
+          fill_blocks, hits_work{ &w, threads }, 0, uint32( w.contacts.hits.blocks ),
+          least_hit_blocks
         );
       }
     } // namespace helpers
@@ -65468,27 +65468,6 @@ namespace styx {
 
       // ---- The step ----
 
-      // What the threads share. Each is a loop whose parts have nothing to do with each other.
-      enum avbd_pass : uint8 {
-        do_past,       // bodies: what each remembers of the last step
-        do_carry,      // contacts: what each remembers of the last step, and how deep it is
-        do_inertia,    // bodies
-        do_start,      // bodies: the poses they start from
-        do_rows,       // the records, of the pairs with a body outside the lanes
-        do_guess,      // bodies: where they would go, and the first guess
-        do_fill,       // groups: the bodies and their pairs into lanes
-        do_trees,      // the joint trees of one round
-        do_groups,     // the groups of one colour
-        do_dual,       // groups: their pairs' forces and stiffnesses
-        do_dual_alone, // the pairs that a body outside the lanes reads
-        do_dual_joints,
-        do_unpack,     // groups: the poses back, and what the world and the next step get
-        do_store,      // the records of pairs with no body in lanes: the same
-        do_velocities, // bodies
-        do_spins,      // bodies: their spin turned as they have
-        do_leave       // bodies: what the next step starts from
-      };
-
       // A step as its passes see it, filled in as it goes on.
       template <class F> struct avbd_work {
         world              *w;
@@ -65586,108 +65565,138 @@ namespace styx {
         }
       }
 
-      // One pass over what it is for, from `from` up to `to`.
-      template <class F>
-      inline void do_pass( const avbd_work<F> &s, avbd_pass pass, uint32 from, uint32 to ) {
-        world              &w = *s.w;
-        const avbd_options &o = *s.o;
-        switch( pass ) {
-          case do_carry: {
-            const bool brings = s.carried->count > 0;
-            if( brings ) {
-              carry_contacts( w, *s.state, *s.carried, o, s.h, from, to );
-            }
-            const avbd_contact_memory *memory =
-              brings ? s.carried->to.items : s.state->contacts.items;
-            for( uint32 i = from; i < to; ++i ) {
-              s.source.points.copied[i] = 0;
-              s.depth[i]                = depth_of(
-                w.contacts.manifolds[i].points, w.contacts.keys[i].count, memory[i],
-                held_overlap( o )
-              );
-            }
-          } break;
-          case do_inertia: {
-            update_inertia( w, from, to );
-          } break;
-          case do_past: {
-            carry_bodies( w, *s.state, from, to );
-            bring_past( w, *s.state, s.h, from, to );
-          } break;
-          case do_leave: {
-            leave_velocities( w, *s.state, from, to );
-          } break;
-          case do_start: {
-            for( uint32 nth = from; nth < to; ++nth ) {
-              const uint32 i         = w.active.slots[nth];
-              s.start.position[i]    = w.bodies[i].position;
-              s.start.rotation[i]    = w.bodies[i].rotation;
-              s.start.move[i].moved  = vec3( 0, 0, 0 );
-              s.start.move[i].turned = vec3( 0, 0, 0 );
-            }
-          } break;
-          case do_rows: {
-            for( uint32 q = from; q < to; ++q ) {
-              const uint32  at = s.rows.pairs.contact[s.alone[q]];
-              avbd_contact &c  = s.rows.records[q];
-              set_contact(
-                c, w, points_of( w.contacts, s.source.points, at ), s.start, s.source.memory[at],
-                at, o
-              );
-              share_stiffness( c, s.source, s.alone[q] );
-            }
-          } break;
-          case do_guess: {
-            guess_poses( w, *s.state, s.order.held, s.rows, s.start, s.h, from, to );
-          } break;
-          case do_fill: {
-            fill_groups( s.wide, from, to, s.source );
-          } break;
-          case do_trees: {
-            for( uint32 q = from; q < to; ++q ) {
-              sweep_tree( s, s.rounds.tree[q] );
-            }
-          } break;
-          case do_groups: {
-            sweep_groups( s.wide, from, to, s.rows, s.stop, s.notes );
-          } break;
-          case do_dual: {
-            update_groups( s.wide, from, to, s.stop.done, o.tuning );
-          } break;
-          case do_dual_alone: {
-            for( uint32 q = from; q < to; ++q ) {
-              const algo::edge e = s.rows.pairs.ends[s.alone[q]];
-              if( !s.stop.done[e.a] || !s.stop.done[e.b] ) {
-                update_contact( s.rows.records[q], s.start, o );
-              }
-            }
-          } break;
-          case do_dual_joints: {
-            for( uint32 i = from; i < to; ++i ) {
-              update_joint( s, s.joints->rows.items[i] );
-            }
-          } break;
-          case do_unpack: {
-            for( uint32 g = from; g < to; ++g ) {
-              store_group( s, s.wide.groups[g] );
-            }
-          } break;
-          case do_velocities: {
-            set_velocities( w, *s.state, s.start, s.joints, s.h, from, to );
-          } break;
-          case do_spins: {
-            turn_spins( w, s.rows, s.start, from, to );
-          } break;
-          case do_store: {
-            for( uint32 q = from; q < to; ++q ) {
-              const avbd_contact &c = s.rows.records[q];
-              if( !s.wide.in_lanes[c.a] && !s.wide.in_lanes[c.b] ) {
-                store_contact( c, s.state->contacts.items[c.pair], s.start, o );
-                store_given( s, c.pair );
-              }
-            }
-          } break;
+      // ---- The passes, whose things have nothing to do with each other ----
+
+      // The bodies: what each remembers of the last step.
+      template <class F> inline void do_past( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        world &w = *s.w;
+        carry_bodies( w, *s.state, from, to );
+        bring_past( w, *s.state, s.h, from, to );
+      }
+
+      // The contacts: what each remembers of the last step, and how deep it is.
+      template <class F> inline void do_carry( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        world              &w      = *s.w;
+        const avbd_options &o      = *s.o;
+        const bool          brings = s.carried->count > 0;
+        if( brings ) {
+          carry_contacts( w, *s.state, *s.carried, o, s.h, from, to );
         }
+        const avbd_contact_memory *memory = brings ? s.carried->to.items : s.state->contacts.items;
+        for( uint32 i = from; i < to; ++i ) {
+          s.source.points.copied[i] = 0;
+          s.depth[i]                = depth_of(
+            w.contacts.manifolds[i].points, w.contacts.keys[i].count, memory[i], held_overlap( o )
+          );
+        }
+      }
+
+      template <class F> inline void do_inertia( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        update_inertia( *s.w, from, to );
+      }
+
+      // The bodies: the poses they start from.
+      template <class F> inline void do_start( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        world &w = *s.w;
+        for( uint32 nth = from; nth < to; ++nth ) {
+          const uint32 i         = w.active.slots[nth];
+          s.start.position[i]    = w.bodies[i].position;
+          s.start.rotation[i]    = w.bodies[i].rotation;
+          s.start.move[i].moved  = vec3( 0, 0, 0 );
+          s.start.move[i].turned = vec3( 0, 0, 0 );
+        }
+      }
+
+      // The records, of the pairs with a body outside the lanes.
+      template <class F> inline void do_rows( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        world &w = *s.w;
+        for( uint32 q = from; q < to; ++q ) {
+          const uint32  at = s.rows.pairs.contact[s.alone[q]];
+          avbd_contact &c  = s.rows.records[q];
+          set_contact(
+            c, w, points_of( w.contacts, s.source.points, at ), s.start, s.source.memory[at], at,
+            *s.o
+          );
+          share_stiffness( c, s.source, s.alone[q] );
+        }
+      }
+
+      // The bodies: where they would go, and the first guess.
+      template <class F> inline void do_guess( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        guess_poses( *s.w, *s.state, s.order.held, s.rows, s.start, s.h, from, to );
+      }
+
+      // The groups: the bodies and their pairs into lanes.
+      template <class F> inline void do_fill( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        fill_groups( s.wide, from, to, s.source );
+      }
+
+      // The joint trees of one round.
+      template <class F> inline void do_trees( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 q = from; q < to; ++q ) {
+          sweep_tree( s, s.rounds.tree[q] );
+        }
+      }
+
+      // The groups of one colour.
+      template <class F> inline void do_groups( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        sweep_groups( s.wide, from, to, s.rows, s.stop, s.notes );
+      }
+
+      // The groups: their pairs' forces and stiffnesses.
+      template <class F> inline void do_dual( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        update_groups( s.wide, from, to, s.stop.done, s.o->tuning );
+      }
+
+      // The pairs that a body outside the lanes reads.
+      template <class F>
+      inline void do_dual_alone( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 q = from; q < to; ++q ) {
+          const algo::edge e = s.rows.pairs.ends[s.alone[q]];
+          if( !s.stop.done[e.a] || !s.stop.done[e.b] ) {
+            update_contact( s.rows.records[q], s.start, *s.o );
+          }
+        }
+      }
+
+      template <class F>
+      inline void do_dual_joints( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          update_joint( s, s.joints->rows.items[i] );
+        }
+      }
+
+      // The groups: the poses back, and what the world and the next step get.
+      template <class F> inline void do_unpack( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 g = from; g < to; ++g ) {
+          store_group( s, s.wide.groups[g] );
+        }
+      }
+
+      // The records of pairs with no body in lanes: what the world and the next step get.
+      template <class F> inline void do_store( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 q = from; q < to; ++q ) {
+          const avbd_contact &c = s.rows.records[q];
+          if( !s.wide.in_lanes[c.a] && !s.wide.in_lanes[c.b] ) {
+            store_contact( c, s.state->contacts.items[c.pair], s.start, *s.o );
+            store_given( s, c.pair );
+          }
+        }
+      }
+
+      template <class F>
+      inline void do_velocities( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        set_velocities( *s.w, *s.state, s.start, s.joints, s.h, from, to );
+      }
+
+      // The bodies: their spin turned as they have.
+      template <class F> inline void do_spins( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        turn_spins( *s.w, s.rows, s.start, from, to );
+      }
+
+      // The bodies: what the next step starts from.
+      template <class F> inline void do_leave( const avbd_work<F> &s, uint32 from, uint32 to ) {
+        leave_velocities( *s.w, *s.state, from, to );
       }
 
       // What a thread should have at least: some tenths of a microsecond of work, as in the soft
@@ -65695,14 +65704,17 @@ namespace styx {
       constexpr uint32 least_contacts = 32, least_pairs = 8, least_wide = 1, least_updates = 16,
                        least_tree_bodies = 4;
 
-      template <class F> inline void each_body( const avbd_work<F> &s, avbd_pass pass ) {
-        run_pass( s, pass, 0, s.w->active.count, least_bodies );
+      template <class F>
+      inline void each_body( pass_fn<avbd_work<F>> pass, const avbd_work<F> &s ) {
+        run_pass( pass, s, 0, s.w->active.count, least_bodies );
       }
-      template <class F> inline void each_record( const avbd_work<F> &s, avbd_pass pass ) {
-        run_pass( s, pass, 0, s.alone_count, least_pairs );
+      template <class F>
+      inline void each_record( pass_fn<avbd_work<F>> pass, const avbd_work<F> &s ) {
+        run_pass( pass, s, 0, s.alone_count, least_pairs );
       }
-      template <class F> inline void each_group( const avbd_work<F> &s, avbd_pass pass ) {
-        run_pass( s, pass, 0, s.wide.group_count, least_wide );
+      template <class F>
+      inline void each_group( pass_fn<avbd_work<F>> pass, const avbd_work<F> &s ) {
+        run_pass( pass, s, 0, s.wide.group_count, least_wide );
       }
 
       // The joint trees, one round after another. A tree is work enough for a thread of its own,
@@ -65716,7 +65728,7 @@ namespace styx {
             bodies += s.joints->trees.from[n + 1] - s.joints->trees.from[n];
           }
           const uint32 most = threads_for( s.threads, bodies, least_tree_bodies );
-          run_on( most < to - from ? most : to - from, s, do_trees, from, to );
+          run_on( most < to - from ? most : to - from, do_trees, s, from, to );
         }
       }
 
@@ -65729,7 +65741,7 @@ namespace styx {
         }
         for( uint32 r = 0; r < s.wide.run_count; ++r ) {
           const wide_run &run = s.wide.runs[r];
-          run_pass( s, do_groups, run.group, run.group_end, least_wide );
+          run_pass( do_groups, s, run.group, run.group_end, least_wide );
           for( uint32 q = run.single; q < run.single_end; ++q ) {
             const uint32 i = s.wide.single[q];
             if( s.stop.done[i] ) {
@@ -65819,10 +65831,10 @@ namespace styx {
           if( notes && s.rows.forces == nullptr ) {
             s.rows.forces = scratch.push_array_zeroed<pair_force>( s.rows.pairs.count );
           }
-          each_group( s, do_dual );
-          each_record( s, do_dual_alone );
+          each_group( do_dual, s );
+          each_record( do_dual_alone, s );
           if( joints != nullptr ) {
-            run_pass( s, do_dual_joints, 0, joints->rows.count, least_updates );
+            run_pass( do_dual_joints, s, 0, joints->rows.count, least_updates );
           }
           if( !stops ) {
             continue;
@@ -65844,8 +65856,8 @@ namespace styx {
             stirred[i].store( 0, relaxed );
           }
         }
-        each_group( s, do_unpack );
-        each_record( s, do_store );
+        each_group( do_unpack, s );
+        each_record( do_store, s );
       }
 
       // ---- What a step is set up from ----
@@ -65859,7 +65871,7 @@ namespace styx {
         s.source.points.copies         = scratch.push_array<contact_points>( count );
         s.source.points.copied         = scratch.push_array<uint8>( count );
         s.depth                        = scratch.push_array<fp64>( count );
-        run_pass( s, do_carry, 0, count, least_contacts );
+        run_pass( do_carry, s, 0, count, least_contacts );
         end_carrying( w, *s.state, carried );
         s.carried = nullptr;
       }
@@ -65976,9 +65988,9 @@ namespace styx {
         }
         s.rows.record  = record;
         s.rows.records = scratch.push_array<avbd_contact>( s.alone_count );
-        each_record( s, do_rows );
-        each_body( s, do_guess );
-        each_group( s, do_fill );
+        each_record( do_rows, s );
+        each_body( do_guess, s );
+        each_group( do_fill, s );
       }
 
       // Finds the groups with a hit, and whose forces are to be noted.
@@ -66011,7 +66023,7 @@ namespace styx {
         world             &w      = *s.w;
         const avbd_tuning &t      = s.o->tuning;
         const joint_step  *joints = s.joints;
-        each_body( s, do_velocities );
+        each_body( do_velocities, s );
         const free_groups floating = find_free_groups( w, s.rows, s.start, s.order, scratch );
         if( floating.any ) {
           keep_momentum( w, floating, s.rows, s.start, s.h, true );
@@ -66031,7 +66043,7 @@ namespace styx {
           );
         }
         bounce_points( w, *s.state, s.source, scratch );
-        each_body( s, do_spins );
+        each_body( do_spins, s );
       }
 
       template <class F>
@@ -66047,7 +66059,7 @@ namespace styx {
         s.o       = &o;
         s.threads = threads;
         s.h       = h;
-        each_body( s, do_past );
+        each_body( do_past, s );
         bring_contacts( s, scratch );
         if( !any_moves( w ) ) {
           leave_velocities( w, state, 0, w.active.count );
@@ -66063,7 +66075,7 @@ namespace styx {
         // from here, as that moves bodies without a speed
         const energy_start *energy = note_energy( w, h, scratch );
 #endif
-        each_body( s, do_inertia );
+        each_body( do_inertia, s );
         joint_step with_joints;
         with_joints.rows   = take_joints( w, state, o, scratch );
         joint_step *joints = with_joints.rows.count > 0 ? &with_joints : nullptr;
@@ -66075,7 +66087,7 @@ namespace styx {
         s.start.position = scratch.push_array<vec3>( w.body_count );
         s.start.rotation = scratch.push_array<quat>( w.body_count );
         s.start.move     = scratch.push_array<body_move>( w.body_count );
-        each_body( s, do_start );
+        each_body( do_start, s );
         const step_pairs pairs = list_pairs( w, scratch );
         s.rounds               = tree_rounds{ nullptr, nullptr, 0 };
         if( joints != nullptr ) {
@@ -66109,7 +66121,7 @@ namespace styx {
           avbd_joint &j = with_joints.rows.items[i];
           store_joint( w, j, s.start, state.joints[j.index], h );
         }
-        each_body( s, do_leave );
+        each_body( do_leave, s );
         state.step = h;
         scratch.pop( scratch.pos() - mark );
       }
@@ -66716,9 +66728,7 @@ namespace styx {
         fp64             reach, ahead;
       };
 
-      enum kept_pass : uint8 { do_check };
-
-      inline void do_pass( const kept_check &s, kept_pass, uint32 from, uint32 to ) {
+      inline void check_kept( const kept_check &s, uint32 from, uint32 to ) {
         const world &w  = *s.w;
         uint32       at = from;
         for( uint32 i = from; i < to; ++i ) {
@@ -66749,7 +66759,7 @@ namespace styx {
         const uint32     most  = threads_for( threads, many, least_checks );
         const uint32     piece = piece_for( many, most );
         const kept_check check = { &w, threads, kept.data, pairs, piece, counts, reach, ahead };
-        run_on( most, check, do_check, 0, many );
+        run_on( most, check_kept, check, 0, many );
         usize count = counts[0];
         for( uint32 from = piece; from < many; from += piece ) {
           const uint32 some = counts[from / piece];
@@ -72552,22 +72562,6 @@ namespace styx {
 
       // ---- The step ----
 
-      // What the parts of a step do to the bodies, the joints and the groups of contacts.
-      enum soft_pass : uint8 {
-        pass_begin,       // bodies: the inertia, and the pose they start from
-        pass_velocity,    // gravity
-        pass_pose,        // go on by their velocities
-        pass_warm_joints, // what the last substep ended with
-        pass_push_joints,
-        pass_relax_joints,
-        pass_prepare, // contacts: the rows
-        pass_warm,    // what the last substep ended with
-        pass_push,    // the normals with the soft bias
-        pass_relax,   // without it, at the poses now, and the friction
-        pass_bounce,  // restitution
-        pass_store    // the impulses back to the world
-      };
-
       template <class F> struct soft_work {
         world              *w;
         const soft_options *o;
@@ -72623,98 +72617,125 @@ namespace styx {
         }
       }
 
-      // One pass over the active slots, the joints or the groups, from `from` up to `to`.
+      // ---- The passes, whose things have nothing to do with each other ----
+
+      // The bodies: the inertia, and the pose they start from.
+      template <class F> inline void pass_begin( const soft_work<F> &s, uint32 from, uint32 to ) {
+        world &w = *s.w;
+        update_inertia( w, from, to );
+        begin_motion( w, s.motion, from, to );
+      }
+
+      // The bodies: gravity.
       template <class F>
-      inline void do_pass( const soft_work<F> &s, soft_pass pass, uint32 from, uint32 to ) {
-        world           &w = *s.w;
-        wide_contact<F> *r = s.contacts.items;
-        switch( pass ) {
-          case pass_begin: {
-            update_inertia( w, from, to );
-            begin_motion( w, s.motion, from, to );
-          } break;
-          case pass_velocity: {
-            integrate_velocities( w, s.h, from, to );
-          } break;
-          case pass_pose: {
-            integrate_poses( w, s.h, from, to );
-            weigh_turned( w, s.motion, from, to );
-            update_motion( w, s.motion, from, to );
-          } break;
-          case pass_warm_joints: {
-            for( uint32 i = from; i < to; ++i ) {
-              warm_start_joint( w, s.joints.rows[i] );
-            }
-          } break;
-          case pass_push_joints: {
-            for( uint32 i = from; i < to; ++i ) {
-              push_joint( w, s.joints.rows[i], s.joint_soft, s.inv_h );
-            }
-          } break;
-          case pass_relax_joints: {
-            for( uint32 i = from; i < to; ++i ) {
-              relax_joint( w, s.motion, s.joints.rows[i], s.joint_soft, s.inv_h );
-            }
-          } break;
-          case pass_prepare: {
-            for( uint32 i = from; i < to; ++i ) {
-              prepare_wide( w, r[i], s.soft, s.static_soft, s.share );
-              r[i].hits = closes_faster( r[i], s.o->tuning.impact_speed );
-            }
-          } break;
-          case pass_warm: {
-            for( uint32 i = from; i < to; ++i ) {
-              warm_start( r[i] );
-            }
-          } break;
-          case pass_push: {
-            for( uint32 i = from; i < to; ++i ) {
-              wide_velocities<F> v = take_velocities( r[i] );
-              solve_normals( v, r[i], s.inv_h, s.o->tuning.push_out, true );
-              give_velocities( r[i], v );
-            }
-          } break;
-          case pass_relax: {
-            for( uint32 i = from; i < to; ++i ) {
-              relax_contact( s, r[i] );
-            }
-          } break;
-          case pass_bounce: {
-            for( uint32 i = from; i < to; ++i ) {
-              if( r[i].bounces ) {
-                solve_restitution( r[i], w.restitution_threshold );
-              }
-            }
-          } break;
-          case pass_store: {
-            for( uint32 i = from; i < to; ++i ) {
-              store_contact( w, r[i], s.o->substeps );
-            }
-          } break;
+      inline void pass_velocity( const soft_work<F> &s, uint32 from, uint32 to ) {
+        integrate_velocities( *s.w, s.h, from, to );
+      }
+
+      // The bodies go on by their velocities.
+      template <class F> inline void pass_pose( const soft_work<F> &s, uint32 from, uint32 to ) {
+        world &w = *s.w;
+        integrate_poses( w, s.h, from, to );
+        weigh_turned( w, s.motion, from, to );
+        update_motion( w, s.motion, from, to );
+      }
+
+      // The joints: what the last substep ended with.
+      template <class F>
+      inline void pass_warm_joints( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          warm_start_joint( *s.w, s.joints.rows[i] );
+        }
+      }
+
+      template <class F>
+      inline void pass_push_joints( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          push_joint( *s.w, s.joints.rows[i], s.joint_soft, s.inv_h );
+        }
+      }
+
+      template <class F>
+      inline void pass_relax_joints( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          relax_joint( *s.w, s.motion, s.joints.rows[i], s.joint_soft, s.inv_h );
+        }
+      }
+
+      // The contacts: the rows.
+      template <class F> inline void pass_prepare( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          wide_contact<F> &r = s.contacts.items[i];
+          prepare_wide( *s.w, r, s.soft, s.static_soft, s.share );
+          r.hits = closes_faster( r, s.o->tuning.impact_speed );
+        }
+      }
+
+      // The contacts: what the last substep ended with.
+      template <class F> inline void pass_warm( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          warm_start( s.contacts.items[i] );
+        }
+      }
+
+      // The normals with the soft bias.
+      template <class F> inline void pass_push( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          wide_contact<F>   &r = s.contacts.items[i];
+          wide_velocities<F> v = take_velocities( r );
+          solve_normals( v, r, s.inv_h, s.o->tuning.push_out, true );
+          give_velocities( r, v );
+        }
+      }
+
+      // The normals without the bias, at the poses now, and the friction.
+      template <class F> inline void pass_relax( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          relax_contact( s, s.contacts.items[i] );
+        }
+      }
+
+      // Restitution.
+      template <class F> inline void pass_bounce( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          wide_contact<F> &r = s.contacts.items[i];
+          if( r.bounces ) {
+            solve_restitution( r, s.w->restitution_threshold );
+          }
+        }
+      }
+
+      // The impulses back to the world.
+      template <class F> inline void pass_store( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          store_contact( *s.w, s.contacts.items[i], s.o->substeps );
         }
       }
 
       // What a thread should have at least: some tenths of a microsecond of work.
       constexpr uint32 least_joints = 4, least_groups = 4;
 
-      template <class F> inline void each_body( const soft_work<F> &s, soft_pass pass ) {
-        run_pass( s, pass, 0, s.w->active.count, least_bodies );
+      template <class F>
+      inline void each_body( pass_fn<soft_work<F>> pass, const soft_work<F> &s ) {
+        run_pass( pass, s, 0, s.w->active.count, least_bodies );
       }
 
       // One round after another.
-      template <class F> inline void each_joint( const soft_work<F> &s, soft_pass pass ) {
+      template <class F>
+      inline void each_joint( pass_fn<soft_work<F>> pass, const soft_work<F> &s ) {
         for( uint32 k = 0; k < s.joints.rounds; ++k ) {
-          run_pass( s, pass, s.joints.from[k], s.joints.from[k + 1], least_joints );
+          run_pass( pass, s, s.joints.from[k], s.joints.from[k + 1], least_joints );
         }
       }
 
       // One colour after another. What found none free goes one by one.
-      template <class F> inline void each_colour( const soft_work<F> &s, soft_pass pass ) {
+      template <class F>
+      inline void each_colour( pass_fn<soft_work<F>> pass, const soft_work<F> &s ) {
         const uint32 *from = s.contacts.from;
         for( uint32 c = 0; c < colour_count && from[c] < from[colour_count]; ++c ) {
-          run_pass( s, pass, from[c], from[c + 1], least_groups );
+          run_pass( pass, s, from[c], from[c + 1], least_groups );
         }
-        do_pass( s, pass, from[colour_count], from[colour_count + 1] );
+        pass( s, from[colour_count], from[colour_count + 1] );
       }
 
       template <class F>
@@ -72742,25 +72763,25 @@ namespace styx {
         s.static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
         s.contacts    = group_contacts<F>( w, scratch );
         s.motion      = make_motion( w, scratch );
-        each_body( s, pass_begin );
-        run_pass( s, pass_prepare, 0, s.contacts.count, least_groups );
+        each_body( pass_begin, s );
+        run_pass( pass_prepare, s, 0, s.contacts.count, least_groups );
         const bool shared = threads != nullptr && threads->of->threads > 1;
         s.joint_soft      = make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
         s.joints          = make_soft_joints( w, s.motion, h, s.share, shared, scratch );
         for( uint32 i = 0; i < n; ++i ) {
-          each_body( s, pass_velocity );
-          each_joint( s, pass_warm_joints );
-          each_colour( s, pass_warm );
-          each_joint( s, pass_push_joints );
-          each_colour( s, pass_push );
-          each_body( s, pass_pose );
-          each_joint( s, pass_relax_joints );
-          each_colour( s, pass_relax );
+          each_body( pass_velocity, s );
+          each_joint( pass_warm_joints, s );
+          each_colour( pass_warm, s );
+          each_joint( pass_push_joints, s );
+          each_colour( pass_push, s );
+          each_body( pass_pose, s );
+          each_joint( pass_relax_joints, s );
+          each_colour( pass_relax, s );
         }
         for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
-          each_colour( s, pass_bounce );
+          each_colour( pass_bounce, s );
         }
-        run_pass( s, pass_store, 0, s.contacts.count, least_groups );
+        run_pass( pass_store, s, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
 #if STYX_PHYSICS_ENERGY_TOLD
         check_energy( w, energy, energy_roots( w, scratch ), dt, false, nullptr, scratch );

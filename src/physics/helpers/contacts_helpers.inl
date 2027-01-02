@@ -219,9 +219,7 @@ namespace styx {
         fp64             reach, ahead;
       };
 
-      enum kept_pass : uint8 { do_check };
-
-      inline void do_pass( const kept_check &s, kept_pass, uint32 from, uint32 to ) {
+      inline void check_kept( const kept_check &s, uint32 from, uint32 to ) {
         const world &w  = *s.w;
         uint32       at = from;
         for( uint32 i = from; i < to; ++i ) {
@@ -252,7 +250,7 @@ namespace styx {
         const uint32     most  = threads_for( threads, many, least_checks );
         const uint32     piece = piece_for( many, most );
         const kept_check check = { &w, threads, kept.data, pairs, piece, counts, reach, ahead };
-        run_on( most, check, do_check, 0, many );
+        run_on( most, check_kept, check, 0, many );
         usize count = counts[0];
         for( uint32 from = piece; from < many; from += piece ) {
           const uint32 some = counts[from / piece];

@@ -197,9 +197,7 @@ namespace styx {
         uint32       kept;               // of the active ones
       };
 
-      enum box_pass : uint8 { do_look };
-
-      inline void do_pass( const box_update &s, box_pass, uint32 from, uint32 to ) {
+      inline void look_at_bodies( const box_update &s, uint32 from, uint32 to ) {
         for( uint32 at = from; at < to; ++at ) {
           const uint32 i = s.wider ? at : s.w->active.slots[at];
           s.fate[at]     = look_after( *s.w, s.w->broad, i, s.ahead, s.wider );
@@ -257,7 +255,7 @@ namespace styx {
         const uint32 most   = threads_for( threads, looked, least_bodies );
         s.fate              = most > 1 ? scratch.push_array<uint8>( looked ) : nullptr;
         if( most > 1 ) {
-          run_on( most, s, do_look, 0, looked );
+          run_on( most, look_at_bodies, s, 0, looked );
         }
         for( uint32 at = 0; at < looked; ++at ) {
           const uint32 i = wider ? at : w.active.slots[at];

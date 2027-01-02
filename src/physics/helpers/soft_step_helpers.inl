@@ -641,22 +641,6 @@ namespace styx {
 
       // ---- The step ----
 
-      // What the parts of a step do to the bodies, the joints and the groups of contacts.
-      enum soft_pass : uint8 {
-        pass_begin,       // bodies: the inertia, and the pose they start from
-        pass_velocity,    // gravity
-        pass_pose,        // go on by their velocities
-        pass_warm_joints, // what the last substep ended with
-        pass_push_joints,
-        pass_relax_joints,
-        pass_prepare, // contacts: the rows
-        pass_warm,    // what the last substep ended with
-        pass_push,    // the normals with the soft bias
-        pass_relax,   // without it, at the poses now, and the friction
-        pass_bounce,  // restitution
-        pass_store    // the impulses back to the world
-      };
-
       template <class F> struct soft_work {
         world              *w;
         const soft_options *o;
@@ -712,98 +696,125 @@ namespace styx {
         }
       }
 
-      // One pass over the active slots, the joints or the groups, from `from` up to `to`.
+      // ---- The passes, whose things have nothing to do with each other ----
+
+      // The bodies: the inertia, and the pose they start from.
+      template <class F> inline void pass_begin( const soft_work<F> &s, uint32 from, uint32 to ) {
+        world &w = *s.w;
+        update_inertia( w, from, to );
+        begin_motion( w, s.motion, from, to );
+      }
+
+      // The bodies: gravity.
       template <class F>
-      inline void do_pass( const soft_work<F> &s, soft_pass pass, uint32 from, uint32 to ) {
-        world           &w = *s.w;
-        wide_contact<F> *r = s.contacts.items;
-        switch( pass ) {
-          case pass_begin: {
-            update_inertia( w, from, to );
-            begin_motion( w, s.motion, from, to );
-          } break;
-          case pass_velocity: {
-            integrate_velocities( w, s.h, from, to );
-          } break;
-          case pass_pose: {
-            integrate_poses( w, s.h, from, to );
-            weigh_turned( w, s.motion, from, to );
-            update_motion( w, s.motion, from, to );
-          } break;
-          case pass_warm_joints: {
-            for( uint32 i = from; i < to; ++i ) {
-              warm_start_joint( w, s.joints.rows[i] );
-            }
-          } break;
-          case pass_push_joints: {
-            for( uint32 i = from; i < to; ++i ) {
-              push_joint( w, s.joints.rows[i], s.joint_soft, s.inv_h );
-            }
-          } break;
-          case pass_relax_joints: {
-            for( uint32 i = from; i < to; ++i ) {
-              relax_joint( w, s.motion, s.joints.rows[i], s.joint_soft, s.inv_h );
-            }
-          } break;
-          case pass_prepare: {
-            for( uint32 i = from; i < to; ++i ) {
-              prepare_wide( w, r[i], s.soft, s.static_soft, s.share );
-              r[i].hits = closes_faster( r[i], s.o->tuning.impact_speed );
-            }
-          } break;
-          case pass_warm: {
-            for( uint32 i = from; i < to; ++i ) {
-              warm_start( r[i] );
-            }
-          } break;
-          case pass_push: {
-            for( uint32 i = from; i < to; ++i ) {
-              wide_velocities<F> v = take_velocities( r[i] );
-              solve_normals( v, r[i], s.inv_h, s.o->tuning.push_out, true );
-              give_velocities( r[i], v );
-            }
-          } break;
-          case pass_relax: {
-            for( uint32 i = from; i < to; ++i ) {
-              relax_contact( s, r[i] );
-            }
-          } break;
-          case pass_bounce: {
-            for( uint32 i = from; i < to; ++i ) {
-              if( r[i].bounces ) {
-                solve_restitution( r[i], w.restitution_threshold );
-              }
-            }
-          } break;
-          case pass_store: {
-            for( uint32 i = from; i < to; ++i ) {
-              store_contact( w, r[i], s.o->substeps );
-            }
-          } break;
+      inline void pass_velocity( const soft_work<F> &s, uint32 from, uint32 to ) {
+        integrate_velocities( *s.w, s.h, from, to );
+      }
+
+      // The bodies go on by their velocities.
+      template <class F> inline void pass_pose( const soft_work<F> &s, uint32 from, uint32 to ) {
+        world &w = *s.w;
+        integrate_poses( w, s.h, from, to );
+        weigh_turned( w, s.motion, from, to );
+        update_motion( w, s.motion, from, to );
+      }
+
+      // The joints: what the last substep ended with.
+      template <class F>
+      inline void pass_warm_joints( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          warm_start_joint( *s.w, s.joints.rows[i] );
+        }
+      }
+
+      template <class F>
+      inline void pass_push_joints( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          push_joint( *s.w, s.joints.rows[i], s.joint_soft, s.inv_h );
+        }
+      }
+
+      template <class F>
+      inline void pass_relax_joints( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          relax_joint( *s.w, s.motion, s.joints.rows[i], s.joint_soft, s.inv_h );
+        }
+      }
+
+      // The contacts: the rows.
+      template <class F> inline void pass_prepare( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          wide_contact<F> &r = s.contacts.items[i];
+          prepare_wide( *s.w, r, s.soft, s.static_soft, s.share );
+          r.hits = closes_faster( r, s.o->tuning.impact_speed );
+        }
+      }
+
+      // The contacts: what the last substep ended with.
+      template <class F> inline void pass_warm( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          warm_start( s.contacts.items[i] );
+        }
+      }
+
+      // The normals with the soft bias.
+      template <class F> inline void pass_push( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          wide_contact<F>   &r = s.contacts.items[i];
+          wide_velocities<F> v = take_velocities( r );
+          solve_normals( v, r, s.inv_h, s.o->tuning.push_out, true );
+          give_velocities( r, v );
+        }
+      }
+
+      // The normals without the bias, at the poses now, and the friction.
+      template <class F> inline void pass_relax( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          relax_contact( s, s.contacts.items[i] );
+        }
+      }
+
+      // Restitution.
+      template <class F> inline void pass_bounce( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          wide_contact<F> &r = s.contacts.items[i];
+          if( r.bounces ) {
+            solve_restitution( r, s.w->restitution_threshold );
+          }
+        }
+      }
+
+      // The impulses back to the world.
+      template <class F> inline void pass_store( const soft_work<F> &s, uint32 from, uint32 to ) {
+        for( uint32 i = from; i < to; ++i ) {
+          store_contact( *s.w, s.contacts.items[i], s.o->substeps );
         }
       }
 
       // What a thread should have at least: some tenths of a microsecond of work.
       constexpr uint32 least_joints = 4, least_groups = 4;
 
-      template <class F> inline void each_body( const soft_work<F> &s, soft_pass pass ) {
-        run_pass( s, pass, 0, s.w->active.count, least_bodies );
+      template <class F>
+      inline void each_body( pass_fn<soft_work<F>> pass, const soft_work<F> &s ) {
+        run_pass( pass, s, 0, s.w->active.count, least_bodies );
       }
 
       // One round after another.
-      template <class F> inline void each_joint( const soft_work<F> &s, soft_pass pass ) {
+      template <class F>
+      inline void each_joint( pass_fn<soft_work<F>> pass, const soft_work<F> &s ) {
         for( uint32 k = 0; k < s.joints.rounds; ++k ) {
-          run_pass( s, pass, s.joints.from[k], s.joints.from[k + 1], least_joints );
+          run_pass( pass, s, s.joints.from[k], s.joints.from[k + 1], least_joints );
         }
       }
 
       // One colour after another. What found none free goes one by one.
-      template <class F> inline void each_colour( const soft_work<F> &s, soft_pass pass ) {
+      template <class F>
+      inline void each_colour( pass_fn<soft_work<F>> pass, const soft_work<F> &s ) {
         const uint32 *from = s.contacts.from;
         for( uint32 c = 0; c < colour_count && from[c] < from[colour_count]; ++c ) {
-          run_pass( s, pass, from[c], from[c + 1], least_groups );
+          run_pass( pass, s, from[c], from[c + 1], least_groups );
         }
-        do_pass( s, pass, from[colour_count], from[colour_count + 1] );
+        pass( s, from[colour_count], from[colour_count + 1] );
       }
 
       template <class F>
@@ -831,25 +842,25 @@ namespace styx {
         s.static_soft = make_soft( 2 * hertz, o.tuning.contact_damping / 2, h );
         s.contacts    = group_contacts<F>( w, scratch );
         s.motion      = make_motion( w, scratch );
-        each_body( s, pass_begin );
-        run_pass( s, pass_prepare, 0, s.contacts.count, least_groups );
+        each_body( pass_begin, s );
+        run_pass( pass_prepare, s, 0, s.contacts.count, least_groups );
         const bool shared = threads != nullptr && threads->of->threads > 1;
         s.joint_soft      = make_soft( o.tuning.joint_rate * inv_h, o.tuning.joint_damping, h );
         s.joints          = make_soft_joints( w, s.motion, h, s.share, shared, scratch );
         for( uint32 i = 0; i < n; ++i ) {
-          each_body( s, pass_velocity );
-          each_joint( s, pass_warm_joints );
-          each_colour( s, pass_warm );
-          each_joint( s, pass_push_joints );
-          each_colour( s, pass_push );
-          each_body( s, pass_pose );
-          each_joint( s, pass_relax_joints );
-          each_colour( s, pass_relax );
+          each_body( pass_velocity, s );
+          each_joint( pass_warm_joints, s );
+          each_colour( pass_warm, s );
+          each_joint( pass_push_joints, s );
+          each_colour( pass_push, s );
+          each_body( pass_pose, s );
+          each_joint( pass_relax_joints, s );
+          each_colour( pass_relax, s );
         }
         for( uint32 i = 0; i < o.tuning.restitution_passes; ++i ) {
-          each_colour( s, pass_bounce );
+          each_colour( pass_bounce, s );
         }
-        run_pass( s, pass_store, 0, s.contacts.count, least_groups );
+        run_pass( pass_store, s, 0, s.contacts.count, least_groups );
         store_joints( w, s.joints, n );
 #if STYX_PHYSICS_ENERGY_TOLD
         check_energy( w, energy, energy_roots( w, scratch ), dt, false, nullptr, scratch );
