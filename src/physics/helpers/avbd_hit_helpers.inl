@@ -16,8 +16,8 @@ namespace styx {
       inline void note_forces(
         uint32 i, const step_rows &s, const avbd_start &st, const avbd_tuning &t
       ) {
-        for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const uint32        at   = s.pair_index[k];
+        for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
+          const uint32        at   = s.pairs.by_body.index[k];
           const avbd_contact &c    = record_of( s, at );
           const int           side = c.a == i ? 0 : 1;
           body_sum            sum  = empty_sum();
@@ -51,29 +51,28 @@ namespace styx {
       // where one changes its speed by about uneven_calm or more. Returns whether any are noted. 5
       // bytes per body from scratch.
       inline bool note_calm_groups(
-        const world &w, const uint32 *solved, uint32 count, const uint32 *group, const step_rows &s,
-        const avbd_start &st, fp64 uneven_calm, fp64 h, mem::arena_ref scratch
+        const world &w, const body_order &order, const step_rows &s, const avbd_start &st,
+        fp64 uneven_calm, fp64 h, mem::arena_ref scratch
       ) {
-        uint8  *moves = clear_marks( w, scratch );
-        uint32 *size  = scratch.push_array<uint32>( w.body_count );
-        for( uint32 q = 0; q < count; ++q ) {
-          size[group[solved[q]]] = 0;
+        const uint32 *group = order.group;
+        uint8        *moves = clear_marks( w, scratch );
+        uint32       *size  = scratch.push_array<uint32>( w.body_count );
+        for( const uint32 i : order.solved ) {
+          size[group[i]] = 0;
         }
-        for( uint32 q = 0; q < count; ++q ) {
-          ++size[group[solved[q]]];
+        for( const uint32 i : order.solved ) {
+          ++size[group[i]];
         }
         bool any = s.hit != nullptr;
-        for( uint32 q = 0; q < count; ++q ) {
-          const uint32 i = solved[q];
+        for( const uint32 i : order.solved ) {
           // half of it, as the body isn't done moving yet
           if( size[group[i]] <= calm_group && speed_change( w, i, s, st, h ) > 0.5 * uneven_calm ) {
             moves[group[i]] = 1;
             any             = true;
           }
         }
-        for( uint32 q = 0; q < count; ++q ) {
-          const uint32 i = solved[q];
-          s.noted[i]     = s.noted[i] || moves[group[i]] ? 1 : 0;
+        for( const uint32 i : order.solved ) {
+          s.noted[i] = s.noted[i] || moves[group[i]] ? 1 : 0;
         }
         return any;
       }
@@ -86,9 +85,9 @@ namespace styx {
       ) {
         const body &b = w.bodies[i];
         vec3        push( 0, 0, 0 ), twist( 0, 0, 0 );
-        for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const uint32 at   = s.pair_index[k];
-          const int    side = s.ends[at].a == i ? 0 : 1;
+        for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
+          const uint32 at   = s.pairs.by_body.index[k];
+          const int    side = s.pairs.ends[at].a == i ? 0 : 1;
           push              = push + s.forces[at].push[side];
           twist             = twist + s.forces[at].twist[side];
         }
@@ -138,7 +137,7 @@ namespace styx {
       // and leave one that it never had. 9 bytes per body from scratch.
       inline const uint8 *mark_uneven(
         const world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
-        uint32 count, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+        const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
         uint8 *uneven = clear_marks( w, scratch );
         bool   any    = false;
@@ -155,8 +154,8 @@ namespace styx {
         for( const uint32 i : touched ) {
           carried[i] = 0;
         }
-        for( uint32 i = 0; i < count; ++i ) {
-          const algo::edge c  = s.ends[i];
+        for( uint32 i = 0; i < s.pairs.count; ++i ) {
+          const algo::edge c  = s.pairs.ends[i];
           const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
           if( ia == 0 || ib == 0 || !s.noted[c.a] ) {
             continue;
@@ -168,8 +167,8 @@ namespace styx {
           }
         }
         const fp64 gravity = len( w.gravity ) > 0 ? len( w.gravity ) : 10;
-        for( uint32 i = 0; i < count; ++i ) {
-          const algo::edge c  = s.ends[i];
+        for( uint32 i = 0; i < s.pairs.count; ++i ) {
+          const algo::edge c  = s.pairs.ends[i];
           const fp64       ia = w.bodies[c.a].inverse_mass, ib = w.bodies[c.b].inverse_mass;
           if( ia == 0 || ib == 0 || !s.noted[c.a] ) {
             continue;
@@ -455,15 +454,14 @@ namespace styx {
       // Gives the bodies that mark_uneven finds their velocities anew: from where they would go by
       // themselves and each contact's shared force, then in uneven_passes passes over those
       // contacts. Joined bodies keep theirs and get the difference. by_joint is null in a world
-      // without joints. contact: per pair, the world's contact. Returns whether any were. Takes 78
-      // bytes per body, and 2.4 KB per such contact, from scratch.
+      // without joints. Returns whether any were. Takes 78 bytes per body, and 2.4 KB per such
+      // contact, from scratch.
       inline bool even_velocities(
         world &w, col::slice<const uint32> touched, const step_rows &s, const avbd_start &st,
-        const moved_points &points, const avbd_contact_memory *memory, const uint32 *contact,
-        uint32 count, const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h,
-        mem::arena_ref scratch
+        const moved_points &points, const avbd_contact_memory *memory,
+        const algo::key_groups *by_joint, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
       ) {
-        const uint8 *uneven = mark_uneven( w, touched, s, st, count, t, h, scratch );
+        const uint8 *uneven = mark_uneven( w, touched, s, st, t, h, scratch );
         if( uneven == nullptr ) {
           return false;
         }
@@ -479,10 +477,10 @@ namespace styx {
             afresh[i]          = 1;
           }
         }
-        uint32 *pair = scratch.push_array<uint32>( count );
+        uint32 *pair = scratch.push_array<uint32>( s.pairs.count );
         uint32  kept = 0;
-        for( uint32 i = 0; i < count; ++i ) {
-          if( uneven[s.ends[i].a] || uneven[s.ends[i].b] ) {
+        for( uint32 i = 0; i < s.pairs.count; ++i ) {
+          if( uneven[s.pairs.ends[i].a] || uneven[s.pairs.ends[i].b] ) {
             pair[kept++] = i;
           }
         }
@@ -490,7 +488,7 @@ namespace styx {
         avbd_contact *shape = scratch.push_array<avbd_contact>( kept );
         held_contact *held  = scratch.push_array<held_contact>( kept );
         for( uint32 q = 0; q < kept; ++q ) {
-          const uint32  at = contact[pair[q]];
+          const uint32  at = s.pairs.contact[pair[q]];
           avbd_contact &c  = shape[q];
           set_shape( c, w, points_of( w.contacts, points, at ), st, at );
           for( uint32 k = 0; k < c.count; ++k ) {

@@ -242,7 +242,7 @@ namespace styx {
       mem::growing_arena scratch( 1 << 16, 1 << 16, 1 << 20 );
       const algo::edge   ends[6] = { { 0, 1 }, { 0, 2 }, { 0, 2 }, { 0, 2 }, { 1, 2 }, { 1, 2 } };
       const fp64         want[6] = { 1, 1.0 / 3, 1.0 / 3, 1.0 / 3, 0.5, 0.5 };
-      const fp64        *part    = physics::helpers::parts_of( ends, 6, scratch );
+      const fp64 *part = physics::helpers::parts_of( { 6, ends, nullptr, nullptr, {} }, scratch );
       for( uint32 i = 0; i < 6; ++i ) {
         CHECK( part[i] == want[i] );
       }
@@ -1238,18 +1238,19 @@ namespace styx {
           self[i] = i;
         }
         const algo::key_groups by_body = algo::edges_by_node( { ends, count }, w.body_count, room );
-        help::row_source       from    = {};
+        help::step_rows        rows    = {};
+        rows.pairs                     = { count, ends, self, nullptr, by_body };
+        help::row_source from          = {};
         from.w                         = &w;
         from.o                         = &o;
         from.h                         = s.dt;
         from.start                     = &start;
-        from.contact                   = self;
+        from.rows                      = &rows;
         from.memory                    = s.state.contacts.items;
         from.loads                     = help::add_loads(
-          w, help::touched_slots( w, room ), ends, by_body, nullptr, self, from.memory, o.tuning,
-          room
+          w, help::touched_slots( w, room ), rows.pairs, nullptr, from.memory, o.tuning, room
         );
-        from.part   = help::parts_of( ends, count, room );
+        from.part   = help::parts_of( rows.pairs, room );
         from.spares = help::make_spares( room );
         from.marks  = room.push_array<uint8>( count + 1 );
         for( uint32 first = 0; first + F::width <= count; ++first ) {

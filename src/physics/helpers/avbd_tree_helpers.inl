@@ -296,7 +296,7 @@ namespace styx {
       // The trees, by a breadth-first search over the joints.
       inline tree_set make_trees(
         const world &w, col::slice<const uint32> touched, const joint_rows &js,
-        const uint8 *is_free, const algo::edge *pair_ends, uint32 pair_count, mem::arena_ref scratch
+        const uint8 *is_free, const step_pairs &pairs, mem::arena_ref scratch
       ) {
         tree_set t;
         t.count         = 0;
@@ -373,11 +373,11 @@ namespace styx {
           }
         }
         // what is inside each tree, and which of them have loops
-        const uint32 rows = js.count + pair_count;
+        const uint32 rows = js.count + pairs.count;
         uint32      *key  = scratch.push_array<uint32>( rows );
         t.loops           = scratch.push_array_zeroed<loop_system>( t.count );
         for( uint32 k = 0; k < rows; ++k ) {
-          const algo::edge e = k < js.count ? js.ends[k] : pair_ends[k - js.count];
+          const algo::edge e = k < js.count ? js.ends[k] : pairs.ends[k - js.count];
           key[k]             = algo::no_group;
           if( t.tree[e.a] == no_tree || t.tree[e.a] != t.tree[e.b] ) {
             continue;
@@ -404,7 +404,7 @@ namespace styx {
           }
           for( uint32 q = t.inside.first[n]; q < t.inside.first[n + 1]; ++q ) {
             const uint32     k = t.inside.index[q];
-            const algo::edge e = k < js.count ? js.ends[k] : pair_ends[k - js.count];
+            const algo::edge e = k < js.count ? js.ends[k] : pairs.ends[k - js.count];
             const uint32     a = last - t.place[e.a], b = last - t.place[e.b];
             const uint32     i = a > b ? a : b, j = a > b ? b : a;
             l.start[i] = j < l.start[i] ? j : l.start[i];
@@ -437,8 +437,8 @@ namespace styx {
       // and stays positive definite. After joined_sum, which evaluates the joints.
       inline mat6 coupling_of( uint32 i, uint32 parent, const step_rows &s, const joint_rows &js ) {
         mat6 out = {};
-        for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const avbd_contact &c    = record_of( s, s.pair_index[k] );
+        for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
+          const avbd_contact &c    = record_of( s, s.pairs.by_body.index[k] );
           const int           side = c.a == i ? 0 : 1;
           if( parent == ( side == 0 ? c.b : c.a ) ) {
             const coupled_lines l = lines_of( c );
@@ -483,8 +483,8 @@ namespace styx {
           const bool          joint = k < js.count;
           const coupled_lines lines =
             joint ? lines_of( js.items[k] ) : lines_of( record_of( s, k - js.count ) );
-          const uint32 a = joint ? js.items[k].a : s.ends[k - js.count].a;
-          const uint32 b = joint ? js.items[k].b : s.ends[k - js.count].b;
+          const uint32 a = joint ? js.items[k].a : s.pairs.ends[k - js.count].a;
+          const uint32 b = joint ? js.items[k].b : s.pairs.ends[k - js.count].b;
           for( uint32 x = 0; x < lines.count; ++x ) {
             couple_line( l, lines.line[x], last - t.place[a], last - t.place[b] );
           }

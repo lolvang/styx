@@ -133,13 +133,33 @@ namespace styx {
         vec3 push[2], twist[2];
       };
 
+      // The step's pairs: the contacts with a body to move.
+      struct step_pairs {
+        uint32            count;
+        const algo::edge *ends;    // per pair, its bodies
+        const uint32     *contact; // the world's
+        const uint8      *points;  // how many
+        algo::key_groups  by_body; // those of each moving body
+      };
+
+      // The order that the bodies are solved in. Those in joint trees go before the others, tree by
+      // tree.
+      struct body_order {
+        const uint8             *held;      // per body, whether something touches or joins it
+        const uint8             *on_static; // and whether something static does
+        const uint32            *group; // named by its first body: those that touch or are joined
+        const uint32            *colour;
+        const uint32            *key;    // what those outside the trees are sorted by
+        col::slice<const uint32> solved; // the held ones that move: all that the sweeps go over
+        col::slice<const uint32> swept;  // those of them outside the trees, sorted
+      };
+
       // What the solve reads of the step: its pairs, and per body which of them touch it, its
       // predicted pose, its inertia in the world (only where something holds it), and the mass
       // term's 1 / step^2. With joints, also which bodies step by BDF2, whose step is shorter
       // there, and each one's joint tree.
       struct step_rows {
-        const algo::edge *ends;                    // per pair, its bodies
-        const uint32     *first_pair, *pair_index; // per body, its pairs
+        step_pairs pairs;
         // the records, of the pairs with a body that isn't solved in lanes, and each pair's place
         // among them
         avbd_contact *records;
@@ -221,8 +241,8 @@ namespace styx {
         const vec3 off = turns_alone( s, i ) ? st.move[i].turned - s.free_turn[i] :
                                                rotation_delta( b.rotation, s.turn[i] );
         sum.twist      = inertia * off * ih2;
-        for( uint32 k = s.first_pair[i]; k < s.first_pair[i + 1]; ++k ) {
-          const avbd_contact &c = record_of( s, s.pair_index[k] );
+        for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
+          const avbd_contact &c = record_of( s, s.pairs.by_body.index[k] );
           add_pair( sum, c, c.a == i ? 0 : 1, s, st, t );
         }
         return sum;

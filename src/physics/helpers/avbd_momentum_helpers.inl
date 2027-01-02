@@ -24,34 +24,33 @@ namespace styx {
 
       // The bodies that move and touch something, and their groups.
       struct free_groups {
-        const uint32 *bodies;
-        uint32        count;
-        const uint32 *group; // per body, its group's first
-        free_group   *items; // per body, those of the first ones used
-        bool          any;
+        col::slice<const uint32> bodies;
+        const uint32            *group; // per body, its group's first
+        free_group              *items; // per body, those of the first ones used
+        bool                     any;
       };
 
-      // held: per body, whether something static or a joint holds it. Joined bodies are left out,
-      // as they step by BDF2 and get their energy back. From scratch 1 byte per body of the world,
-      // and sizeof( free_group ) more, 320, where a group floats.
+      // Joined bodies are left out, as they step by BDF2 and get their energy back. From scratch 1
+      // byte per body of the world, and sizeof( free_group ) more, 320, where a group floats.
       inline free_groups find_free_groups(
-        const world &w, const step_rows &s, const avbd_start &st, const uint32 *bodies,
-        uint32 count, const uint32 *group, const uint8 *held, mem::arena_ref scratch
+        const world &w, const step_rows &s, const avbd_start &st, const body_order &order,
+        mem::arena_ref scratch
       ) {
-        free_groups out   = { bodies, count, group, nullptr, false };
-        uint8      *stays = clear_marks( w, scratch );
-        for( uint32 q = 0; q < count; ++q ) {
-          stays[group[bodies[q]]] |= held[bodies[q]];
+        const col::slice<const uint32> bodies = order.solved;
+        const uint32                  *group  = order.group;
+        free_groups                    out    = { bodies, group, nullptr, false };
+        uint8                         *stays  = clear_marks( w, scratch );
+        for( const uint32 i : bodies ) {
+          stays[group[i]] |= order.on_static[i] || !turns_alone( s, i ) ? 1 : 0;
         }
-        for( uint32 q = 0; q < count && !out.any; ++q ) {
-          out.any = !stays[group[bodies[q]]];
+        for( const uint32 i : bodies ) {
+          out.any = out.any || !stays[group[i]];
         }
         if( !out.any ) {
           return out;
         }
         out.items = scratch.push_array<free_group>( w.body_count );
-        for( uint32 q = 0; q < count; ++q ) {
-          const uint32 i = bodies[q];
+        for( const uint32 i : bodies ) {
           if( group[i] == i ) {
             free_group &g = out.items[i];
             g.mass        = 0;
@@ -60,32 +59,30 @@ namespace styx {
             g.held        = stays[i] != 0;
           }
         }
-        for( uint32 q = 0; q < count; ++q ) {
-          const uint32 i = bodies[q];
-          free_group  &g = out.items[group[i]];
-          const fp64   m = 1 / w.bodies[i].inverse_mass;
+        for( const uint32 i : bodies ) {
+          free_group &g = out.items[group[i]];
+          const fp64  m = 1 / w.bodies[i].inverse_mass;
           g.mass += m;
           g.centre = g.centre + st.position[i] * m;
         }
-        for( uint32 q = 0; q < count; ++q ) {
-          free_group &g = out.items[bodies[q]];
-          if( group[bodies[q]] == bodies[q] ) {
+        for( const uint32 i : bodies ) {
+          free_group &g = out.items[i];
+          if( group[i] == i ) {
             g.centre = g.centre / g.mass;
           }
         }
-        for( uint32 q = 0; q < count; ++q ) {
-          const uint32 i = bodies[q];
-          free_group  &g = out.items[group[i]];
-          const fp64   m = 1 / w.bodies[i].inverse_mass;
-          const vec3   r = st.position[i] - g.centre;
-          const mat3   away( r * ( r.x * m ), r * ( r.y * m ), r * ( r.z * m ) );
-          const fp64   square = dot( r, r ) * m;
-          const mat3   round( vec3( square, 0, 0 ), vec3( 0, square, 0 ), vec3( 0, 0, square ) );
+        for( const uint32 i : bodies ) {
+          free_group &g = out.items[group[i]];
+          const fp64  m = 1 / w.bodies[i].inverse_mass;
+          const vec3  r = st.position[i] - g.centre;
+          const mat3  away( r * ( r.x * m ), r * ( r.y * m ), r * ( r.z * m ) );
+          const fp64  square = dot( r, r ) * m;
+          const mat3  round( vec3( square, 0, 0 ), vec3( 0, square, 0 ), vec3( 0, 0, square ) );
           g.inertia = g.inertia + s.inertia[i] + ( round - away );
         }
-        for( uint32 q = 0; q < count; ++q ) {
-          if( group[bodies[q]] == bodies[q] ) {
-            out.items[bodies[q]].inertia = inverse( out.items[bodies[q]].inertia );
+        for( const uint32 i : bodies ) {
+          if( group[i] == i ) {
+            out.items[i].inertia = inverse( out.items[i].inertia );
           }
         }
         return out;
@@ -96,16 +93,15 @@ namespace styx {
       inline void keep_momentum(
         world &w, const free_groups &f, const step_rows &s, const avbd_start &st, fp64 h, bool moves
       ) {
-        for( uint32 q = 0; q < f.count; ++q ) {
-          if( f.group[f.bodies[q]] == f.bodies[q] ) {
-            free_group &g = f.items[f.bodies[q]];
+        for( const uint32 i : f.bodies ) {
+          if( f.group[i] == i ) {
+            free_group &g = f.items[i];
             g.velocity = g.turning = vec3( 0, 0, 0 );
           }
         }
-        for( uint32 q = 0; q < f.count; ++q ) {
-          const uint32 i = f.bodies[q];
-          const body  &b = w.bodies[i];
-          free_group  &g = f.items[f.group[i]];
+        for( const uint32 i : f.bodies ) {
+          const body &b = w.bodies[i];
+          free_group &g = f.items[f.group[i]];
           if( g.held ) {
             continue;
           }
@@ -116,8 +112,7 @@ namespace styx {
           g.turning            = g.turning + cross( st.position[i] - g.centre, excess ) +
                                  s.inertia[i] * ( b.angular_velocity - turned );
         }
-        for( uint32 q = 0; q < f.count; ++q ) {
-          const uint32      i = f.bodies[q];
+        for( const uint32 i : f.bodies ) {
           body             &b = w.bodies[i];
           const free_group &g = f.items[f.group[i]];
           if( g.held ) {

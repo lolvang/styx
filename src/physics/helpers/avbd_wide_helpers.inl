@@ -174,10 +174,9 @@ namespace styx {
         const avbd_options        *o;
         fp64                       h;
         const avbd_start          *start;
-        const uint32              *contact; // per pair, the world's
+        const step_rows           *rows; // the bodies' and the pairs' part
         moved_points               points;
-        const avbd_contact_memory *memory;      // per contact
-        const uint32              *first_joint; // per body, where its joints begin, or null
+        const avbd_contact_memory *memory; // per contact
         body_loads                 loads;
         const fp64                *part; // per pair, one over how many its two bodies have together
         const wide_spares         *spares; // what empty lanes read
@@ -189,9 +188,7 @@ namespace styx {
 
       // The step that a pair's stiffnesses go by: a joined body steps by BDF2.
       inline fp64 step_of( const row_source &from, uint32 a, uint32 b ) {
-        const uint32 *first = from.first_joint;
-        const bool    joined =
-          first != nullptr && ( first[a] < first[a + 1] || first[b] < first[b + 1] );
+        const bool joined = !turns_alone( *from.rows, a ) || !turns_alone( *from.rows, b );
         return joined ? smooth_step( from.h ) : from.h;
       }
 
@@ -1041,19 +1038,21 @@ namespace styx {
       template <class F>
       inline void fill_group(
         wide_body<F> &g, const wide_plan &plan, wide_pair<F> *pairs, wide_push<F> *pushes,
-        wide_push_rest<F> *rests, const row_source &from, const step_rows &s, const uint8 *in_lanes
+        wide_push_rest<F> *rests, const row_source &from, const uint8 *in_lanes
       ) {
-        const world       &w      = *from.w;
-        const avbd_start  &st     = *from.start;
-        const wide_spares &spares = *from.spares;
-        const wide_rank   *ranks  = plan.ranks;
-        const uint32       count  = plan.bodies;
-        const vec3        &none   = spares.none;
-        alignas( 64 ) vec3 target[F::width];
-        const vec3        *v[5][F::width];
-        const vec3        *rows[3][F::width];
-        const body        *bodies[F::width];
-        const F            weight( s.weight );
+        const step_rows        &s       = *from.rows;
+        const algo::key_groups &by_body = s.pairs.by_body;
+        const world            &w       = *from.w;
+        const avbd_start       &st      = *from.start;
+        const wide_spares      &spares  = *from.spares;
+        const wide_rank        *ranks   = plan.ranks;
+        const uint32            count   = plan.bodies;
+        const vec3             &none    = spares.none;
+        alignas( 64 ) vec3      target[F::width];
+        const vec3             *v[5][F::width];
+        const vec3             *rows[3][F::width];
+        const body             *bodies[F::width];
+        const F                 weight( s.weight );
         g.count = plan.count;
         g.pairs = pairs;
         g.used  = ( 1u << count ) - 1;
@@ -1104,11 +1103,11 @@ namespace styx {
             of.points[i] = &spares.point;
             of.memory[i] = &spares.memory;
             of.count[i]  = 0;
-            if( i < count && n < s.first_pair[g.index[i] + 1] - s.first_pair[g.index[i]] ) {
+            if( i < count && n < by_body.first[g.index[i] + 1] - by_body.first[g.index[i]] ) {
               const uint32     self  = g.index[i];
-              const uint32     pair  = s.pair_index[s.first_pair[self] + n];
-              const uint32     at    = from.contact[pair];
-              const algo::edge e     = s.ends[pair];
+              const uint32     pair  = by_body.index[by_body.first[self] + n];
+              const uint32     at    = s.pairs.contact[pair];
+              const algo::edge e     = s.pairs.ends[pair];
               const uint32     other = e.a == self ? e.b : e.a;
               side                   = e.a == self ? 0 : 1;
               p.index[i]             = pair;
@@ -1265,12 +1264,11 @@ namespace styx {
       }
 
       // Makes room for the groups' pairs and their points, each group's own, so that threads can
-      // fill them on their own. points: per pair, how many it has.
+      // fill them on their own.
       template <class F>
-      inline void plan_groups(
-        wide_sweep<F> &sweep, const step_rows &s, const uint8 *points, mem::arena_ref scratch
-      ) {
-        usize pairs = 0, pushes = 0;
+      inline void plan_groups( wide_sweep<F> &sweep, const step_rows &s, mem::arena_ref scratch ) {
+        const algo::key_groups &by_body = s.pairs.by_body;
+        usize                   pairs = 0, pushes = 0;
         for( uint32 g = 0; g < sweep.group_count; ++g ) {
           wide_plan &p = sweep.plans[g];
           p.count      = 0;
@@ -1278,15 +1276,15 @@ namespace styx {
           p.push       = pushes;
           for( uint32 i = 0; i < p.bodies; ++i ) {
             const uint32 at    = p.ranks[i].body;
-            const uint32 count = s.first_pair[at + 1] - s.first_pair[at];
+            const uint32 count = by_body.first[at + 1] - by_body.first[at];
             p.count            = count > p.count ? count : p.count;
           }
           for( uint32 n = 0; n < p.count; ++n ) {
             uint32 most = 0;
             for( uint32 i = 0; i < p.bodies; ++i ) {
-              const uint32 at = s.first_pair[p.ranks[i].body] + n;
-              if( at < s.first_pair[p.ranks[i].body + 1] ) {
-                const uint32 count = points[s.pair_index[at]];
+              const uint32 at = by_body.first[p.ranks[i].body] + n;
+              if( at < by_body.first[p.ranks[i].body + 1] ) {
+                const uint32 count = s.pairs.points[by_body.index[at]];
                 most               = count > most ? count : most;
               }
             }
@@ -1301,30 +1299,30 @@ namespace styx {
 
       template <class F>
       inline void fill_groups(
-        const wide_sweep<F> &sweep, uint32 from, uint32 to, const row_source &source,
-        const step_rows &s
+        const wide_sweep<F> &sweep, uint32 from, uint32 to, const row_source &source
       ) {
         for( uint32 g = from; g < to; ++g ) {
           const wide_plan &p = sweep.plans[g];
           fill_group(
             sweep.groups[g], p, sweep.pairs + p.pair, sweep.pushes + p.push,
-            sweep.push_rests + p.push, source, s, sweep.in_lanes
+            sweep.push_rests + p.push, source, sweep.in_lanes
           );
         }
       }
 
-      // Splits the swept bodies, `order` sorted by `key` (on_static, then the colour), into groups
-      // and singles, run by run of one key. A body goes in lanes when its colour is its own: the
-      // last one is shared by all that found none free. Bodies on joints go one at a time;
-      // first_joint, null without joints, is where each one's begin in a list. fill_groups does the
-      // rest. points: per pair, how many it has.
+      // Splits the swept bodies, sorted by their key (on_static, then the colour), into groups and
+      // singles, run by run of one key. A body goes in lanes when its colour is its own: the last
+      // one is shared by all that found none free. Bodies on joints go one at a time. fill_groups
+      // does the rest.
       template <class F>
       inline wide_sweep<F> make_wide_sweep(
-        const world &w, const step_rows &s, const uint8 *points, col::slice<const uint32> order,
-        const uint32 *key, const uint32 *colour, const uint32 *first_joint, mem::arena_ref scratch
+        const world &w, const step_rows &s, const body_order &order, mem::arena_ref scratch
       ) {
-        const uint32  count = uint32( order.count );
-        wide_sweep<F> out;
+        const algo::key_groups        &by_body = s.pairs.by_body;
+        const col::slice<const uint32> swept   = order.swept;
+        const uint32                  *key     = order.key;
+        const uint32                   count   = uint32( swept.count );
+        wide_sweep<F>                  out;
         out.runs           = scratch.push_array<wide_run>( count + 1 );
         out.run_count      = 0;
         out.single         = scratch.push_array<uint32>( count + 1 );
@@ -1334,19 +1332,18 @@ namespace styx {
         uint32    *from    = scratch.push_array<uint32>( count + 2 );
         uint32     singles = 0, ranked = 0;
         for( uint32 q = 0; q < count; ) {
-          const uint32 k   = key[order.data[q]];
+          const uint32 k   = key[swept[q]];
           const uint32 at  = out.run_count++;
           wide_run    &run = out.runs[at];
           run.single       = singles;
           from[at]         = ranked;
-          for( ; q < count && key[order.data[q]] == k; ++q ) {
-            const uint32 i      = order.data[q];
-            const bool   joined = first_joint != nullptr && first_joint[i] < first_joint[i + 1];
-            if( joined || colour[i] >= last_colour ) {
+          for( ; q < count && key[swept[q]] == k; ++q ) {
+            const uint32 i = swept[q];
+            if( !turns_alone( s, i ) || order.colour[i] >= last_colour ) {
               out.single[singles++] = i;
               continue;
             }
-            const uint32 pairs = s.first_pair[i + 1] - s.first_pair[i];
+            const uint32 pairs = by_body.first[i + 1] - by_body.first[i];
             out.in_lanes[i]    = 1;
             ranks[ranked++]    = wide_rank{ i, pairs < 0xffffu ? 0xffffu - pairs : 0 };
           }
@@ -1367,7 +1364,7 @@ namespace styx {
             out.plans[g].bodies = left < F::width ? left : F::width;
           }
         }
-        plan_groups( out, s, points, scratch );
+        plan_groups( out, s, scratch );
         return out;
       }
     } // namespace helpers

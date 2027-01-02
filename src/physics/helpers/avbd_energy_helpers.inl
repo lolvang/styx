@@ -78,8 +78,8 @@ namespace styx {
       };
 
       inline joint_groups group_joined(
-        const world &w, col::slice<const uint32> touched, const algo::edge *pairs,
-        uint32 pair_count, const joint_rows &js, mem::arena_ref scratch
+        const world &w, col::slice<const uint32> touched, const step_pairs &pairs,
+        const joint_rows &js, mem::arena_ref scratch
       ) {
         algo::disjoint_sets groups = listed_sets( w, scratch );
         joint_groups        s;
@@ -97,8 +97,8 @@ namespace styx {
                            m * dot( w.gravity, b.position );
           }
         }
-        for( uint32 k = 0; k < pair_count; ++k ) {
-          const uint32 a = pairs[k].a, b = pairs[k].b;
+        for( uint32 k = 0; k < pairs.count; ++k ) {
+          const uint32 a = pairs.ends[k].a, b = pairs.ends[k].b;
           keeps[a] = keeps[b] = 0;
           if( w.bodies[a].inverse_mass > 0 && w.bodies[b].inverse_mass > 0 ) {
             algo::join( groups, a, b );
