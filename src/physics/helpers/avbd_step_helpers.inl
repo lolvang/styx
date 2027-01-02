@@ -245,7 +245,7 @@ namespace styx {
         const pair_share    a        = share_of( from, c.a, c.b, pair );
         const pair_share    b        = share_of( from, c.b, c.a, pair );
         const fp64          share[2] = { hit ? a.hit : a.calm, hit ? b.hit : b.calm };
-        set_pair_stiffness( c, ba, bb, o, step_of( from, c.a, c.b ), share );
+        set_pair_stiffness( c, ba, bb, o.tuning, step_of( from, c.a, c.b ), share );
         if( hit ) {
           even_out( c, o.tuning );
         }

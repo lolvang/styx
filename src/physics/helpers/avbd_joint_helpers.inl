@@ -143,14 +143,6 @@ namespace styx {
         return c;
       }
 
-      // Raises a line's stiffnesses to `start` times those of its bodies' masses, or the most.
-      inline void start_stiffer( avbd_line &l, fp64 start, const avbd_tuning &t ) {
-        for( int side = 0; side < 2; ++side ) {
-          const fp64 least = start * ( l.most[side] / t.most );
-          l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], least ), l.most[side] );
-        }
-      }
-
       // Where friction's stiffness starts, times the other lines': from theirs, bars held out on it
       // sag 7 times as far before it holds, and it brakes less than its bound when it slips.
       constexpr fp64 rub_start = 100;
@@ -248,28 +240,6 @@ namespace styx {
         set_joint_friction( r, w, m, keep, t );
       }
 
-      // Sets a line's start, ramps and caps, and holds the stiffnesses it carried between start and
-      // cap, for the angular Jacobians ja and jb and the linear one's squared length ll. As a
-      // pair's (set_pair_stiffness): each side by its own body's mass over h^2, times its share.
-      inline void set_line_stiffness(
-        avbd_line &l, const body &ba, const body &bb, const vec3 &ja, const vec3 &jb, fp64 ll,
-        const avbd_tuning &t, fp64 h, const fp64 *share
-      ) {
-        const fp64 ka   = ba.inverse_mass * ll + dot( ja, ba.inverse_inertia * ja );
-        const fp64 kb   = bb.inverse_mass * ll + dot( jb, bb.inverse_inertia * jb );
-        fp64       s[2] = { ka > 0 ? 1 / ( ka * h * h ) : 0, kb > 0 ? 1 / ( kb * h * h ) : 0 };
-        s[0] *= share[0];
-        s[1] *= share[1];
-        // a side that can't move takes the other's
-        s[0] = s[0] > 0 ? s[0] : s[1];
-        s[1] = s[1] > 0 ? s[1] : s[0];
-        for( int side = 0; side < 2; ++side ) {
-          l.ramp[side]    = t.ramp * s[side];
-          l.most[side]    = t.most * s[side];
-          l.penalty[side] = std::fmin( std::fmax( l.penalty[side], s[side] ), l.most[side] );
-        }
-      }
-
       // A spring's lines, its force that of the step's end: the stiffness k + d / h, and the
       // damping's share of the stretch at the start as the multiplier, both fixed over the step. By
       // BDF2 h is its 2h/3 and `last` the bodies' last moves (else null), as its velocity remembers
@@ -329,21 +299,21 @@ namespace styx {
         const body &ba = w.bodies[j.a];
         const body &bb = w.bodies[j.b];
         // a limit's stiffness starts at the mass, and anchors held far firmer than it make it lag
-        const bool limited = j.source->limit || j.source->tilt_limit;
+        const fp64 start = j.source->limit || j.source->tilt_limit ? 1 : t.joint_start;
         for( uint32 i = 0; i < 3; ++i ) {
-          avbd_line &l = j.line[i];
-          set_line_stiffness( l, ba, bb, pin_turn( j, i, 0 ), pin_turn( j, i, 1 ), 1, t, h, share );
-          start_stiffer( l, limited ? 1 : t.joint_start, t );
+          const line_softness soft =
+            softness_of( ba, bb, pin_turn( j, i, 0 ), pin_turn( j, i, 1 ), 1, h, share );
+          set_stiffness( j.line[i], soft, start, t.ramp, t.most );
         }
         for( uint32 i = 0; i < turn_lines && j.turns; ++i ) {
           // of a line that the joint doesn't have the Jacobians are 0, and so is all of it
-          avbd_line &l = j.line[turn_from + i];
-          set_line_stiffness( l, ba, bb, j.turn[0][i], j.turn[1][i], 0, t, h, share );
+          const line_softness soft = softness_of( ba, bb, j.turn[0][i], j.turn[1][i], 0, h, share );
+          set_stiffness( j.line[turn_from + i], soft, 1, t.ramp, t.most );
         }
         for( uint32 i = 0; i < j.rub_count; ++i ) {
-          avbd_line &l = j.rub[i];
-          set_line_stiffness( l, ba, bb, j.rub_axis[i], -j.rub_axis[i], 0, t, h, share );
-          start_stiffer( l, rub_start, t );
+          const line_softness soft =
+            softness_of( ba, bb, j.rub_axis[i], -j.rub_axis[i], 0, h, share );
+          set_stiffness( j.rub[i], soft, rub_start, t.ramp, t.most );
         }
         set_motor( j, w, h, last );
         const fp64 left = closed && !j.spring ? 1 : t.joint_left;

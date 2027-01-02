@@ -58321,6 +58321,72 @@ namespace styx {
         return l;
       }
 
+      // What a line's stiffnesses are counted in, per side: the body's mass as the line sees it, over
+      // h^2, times its share. For the angular Jacobians ja and jb and the linear one's squared
+      // length ll: 1, or 0 for a line that only turns the bodies.
+      struct line_softness {
+        fp64 of[2];
+      };
+
+      inline line_softness softness_of(
+        const body &ba, const body &bb, const vec3 &ja, const vec3 &jb, fp64 ll, fp64 h,
+        const fp64 *share
+      ) {
+        const fp64 ka = ba.inverse_mass * ll + dot( ja, ba.inverse_inertia * ja );
+        const fp64 kb = bb.inverse_mass * ll + dot( jb, bb.inverse_inertia * jb );
+        const fp64 a  = ka > 0 ? share[0] / ( ka * h * h ) : 0;
+        const fp64 b  = kb > 0 ? share[1] / ( kb * h * h ) : 0;
+        // one that can't move takes the other's
+        return line_softness{ { a > 0 ? a : b, b > 0 ? b : a } };
+      }
+
+      // Sets a line's ramps and caps, and holds the stiffnesses it carried between start and cap:
+      // each so many times the softness.
+      inline void set_stiffness(
+        avbd_line &l, const line_softness &soft, fp64 start, fp64 ramp, fp64 most
+      ) {
+        for( int side = 0; side < 2; ++side ) {
+          const fp64 s    = soft.of[side];
+          l.ramp[side]    = ramp * s;
+          l.most[side]    = most * s;
+          l.penalty[side] = std::fmin( std::fmax( l.penalty[side], start * s ), l.most[side] );
+        }
+      }
+
+      // The stiffnesses of all of a pair's lines. Beside a sleeper the normals' may only grow
+      // slowly (avbd_tuning::asleep_growth).
+      inline void set_pair_stiffness(
+        avbd_contact &c, const body &ba, const body &bb, const avbd_tuning &t, fp64 h,
+        const fp64 *share
+      ) {
+        const bool asleep = ba.asleep || bb.asleep;
+        const fp64 rise   = ( 1 + t.asleep_growth ) / t.normal_start;
+        for( uint32 k = 0; k < c.count; ++k ) {
+          avbd_point   &p    = c.point[k];
+          line_softness soft = softness_of( ba, bb, p.turn[0], p.turn[1], 1, h, share );
+          for( int side = 0; side < 2 && asleep; ++side ) {
+            if( p.push.penalty[side] > 0 ) {
+              soft.of[side] = std::fmin( soft.of[side], p.push.penalty[side] * rise );
+            }
+          }
+          set_stiffness( p.push, soft, t.normal_start, t.ramp, t.most );
+        }
+        const fp64 slow = t.ramp * t.friction_ramp;
+        for( int i = 0; i < 2; ++i ) {
+          const vec3 &along = c.tangent[i];
+          set_stiffness(
+            c.rub[rub_slide + i], softness_of( ba, bb, c.slide[i][0], c.slide[i][1], 1, h, share ),
+            1, slow, t.most
+          );
+          set_stiffness(
+            c.rub[rub_roll + i], softness_of( ba, bb, along, along, 0, h, share ), 1, t.ramp, t.most
+          );
+        }
+        set_stiffness(
+          c.rub[rub_twist], softness_of( ba, bb, c.normal, c.normal, 0, h, share ), 1, slow, t.most
+        );
+      }
+
       // The parts of a pair's record that are its shape: its points from the manifold, and the
       // tangents and the twist at the friction centre, the mean of the points' midpoints. For the
       // bodies' positions at the step's start. Returns that centre from each body's.
@@ -59094,14 +59160,6 @@ namespace styx {
         return c;
       }
 
-      // Raises a line's stiffnesses to `start` times those of its bodies' masses, or the most.
-      inline void start_stiffer( avbd_line &l, fp64 start, const avbd_tuning &t ) {
-        for( int side = 0; side < 2; ++side ) {
-          const fp64 least = start * ( l.most[side] / t.most );
-          l.penalty[side]  = std::fmin( std::fmax( l.penalty[side], least ), l.most[side] );
-        }
-      }
-
       // Where friction's stiffness starts, times the other lines': from theirs, bars held out on it
       // sag 7 times as far before it holds, and it brakes less than its bound when it slips.
       constexpr fp64 rub_start = 100;
@@ -59199,28 +59257,6 @@ namespace styx {
         set_joint_friction( r, w, m, keep, t );
       }
 
-      // Sets a line's start, ramps and caps, and holds the stiffnesses it carried between start and
-      // cap, for the angular Jacobians ja and jb and the linear one's squared length ll. As a
-      // pair's (set_pair_stiffness): each side by its own body's mass over h^2, times its share.
-      inline void set_line_stiffness(
-        avbd_line &l, const body &ba, const body &bb, const vec3 &ja, const vec3 &jb, fp64 ll,
-        const avbd_tuning &t, fp64 h, const fp64 *share
-      ) {
-        const fp64 ka   = ba.inverse_mass * ll + dot( ja, ba.inverse_inertia * ja );
-        const fp64 kb   = bb.inverse_mass * ll + dot( jb, bb.inverse_inertia * jb );
-        fp64       s[2] = { ka > 0 ? 1 / ( ka * h * h ) : 0, kb > 0 ? 1 / ( kb * h * h ) : 0 };
-        s[0] *= share[0];
-        s[1] *= share[1];
-        // a side that can't move takes the other's
-        s[0] = s[0] > 0 ? s[0] : s[1];
-        s[1] = s[1] > 0 ? s[1] : s[0];
-        for( int side = 0; side < 2; ++side ) {
-          l.ramp[side]    = t.ramp * s[side];
-          l.most[side]    = t.most * s[side];
-          l.penalty[side] = std::fmin( std::fmax( l.penalty[side], s[side] ), l.most[side] );
-        }
-      }
-
       // A spring's lines, its force that of the step's end: the stiffness k + d / h, and the
       // damping's share of the stretch at the start as the multiplier, both fixed over the step. By
       // BDF2 h is its 2h/3 and `last` the bodies' last moves (else null), as its velocity remembers
@@ -59280,21 +59316,21 @@ namespace styx {
         const body &ba = w.bodies[j.a];
         const body &bb = w.bodies[j.b];
         // a limit's stiffness starts at the mass, and anchors held far firmer than it make it lag
-        const bool limited = j.source->limit || j.source->tilt_limit;
+        const fp64 start = j.source->limit || j.source->tilt_limit ? 1 : t.joint_start;
         for( uint32 i = 0; i < 3; ++i ) {
-          avbd_line &l = j.line[i];
-          set_line_stiffness( l, ba, bb, pin_turn( j, i, 0 ), pin_turn( j, i, 1 ), 1, t, h, share );
-          start_stiffer( l, limited ? 1 : t.joint_start, t );
+          const line_softness soft =
+            softness_of( ba, bb, pin_turn( j, i, 0 ), pin_turn( j, i, 1 ), 1, h, share );
+          set_stiffness( j.line[i], soft, start, t.ramp, t.most );
         }
         for( uint32 i = 0; i < turn_lines && j.turns; ++i ) {
           // of a line that the joint doesn't have the Jacobians are 0, and so is all of it
-          avbd_line &l = j.line[turn_from + i];
-          set_line_stiffness( l, ba, bb, j.turn[0][i], j.turn[1][i], 0, t, h, share );
+          const line_softness soft = softness_of( ba, bb, j.turn[0][i], j.turn[1][i], 0, h, share );
+          set_stiffness( j.line[turn_from + i], soft, 1, t.ramp, t.most );
         }
         for( uint32 i = 0; i < j.rub_count; ++i ) {
-          avbd_line &l = j.rub[i];
-          set_line_stiffness( l, ba, bb, j.rub_axis[i], -j.rub_axis[i], 0, t, h, share );
-          start_stiffer( l, rub_start, t );
+          const line_softness soft =
+            softness_of( ba, bb, j.rub_axis[i], -j.rub_axis[i], 0, h, share );
+          set_stiffness( j.rub[i], soft, rub_start, t.ramp, t.most );
         }
         set_motor( j, w, h, last );
         const fp64 left = closed && !j.spring ? 1 : t.joint_left;
@@ -62783,104 +62819,6 @@ namespace styx {
         };
       }
 
-      // ---- The stiffnesses of a record ----
-
-      // Sets the start, the ramps and the caps of all of a pair's lines, four lines at a time, and
-      // holds the stiffnesses they carried between start and cap. Each side goes by its own body's
-      // mass as the line sees it, over h^2, times its share. Beside a sleeper the normals' may only
-      // grow slowly (avbd_tuning::asleep_growth).
-      inline void set_pair_stiffness(
-        avbd_contact &c, const body &ba, const body &bb, const avbd_options &o, fp64 h,
-        const fp64 *share
-      ) {
-        using F = f64x4;
-        avbd_line  *line[geometric::manifold_point_room + 8];
-        const vec3 *turn[2][geometric::manifold_point_room + 8];
-        fp64 moves[geometric::manifold_point_room + 8], begin[geometric::manifold_point_room + 8],
-          ramp[geometric::manifold_point_room + 8];
-        uint32 count = 0;
-        for( uint32 k = 0; k < c.count; ++k, ++count ) {
-          line[count]    = &c.point[k].push;
-          turn[0][count] = &c.point[k].turn[0];
-          turn[1][count] = &c.point[k].turn[1];
-          moves[count]   = 1;
-          begin[count]   = o.tuning.normal_start;
-          ramp[count]    = o.tuning.ramp;
-        }
-        for( int k = 0; k < 2; ++k, ++count ) {
-          line[count]    = &c.rub[rub_slide + k];
-          turn[0][count] = &c.slide[k][0];
-          turn[1][count] = &c.slide[k][1];
-          moves[count]   = 1;
-          begin[count]   = 1;
-          ramp[count]    = o.tuning.ramp * o.tuning.friction_ramp;
-        }
-        for( int k = 0; k < 3; ++k, ++count ) {
-          line[count]    = &c.rub[rub_twist + k];
-          turn[0][count] = k == 0 ? &c.normal : &c.tangent[k - 1];
-          turn[1][count] = turn[0][count];
-          moves[count]   = 0;
-          begin[count]   = 1;
-          ramp[count]    = o.tuning.ramp * ( k == 0 ? o.tuning.friction_ramp : 1 );
-        }
-        const body *bodies[2] = { &ba, &bb };
-        const F     zero( 0.0 );
-        const bool  asleep = ba.asleep || bb.asleep;
-        const fp64  rise   = ( 1 + o.tuning.asleep_growth ) / o.tuning.normal_start;
-        for( uint32 from = 0; from < count; from += 4 ) {
-          avbd_line   spare;
-          F           s[2], ll, low, up, slowly;
-          vec3x<F>    ja[2];
-          fp64       *at[2][4];
-          const vec3 *turns[2][4];
-          for( uint32 i = 0; i < 4; ++i ) {
-            const uint32 k = from + i < count ? from + i : count - 1;
-            avbd_line   &l = from + i < count ? *line[k] : spare;
-            if( from + i >= count ) {
-              spare = *line[k];
-            }
-            at[0][i]    = &l.c0;
-            at[1][i]    = l.ramp;
-            turns[0][i] = turn[0][k];
-            turns[1][i] = turn[1][k];
-            set_lane( ll, i, moves[k] );
-            set_lane( low, i, begin[k] );
-            set_lane( up, i, ramp[k] );
-            set_lane( slowly, i, asleep && k < c.count ? 1.0 : 0.0 );
-          }
-          for( int side = 0; side < 2; ++side ) {
-            const mat3 &m = bodies[side]->inverse_inertia;
-            sym3x<F>    inertia;
-            inertia.xx = F( m( 0, 0 ) );
-            inertia.xy = F( m( 0, 1 ) );
-            inertia.xz = F( m( 0, 2 ) );
-            inertia.yy = F( m( 1, 1 ) );
-            inertia.yz = F( m( 1, 2 ) );
-            inertia.zz = F( m( 2, 2 ) );
-            ja[side]   = take_vec3<F>( turns[side] );
-            const F k  = mul_add(
-              F( bodies[side]->inverse_mass ), ll, dot( ja[side], mul( inertia, ja[side] ) )
-            );
-            const F::mask moving = above( k, zero );
-            const F       soft   = only( moving, F( 1 / ( h * h ) ) / pick( moving, k, F( 1.0 ) ) );
-            s[side]              = soft * F( share[side] );
-          }
-          F c0, lambda, k[2], ramps[2], caps[2];
-          take4( at[0], c0, lambda, k[0], k[1] );
-          for( int side = 0; side < 2; ++side ) {
-            // a side that can't move takes the other's
-            const F       whole = pick( above( s[side], zero ), s[side], s[1 - side] );
-            const F::mask slow  = both( above( slowly, zero ), above( k[side], zero ) );
-            const F       soft  = pick( slow, lower( whole, k[side] * F( rise ) ), whole );
-            ramps[side]         = up * soft;
-            caps[side]          = soft * F( o.tuning.most );
-            k[side]             = lower( higher( k[side], soft * low ), caps[side] );
-          }
-          give4( at[0], c0, lambda, k[0], k[1] );
-          give4( at[1], ramps[0], ramps[1], caps[0], caps[1] );
-        }
-      }
-
       // ---- The primal pass ----
 
       // body_sum in lanes: the 6 x 6 matrix's lower triangle in its 3 x 3 blocks (moves, turns by
@@ -64549,7 +64487,7 @@ namespace styx {
         const pair_share    a        = share_of( from, c.a, c.b, pair );
         const pair_share    b        = share_of( from, c.b, c.a, pair );
         const fp64          share[2] = { hit ? a.hit : a.calm, hit ? b.hit : b.calm };
-        set_pair_stiffness( c, ba, bb, o, step_of( from, c.a, c.b ), share );
+        set_pair_stiffness( c, ba, bb, o.tuning, step_of( from, c.a, c.b ), share );
         if( hit ) {
           even_out( c, o.tuning );
         }

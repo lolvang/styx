@@ -255,6 +255,72 @@ namespace styx {
         return l;
       }
 
+      // What a line's stiffnesses are counted in, per side: the body's mass as the line sees it, over
+      // h^2, times its share. For the angular Jacobians ja and jb and the linear one's squared
+      // length ll: 1, or 0 for a line that only turns the bodies.
+      struct line_softness {
+        fp64 of[2];
+      };
+
+      inline line_softness softness_of(
+        const body &ba, const body &bb, const vec3 &ja, const vec3 &jb, fp64 ll, fp64 h,
+        const fp64 *share
+      ) {
+        const fp64 ka = ba.inverse_mass * ll + dot( ja, ba.inverse_inertia * ja );
+        const fp64 kb = bb.inverse_mass * ll + dot( jb, bb.inverse_inertia * jb );
+        const fp64 a  = ka > 0 ? share[0] / ( ka * h * h ) : 0;
+        const fp64 b  = kb > 0 ? share[1] / ( kb * h * h ) : 0;
+        // one that can't move takes the other's
+        return line_softness{ { a > 0 ? a : b, b > 0 ? b : a } };
+      }
+
+      // Sets a line's ramps and caps, and holds the stiffnesses it carried between start and cap:
+      // each so many times the softness.
+      inline void set_stiffness(
+        avbd_line &l, const line_softness &soft, fp64 start, fp64 ramp, fp64 most
+      ) {
+        for( int side = 0; side < 2; ++side ) {
+          const fp64 s    = soft.of[side];
+          l.ramp[side]    = ramp * s;
+          l.most[side]    = most * s;
+          l.penalty[side] = std::fmin( std::fmax( l.penalty[side], start * s ), l.most[side] );
+        }
+      }
+
+      // The stiffnesses of all of a pair's lines. Beside a sleeper the normals' may only grow
+      // slowly (avbd_tuning::asleep_growth).
+      inline void set_pair_stiffness(
+        avbd_contact &c, const body &ba, const body &bb, const avbd_tuning &t, fp64 h,
+        const fp64 *share
+      ) {
+        const bool asleep = ba.asleep || bb.asleep;
+        const fp64 rise   = ( 1 + t.asleep_growth ) / t.normal_start;
+        for( uint32 k = 0; k < c.count; ++k ) {
+          avbd_point   &p    = c.point[k];
+          line_softness soft = softness_of( ba, bb, p.turn[0], p.turn[1], 1, h, share );
+          for( int side = 0; side < 2 && asleep; ++side ) {
+            if( p.push.penalty[side] > 0 ) {
+              soft.of[side] = std::fmin( soft.of[side], p.push.penalty[side] * rise );
+            }
+          }
+          set_stiffness( p.push, soft, t.normal_start, t.ramp, t.most );
+        }
+        const fp64 slow = t.ramp * t.friction_ramp;
+        for( int i = 0; i < 2; ++i ) {
+          const vec3 &along = c.tangent[i];
+          set_stiffness(
+            c.rub[rub_slide + i], softness_of( ba, bb, c.slide[i][0], c.slide[i][1], 1, h, share ),
+            1, slow, t.most
+          );
+          set_stiffness(
+            c.rub[rub_roll + i], softness_of( ba, bb, along, along, 0, h, share ), 1, t.ramp, t.most
+          );
+        }
+        set_stiffness(
+          c.rub[rub_twist], softness_of( ba, bb, c.normal, c.normal, 0, h, share ), 1, slow, t.most
+        );
+      }
+
       // The parts of a pair's record that are its shape: its points from the manifold, and the
       // tangents and the twist at the friction centre, the mean of the points' midpoints. For the
       // bodies' positions at the step's start. Returns that centre from each body's.
