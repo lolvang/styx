@@ -434,9 +434,9 @@ namespace styx {
       ) {
         const shape_params &p  = to.local.core.params;
         const vec3          at = to.local.position;
-        const fp64 n  = axis == 0 ? plane.normal.x : axis == 1 ? plane.normal.y : plane.normal.z;
-        const fp64 d  = n > 0 ? plane.offset : -plane.offset;
-        vec3       lo = at, hi = at;
+        const fp64          n  = plane.normal( axis );
+        const fp64          d  = n > 0 ? plane.offset : -plane.offset;
+        vec3                lo = at, hi = at;
         switch( to.local.core.type ) {
           case shape_box: {
             lo = at - vec3( p.box.half_x, p.box.half_y, p.box.half_z );
@@ -451,8 +451,7 @@ namespace styx {
             hi.y = at.y + p.frustum.top_y;
           } break;
         }
-        const fp64 low  = axis == 0 ? lo.x : axis == 1 ? lo.y : lo.z;
-        const fp64 high = axis == 0 ? hi.x : axis == 1 ? hi.y : hi.z;
+        const fp64 low = lo( axis ), high = hi( axis );
         if( n > 0 ? d >= high - c.on : d <= low + c.on ) {
           return;
         }
@@ -465,18 +464,10 @@ namespace styx {
         const quat turn = quat::identity();
         switch( to.local.core.type ) {
           case shape_box: {
-            vec3 middle = at, half( p.box.half_x, p.box.half_y, p.box.half_z );
-            if( axis == 0 ) {
-              middle.x = ( from + up_to ) / 2;
-              half.x   = ( up_to - from ) / 2;
-            } else if( axis == 1 ) {
-              middle.y = ( from + up_to ) / 2;
-              half.y   = ( up_to - from ) / 2;
-            } else {
-              middle.z = ( from + up_to ) / 2;
-              half.z   = ( up_to - from ) / 2;
-            }
-            to.local = make_box( middle, turn, half, c.keep );
+            vec3 middle    = at, half( p.box.half_x, p.box.half_y, p.box.half_z );
+            middle.a[axis] = ( from + up_to ) / 2;
+            half.a[axis]   = ( up_to - from ) / 2;
+            to.local       = make_box( middle, turn, half, c.keep );
           } break;
           case shape_cylinder: {
             to.local = make_cylinder(

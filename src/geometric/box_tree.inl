@@ -127,15 +127,17 @@ namespace styx {
       return slot_list{ static_cast<uint32 *>( place ), 0, 0, arena };
     }
 
-    STYX_FORCE_INLINE void make_room( slot_list &l ) {
-      if( l.room >= l.count + 8 ) {
+    STYX_FORCE_INLINE void make_room( slot_list &l, usize more ) {
+      const usize needed = l.count + more;
+      if( l.room >= needed ) {
         return;
       }
-      const usize to = 2 * l.room + 64, had = l.room * sizeof( uint32 );
+      const usize doubled = 2 * l.room + 64, had = l.room * sizeof( uint32 );
+      const usize to = doubled > needed ? doubled : needed;
       if( !l.arena.resize_last( l.data, had, to * sizeof( uint32 ) ) ) {
         // no room to double: what is needed, or the full arena is reported
-        l.arena.push_bytes( ( l.count + 8 - l.room ) * sizeof( uint32 ), alignof( uint32 ) );
-        l.room = l.count + 8;
+        l.arena.push_bytes( ( needed - l.room ) * sizeof( uint32 ), alignof( uint32 ) );
+        l.room = needed;
         return;
       }
       l.room = to;

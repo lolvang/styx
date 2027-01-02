@@ -131,10 +131,7 @@ namespace styx {
           found
         );
         const usize more = found.count - from;
-        for( usize k = 0; k < more; k += 8 ) { // as many again
-          found.count = from + more + k;
-          make_room( found );
-        }
+        make_room( found, more ); // as many again
         for( usize k = more; k-- > 0; ) {
           const uint32 of_a            = found.data[from + k];
           found.data[from + 2 * k]     = of_a;

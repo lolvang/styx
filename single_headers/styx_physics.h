@@ -34640,8 +34640,8 @@ namespace styx {
       mem::arena_ref arena;
     };
     slot_list no_slots( mem::arena_ref arena );
-    // Makes room for eight more, for a caller that adds some itself.
-    void make_room( slot_list &l );
+    // Makes room for so many more, for a caller that adds some itself.
+    void make_room( slot_list &l, usize more = 8 );
     // Adds the items of a tree whose boxes meet b, in no order.
     void find_in_tree( const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out );
 
@@ -35942,15 +35942,17 @@ namespace styx {
       return slot_list{ static_cast<uint32 *>( place ), 0, 0, arena };
     }
 
-    STYX_FORCE_INLINE void make_room( slot_list &l ) {
-      if( l.room >= l.count + 8 ) {
+    STYX_FORCE_INLINE void make_room( slot_list &l, usize more ) {
+      const usize needed = l.count + more;
+      if( l.room >= needed ) {
         return;
       }
-      const usize to = 2 * l.room + 64, had = l.room * sizeof( uint32 );
+      const usize doubled = 2 * l.room + 64, had = l.room * sizeof( uint32 );
+      const usize to = doubled > needed ? doubled : needed;
       if( !l.arena.resize_last( l.data, had, to * sizeof( uint32 ) ) ) {
         // no room to double: what is needed, or the full arena is reported
-        l.arena.push_bytes( ( l.count + 8 - l.room ) * sizeof( uint32 ), alignof( uint32 ) );
-        l.room = l.count + 8;
+        l.arena.push_bytes( ( needed - l.room ) * sizeof( uint32 ), alignof( uint32 ) );
+        l.room = needed;
         return;
       }
       l.room = to;
@@ -52228,10 +52230,7 @@ namespace styx {
           found
         );
         const usize more = found.count - from;
-        for( usize k = 0; k < more; k += 8 ) { // as many again
-          found.count = from + more + k;
-          make_room( found );
-        }
+        make_room( found, more ); // as many again
         for( usize k = more; k-- > 0; ) {
           const uint32 of_a            = found.data[from + k];
           found.data[from + 2 * k]     = of_a;
@@ -54068,6 +54067,9 @@ namespace styx {
                                                "frustum", "hull",    "polygon_hull" };
       constexpr uint32      kind_sizes[11] = { 0, 1, 2, 1, 2, 3, 3, 2, 4, 0, 0 };
 
+      // The marks' names, by scene_mark_kind.
+      constexpr const char *mark_names[3] = { "dot", "line", "arrow" };
+
       constexpr usize initial_items = 64;
       constexpr usize step_items    = 4096;
       constexpr usize item_cap      = usize( 1 ) << 24;
@@ -54088,31 +54090,16 @@ namespace styx {
         append_vec3( b, c );
       }
 
-      // A hull's data, written once and named by its id: the kind of line, the id, the vertex
-      // count, then x y z of each vertex.
-      inline void append_points(
-        col::string_builder &b, const fp64 *x, const fp64 *y, const fp64 *z, uint32 count
-      ) {
+      // A hull's vertices: their count, then x y z of each. A float hull's are widened: the file
+      // has one hull kind of each layout, so a float hull reads back as the double hull holding its
+      // values.
+      template <class hull> void append_points( col::string_builder &b, const hull &h ) {
         b.append( ' ' );
-        b.append_uint( count );
-        for( uint32 i = 0; i < count; ++i ) {
-          append_number( b, x[i] );
-          append_number( b, y[i] );
-          append_number( b, z[i] );
-        }
-      }
-
-      // A float hull's points, widened: the file has one hull kind of each layout, so a float
-      // hull reads back as the double hull holding its values.
-      inline void append_points(
-        col::string_builder &b, const fp32 *x, const fp32 *y, const fp32 *z, uint32 count
-      ) {
-        b.append( ' ' );
-        b.append_uint( count );
-        for( uint32 i = 0; i < count; ++i ) {
-          append_number( b, fp64( x[i] ) );
-          append_number( b, fp64( y[i] ) );
-          append_number( b, fp64( z[i] ) );
+        b.append_uint( h.vertex_count );
+        for( uint32 i = 0; i < h.vertex_count; ++i ) {
+          append_number( b, h.x[i] );
+          append_number( b, h.y[i] );
+          append_number( b, h.z[i] );
         }
       }
 
@@ -54133,27 +54120,19 @@ namespace styx {
         return nullptr;
       }
 
+      // A hull's data, written once and named by its id: the kind of line, the id, the vertices.
       inline void append_hull_data( col::string_builder &b, const shape_core &core, uint32 id ) {
+        const bool polygon = core.type == shape_polygon_hull || core.type == shape_polygon_hullf;
+        b.append( polygon ? "polygon_hull_data " : "hull_data " );
+        b.append_uint( id );
         if( core.type == shape_hull ) {
-          const hull_data *h = core.params.hull.data;
-          b.append( "hull_data " );
-          b.append_uint( id );
-          append_points( b, h->x, h->y, h->z, h->vertex_count );
+          append_points( b, *core.params.hull.data );
         } else if( core.type == shape_polygon_hull ) {
-          const polygon_hull *h = core.params.polygon_hull.data;
-          b.append( "polygon_hull_data " );
-          b.append_uint( id );
-          append_points( b, h->x, h->y, h->z, h->vertex_count );
+          append_points( b, *core.params.polygon_hull.data );
         } else if( core.type == shape_hullf ) {
-          const hull_dataf *h = core.params.hullf.data;
-          b.append( "hull_data " );
-          b.append_uint( id );
-          append_points( b, h->x, h->y, h->z, h->vertex_count );
+          append_points( b, *core.params.hullf.data );
         } else {
-          const polygon_hullf *h = core.params.polygon_hullf.data;
-          b.append( "polygon_hull_data " );
-          b.append_uint( id );
-          append_points( b, h->x, h->y, h->z, h->vertex_count );
+          append_points( b, *core.params.polygon_hullf.data );
         }
         b.append( '\n' );
       }
@@ -54203,32 +54182,17 @@ namespace styx {
       }
 
       inline void append_mark( col::string_builder &b, const scene_mark &m ) {
-        switch( m.kind ) {
-          case scene_dot: {
-            b.append( "dot" );
-            append_vec3( b, m.from );
-            append_colour( b, m.colour );
-            b.append( " radius" );
-            append_number( b, m.size );
-          } break;
-          case scene_line: {
-            b.append( "line" );
-            append_vec3( b, m.from );
-            append_vec3( b, m.to );
-            append_colour( b, m.colour );
-            b.append( " width" );
-            append_number( b, m.size );
-          } break;
-          case scene_arrow: {
-            b.append( "arrow" );
-            append_vec3( b, m.from );
-            append_vec3( b, m.to );
-            append_colour( b, m.colour );
-            b.append( " width" );
-            append_number( b, m.size );
-            b.append( " head" );
-            append_number( b, m.head );
-          } break;
+        b.append( mark_names[m.kind] );
+        append_vec3( b, m.from );
+        if( m.kind != scene_dot ) {
+          append_vec3( b, m.to );
+        }
+        append_colour( b, m.colour );
+        b.append( m.kind == scene_dot ? " radius" : " width" );
+        append_number( b, m.size );
+        if( m.kind == scene_arrow ) {
+          b.append( " head" );
+          append_number( b, m.head );
         }
         b.append( '\n' );
       }
@@ -54242,6 +54206,9 @@ namespace styx {
         const char    *failed = nullptr;
 
         explicit line_reader( col::str_slice line ) : rest( line ) {}
+
+        // Keeps the first failure.
+        void fail( const char *expected ) { failed = failed == nullptr ? expected : failed; }
 
         // The next field, or empty at the end of the line.
         col::str_slice word() {
@@ -54259,6 +54226,9 @@ namespace styx {
         }
 
         bool done() { return col::trim( rest ).size == 0; }
+
+        // The name of the next optional field, or empty after the last one or a failure.
+        col::str_slice optional() { return failed == nullptr ? word() : col::str_slice(); }
 
         fp64 number() {
           const col::str_slice field = word();
@@ -54302,14 +54272,13 @@ namespace styx {
         }
       };
 
-      // The shape kind with this name; 11 when there is none.
-      inline uint32 shape_kind( col::str_slice name ) {
-        for( uint32 i = 0; i < 11; ++i ) {
-          if( name == col::str_slice( kind_names[i] ) ) {
-            return i;
-          }
+      // Where a name stands in a list of them; count when it isn't there.
+      inline uint32 index_of( col::str_slice name, const char *const *names, uint32 count ) {
+        uint32 i = 0;
+        while( i < count && name != names[i] ) {
+          ++i;
         }
-        return 11;
+        return i;
       }
 
       // A hull read from its data line: what a shape line's id names.
@@ -54326,16 +54295,16 @@ namespace styx {
         read_hull_res res   = { nullptr, nullptr };
         uint32        count = r.count();
         if( usize( count ) > r.rest.size / 6 ) { // three numbers, each after a space
-          r.failed = r.failed != nullptr ? r.failed : "the line ends before the hull's vertices do";
-          count    = 0;
+          r.fail( "the line ends before the hull's vertices do" );
+          count = 0;
         }
         const usize before = scratch.pos();
         vec3       *points = scratch.push_array<vec3>( count );
         for( uint32 i = 0; i < count; ++i ) {
           points[i] = r.vector();
         }
-        if( r.failed == nullptr && count == 0 ) {
-          r.failed = "a hull needs vertices";
+        if( count == 0 ) {
+          r.fail( "a hull needs vertices" );
         }
         if( r.failed == nullptr ) {
           quickhull_options options;
@@ -54348,6 +54317,175 @@ namespace styx {
         }
         scratch.pop( scratch.pos() - before );
         return res;
+      }
+
+      // A camera's fields over those it has: a frame's camera can be given in several lines.
+      inline scene_camera read_camera( line_reader &r, scene_camera c ) {
+        bool eye = c.set, target = c.set;
+        for( col::str_slice w = r.optional(); w.size != 0; w = r.optional() ) {
+          if( w == "eye" ) {
+            c.eye = r.vector();
+            eye   = true;
+          } else if( w == "target" ) {
+            c.target = r.vector();
+            target   = true;
+          } else if( w == "fov" ) {
+            c.fov_degrees = r.number();
+          } else {
+            r.fail( "a camera takes eye, target and fov" );
+          }
+        }
+        if( !eye || !target ) {
+          r.fail( "a camera needs an eye and a target" );
+        }
+        c.set = true;
+        return c;
+      }
+
+      inline scene_mark read_mark( line_reader &r, scene_mark_kind kind ) {
+        const bool dot = kind == scene_dot;
+        scene_mark m;
+        m.kind   = kind;
+        m.from   = r.vector();
+        m.to     = dot ? m.from : r.vector();
+        m.colour = dot ? scene_dot_colour : scene_line_colour;
+        m.size   = dot ? scene_dot_radius : scene_line_width;
+        m.head   = kind == scene_arrow ? scene_arrow_head : 0;
+        for( col::str_slice w = r.optional(); w.size != 0; w = r.optional() ) {
+          if( w == "colour" ) {
+            m.colour = r.vector();
+          } else if( w == ( dot ? "radius" : "width" ) ) {
+            m.size = r.number();
+          } else if( kind == scene_arrow && w == "head" ) {
+            m.head = r.number();
+          } else {
+            r.fail( "unknown field on a mark" );
+          }
+        }
+        return m;
+      }
+
+      // The hulls read so far, by id.
+      typedef col::hash_map<uint32, read_hull_res> hull_ids;
+
+      // The hull a shape's line names by its id, as the parameters of its kind.
+      inline shape_params read_hull_id( line_reader &r, shape_type kind, const hull_ids &hulls ) {
+        shape_params         p  = {};
+        const uint32         id = r.count();
+        const read_hull_res *h  = r.failed == nullptr ? hulls.find( id ) : nullptr;
+        if( h == nullptr ) {
+          r.fail( "no hull_data or polygon_hull_data line above with this id" );
+        } else if( kind == shape_hull ) {
+          p.hull.data = h->hull;
+          if( h->hull == nullptr ) {
+            r.fail( "a hull's id names a polygon_hull_data" );
+          }
+        } else {
+          p.polygon_hull.data = h->polygon;
+          if( h->polygon == nullptr ) {
+            r.fail( "a polygon_hull's id names a hull_data" );
+          }
+        }
+        return p;
+      }
+
+      // The sizes of a shape without a hull, and the measures of it that the file doesn't hold.
+      inline shape_params read_sizes( line_reader &r, shape_type kind ) {
+        shape_params p = {};
+        for( uint32 i = 0; i < kind_sizes[kind]; ++i ) {
+          p.values[i] = r.number();
+        }
+        if( kind == shape_ellipse ) {
+          p.ellipse.mean_width =
+            helpers::ellipse_mean_width( p.ellipse.radius_x, p.ellipse.radius_z );
+        } else if( kind == shape_ellipsoid ) {
+          const fp64 a = p.ellipsoid.radius_x, b = p.ellipsoid.radius_y, c = p.ellipsoid.radius_z;
+          p.ellipsoid.area       = helpers::ellipsoid_area( a, b, c );
+          p.ellipsoid.mean_width = helpers::ellipsoid_mean_width( a, b, c );
+        }
+        return p;
+      }
+
+      inline scene_object read_object( line_reader &r, shape_type kind, const hull_ids &hulls ) {
+        const bool   hull = kind == shape_hull || kind == shape_polygon_hull;
+        scene_object o;
+        o.body.position    = r.vector();
+        const vec3 q       = r.vector();
+        o.body.rotation    = quat( q.x, q.y, q.z, r.number() );
+        o.body.core.type   = kind;
+        o.body.core.radius = r.number();
+        o.body.core.params = hull ? read_hull_id( r, kind, hulls ) : read_sizes( r, kind );
+        for( col::str_slice w = r.optional(); w.size != 0; w = r.optional() ) {
+          if( w == "colour" ) {
+            o.colour = r.vector();
+          } else if( w == "noshadow" ) {
+            o.casts_shadow = false;
+          } else if( w == "see_through" ) {
+            o.style = scene_see_through;
+          } else if( w == "outline_only" ) {
+            o.style = scene_outline_only;
+          } else {
+            r.fail( "unknown field on a shape" );
+          }
+        }
+        return o;
+      }
+
+      // A scene as far as it has been read.
+      struct scene_reading {
+        scene_file    &file;
+        hull_ids       hulls;
+        mem::arena_ref scratch;
+        bool           in_frames = false; // a frame line has been read
+
+        scene_reading( scene_file &f, mem::arena_ref a ) : file( f ), hulls( a ), scratch( a ) {}
+      };
+
+      // One line's item, added to the scene. What is wrong with it is left in r.failed.
+      inline void read_item( scene_reading &s, line_reader &r ) {
+        scene_file          &f     = s.file;
+        const col::str_slice key   = r.word();
+        const uint32         mark  = index_of( key, mark_names, 3 );
+        const uint32         shape = index_of( key, kind_names, 11 );
+        if( shape < 11 ) {
+          const scene_object o = read_object( r, shape_type( shape ), s.hulls );
+          if( r.failed == nullptr ) {
+            f.objects.push( o );
+          }
+        } else if( mark < 3 ) {
+          f.marks.push( read_mark( r, scene_mark_kind( mark ) ) );
+        } else if( key == "contact" ) {
+          const uint32 a = r.count();
+          const uint32 b = r.count();
+          add_contact( f, a, b );
+        } else if( key == "hull_data" || key == "polygon_hull_data" ) {
+          const uint32        id = r.count();
+          const read_hull_res h  = read_hull( r, key == "polygon_hull_data", f.hulls, s.scratch );
+          if( r.failed == nullptr && !s.hulls.insert( id, h ).inserted ) {
+            r.fail( "a hull id defined twice" );
+          }
+        } else if( key == "frame" ) {
+          // The first frame line starts frame 0 when nothing came before it.
+          const bool empty =
+            f.objects.count() == 0 && f.marks.count() == 0 && f.contacts.count() == 0;
+          if( s.in_frames || !empty ) {
+            next_frame( f );
+          }
+          s.in_frames = true;
+        } else if( key == "title" ) {
+          set_title( f, col::trim( r.rest ) );
+          r.rest = col::str_slice();
+        } else if( key == "camera" ) {
+          // Before the first frame line, every frame's; after one, that frame's alone.
+          scene_camera &c = s.in_frames ? f.frames.last()->camera : f.camera;
+          c               = read_camera( r, c );
+        } else if( key == "sun" ) {
+          f.sun.azimuth   = r.number();
+          f.sun.elevation = r.number();
+          f.sun.set       = true;
+        } else {
+          r.fail( "unknown item" );
+        }
       }
 
     } // namespace scene_file_helpers
@@ -54548,14 +54686,12 @@ namespace styx {
 
     inline scene_file_read_res read_scene_file( col::str_slice text, mem::arena_ref scratch ) {
       using namespace scene_file_helpers;
-      scene_file_read_res                  res;
-      scene_file                          &f      = res.file;
-      const usize                          before = scratch.pos();
-      col::hash_map<uint32, read_hull_res> hulls( scratch ); // by id
-      bool                                 versioned = false;
-      bool                                 in_frames = false; // a frame line has been read
-      uint32                               line      = 0;
-      col::str_slice                       rest      = text;
+      scene_file_read_res res;
+      const usize         before = scratch.pos();
+      scene_reading       reading( res.file, scratch );
+      bool                versioned = false;
+      uint32              line      = 0;
+      col::str_slice      rest      = text;
       while( rest.size != 0 && res.error == nullptr ) {
         const col::cut_res next = col::cut( rest, '\n' );
         rest                    = next.after;
@@ -54564,160 +54700,15 @@ namespace styx {
         if( content.size == 0 || content.data[0] == '#' ) {
           continue;
         }
-        line_reader          r( content );
-        const col::str_slice key = r.word();
-        if( !versioned ) {
-          if( key != col::str_slice( "styx-scene" ) || r.count() != 1 || r.failed != nullptr ) {
-            r.failed = "not a styx scene, version 1 (its first line is styx-scene 1)";
-          }
-          versioned = true;
-        } else if( key == col::str_slice( "camera" ) ) {
-          // Before the first frame line, every frame's; after one, that frame's alone.
-          scene_camera &c      = in_frames ? f.frames.last()->camera : f.camera;
-          bool          eye    = c.set;
-          bool          target = c.set;
-          while( !r.done() && r.failed == nullptr ) {
-            const col::str_slice w = r.word();
-            if( w == col::str_slice( "eye" ) ) {
-              c.eye = r.vector();
-              eye = true;
-            } else if( w == col::str_slice( "target" ) ) {
-              c.target = r.vector();
-              target = true;
-            } else if( w == col::str_slice( "fov" ) ) {
-              c.fov_degrees = r.number();
-            } else {
-              r.failed = "a camera takes eye, target and fov";
-            }
-          }
-          if( r.failed == nullptr && !( eye && target ) ) {
-            r.failed = "a camera needs an eye and a target";
-          }
-          c.set = true;
-        } else if( key == col::str_slice( "sun" ) ) {
-          f.sun.azimuth   = r.number();
-          f.sun.elevation = r.number();
-          f.sun.set       = true;
-        } else if( key == col::str_slice( "title" ) ) {
-          set_title( f, col::trim( r.rest ) );
-          r.rest = col::str_slice();
-        } else if( key == col::str_slice( "frame" ) ) {
-          // The first frame line starts frame 0 when nothing came before it.
-          const bool empty =
-            f.objects.count() == 0 && f.marks.count() == 0 && f.contacts.count() == 0;
-          if( in_frames || !empty ) {
-            next_frame( f );
-          }
-          in_frames = true;
-        } else if(
-          key == col::str_slice( "dot" ) || key == col::str_slice( "line" ) ||
-          key == col::str_slice( "arrow" )
-        ) {
-          scene_mark m;
-          m.kind   = key == col::str_slice( "dot" )  ? scene_dot :
-                     key == col::str_slice( "line" ) ? scene_line :
-                                                       scene_arrow;
-          m.from   = r.vector();
-          m.to     = m.kind == scene_dot ? m.from : r.vector();
-          m.colour = m.kind == scene_dot ? scene_dot_colour : scene_line_colour;
-          m.size   = m.kind == scene_dot ? scene_dot_radius : scene_line_width;
-          m.head   = m.kind == scene_arrow ? scene_arrow_head : 0;
-          while( !r.done() && r.failed == nullptr ) {
-            const col::str_slice w = r.word();
-            if( w == col::str_slice( "colour" ) ) {
-              m.colour = r.vector();
-            } else if( m.kind == scene_dot && w == col::str_slice( "radius" ) ) {
-              m.size = r.number();
-            } else if( m.kind != scene_dot && w == col::str_slice( "width" ) ) {
-              m.size = r.number();
-            } else if( m.kind == scene_arrow && w == col::str_slice( "head" ) ) {
-              m.head = r.number();
-            } else {
-              r.failed = "unknown field on a mark";
-            }
-          }
-          f.marks.push( m );
-        } else if(
-          key == col::str_slice( "hull_data" ) || key == col::str_slice( "polygon_hull_data" )
-        ) {
-          const uint32        id = r.count();
-          const read_hull_res h =
-            read_hull( r, key == col::str_slice( "polygon_hull_data" ), f.hulls, scratch );
-          if( r.failed == nullptr && !hulls.insert( id, h ).inserted ) {
-            r.failed = "a hull id defined twice";
-          }
-        } else if( key == col::str_slice( "contact" ) ) {
-          const uint32 a = r.count();
-          const uint32 b = r.count();
-          add_contact( f, a, b );
-        } else {
-          const uint32 kind = shape_kind( key );
-          if( kind == 11 ) {
-            r.failed = "unknown item";
-          } else {
-            scene_object o;
-            o.body.position    = r.vector();
-            const fp64 qx      = r.number();
-            const fp64 qy      = r.number();
-            const fp64 qz      = r.number();
-            const fp64 qw      = r.number();
-            o.body.rotation    = quat( qx, qy, qz, qw );
-            o.body.core.type   = shape_type( kind );
-            o.body.core.radius = r.number();
-            o.body.core.params = shape_params{};
-            if( kind == shape_hull || kind == shape_polygon_hull ) {
-              const uint32         id = r.count();
-              const read_hull_res *h  = r.failed == nullptr ? hulls.find( id ) : nullptr;
-              if( r.failed == nullptr && h == nullptr ) {
-                r.failed = "no hull_data or polygon_hull_data line above with this id";
-              } else if( h != nullptr && kind == shape_hull && h->hull == nullptr ) {
-                r.failed = "a hull's id names a polygon_hull_data";
-              } else if( h != nullptr && kind == shape_polygon_hull && h->polygon == nullptr ) {
-                r.failed = "a polygon_hull's id names a hull_data";
-              } else if( h != nullptr ) {
-                if( kind == shape_hull ) {
-                  o.body.core.params.hull.data = h->hull;
-                } else {
-                  o.body.core.params.polygon_hull.data = h->polygon;
-                }
-              }
-            } else {
-              for( uint32 i = 0; i < kind_sizes[kind]; ++i ) {
-                o.body.core.params.values[i] = r.number();
-              }
-              // the derived measures, which the file doesn't hold
-              shape_params &p = o.body.core.params;
-              if( kind == shape_ellipse ) {
-                p.ellipse.mean_width =
-                  helpers::ellipse_mean_width( p.ellipse.radius_x, p.ellipse.radius_z );
-              } else if( kind == shape_ellipsoid ) {
-                const fp64 a = p.ellipsoid.radius_x, b = p.ellipsoid.radius_y;
-                const fp64 c           = p.ellipsoid.radius_z;
-                p.ellipsoid.area       = helpers::ellipsoid_area( a, b, c );
-                p.ellipsoid.mean_width = helpers::ellipsoid_mean_width( a, b, c );
-              }
-            }
-            while( !r.done() && r.failed == nullptr ) {
-              const col::str_slice w = r.word();
-              if( w == col::str_slice( "colour" ) ) {
-                o.colour = r.vector();
-              } else if( w == col::str_slice( "noshadow" ) ) {
-                o.casts_shadow = false;
-              } else if( w == col::str_slice( "see_through" ) ) {
-                o.style = scene_see_through;
-              } else if( w == col::str_slice( "outline_only" ) ) {
-                o.style = scene_outline_only;
-              } else {
-                r.failed = "unknown field on a shape";
-              }
-            }
-            if( r.failed == nullptr ) {
-              f.objects.push( o );
-            }
-          }
+        line_reader r( content );
+        if( versioned ) {
+          read_item( reading, r );
+        } else if( r.word() != "styx-scene" || r.count() != 1 || r.failed != nullptr ) {
+          r.failed = "not a styx scene, version 1 (its first line is styx-scene 1)";
         }
-        if( r.failed == nullptr && !r.done() ) {
-          r.failed = "more fields than the item takes";
+        versioned = true;
+        if( !r.done() ) {
+          r.fail( "more fields than the item takes" );
         }
         if( r.failed != nullptr ) {
           res.error = r.failed;
@@ -55497,9 +55488,9 @@ namespace styx {
       ) {
         const shape_params &p  = to.local.core.params;
         const vec3          at = to.local.position;
-        const fp64 n  = axis == 0 ? plane.normal.x : axis == 1 ? plane.normal.y : plane.normal.z;
-        const fp64 d  = n > 0 ? plane.offset : -plane.offset;
-        vec3       lo = at, hi = at;
+        const fp64          n  = plane.normal( axis );
+        const fp64          d  = n > 0 ? plane.offset : -plane.offset;
+        vec3                lo = at, hi = at;
         switch( to.local.core.type ) {
           case shape_box: {
             lo = at - vec3( p.box.half_x, p.box.half_y, p.box.half_z );
@@ -55514,8 +55505,7 @@ namespace styx {
             hi.y = at.y + p.frustum.top_y;
           } break;
         }
-        const fp64 low  = axis == 0 ? lo.x : axis == 1 ? lo.y : lo.z;
-        const fp64 high = axis == 0 ? hi.x : axis == 1 ? hi.y : hi.z;
+        const fp64 low = lo( axis ), high = hi( axis );
         if( n > 0 ? d >= high - c.on : d <= low + c.on ) {
           return;
         }
@@ -55528,18 +55518,10 @@ namespace styx {
         const quat turn = quat::identity();
         switch( to.local.core.type ) {
           case shape_box: {
-            vec3 middle = at, half( p.box.half_x, p.box.half_y, p.box.half_z );
-            if( axis == 0 ) {
-              middle.x = ( from + up_to ) / 2;
-              half.x   = ( up_to - from ) / 2;
-            } else if( axis == 1 ) {
-              middle.y = ( from + up_to ) / 2;
-              half.y   = ( up_to - from ) / 2;
-            } else {
-              middle.z = ( from + up_to ) / 2;
-              half.z   = ( up_to - from ) / 2;
-            }
-            to.local = make_box( middle, turn, half, c.keep );
+            vec3 middle    = at, half( p.box.half_x, p.box.half_y, p.box.half_z );
+            middle.a[axis] = ( from + up_to ) / 2;
+            half.a[axis]   = ( up_to - from ) / 2;
+            to.local       = make_box( middle, turn, half, c.keep );
           } break;
           case shape_cylinder: {
             to.local = make_cylinder(

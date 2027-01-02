@@ -99,8 +99,8 @@ namespace styx {
       mem::arena_ref arena;
     };
     slot_list no_slots( mem::arena_ref arena );
-    // Makes room for eight more, for a caller that adds some itself.
-    void make_room( slot_list &l );
+    // Makes room for so many more, for a caller that adds some itself.
+    void make_room( slot_list &l, usize more = 8 );
     // Adds the items of a tree whose boxes meet b, in no order.
     void find_in_tree( const box_trees &s, uint32 tree, const axis_boxf &b, slot_list &out );
 
