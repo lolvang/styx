@@ -1,7 +1,5 @@
 #pragma once
 
-#include "helpers/sums.inl"
-
 namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
@@ -133,74 +131,32 @@ namespace styx {
     return vec3f( _mm_div_ps( _mm_set_ps1( o ), v.s ) );
   }
 
-#if defined( VECMATH_HAS_SSE4 )
-  // ( p0 + p1 ) + p2, the scalar version's order. Not ( p0 + p1 ) + ( p2 + p3 ): p2 + p3 turns a
-  // -0 p2 into +0.
+  // ( ax bx + ay by ) + az bz, with VECMATH_HAS_FMA fused as the scalar version is (dot3_ss).
   inline fp32 dot( const vec3f &a, const vec3f &b ) {
-    __m128 p = _mm_mul_ps( a.s, b.s );                 // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ss( p, _mm_movehdup_ps( p ) );  // [ p0+p1 .. .. .. ]
-    s        = _mm_add_ss( s, _mm_movehl_ps( p, p ) ); // [ ( p0+p1 )+p2 .. .. .. ]
-    return _mm_cvtss_f32( s );
+    return _mm_cvtss_f32( helpers::dot3_ss( a.s, b.s ) );
   }
-#else
-  // ( p0 + p1 ) + p2, the scalar version's order.
-  inline fp32 dot( const vec3f &a, const vec3f &b ) {
-    __m128 p = _mm_mul_ps( a.s, b.s ); // [ p0 p1 p2 p3 ]
-    __m128 s = _mm_add_ss( p, _mm_shuffle_ps( p, p, _MM_SHUFFLE( 1, 1, 1, 1 ) ) ); // [ p0+p1 .. ]
-    return _mm_cvtss_f32( _mm_add_ss( s, _mm_movehl_ps( p, p ) ) );                // ( p0+p1 )+p2
-  }
-#endif
 
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
-    __m128 t1     = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
-    __m128 t2     = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
-    __m128 result = _mm_sub_ps(
-      _mm_mul_ps( a.s, t2 ), //[ 0 az*bx ay*bz ax*by ]
-      _mm_mul_ps( b.s, t1 )  //[ 0 bz*ax by*az bx*ay ]
-    );
+    __m128 t1 = _mm_shuffle_ps( a.s, a.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 ax az ay ]
+    __m128 t2 = _mm_shuffle_ps( b.s, b.s, _MM_SHUFFLE( 3, 0, 2, 1 ) ); //[ 0 bx bz by ]
+    // [ 0 az*bx ay*bz ax*by ] - [ 0 bz*ax by*az bx*ay ]
+    __m128 result = helpers::mul_sub_ps( a.s, t2, _mm_mul_ps( b.s, t1 ) );
     return sse::vec3f_no_mask( _mm_shuffle_ps( result, result, _MM_SHUFFLE( 3, 0, 2, 1 ) ) );
   }
 
-#if defined( VECMATH_HAS_SSE4 )
   inline fp32 len( const vec3f &a ) {
-    return _mm_cvtss_f32( _mm_sqrt_ss( _mm_set_ss( dot( a, a ) ) ) );
+    return _mm_cvtss_f32( _mm_sqrt_ss( helpers::dot3_ss( a.s, a.s ) ) );
   }
   inline fp32  len_sqr( const vec3f &a ) { return dot( a, a ); }
   inline vec3f norm( const vec3f &a ) {
-    // dpps puts the sum in every lane, so no broadcast; here it is faster than summing with
-    // shuffles and broadcasting
+#if defined( VECMATH_HAS_SSE4 )
+    // dpps puts the sum in every lane, so no broadcast; here it is faster than dot3_ss with one
     // (simd_paths v2 and avx, clang and MSVC: 1.25 against 1.32 ns).
     return vec3f( _mm_div_ps( a.s, _mm_sqrt_ps( _mm_dp_ps( a.s, a.s, 0xff ) ) ) );
-  }
 #else
-  inline fp32 len( const vec3f &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
-    sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    return _mm_cvtss_f32( _mm_sqrt_ss( sums ) );                         // sqrt(DCBA)
-  }
-  inline fp32 len_sqr( const vec3f &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
-    sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    return _mm_cvtss_f32( sums );                                        // DCBA
-  }
-  inline vec3f norm( const vec3f &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    shuf        = _mm_movehl_ps( shuf, sums );                           // B   A   AB  BA
-    sums        = _mm_add_ss( sums, shuf );                              // ABB BAA ABCD DCBA
-    // sqrt_ss before the broadcast, as in vec4f's norm.
-    __m128 l = _mm_sqrt_ss( sums );                               // sqrt(DCBA) in lane 0
-    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
-    return vec3f( _mm_div_ps( a.s, b ) );
-  }
+    return vec3f( _mm_div_ps( a.s, helpers::sqrt_all_ps( helpers::dot3_ss( a.s, a.s ) ) ) );
 #endif
+  }
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
     return sse::vec3f_no_mask( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );
   }

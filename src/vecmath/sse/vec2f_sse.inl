@@ -1,7 +1,5 @@
 #pragma once
 
-#include "helpers/sums.inl"
-
 namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
@@ -147,37 +145,17 @@ namespace styx {
     return vec2f( _mm_div_ps( _mm_set_ps1( s ), v.s ) );
   }
 
-  // ax bx + ay by, as the scalar version.
+  // ax bx + ay by, with VECMATH_HAS_FMA fused as the scalar version is (dot2_ss).
   inline fp32 dot( const vec2f &a, const vec2f &b ) {
-    __m128 tmp  = _mm_mul_ps( a.s, b.s );
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sums = _mm_add_ps( tmp, shuf );
-    return _mm_cvtss_f32( sums );
+    return _mm_cvtss_f32( helpers::dot2_ss( a.s, b.s ) );
   }
 
   inline fp32 len( const vec2f &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    return _mm_cvtss_f32( _mm_sqrt_ss( sums ) );                         // sqrt(AB)
+    return _mm_cvtss_f32( _mm_sqrt_ss( helpers::dot2_ss( a.s, a.s ) ) );
   }
-
-  inline fp32 len_sqr( const vec2f &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    return _mm_cvtss_f32( sums );                                        // DCBA
-  }
-
+  inline fp32  len_sqr( const vec2f &a ) { return dot( a, a ); }
   inline vec2f norm( const vec2f &a ) {
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    // sqrt_ss before the broadcast, as in vec4f's norm: clang turns a broadcast of sqrt_ps into a
-    // sqrt of all four lanes after the broadcast, which is slower.
-    __m128 l = _mm_sqrt_ss( sums );                               // sqrt(AB) in lane 0
-    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
-    return vec2f( _mm_div_ps( a.s, b ) );
+    return vec2f( _mm_div_ps( a.s, helpers::sqrt_all_ps( helpers::dot2_ss( a.s, a.s ) ) ) );
   }
   inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
     return sse::vec2f_no_mask( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );

@@ -326,8 +326,8 @@ FMA (6-7% faster without).
 | `sincos.inl` | `sin_cos`, shared by every level |
 | `atan2.inl` | `atan2`, shared by every level |
 | `scalar/` | the code with no SIMD, used only with `VECMATH_SCALAR`; one file per type and precision (`vec4_double.inl`, `vec4_float.inl`, ...) |
-| `sse/` | the code with SSE2 as its baseline, SSE4 only behind `VECMATH_HAS_SSE4`; one file per type (`vec4_sse.inl`, `vec4f_sse.inl`) |
-| `avx/` | the code with SSE2, SSE4 and AVX as its baseline, AVX2, FMA and AVX-512 only behind `VECMATH_HAS_...`; one file per type |
+| `sse/` | the code with SSE2 as its baseline, SSE4 only behind `VECMATH_HAS_SSE4`; one file per type (`vec4_sse.inl`, `vec4f_sse.inl`). `quatf` and `vec4f` have no avx file: their sse one, with FMA branches, serves every x86 level |
+| `avx/` | the code with SSE2, SSE4 and AVX as its baseline, AVX2, FMA and AVX-512 only behind `VECMATH_HAS_...`; one file per type, but for `quatf` and `vec4f` |
 | `neon/` | the ARM64 NEON + FMA code (`VECMATH_NEON`), one file per type, and `neon/helpers/` (namespace `styx::neon`) |
 | `helpers/` | internals shared by more than one of those folders, by purpose (lanes, fma, arith, convert, the `sin_cos` polynomial, the alignment check, ...), namespace `styx::helpers` |
 | `sse/helpers/`, `avx/helpers/` | internals of one folder: one file per type plus shared ones, in a namespace per instruction set (`styx::sse`, `styx::avx`, `styx::avx2`, `styx::avx512`) |

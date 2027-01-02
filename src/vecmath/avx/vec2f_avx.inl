@@ -1,6 +1,5 @@
 #pragma once
 
-#include "helpers/dots.inl"
 #include "helpers/keep_ps.inl"
 
 namespace styx {
@@ -138,53 +137,19 @@ namespace styx {
     return avx::vec2f_no_mask( avx::div_keep<2>( _mm_set_ps1( s ), v.s ) );
   }
 
-  // ax bx + ay by, fused with VECMATH_HAS_FMA as the scalar version is.
+  // ax bx + ay by, with VECMATH_HAS_FMA fused as the scalar version is (dot2_ss).
   inline fp32 dot( const vec2f &a, const vec2f &b ) {
-#if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( avx::dot2_ss( a.s, b.s ) );
-#else
-    __m128 tmp  = _mm_mul_ps( a.s, b.s );
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) );
-    __m128 sums = _mm_add_ps( tmp, shuf );
-    return _mm_cvtss_f32( sums );
-#endif
+    return _mm_cvtss_f32( helpers::dot2_ss( a.s, b.s ) );
   }
 
   inline fp32 len( const vec2f &a ) {
-#if defined( VECMATH_HAS_FMA )
-    return _mm_cvtss_f32( _mm_sqrt_ss( avx::dot2_ss( a.s, a.s ) ) );
-#else
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    return _mm_cvtss_f32( _mm_sqrt_ss( sums ) );                         // sqrt(AB)
-#endif
+    return _mm_cvtss_f32( _mm_sqrt_ss( helpers::dot2_ss( a.s, a.s ) ) );
   }
-
-  inline fp32 len_sqr( const vec2f &a ) {
-#if defined( VECMATH_HAS_FMA )
-    return dot( a, a );
-#else
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-    return _mm_cvtss_f32( sums );                                        // DCBA
-#endif
-  }
-
+  inline fp32  len_sqr( const vec2f &a ) { return dot( a, a ); }
   inline vec2f norm( const vec2f &a ) {
-#if defined( VECMATH_HAS_FMA )
-    __m128 sums = avx::dot2_ss( a.s, a.s ); // [ dot( a, a ) .. .. .. ]
-#else
-    __m128 tmp  = _mm_mul_ps( a.s, a.s );                                // A   B   C   D
-    __m128 shuf = _mm_shuffle_ps( tmp, tmp, _MM_SHUFFLE( 2, 3, 0, 1 ) ); // B   A   D   C
-    __m128 sums = _mm_add_ps( tmp, shuf );                               // AB  BA  CD  DC
-#endif
-    // sqrt_ss before the broadcast, as in vec4f's norm: clang turns a broadcast of sqrt_ps into a
-    // sqrt of all four lanes after the broadcast, which is slower.
-    __m128 l = _mm_sqrt_ss( sums );                               // sqrt(AB) in lane 0
-    __m128 b = _mm_shuffle_ps( l, l, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ l l l l ]
-    return avx::vec2f_no_mask( avx::div_keep<2>( a.s, b ) );
+    return avx::vec2f_no_mask(
+      avx::div_keep<2>( a.s, helpers::sqrt_all_ps( helpers::dot2_ss( a.s, a.s ) ) )
+    );
   }
   inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
     return avx::vec2f_no_mask( _mm_min_ps( _mm_max_ps( min.s, a.s ), max.s ) );

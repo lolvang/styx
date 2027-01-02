@@ -225,7 +225,7 @@ namespace cand {
 
   // --- quatf a * b in two ymm -------------------------------------------------------------------
   //
-  // The library's sum ( ro + io ) + ( jo + ko ) (avx/helpers/quatf_avx_helpers.inl), with two
+  // The library's sum ( ro + io ) + ( jo + ko ) (sse/helpers/quatf_sse_helpers.inl), with two
   // of the four products in each ymm, b broadcast to both halves and permuted per half with
   // _mm256_permutevar_ps, then the halves added.
   //   io = ai [ br -bk bj -bi ], jo = aj [ bk br -bi -bj ], ko = ak [ -bj bi br -bk ]

@@ -8,8 +8,8 @@
 namespace styx {
   namespace helpers {
 
-    // a * b + c and a * b - c on four floats: fused with FMA (one rounding), else a product and a
-    // sum (two), as fmadd and fmsub.
+    // a * b + c, a * b - c and c - a * b on four floats: fused with FMA (one rounding), else a
+    // product and a sum (two), as fmadd, fmsub and fnmadd.
     inline __m128 mul_add_ps( __m128 a, __m128 b, __m128 c ) {
 #if defined( VECMATH_HAS_FMA )
       return _mm_fmadd_ps( a, b, c );
@@ -23,6 +23,14 @@ namespace styx {
       return _mm_fmsub_ps( a, b, c );
 #else
       return _mm_sub_ps( _mm_mul_ps( a, b ), c );
+#endif
+    }
+
+    inline __m128 neg_mul_add_ps( __m128 a, __m128 b, __m128 c ) {
+#if defined( VECMATH_HAS_FMA )
+      return _mm_fnmadd_ps( a, b, c );
+#else
+      return _mm_sub_ps( c, _mm_mul_ps( a, b ) );
 #endif
     }
 

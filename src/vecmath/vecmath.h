@@ -281,10 +281,12 @@ namespace styx {
 // Internal helpers used by more than one instruction-set folder (namespace styx::helpers).
 #include "helpers/arith.inl"
 #include "helpers/convert.inl"
+#include "helpers/dots_ps.inl"
 #include "helpers/fma.inl"
 #include "helpers/lanes.inl"
 #include "helpers/mat2_blocks.inl"
 #include "helpers/mat2f_ops.inl"
+#include "helpers/mat3f_ops.inl"
 
 #include "atan2.inl"
 #include "sincos.inl"
@@ -305,25 +307,23 @@ namespace styx {
 #include "vec4f.h"
 
 // Float types: the avx code (with AVX2, FMA and AVX-512 branches) from the avx level; the sse code
-// (with SSE4 and FMA branches) at v1 and v2; the neon code on ARM64; else the scalar code.
+// (with SSE4 branches) at v1 and v2; the neon code on ARM64; else the scalar code. quatf and vec4f
+// fill one SSE register, so their sse code, with FMA branches too, serves every x86 level (a quatf
+// product in two ymm registers has 20-30 % more latency).
 #if defined( VECMATH_HAS_AVX )
 #include "avx/mat2f_avx.inl"
 #include "avx/mat3f_avx.inl"
 #include "avx/mat4f_avx.inl"
-#include "avx/quatf_avx.inl"
 #include "avx/vec2f_avx.inl"
 #include "avx/vec3f_avx.inl"
-#include "avx/vec4f_avx.inl"
 #elif defined( VECMATH_HAS_SSE2 )
 // Each file is included once: the single header generator refuses a second include of a file
 // outside the #if it was first inlined in, since that include would get nothing.
 #include "sse/mat2f_sse.inl"
 #include "sse/mat3f_sse.inl"
 #include "sse/mat4f_sse.inl"
-#include "sse/quatf_sse.inl"
 #include "sse/vec2f_sse.inl"
 #include "sse/vec3f_sse.inl"
-#include "sse/vec4f_sse.inl"
 #elif defined( VECMATH_HAS_NEON )
 #include "neon/helpers/neon_helpers.inl"
 #include "neon/vec2f_neon.inl"
@@ -341,6 +341,11 @@ namespace styx {
 #include "scalar/vec2_float.inl"
 #include "scalar/vec3_float.inl"
 #include "scalar/vec4_float.inl"
+#endif
+
+#if defined( VECMATH_HAS_SSE2 )
+#include "sse/quatf_sse.inl"
+#include "sse/vec4f_sse.inl"
 #endif
 
 // Double types: the avx code (with AVX2 branches from v3) from the avx level; the sse code at v1

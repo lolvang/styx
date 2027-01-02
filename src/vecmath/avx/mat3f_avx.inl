@@ -178,20 +178,13 @@ namespace styx {
   // broadcast from memory, the same shuffles as transposing the products. w is 0 * v.x .., -0 or
   // NaN for negative or infinite elements, so it is cleared to +0.
   inline vec3f operator*( const mat3f &m, const vec3f &v ) {
-    __m128 zero = _mm_setzero_ps();
-    __m128 m01l = _mm_unpacklo_ps( m._r[0].s, m._r[1].s ); // [ m00 m10 m01 m11 ]
-    __m128 m01h = _mm_unpackhi_ps( m._r[0].s, m._r[1].s ); // [ m02 m12 0 0 ]
-    __m128 m2l  = _mm_unpacklo_ps( m._r[2].s, zero );      // [ m20 0 m21 0 ]
-    __m128 m2h  = _mm_unpackhi_ps( m._r[2].s, zero );      // [ m22 0 0 0 ]
-    __m128 c0   = _mm_movelh_ps( m01l, m2l );              // [ m00 m10 m20 0 ]
-    __m128 c1   = _mm_movehl_ps( m2l, m01l );              // [ m01 m11 m21 0 ]
-    __m128 c2   = _mm_movelh_ps( m01h, m2h );              // [ m02 m12 m22 0 ]
-    __m128 x    = _mm_broadcast_ss( &v.a[0] );             // [ v0 v0 v0 v0 ]
-    __m128 y    = _mm_broadcast_ss( &v.a[1] );             // [ v1 v1 v1 v1 ]
-    __m128 z    = _mm_broadcast_ss( &v.a[2] );             // [ v2 v2 v2 v2 ]
-    __m128 sum  = _mm_fmadd_ps( c0, x, _mm_mul_ps( c1, y ) );
-    sum         = _mm_fmadd_ps( c2, z, sum );
-    __m128 mask = helpers::mask_xyz_ps();
+    helpers::rows3_ps c   = helpers::transpose3_ps( m._r[0].s, m._r[1].s, m._r[2].s );
+    __m128            x   = _mm_broadcast_ss( &v.a[0] ); // [ v0 v0 v0 v0 ]
+    __m128            y   = _mm_broadcast_ss( &v.a[1] ); // [ v1 v1 v1 v1 ]
+    __m128            z   = _mm_broadcast_ss( &v.a[2] ); // [ v2 v2 v2 v2 ]
+    __m128            sum = _mm_fmadd_ps( c.r0, x, _mm_mul_ps( c.r1, y ) );
+    sum                   = _mm_fmadd_ps( c.r2, z, sum );
+    __m128 mask           = helpers::mask_xyz_ps();
     vec3f  r;
     r.s = _mm_and_ps( sum, mask ); // w = +0
     return r;
@@ -202,19 +195,11 @@ namespace styx {
   // ( pix + piy ) + piz as in the scalar version, and w is 0. No horizontal sums.
   // Lanes below: pi = m[i] * v = [ pix piy piz 0 ].
   inline vec3f operator*( const mat3f &m, const vec3f &v ) {
-    __m128 zero = _mm_setzero_ps();
-    __m128 p0   = _mm_mul_ps( m._r[0].s, v.s ); // [ p0x p0y p0z 0 ]
-    __m128 p1   = _mm_mul_ps( m._r[1].s, v.s ); // [ p1x p1y p1z 0 ]
-    __m128 p2   = _mm_mul_ps( m._r[2].s, v.s ); // [ p2x p2y p2z 0 ]
-    __m128 p01l = _mm_unpacklo_ps( p0, p1 );    // [ p0x p1x p0y p1y ]
-    __m128 p01h = _mm_unpackhi_ps( p0, p1 );    // [ p0z p1z 0 0 ]
-    __m128 p2l  = _mm_unpacklo_ps( p2, zero );  // [ p2x 0 p2y 0 ]
-    __m128 p2h  = _mm_unpackhi_ps( p2, zero );  // [ p2z 0 0 0 ]
-    __m128 x    = _mm_movelh_ps( p01l, p2l );   // [ p0x p1x p2x 0 ]
-    __m128 y    = _mm_movehl_ps( p2l, p01l );   // [ p0y p1y p2y 0 ]
-    __m128 z    = _mm_movelh_ps( p01h, p2h );   // [ p0z p1z p2z 0 ]
-    vec3f  r;
-    r.s = _mm_add_ps( _mm_add_ps( x, y ), z ); // ( x + y ) + z
+    helpers::rows3_ps t = helpers::transpose3_ps(
+      _mm_mul_ps( m._r[0].s, v.s ), _mm_mul_ps( m._r[1].s, v.s ), _mm_mul_ps( m._r[2].s, v.s )
+    );
+    vec3f r;
+    r.s = _mm_add_ps( _mm_add_ps( t.r0, t.r1 ), t.r2 ); // ( pix + piy ) + piz
     return r;
   }
 #endif
@@ -240,17 +225,9 @@ namespace styx {
     return avx::m3f_result( avx::m3f_regs_z( _mm512_permutexvar_ps( idx, avx::m3f_load( m ).z ) ) );
   }
 #else
-  // The rows with a zero fourth row, transposed as a 4x4.
   inline mat3f transpose( const mat3f &m ) {
-    __m128 zero = _mm_setzero_ps();
-    __m128 m01l = _mm_unpacklo_ps( m._r[0].s, m._r[1].s ); // [ m00 m10 m01 m11 ]
-    __m128 m01h = _mm_unpackhi_ps( m._r[0].s, m._r[1].s ); // [ m02 m12 0 0 ]
-    __m128 m2l  = _mm_unpacklo_ps( m._r[2].s, zero );      // [ m20 0 m21 0 ]
-    __m128 m2h  = _mm_unpackhi_ps( m._r[2].s, zero );      // [ m22 0 0 0 ]
-    __m128 t0   = _mm_movelh_ps( m01l, m2l );              // [ m00 m10 m20 0 ]
-    __m128 t1   = _mm_movehl_ps( m2l, m01l );              // [ m01 m11 m21 0 ]
-    __m128 t2   = _mm_movelh_ps( m01h, m2h );              // [ m02 m12 m22 0 ]
-    return avx::m3f_result( avx::m3f_from_rows( t0, t1 ), t2 );
+    helpers::rows3_ps t = helpers::transpose3_ps( m._r[0].s, m._r[1].s, m._r[2].s );
+    return avx::m3f_result( avx::m3f_from_rows( t.r0, t.r1 ), t.r2 );
   }
 #endif
 
@@ -343,38 +320,21 @@ namespace styx {
     __m128 r1_rot2 = _mm_shuffle_ps( r1, r1, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ m12 m10 m11 0 ]
     __m128 r2_rot2 = _mm_shuffle_ps( r2, r2, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // [ m22 m20 m21 0 ]
 
-#if defined( VECMATH_HAS_FMA )
-    __m128 d0 = _mm_fmsub_ps( r1_rot2, r2, _mm_mul_ps( r1, r2_rot2 ) );
-    __m128 d1 = _mm_fmsub_ps( r2_rot2, r0, _mm_mul_ps( r2, r0_rot2 ) );
-    __m128 d2 = _mm_fmsub_ps( r0_rot2, r1, _mm_mul_ps( r0, r1_rot2 ) );
-#else
-    __m128 d0 = _mm_sub_ps( _mm_mul_ps( r1_rot2, r2 ), _mm_mul_ps( r1, r2_rot2 ) );
-    __m128 d1 = _mm_sub_ps( _mm_mul_ps( r2_rot2, r0 ), _mm_mul_ps( r2, r0_rot2 ) );
-    __m128 d2 = _mm_sub_ps( _mm_mul_ps( r0_rot2, r1 ), _mm_mul_ps( r0, r1_rot2 ) );
-#endif
+    __m128 d0 = helpers::mul_sub_ps( r1_rot2, r2, _mm_mul_ps( r1, r2_rot2 ) );
+    __m128 d1 = helpers::mul_sub_ps( r2_rot2, r0, _mm_mul_ps( r2, r0_rot2 ) );
+    __m128 d2 = helpers::mul_sub_ps( r0_rot2, r1, _mm_mul_ps( r0, r1_rot2 ) );
     __m128 c0 = _mm_shuffle_ps( d0, d0, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r1, r2 )
     __m128 c1 = _mm_shuffle_ps( d1, d1, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r2, r0 )
     __m128 c2 = _mm_shuffle_ps( d2, d2, _MM_SHUFFLE( 3, 1, 0, 2 ) ); // cross( r0, r1 )
 
-#if defined( VECMATH_HAS_FMA )
-    __m128 q01 = _mm_fmadd_ps( c0, r0, _mm_mul_ps( c1, r1 ) );
-#else
-    __m128 q01 = _mm_add_ps( _mm_mul_ps( c0, r0 ), _mm_mul_ps( c1, r1 ) );
-#endif
+    __m128 q01 = helpers::mul_add_ps( c0, r0, _mm_mul_ps( c1, r1 ) );
     __m128 q   = _mm_add_ps( q01, _mm_mul_ps( c2, r2 ) );           // [ det .. .. .. ]
     __m128 det = _mm_shuffle_ps( q, q, _MM_SHUFFLE( 0, 0, 0, 0 ) ); // [ det det det det ]
     det        = _mm_blend_ps( det, _mm_set1_ps( 1.f ), 0x8 );      // [ det det det 1 ]
 
-    __m128 zero = _mm_setzero_ps();
-    __m128 c01l = _mm_unpacklo_ps( c0, c1 );   // [ a00 a01 a10 a11 ]
-    __m128 c01h = _mm_unpackhi_ps( c0, c1 );   // [ a20 a21 .. .. ]
-    __m128 c2l  = _mm_unpacklo_ps( c2, zero ); // [ a02 0 a12 0 ]
-    __m128 c2h  = _mm_unpackhi_ps( c2, zero ); // [ a22 0 .. 0 ]
-    __m128 a0   = _mm_movelh_ps( c01l, c2l );  // [ a00 a01 a02 0 ]
-    __m128 a1   = _mm_movehl_ps( c2l, c01l );  // [ a10 a11 a12 0 ]
-    __m128 a2   = _mm_movelh_ps( c01h, c2h );  // [ a20 a21 a22 0 ]
-    __m256 i01  = _mm256_div_ps( avx::m3f_from_rows( a0, a1 ), avx::m3f_from_rows( det, det ) );
-    return avx::m3f_result( i01, _mm_div_ps( a2, det ) );
+    helpers::rows3_ps a = helpers::transpose3_ps( c0, c1, c2 );
+    __m256 i01 = _mm256_div_ps( avx::m3f_from_rows( a.r0, a.r1 ), avx::m3f_from_rows( det, det ) );
+    return avx::m3f_result( i01, _mm_div_ps( a.r2, det ) );
   }
 #endif
 
