@@ -34,10 +34,21 @@ namespace styx {
       }
 
       inline contact_set no_contacts( mem::arena_ref arena ) {
-        return contact_set{ nullptr, nullptr, nullptr, nullptr,
-                            nullptr, nullptr, nullptr, col::scan_array<contact_hit>( arena ),
-                            0,       0,       0,       arena,
-                            0 };
+        return contact_set{
+          nullptr, // keys
+          nullptr, // manifolds
+          nullptr, // histories
+          nullptr, // anchors
+          nullptr, // impulses
+          nullptr, // blows
+          nullptr, // sleeps
+          col::scan_array<contact_hit>( arena ),
+          0, // count
+          0, // room
+          0, // bytes
+          arena,
+          0 // reach
+        };
       }
 
       // Holds a contact of bodies that rest, which no search has set aside yet. Its place.

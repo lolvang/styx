@@ -27,30 +27,30 @@ namespace styx {
       uint32 *frozen      = memory.push_array<uint32>( bodies );
       return world{
         body_slots,
-        0,
+        0, // body_count
         bodies,
         joint_slots,
-        0,
+        0, // joint_count
         joints,
-        vec3( 0, -10, 0 ),
-        1,
+        vec3( 0, -10, 0 ), // gravity
+        1,                 // restitution_threshold
         free_bodies,
-        0,
+        0, // free_body_count
         free_joints,
-        0,
+        0, // free_joint_count
         helpers::no_contacts( contacts_a ),
         helpers::no_contacts( contacts_b ),
         resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
         active,
-        0,
+        0, // searches
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
-        0,
+        0, // gentle_speed
         helpers::make_broad_phase( bodies, o, memory ),
         geometric::axis_box{
           { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded }
         },
         frozen_slots{ frozen, 0 },
-        vec3( 0, 0, 0 )
+        vec3( 0, 0, 0 ) // shifted
       };
     }
 

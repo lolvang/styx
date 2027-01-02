@@ -57219,10 +57219,21 @@ namespace styx {
       }
 
       inline contact_set no_contacts( mem::arena_ref arena ) {
-        return contact_set{ nullptr, nullptr, nullptr, nullptr,
-                            nullptr, nullptr, nullptr, col::scan_array<contact_hit>( arena ),
-                            0,       0,       0,       arena,
-                            0 };
+        return contact_set{
+          nullptr, // keys
+          nullptr, // manifolds
+          nullptr, // histories
+          nullptr, // anchors
+          nullptr, // impulses
+          nullptr, // blows
+          nullptr, // sleeps
+          col::scan_array<contact_hit>( arena ),
+          0, // count
+          0, // room
+          0, // bytes
+          arena,
+          0 // reach
+        };
       }
 
       // Holds a contact of bodies that rest, which no search has set aside yet. Its place.
@@ -57596,30 +57607,30 @@ namespace styx {
       uint32 *frozen      = memory.push_array<uint32>( bodies );
       return world{
         body_slots,
-        0,
+        0, // body_count
         bodies,
         joint_slots,
-        0,
+        0, // joint_count
         joints,
-        vec3( 0, -10, 0 ),
-        1,
+        vec3( 0, -10, 0 ), // gravity
+        1,                 // restitution_threshold
         free_bodies,
-        0,
+        0, // free_body_count
         free_joints,
-        0,
+        0, // free_joint_count
         helpers::no_contacts( contacts_a ),
         helpers::no_contacts( contacts_b ),
         resting_set{ nullptr, 0, 0, no_contact, no_contact, first_resting, resting },
         active,
-        0,
+        0, // searches
         col::fixed_unstable_map<uint64, uint32>( memory, joints ),
-        0,
+        0, // gentle_speed
         helpers::make_broad_phase( bodies, o, memory ),
         geometric::axis_box{
           { -unbounded, -unbounded, -unbounded }, { unbounded, unbounded, unbounded }
         },
         frozen_slots{ frozen, 0 },
-        vec3( 0, 0, 0 )
+        vec3( 0, 0, 0 ) // shifted
       };
     }
 
@@ -65788,8 +65799,8 @@ namespace styx {
       return avbd_state{
         bodies,
         joints,
-        0,
-        0,
+        0, // search
+        0, // step
         avbd_contact_set{ nullptr, 0, contacts_a },
         avbd_contact_set{ nullptr, 0, contacts_b },
         avbd_contact_set{ nullptr, 0, resting }
@@ -69219,13 +69230,13 @@ namespace styx {
       mem::arena_ref memory
     ) {
       body_load l{
-        storing_damaged,
-        0,
-        0,
-        0,
-        nullptr,
+        storing_damaged, // status
+        0,               // bodies
+        0,               // joints
+        0,               // loaded
+        nullptr,         // ids
         bytes,
-        helpers::header_size,
+        helpers::header_size, // at
         { { nullptr, 0 } },
         { vec3( 0, 0, 0 ), { 0, 0, 0 } }
       };

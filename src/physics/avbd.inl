@@ -40,8 +40,8 @@ namespace styx {
       return avbd_state{
         bodies,
         joints,
-        0,
-        0,
+        0, // search
+        0, // step
         avbd_contact_set{ nullptr, 0, contacts_a },
         avbd_contact_set{ nullptr, 0, contacts_b },
         avbd_contact_set{ nullptr, 0, resting }

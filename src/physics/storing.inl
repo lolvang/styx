@@ -58,13 +58,13 @@ namespace styx {
       mem::arena_ref memory
     ) {
       body_load l{
-        storing_damaged,
-        0,
-        0,
-        0,
-        nullptr,
+        storing_damaged, // status
+        0,               // bodies
+        0,               // joints
+        0,               // loaded
+        nullptr,         // ids
         bytes,
-        helpers::header_size,
+        helpers::header_size, // at
         { { nullptr, 0 } },
         { vec3( 0, 0, 0 ), { 0, 0, 0 } }
       };
