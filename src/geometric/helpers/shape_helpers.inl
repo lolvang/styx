@@ -1193,139 +1193,183 @@ namespace styx {
         body_moments solid, surface; // the core's alone; the surface's volume is its area
       };
 
+      // The second moments of a ball round the origin, whose radius to the fifth is r5.
+      inline void add_ball( body_moments &m, fp64 r5 ) {
+        add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
+        add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
+        add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
+      }
+
+      // A triangle of area `size` (corners 3, pairs 12), or the tetrahedron from the origin to it
+      // of volume `size` (4 and 20).
+      STYX_FORCE_INLINE void add_simplex(
+        body_moments &m, const vec3 &p0, const vec3 &p1, const vec3 &p2, fp64 size, fp64 corners,
+        fp64 pairs, bool inertia
+      ) {
+        const vec3 s = p0 + p1 + p2;
+        m.volume += size;
+        m.first = m.first + s * ( size / corners );
+        if( inertia ) {
+          add_outer( m, p0, p0, size / pairs );
+          add_outer( m, p1, p1, size / pairs );
+          add_outer( m, p2, p2, size / pairs );
+          add_outer( m, s, s, size / pairs );
+        }
+      }
+
+      // What hull_moments goes through: the hull's arrays, each corner's twin and face.
+      struct moment_hull {
+        const fp64   *x, *y, *z;
+        const uint32 *face_first;
+        const uint32 *corners;
+        const fp64   *nx, *ny, *nz;
+        const uint32 *twin;
+        const uint32 *face;
+
+        vec3 vertex( uint32 v ) const { return vec3( x[v], y[v], z[v] ); }
+        vec3 normal( uint32 f ) const { return vec3( nx[f], ny[f], nz[f] ); }
+      };
+
+      // And its sums: the body's moments, per vertex the cone that is left of the sphere round it
+      // (its angle and its integral of u), and the edges' lengths times their angles.
+      struct moment_sums {
+        body_moments m;
+        fp64        *cone;
+        fp64         edges;
+        fp64         r;
+        bool         inertia;
+      };
+
+      // The prism of height r on a face, whose polygon has the moments `poly`.
+      STYX_FORCE_INLINE void hull_add_prism(
+        body_moments &m, const body_moments &poly, const vec3 &n, fp64 r, bool inertia
+      ) {
+        m.volume += r * poly.volume;
+        m.first = m.first + poly.first * r + n * ( r * r / 2 * poly.volume );
+        if( inertia ) {
+          m.xx += r * poly.xx, m.yy += r * poly.yy, m.zz += r * poly.zz;
+          m.xy += r * poly.xy, m.yz += r * poly.yz, m.zx += r * poly.zx;
+          add_outer( m, poly.first, n, r * r );
+          add_outer( m, n, n, r * r * r / 3 * poly.volume );
+        }
+      }
+
+      // Takes face f's angles from its corners' cones, and adds the wedges on its edges, each in
+      // the face that has the lower of its two corners.
+      STYX_FORCE_INLINE void hull_add_edges( moment_sums &w, const moment_hull &h, uint32 f ) {
+        const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        const vec3   n = h.normal( f );
+        for( uint32 k = b; k < e; ++k ) {
+          const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
+          const vec3   pu = h.vertex( u ), pv = h.vertex( v );
+          const vec3   s1 = pv - pu, s0 = h.vertex( h.corners[k > b ? k - 1 : e - 1] ) - pu;
+          w.cone[4 * u] -= styx::atan2( len( cross( s0, s1 ) ), dot( s0, s1 ) );
+          if( h.twin[k] == qh_none || h.twin[k] < k ) {
+            continue;
+          }
+          const vec3 ng = h.normal( h.face[h.twin[k]] );
+          const fp64 l  = len( s1 );
+          if( l <= 0 ) {
+            continue;
+          }
+          const vec3 c = cross( s1 / l, n ); // out of face f across the edge
+          // the normals have length 1, so their dot products are the angle's sine and cosine
+          const fp64 sn = std::fabs( dot( ng, c ) ), cs = dot( ng, n );
+          const fp64 phi = styx::atan2( sn, cs ); // 0 to pi
+          w.edges += l * phi;
+          hull_add_wedge( w.m, w.cone, u, v, pu, pv, l, n, c, phi, sn, cs, w.r, w.inertia );
+        }
+      }
+
+      // A segment's whole cylinder, written as two half turns.
+      inline void hull_add_cylinder( moment_sums &w, const vec3 &a, const vec3 &b ) {
+        const vec3 e    = b - a;
+        const vec3 side = std::fabs( e.x ) < std::fabs( e.y ) ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+        const vec3 n    = norm( cross( e, side ) );
+        const vec3 c    = norm( cross( e, n ) );
+        const fp64 l    = len( e );
+        hull_add_wedge( w.m, w.cone, 0, 1, a, b, l, n, c, pi, 0, -1, w.r, w.inertia );
+        hull_add_wedge( w.m, w.cone, 0, 1, a, b, l, -n, -c, pi, 0, -1, w.r, w.inertia );
+      }
+
+      // The corners' ball sectors.
+      inline void hull_add_sectors( moment_sums &w, const moment_hull &h, uint32 vertices ) {
+        const fp64 r3 = w.r * w.r * w.r, r4 = r3 * w.r, r5 = r4 * w.r;
+        for( uint32 v = 0; v < vertices; ++v ) {
+          const vec3 p     = h.vertex( v );
+          const fp64 omega = w.cone[4 * v];
+          const vec3 u( w.cone[4 * v + 1], w.cone[4 * v + 2], w.cone[4 * v + 3] );
+          w.m.volume += omega * r3 / 3;
+          w.m.first = w.m.first + p * ( omega * r3 / 3 ) + u * ( r4 / 4 );
+          if( w.inertia ) {
+            add_outer( w.m, p, p, omega * r3 / 3 );
+            add_outer( w.m, p, u, r4 / 2 );
+          }
+        }
+        if( w.inertia ) {
+          add_ball( w.m, r5 );
+        }
+      }
+
       inline hull_moments_res hull_moments(
         const fp64 *x, const fp64 *y, const fp64 *z, uint32 vertices, const uint32 *face_first,
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         uint32 dimension, fp64 r, bool inertia, mem::arena_ref scratch
       ) {
         hull_moments_res res = { no_moments(), 0, no_moments(), no_moments() };
-        body_moments    &m   = res.moments;
         if( vertices == 0 ) {
           return res;
         }
-        const fp64 r3 = r * r * r, r4 = r3 * r, r5 = r4 * r;
+        moment_hull h = { x, y, z, face_first, corners, nx, ny, nz, nullptr, nullptr };
         if( dimension == 0 ) { // a ball round the point
-          const vec3 p( x[0], y[0], z[0] );
-          m.volume = 4 * pi / 3 * r3;
-          m.first  = p * m.volume;
+          const vec3    p  = h.vertex( 0 );
+          const fp64    r3 = r * r * r;
+          body_moments &m  = res.moments;
+          m.volume         = 4 * pi / 3 * r3;
+          m.first          = p * m.volume;
           add_outer( m, p, p, m.volume );
-          add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
+          add_ball( m, r3 * r * r );
           return res;
         }
         const usize mark = scratch.pos();
-        fp64       *cone = scratch.push_array_zeroed<fp64>( 4 * usize( vertices ) ); // angle, u
+        fp64       *cone = scratch.push_array_zeroed<fp64>( 4 * usize( vertices ) );
         for( uint32 v = 0; v < vertices; ++v ) {
           cone[4 * v] = 2 * pi;
         }
-        if( dimension == 1 ) { // a segment: a whole cylinder, written as two half turns
-          const vec3 a( x[0], y[0], z[0] ), b( x[1], y[1], z[1] );
-          const vec3 e = b - a;
-          vec3       n = cross( e, std::fabs( e.x ) < std::fabs( e.y ) ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 ) );
-          n            = norm( n );
-          const vec3 c = norm( cross( e, n ) );
-          const fp64 l = len( e );
-          hull_add_wedge( m, cone, 0, 1, a, b, l, n, c, pi, 0, -1, r, inertia );
-          hull_add_wedge( m, cone, 0, 1, a, b, l, -n, -c, pi, 0, -1, r, inertia );
-          res.mean_width = len( e ) / 2;
+        moment_sums w = { no_moments(), cone, 0, r, inertia };
+        if( dimension == 1 ) {
+          hull_add_cylinder( w, h.vertex( 0 ), h.vertex( 1 ) );
+          res.mean_width = len( h.vertex( 1 ) - h.vertex( 0 ) ) / 2;
         } else {
-          const uint32 *twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
-          uint32       *face = scratch.push_array<uint32>( face_first[faces] );
+          uint32 *face = scratch.push_array<uint32>( face_first[faces] );
           for( uint32 f = 0; f < faces; ++f ) {
             for( uint32 k = face_first[f]; k < face_first[f + 1]; ++k ) {
               face[k] = f;
             }
           }
-          fp64 edge_sum = 0;
+          h.twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
+          h.face = face;
           for( uint32 f = 0; f < faces; ++f ) {
-            const uint32 b = face_first[f], e = face_first[f + 1];
-            const vec3   n( nx[f], ny[f], nz[f] );
-            const vec3   p0( x[corners[b]], y[corners[b]], z[corners[b]] );
-            // the face's polygon: area, first and second moments, by a fan of triangles
-            fp64         area = 0;
-            body_moments poly = no_moments();
-            for( uint32 k = b + 1; k + 1 < e; ++k ) {
-              const vec3 p1( x[corners[k]], y[corners[k]], z[corners[k]] );
-              const vec3 p2( x[corners[k + 1]], y[corners[k + 1]], z[corners[k + 1]] );
-              const fp64 t = dot( cross( p1 - p0, p2 - p0 ), n ) / 2;
-              const vec3 s = p0 + p1 + p2;
-              area += t;
-              poly.first = poly.first + s * ( t / 3 );
-              if( inertia ) {
-                add_outer( poly, p0, p0, t / 12 );
-                add_outer( poly, p1, p1, t / 12 );
-                add_outer( poly, p2, p2, t / 12 );
-                add_outer( poly, s, s, t / 12 );
-              }
+            const vec3   n = h.normal( f ), p0 = h.vertex( corners[face_first[f]] );
+            body_moments poly = no_moments(); // the face's, by a fan of triangles
+            for( uint32 k = face_first[f] + 1; k + 1 < face_first[f + 1]; ++k ) {
+              const vec3 p1 = h.vertex( corners[k] ), p2 = h.vertex( corners[k + 1] );
+              const fp64 area = dot( cross( p1 - p0, p2 - p0 ), n ) / 2;
+              add_simplex( poly, p0, p1, p2, area, 3, 12, inertia );
               if( dimension == 3 ) { // the core's tetrahedron from the origin
-                const fp64    v = dot( p0, cross( p1, p2 ) ) / 6;
-                body_moments &c = res.solid;
-                c.volume += v;
-                c.first = c.first + s * ( v / 4 );
-                if( inertia ) {
-                  add_outer( c, p0, p0, v / 20 );
-                  add_outer( c, p1, p1, v / 20 );
-                  add_outer( c, p2, p2, v / 20 );
-                  add_outer( c, s, s, v / 20 );
-                }
+                const fp64 volume = dot( p0, cross( p1, p2 ) ) / 6;
+                add_simplex( res.solid, p0, p1, p2, volume, 4, 20, inertia );
               }
             }
-            poly.volume = area;
             add_moments( res.surface, poly );
-            // the prism on the face
-            m.volume += r * area;
-            m.first = m.first + poly.first * r + n * ( r * r / 2 * area );
-            if( inertia ) {
-              m.xx += r * poly.xx, m.yy += r * poly.yy, m.zz += r * poly.zz;
-              m.xy += r * poly.xy, m.yz += r * poly.yz, m.zx += r * poly.zx;
-              add_outer( m, poly.first, n, r * r );
-              add_outer( m, n, n, r3 / 3 * area );
-            }
-            for( uint32 k = b; k < e; ++k ) {
-              const uint32 u = corners[k], v = corners[k + 1 < e ? k + 1 : b];
-              const uint32 w = corners[k > b ? k - 1 : e - 1];
-              const vec3   pu( x[u], y[u], z[u] ), pv( x[v], y[v], z[v] ), pw( x[w], y[w], z[w] );
-              // the face's angle at u, taken from u's cone
-              const vec3 s1 = pv - pu, s0 = pw - pu;
-              cone[4 * u] -= styx::atan2( len( cross( s0, s1 ) ), dot( s0, s1 ) );
-              if( twin[k] == qh_none || twin[k] < k ) {
-                continue;
-              }
-              const uint32 g = face[twin[k]];
-              const vec3   ng( nx[g], ny[g], nz[g] );
-              const fp64   l = len( s1 );
-              if( l <= 0 ) {
-                continue;
-              }
-              const vec3 c   = cross( s1 / l, n ); // out of face f across the edge
-              // the normals have length 1, so their dot products are the angle's sine and cosine
-              const fp64 sn = std::fabs( dot( ng, c ) ), cs = dot( ng, n );
-              const fp64 phi = styx::atan2( sn, cs ); // 0 to pi
-              edge_sum += l * phi;
-              hull_add_wedge( m, cone, u, v, pu, pv, l, n, c, phi, sn, cs, r, inertia );
-            }
+            hull_add_prism( w.m, poly, n, r, inertia );
+            hull_add_edges( w, h, f );
           }
-          res.mean_width = edge_sum / ( 4 * pi );
+          res.mean_width = w.edges / ( 4 * pi );
         }
-        add_moments( m, res.solid );
-        // the corners' ball sectors
-        for( uint32 v = 0; v < vertices; ++v ) {
-          const vec3 p( x[v], y[v], z[v] );
-          const fp64 omega = cone[4 * v];
-          const vec3 u( cone[4 * v + 1], cone[4 * v + 2], cone[4 * v + 3] );
-          m.volume += omega * r3 / 3;
-          m.first = m.first + p * ( omega * r3 / 3 ) + u * ( r4 / 4 );
-          if( inertia ) {
-            add_outer( m, p, p, omega * r3 / 3 );
-            add_outer( m, p, u, r4 / 2 );
-          }
-        }
-        if( inertia ) {
-          add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
-        }
+        add_moments( w.m, res.solid );
+        hull_add_sectors( w, h, vertices );
+        res.moments = w.m;
         scratch.pop( scratch.pos() - mark );
         return res;
       }

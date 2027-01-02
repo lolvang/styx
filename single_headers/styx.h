@@ -31928,139 +31928,183 @@ namespace styx {
         body_moments solid, surface; // the core's alone; the surface's volume is its area
       };
 
+      // The second moments of a ball round the origin, whose radius to the fifth is r5.
+      inline void add_ball( body_moments &m, fp64 r5 ) {
+        add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
+        add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
+        add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
+      }
+
+      // A triangle of area `size` (corners 3, pairs 12), or the tetrahedron from the origin to it
+      // of volume `size` (4 and 20).
+      STYX_FORCE_INLINE void add_simplex(
+        body_moments &m, const vec3 &p0, const vec3 &p1, const vec3 &p2, fp64 size, fp64 corners,
+        fp64 pairs, bool inertia
+      ) {
+        const vec3 s = p0 + p1 + p2;
+        m.volume += size;
+        m.first = m.first + s * ( size / corners );
+        if( inertia ) {
+          add_outer( m, p0, p0, size / pairs );
+          add_outer( m, p1, p1, size / pairs );
+          add_outer( m, p2, p2, size / pairs );
+          add_outer( m, s, s, size / pairs );
+        }
+      }
+
+      // What hull_moments goes through: the hull's arrays, each corner's twin and face.
+      struct moment_hull {
+        const fp64   *x, *y, *z;
+        const uint32 *face_first;
+        const uint32 *corners;
+        const fp64   *nx, *ny, *nz;
+        const uint32 *twin;
+        const uint32 *face;
+
+        vec3 vertex( uint32 v ) const { return vec3( x[v], y[v], z[v] ); }
+        vec3 normal( uint32 f ) const { return vec3( nx[f], ny[f], nz[f] ); }
+      };
+
+      // And its sums: the body's moments, per vertex the cone that is left of the sphere round it
+      // (its angle and its integral of u), and the edges' lengths times their angles.
+      struct moment_sums {
+        body_moments m;
+        fp64        *cone;
+        fp64         edges;
+        fp64         r;
+        bool         inertia;
+      };
+
+      // The prism of height r on a face, whose polygon has the moments `poly`.
+      STYX_FORCE_INLINE void hull_add_prism(
+        body_moments &m, const body_moments &poly, const vec3 &n, fp64 r, bool inertia
+      ) {
+        m.volume += r * poly.volume;
+        m.first = m.first + poly.first * r + n * ( r * r / 2 * poly.volume );
+        if( inertia ) {
+          m.xx += r * poly.xx, m.yy += r * poly.yy, m.zz += r * poly.zz;
+          m.xy += r * poly.xy, m.yz += r * poly.yz, m.zx += r * poly.zx;
+          add_outer( m, poly.first, n, r * r );
+          add_outer( m, n, n, r * r * r / 3 * poly.volume );
+        }
+      }
+
+      // Takes face f's angles from its corners' cones, and adds the wedges on its edges, each in
+      // the face that has the lower of its two corners.
+      STYX_FORCE_INLINE void hull_add_edges( moment_sums &w, const moment_hull &h, uint32 f ) {
+        const uint32 b = h.face_first[f], e = h.face_first[f + 1];
+        const vec3   n = h.normal( f );
+        for( uint32 k = b; k < e; ++k ) {
+          const uint32 u = h.corners[k], v = h.corners[k + 1 < e ? k + 1 : b];
+          const vec3   pu = h.vertex( u ), pv = h.vertex( v );
+          const vec3   s1 = pv - pu, s0 = h.vertex( h.corners[k > b ? k - 1 : e - 1] ) - pu;
+          w.cone[4 * u] -= styx::atan2( len( cross( s0, s1 ) ), dot( s0, s1 ) );
+          if( h.twin[k] == qh_none || h.twin[k] < k ) {
+            continue;
+          }
+          const vec3 ng = h.normal( h.face[h.twin[k]] );
+          const fp64 l  = len( s1 );
+          if( l <= 0 ) {
+            continue;
+          }
+          const vec3 c = cross( s1 / l, n ); // out of face f across the edge
+          // the normals have length 1, so their dot products are the angle's sine and cosine
+          const fp64 sn = std::fabs( dot( ng, c ) ), cs = dot( ng, n );
+          const fp64 phi = styx::atan2( sn, cs ); // 0 to pi
+          w.edges += l * phi;
+          hull_add_wedge( w.m, w.cone, u, v, pu, pv, l, n, c, phi, sn, cs, w.r, w.inertia );
+        }
+      }
+
+      // A segment's whole cylinder, written as two half turns.
+      inline void hull_add_cylinder( moment_sums &w, const vec3 &a, const vec3 &b ) {
+        const vec3 e    = b - a;
+        const vec3 side = std::fabs( e.x ) < std::fabs( e.y ) ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 );
+        const vec3 n    = norm( cross( e, side ) );
+        const vec3 c    = norm( cross( e, n ) );
+        const fp64 l    = len( e );
+        hull_add_wedge( w.m, w.cone, 0, 1, a, b, l, n, c, pi, 0, -1, w.r, w.inertia );
+        hull_add_wedge( w.m, w.cone, 0, 1, a, b, l, -n, -c, pi, 0, -1, w.r, w.inertia );
+      }
+
+      // The corners' ball sectors.
+      inline void hull_add_sectors( moment_sums &w, const moment_hull &h, uint32 vertices ) {
+        const fp64 r3 = w.r * w.r * w.r, r4 = r3 * w.r, r5 = r4 * w.r;
+        for( uint32 v = 0; v < vertices; ++v ) {
+          const vec3 p     = h.vertex( v );
+          const fp64 omega = w.cone[4 * v];
+          const vec3 u( w.cone[4 * v + 1], w.cone[4 * v + 2], w.cone[4 * v + 3] );
+          w.m.volume += omega * r3 / 3;
+          w.m.first = w.m.first + p * ( omega * r3 / 3 ) + u * ( r4 / 4 );
+          if( w.inertia ) {
+            add_outer( w.m, p, p, omega * r3 / 3 );
+            add_outer( w.m, p, u, r4 / 2 );
+          }
+        }
+        if( w.inertia ) {
+          add_ball( w.m, r5 );
+        }
+      }
+
       inline hull_moments_res hull_moments(
         const fp64 *x, const fp64 *y, const fp64 *z, uint32 vertices, const uint32 *face_first,
         const uint32 *corners, uint32 faces, const fp64 *nx, const fp64 *ny, const fp64 *nz,
         uint32 dimension, fp64 r, bool inertia, mem::arena_ref scratch
       ) {
         hull_moments_res res = { no_moments(), 0, no_moments(), no_moments() };
-        body_moments    &m   = res.moments;
         if( vertices == 0 ) {
           return res;
         }
-        const fp64 r3 = r * r * r, r4 = r3 * r, r5 = r4 * r;
+        moment_hull h = { x, y, z, face_first, corners, nx, ny, nz, nullptr, nullptr };
         if( dimension == 0 ) { // a ball round the point
-          const vec3 p( x[0], y[0], z[0] );
-          m.volume = 4 * pi / 3 * r3;
-          m.first  = p * m.volume;
+          const vec3    p  = h.vertex( 0 );
+          const fp64    r3 = r * r * r;
+          body_moments &m  = res.moments;
+          m.volume         = 4 * pi / 3 * r3;
+          m.first          = p * m.volume;
           add_outer( m, p, p, m.volume );
-          add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
+          add_ball( m, r3 * r * r );
           return res;
         }
         const usize mark = scratch.pos();
-        fp64       *cone = scratch.push_array_zeroed<fp64>( 4 * usize( vertices ) ); // angle, u
+        fp64       *cone = scratch.push_array_zeroed<fp64>( 4 * usize( vertices ) );
         for( uint32 v = 0; v < vertices; ++v ) {
           cone[4 * v] = 2 * pi;
         }
-        if( dimension == 1 ) { // a segment: a whole cylinder, written as two half turns
-          const vec3 a( x[0], y[0], z[0] ), b( x[1], y[1], z[1] );
-          const vec3 e = b - a;
-          vec3       n = cross( e, std::fabs( e.x ) < std::fabs( e.y ) ? vec3( 1, 0, 0 ) : vec3( 0, 1, 0 ) );
-          n            = norm( n );
-          const vec3 c = norm( cross( e, n ) );
-          const fp64 l = len( e );
-          hull_add_wedge( m, cone, 0, 1, a, b, l, n, c, pi, 0, -1, r, inertia );
-          hull_add_wedge( m, cone, 0, 1, a, b, l, -n, -c, pi, 0, -1, r, inertia );
-          res.mean_width = len( e ) / 2;
+        moment_sums w = { no_moments(), cone, 0, r, inertia };
+        if( dimension == 1 ) {
+          hull_add_cylinder( w, h.vertex( 0 ), h.vertex( 1 ) );
+          res.mean_width = len( h.vertex( 1 ) - h.vertex( 0 ) ) / 2;
         } else {
-          const uint32 *twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
-          uint32       *face = scratch.push_array<uint32>( face_first[faces] );
+          uint32 *face = scratch.push_array<uint32>( face_first[faces] );
           for( uint32 f = 0; f < faces; ++f ) {
             for( uint32 k = face_first[f]; k < face_first[f + 1]; ++k ) {
               face[k] = f;
             }
           }
-          fp64 edge_sum = 0;
+          h.twin = hull_corner_twins( face_first, corners, faces, vertices, scratch );
+          h.face = face;
           for( uint32 f = 0; f < faces; ++f ) {
-            const uint32 b = face_first[f], e = face_first[f + 1];
-            const vec3   n( nx[f], ny[f], nz[f] );
-            const vec3   p0( x[corners[b]], y[corners[b]], z[corners[b]] );
-            // the face's polygon: area, first and second moments, by a fan of triangles
-            fp64         area = 0;
-            body_moments poly = no_moments();
-            for( uint32 k = b + 1; k + 1 < e; ++k ) {
-              const vec3 p1( x[corners[k]], y[corners[k]], z[corners[k]] );
-              const vec3 p2( x[corners[k + 1]], y[corners[k + 1]], z[corners[k + 1]] );
-              const fp64 t = dot( cross( p1 - p0, p2 - p0 ), n ) / 2;
-              const vec3 s = p0 + p1 + p2;
-              area += t;
-              poly.first = poly.first + s * ( t / 3 );
-              if( inertia ) {
-                add_outer( poly, p0, p0, t / 12 );
-                add_outer( poly, p1, p1, t / 12 );
-                add_outer( poly, p2, p2, t / 12 );
-                add_outer( poly, s, s, t / 12 );
-              }
+            const vec3   n = h.normal( f ), p0 = h.vertex( corners[face_first[f]] );
+            body_moments poly = no_moments(); // the face's, by a fan of triangles
+            for( uint32 k = face_first[f] + 1; k + 1 < face_first[f + 1]; ++k ) {
+              const vec3 p1 = h.vertex( corners[k] ), p2 = h.vertex( corners[k + 1] );
+              const fp64 area = dot( cross( p1 - p0, p2 - p0 ), n ) / 2;
+              add_simplex( poly, p0, p1, p2, area, 3, 12, inertia );
               if( dimension == 3 ) { // the core's tetrahedron from the origin
-                const fp64    v = dot( p0, cross( p1, p2 ) ) / 6;
-                body_moments &c = res.solid;
-                c.volume += v;
-                c.first = c.first + s * ( v / 4 );
-                if( inertia ) {
-                  add_outer( c, p0, p0, v / 20 );
-                  add_outer( c, p1, p1, v / 20 );
-                  add_outer( c, p2, p2, v / 20 );
-                  add_outer( c, s, s, v / 20 );
-                }
+                const fp64 volume = dot( p0, cross( p1, p2 ) ) / 6;
+                add_simplex( res.solid, p0, p1, p2, volume, 4, 20, inertia );
               }
             }
-            poly.volume = area;
             add_moments( res.surface, poly );
-            // the prism on the face
-            m.volume += r * area;
-            m.first = m.first + poly.first * r + n * ( r * r / 2 * area );
-            if( inertia ) {
-              m.xx += r * poly.xx, m.yy += r * poly.yy, m.zz += r * poly.zz;
-              m.xy += r * poly.xy, m.yz += r * poly.yz, m.zx += r * poly.zx;
-              add_outer( m, poly.first, n, r * r );
-              add_outer( m, n, n, r3 / 3 * area );
-            }
-            for( uint32 k = b; k < e; ++k ) {
-              const uint32 u = corners[k], v = corners[k + 1 < e ? k + 1 : b];
-              const uint32 w = corners[k > b ? k - 1 : e - 1];
-              const vec3   pu( x[u], y[u], z[u] ), pv( x[v], y[v], z[v] ), pw( x[w], y[w], z[w] );
-              // the face's angle at u, taken from u's cone
-              const vec3 s1 = pv - pu, s0 = pw - pu;
-              cone[4 * u] -= styx::atan2( len( cross( s0, s1 ) ), dot( s0, s1 ) );
-              if( twin[k] == qh_none || twin[k] < k ) {
-                continue;
-              }
-              const uint32 g = face[twin[k]];
-              const vec3   ng( nx[g], ny[g], nz[g] );
-              const fp64   l = len( s1 );
-              if( l <= 0 ) {
-                continue;
-              }
-              const vec3 c   = cross( s1 / l, n ); // out of face f across the edge
-              // the normals have length 1, so their dot products are the angle's sine and cosine
-              const fp64 sn = std::fabs( dot( ng, c ) ), cs = dot( ng, n );
-              const fp64 phi = styx::atan2( sn, cs ); // 0 to pi
-              edge_sum += l * phi;
-              hull_add_wedge( m, cone, u, v, pu, pv, l, n, c, phi, sn, cs, r, inertia );
-            }
+            hull_add_prism( w.m, poly, n, r, inertia );
+            hull_add_edges( w, h, f );
           }
-          res.mean_width = edge_sum / ( 4 * pi );
+          res.mean_width = w.edges / ( 4 * pi );
         }
-        add_moments( m, res.solid );
-        // the corners' ball sectors
-        for( uint32 v = 0; v < vertices; ++v ) {
-          const vec3 p( x[v], y[v], z[v] );
-          const fp64 omega = cone[4 * v];
-          const vec3 u( cone[4 * v + 1], cone[4 * v + 2], cone[4 * v + 3] );
-          m.volume += omega * r3 / 3;
-          m.first = m.first + p * ( omega * r3 / 3 ) + u * ( r4 / 4 );
-          if( inertia ) {
-            add_outer( m, p, p, omega * r3 / 3 );
-            add_outer( m, p, u, r4 / 2 );
-          }
-        }
-        if( inertia ) {
-          add_outer( m, vec3( 1, 0, 0 ), vec3( 1, 0, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 1, 0 ), vec3( 0, 1, 0 ), 4 * pi / 15 * r5 );
-          add_outer( m, vec3( 0, 0, 1 ), vec3( 0, 0, 1 ), 4 * pi / 15 * r5 );
-        }
+        add_moments( w.m, res.solid );
+        hull_add_sectors( w, h, vertices );
+        res.moments = w.m;
         scratch.pop( scratch.pos() - mark );
         return res;
       }
@@ -39476,32 +39520,27 @@ namespace styx {
         return slim[f] == 2;
       }
 
-      STYX_FORCE_INLINE qh_groups qh_merge_coplanar(
-        const fm_mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
-      ) {
-        const uint32  nf         = lf.count;
-        const uint32 *live       = lf.live;
-        const uint32 *number     = lf.number;
-        uint32       *group      = scratch.push_array<uint32>( nf );
-        uint8        *merged     = scratch.push_array<uint8>( nf );
-        bool          any        = false;
-        uint8        *slim       = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
-        uint32       *host       = scratch.push_array<uint32>( nf ); // a sliver's group to join
-        fp64         *host_shape = scratch.push_array<fp64>( nf ); // squared
-        for( usize f = 0; f < nf; ++f ) {
-          group[f]  = uint32( f );
-          merged[f] = 0;
-          host[f]   = qh_none;
-        }
-        // Each edge once, from its lower-numbered face: written every time, kept by advancing
-        // the count only then (no branch on the order of the faces' numbers).
-        struct qh_merge_edge {
-          uint32 f, g, sf, sg, far_f, far_g;
-        };
-        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * usize( nf ) / 2 + 2 );
-        usize    ne    = 0;
+      // An edge between two faces: their numbers, their places in the mesh, and each one's corner
+      // that the other doesn't have.
+      struct qh_merge_edge {
+        uint32 f, g, sf, sg, far_f, far_g;
+      };
+
+      struct qh_merge_edges {
+        qh_merge_edge *list;
+        usize          count;
+      };
+
+      // Each edge once, from its lower-numbered face: written every time, kept by advancing the
+      // count only then (no branch on the order of the faces' numbers).
+      STYX_FORCE_INLINE qh_merge_edges
+        qh_find_merge_edges( const fm_mesh &m, const qh_live &lf, mem::arena_ref scratch ) {
+        const uint32   nf     = lf.count;
+        const uint32  *number = lf.number;
+        qh_merge_edge *edges  = scratch.push_array<qh_merge_edge>( 3 * usize( nf ) / 2 + 2 );
+        usize          ne     = 0;
         for( uint32 f = 0; f < nf; ++f ) {
-          const uint32   sf = live[f];
+          const uint32   sf = lf.live[f];
           const fm_face &x  = m.faces[sf];
           for( uint32 e = 0; e < 3; ++e ) {
             const uint32   sg = x.n[e];
@@ -39517,89 +39556,127 @@ namespace styx {
             ne += q.g > f ? 1 : 0;
           }
         }
+        return { edges, ne };
+      }
+
+      // Whether the edge's faces lie in one plane. df, dg: how far each one's far corner is from
+      // the other's plane.
+      //
+      // Both planes first: within eps of each other's (every edge of a sphere's hull, far apart)
+      // the shapes, each a cross product and a division, aren't needed. A triangle's plane is only
+      // good to about eps over its shape (the sine of its smallest angle), so near that, judged by
+      // the better-shaped triangle's plane, within eps over its shape (at most 64 eps): a thin
+      // triangle's plane can reject a coplanar neighbour (a prism's cap, split by Quickhull into
+      // slivers between consecutive rim points), and a face left out of the group round it would
+      // leave a vertex of the group's outline with only two neighbours, where a climb stops.
+      STYX_FORCE_INLINE bool qh_coplanar(
+        const fm_mesh &m, const vec3 *points, const qh_merge_edge &q, fp64 df, fp64 dg, fp64 eps
+      ) {
+        if( df > -eps && dg > -eps ) {
+          return true;
+        }
+        if( !( df > -64 * eps || dg > -64 * eps ) ) {
+          return false;
+        }
+        const fp64 shape_f = qh_shape_sqr( m, points, q.sf );
+        const fp64 shape_g = qh_shape_sqr( m, points, q.sg );
+        const fp64 shape   = fmax( fmax( shape_f, shape_g ), 1.0 / ( 64 * 64 ) );
+        const fp64 d       = shape_f >= shape_g ? df : dg;
+        return d >= 0 || d * d * shape < eps * eps;
+      }
+
+      // The first face of f's group, whose `group` is itself.
+      STYX_FORCE_INLINE uint32 qh_group_of( const uint32 *group, uint32 f ) {
+        while( group[f] != f ) {
+          f = group[f];
+        }
+        return f;
+      }
+
+      // Per face the best-shaped neighbour that a sliver may join, or qh_none.
+      //
+      // A sliver (a face under 1024 eps high, its plane good to only about 1e-3) can lie within eps
+      // of the planes of neighbours that are not coplanar, and join them all into one bent group:
+      // it joins no group with the others, only that neighbour's afterwards.
+      struct qh_hosts {
+        uint32 *host;
+        fp64   *shape; // squared
+      };
+
+      STYX_FORCE_INLINE void qh_offer_host(
+        qh_hosts &h, const fm_mesh &m, const vec3 *points, uint32 sliver, uint32 to, uint32 place
+      ) {
+        const fp64 shape = qh_shape_sqr( m, points, place );
+        if( h.host[sliver] == qh_none || shape > h.shape[sliver] ) {
+          h.host[sliver]  = to;
+          h.shape[sliver] = shape;
+        }
+      }
+
+      STYX_FORCE_INLINE qh_groups qh_merge_coplanar(
+        const fm_mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
+      ) {
+        const uint32 nf     = lf.count;
+        uint32      *group  = scratch.push_array<uint32>( nf );
+        uint8       *merged = scratch.push_array<uint8>( nf );
+        bool         any    = false;
+        uint8       *slim   = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
+        qh_hosts     hosts  = { scratch.push_array<uint32>( nf ), scratch.push_array<fp64>( nf ) };
+        for( usize f = 0; f < nf; ++f ) {
+          group[f]      = uint32( f );
+          merged[f]     = 0;
+          hosts.host[f] = qh_none;
+        }
+        const qh_merge_edges edges = qh_find_merge_edges( m, lf, scratch );
+        const usize          ne    = edges.count;
         // Each edge's far corners against the other face's plane, in a pass of their own: the
         // loads of every edge's records overlap, with no branch between them.
         fp64 *by_f_dist = scratch.push_array<fp64>( ne + 1 );
         fp64 *by_g_dist = scratch.push_array<fp64>( ne + 1 );
         for( usize k = 0; k < ne; ++k ) {
-          by_f_dist[k] = m.distance( edges[k].sf, points[edges[k].far_g] );
-          by_g_dist[k] = m.distance( edges[k].sg, points[edges[k].far_f] );
+          by_f_dist[k] = m.distance( edges.list[k].sf, points[edges.list[k].far_g] );
+          by_g_dist[k] = m.distance( edges.list[k].sg, points[edges.list[k].far_f] );
         }
         for( usize k = 0; k < ne; ++k ) {
-          const qh_merge_edge &q = edges[k];
-          const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
-          // Both planes first: within eps of each other's (every edge of a sphere's hull, far
-          // apart) the shapes, each a cross product and a division, aren't needed. A triangle's
-          // plane is only good to about eps over its shape (the sine of its smallest angle), so
-          // near that, judged by the better-shaped triangle's plane, within eps over its shape (at
-          // most 64 eps): a thin triangle's plane can reject a coplanar neighbour (a prism's cap,
-          // split by Quickhull into slivers between consecutive rim points), and a face left out
-          // of the group round it would leave a vertex of the group's outline with only two
-          // neighbours, where a climb stops.
-          const fp64 df = by_f_dist[k], dg = by_g_dist[k];
-          bool       merge = df > -eps && dg > -eps;
-          if( !merge && ( df > -64 * eps || dg > -64 * eps ) ) {
-            const fp64 shape_f = qh_shape_sqr( m, points, sf );
-            const fp64 shape_g = qh_shape_sqr( m, points, sg );
-            const fp64 shape   = fmax( fmax( shape_f, shape_g ), 1.0 / ( 64 * 64 ) );
-            const fp64 d       = shape_f >= shape_g ? df : dg;
-            merge              = d >= 0 || d * d * shape < eps * eps;
+          const qh_merge_edge &q = edges.list[k];
+          if( !qh_coplanar( m, points, q, by_f_dist[k], by_g_dist[k], eps ) ) {
+            continue;
           }
-          // A sliver (a face under 1024 eps high, its plane good to only about 1e-3) can lie
-          // within eps of the planes of neighbours that are not coplanar, and join them all
-          // into one bent group: it joins no group here, only its best-shaped mergeable
-          // neighbour's below.
-          if( merge ) {
-            const bool slim_f = qh_slim( m, points, sf, slim, f, eps );
-            const bool slim_g = qh_slim( m, points, sg, slim, g, eps );
-            if( slim_f || slim_g ) {
-              if( slim_f != slim_g ) {
-                const uint32 sliver = slim_f ? f : g;
-                const fp64   shape  = qh_shape_sqr( m, points, slim_f ? sg : sf );
-                if( host[sliver] == qh_none || shape > host_shape[sliver] ) {
-                  host[sliver]       = slim_f ? g : f;
-                  host_shape[sliver] = shape;
-                }
-              }
-              continue;
-            }
-            any       = true;
-            merged[f] = 1;
-            merged[g] = 1;
-            uint32 a = f, b = g;
-            while( group[a] != a ) {
-              a = group[a];
-            }
-            while( group[b] != b ) {
-              b = group[b];
-            }
-            if( a < b ) {
-              group[b] = a;
-            } else {
-              group[a] = b;
-            }
+          const bool slim_f = qh_slim( m, points, q.sf, slim, q.f, eps );
+          const bool slim_g = qh_slim( m, points, q.sg, slim, q.g, eps );
+          if( slim_f && slim_g ) {
+            continue;
+          }
+          if( slim_f ) {
+            qh_offer_host( hosts, m, points, q.f, q.g, q.sg );
+            continue;
+          }
+          if( slim_g ) {
+            qh_offer_host( hosts, m, points, q.g, q.f, q.sf );
+            continue;
+          }
+          any            = true;
+          merged[q.f]    = 1;
+          merged[q.g]    = 1;
+          const uint32 a = qh_group_of( group, q.f ), b = qh_group_of( group, q.g );
+          if( a < b ) {
+            group[b] = a;
+          } else {
+            group[a] = b;
           }
         }
         for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 g = host[f];
+          const uint32 g = hosts.host[f];
           if( g == qh_none ) {
             continue;
           }
           any       = true;
           merged[f] = 1;
           merged[g] = 1;
-          uint32 b  = g;
-          while( group[b] != b ) {
-            b = group[b];
-          }
-          group[f] = b; // f was alone: nothing else hangs on it
+          group[f]  = qh_group_of( group, g ); // f was alone: nothing else hangs on it
         }
-        for( usize f = 0; f < nf && any; ++f ) {
-          uint32 r = uint32( f );
-          while( group[r] != r ) {
-            r = group[r];
-          }
-          group[f] = r;
+        for( uint32 f = 0; f < nf && any; ++f ) {
+          group[f] = qh_group_of( group, f );
         }
         return qh_groups{ group, merged, any };
       }
@@ -39617,126 +39694,109 @@ namespace styx {
         }
       }
 
-      // Each group's polygon: its boundary edges, chained end to start, from the first one
-      // found; collinear corners dropped. The normal sums the triangles' area vectors. From a
-      // boundary edge the next one starts at its end: turn around that corner through the
-      // group's faces until an edge leaves the group.
-      STYX_FORCE_INLINE qh_polys qh_polygons(
-        const fm_mesh &m, const vec3 *points, usize n, const qh_live &lf,
-        const qh_groups &groups, fp64 eps, mem::arena_ref scratch
+      // Per group, by its oldest face: its triangles' area vectors summed, and its boundary's
+      // edges: how many, and the first one found, as a face and its edge (qh_none without a group).
+      struct qh_boundaries {
+        vec3   *area;
+        uint32 *face;
+        uint32 *edge;
+        uint32 *count;
+      };
+
+      STYX_FORCE_INLINE qh_boundaries qh_find_boundaries(
+        const fm_mesh &m, const vec3 *points, const qh_live &lf, const qh_groups &groups,
+        mem::arena_ref scratch
       ) {
-        const uint32  nf     = lf.count;
-        const uint32 *live   = lf.live;
-        const uint32 *number = lf.number;
-        const uint32 *group  = groups.group;
-        const uint8  *merged = groups.merged;
-        const fp64    eps2   = eps * eps;
-        qh_polys      polys( scratch, nf, 3 * nf );
-        if( !groups.any ) {
-          // Nothing merged: every polygon is its triangle, and the groups' areas, boundaries
-          // and walks are not needed.
-          for( uint32 r = 0; r < nf; ++r ) {
-            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
-          }
-          return polys;
-        }
-        vec3   *area       = scratch.push_array<vec3>( nf );
-        uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
-        uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
-        uint32 *boundary   = scratch.push_array<uint32>( nf ); // its boundary edges
+        const uint32  nf    = lf.count;
+        const uint32 *group = groups.group;
+        qh_boundaries r;
+        r.area  = scratch.push_array<vec3>( nf );
+        r.face  = scratch.push_array<uint32>( nf );
+        r.edge  = scratch.push_array<uint32>( nf );
+        r.count = scratch.push_array<uint32>( nf );
         for( usize f = 0; f < nf; ++f ) {
-          area[f]       = vec3( 0, 0, 0 );
-          start_face[f] = qh_none;
-          boundary[f]   = 0;
+          r.area[f]  = vec3( 0, 0, 0 );
+          r.face[f]  = qh_none;
+          r.count[f] = 0;
         }
         for( uint32 f = 0; f < nf; ++f ) {
-          if( merged[f] == 0 ) {
-            continue; // its own triangle, below
+          if( groups.merged[f] == 0 ) {
+            continue; // a triangle on its own
           }
-          const fm_face &x = m.faces[live[f]];
-          uint32         r = group[f];
-          area[r] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
+          const fm_face &x = m.faces[lf.live[f]];
+          const uint32   g = group[f];
+          r.area[g] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
           for( uint32 e = 0; e < 3; ++e ) {
-            if( group[number[x.n[e]]] != r ) {
-              boundary[r] += 1;
-              if( start_face[r] == qh_none ) {
-                start_face[r] = f;
-                start_edge[r] = e;
+            if( group[lf.number[x.n[e]]] != g ) {
+              r.count[g] += 1;
+              if( r.face[g] == qh_none ) {
+                r.face[g] = f;
+                r.edge[g] = e;
               }
             }
           }
         }
-        uint32 *loop = scratch.push_array<uint32>( n + 1 );
-        uint8  *loop_poly =
-          scratch.push_array_zeroed<uint8>( nf ); // a group's outline, not a triangle
-        for( uint32 r = 0; r < nf; ++r ) {
-          if( merged[r] == 0 ) {
-            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
-            continue;
-          }
-          if( start_face[r] == qh_none ) {
-            continue; // not a group's oldest face
-          }
-          usize k = 0;
-          uint32      f = start_face[r], e = start_edge[r];
-          do {
-            loop[k++] = m.faces[live[f]].v[e];
-            uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
-            for( ;; ) {
-              const uint32 g = number[m.faces[live[f]].n[ee]];
-              if( group[g] != r ) {
-                break;
-              }
-              ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
-              f  = g;
-            }
-            e = ee;
-          } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
-          if( k != boundary[r] ) {
-            // More than one boundary loop (a group round a face it left out, or one meeting
-            // itself at a corner): no polygon, so its triangles each give their own.
-            for( uint32 t = 0; t < nf; ++t ) {
-              if( group[t] == r ) {
-                qh_push_triangle( polys, m.faces[live[t]], points, eps2 );
-              }
-            }
-            continue;
-          }
-          for( usize i = 0; i < k; ++i ) {
-            polys.verts.push( loop[i] );
-          }
-          loop_poly[polys.count()] = 1;
-          polys.close( norm( area[r] ) );
-        }
+        return r;
+      }
 
-        // The group outlines' corners where they run straight on, dropped. A vertex where more
-        // than two polygons meet is a corner of the others and stays (dropped from this outline
-        // alone it would leave a T-junction). One on exactly two outlines lies on the line where
-        // their planes meet and goes whatever rounding says: kept, its two neighbours both
-        // along that line, a climb would stop there. One on a lone triangle too is dropped only
-        // within eps of the line through its neighbours (squared, against eps squared: no square
-        // root per corner). The neighbours are carried along rather than found by two divisions
-        // (% k) per corner, and the polygons compacted in place. Each vertex counts its outline
-        // corners in the low half and its triangle corners in the high half.
+      // Group g's boundary from its first edge round, its corners into `loop`, which has room for
+      // most + 1. Returns their count. From a boundary edge the next one starts at its end: turn
+      // around that corner through the group's faces until an edge leaves the group.
+      STYX_FORCE_INLINE usize qh_walk_boundary(
+        const fm_mesh &m, const qh_live &lf, const uint32 *group, const qh_boundaries &of, uint32 g,
+        uint32 *loop, usize most
+      ) {
+        const uint32 *live = lf.live;
+        const uint32  face = of.face[g], edge = of.edge[g];
+        uint32        f = face, e = edge;
+        usize         k = 0;
+        do {
+          loop[k++] = m.faces[live[f]].v[e];
+          e         = ( e + 1 ) % 3; // the next edge, from this one's end
+          for( ;; ) {
+            const uint32 to = lf.number[m.faces[live[f]].n[e]];
+            if( group[to] != g ) {
+              break;
+            }
+            e = ( m.edge_to( live[to], live[f] ) + 1 ) % 3;
+            f = to;
+          }
+        } while( ( f != face || e != edge ) && k <= most );
+        return k;
+      }
+
+      // The group outlines' corners where they run straight on, dropped. A vertex where more than
+      // two polygons meet is a corner of the others and stays (dropped from this outline alone it
+      // would leave a T-junction). One on exactly two outlines lies on the line where their planes
+      // meet and goes whatever rounding says: kept, its two neighbours both along that line, a
+      // climb would stop there. One on a lone triangle too is dropped only within eps of the line
+      // through its neighbours (squared, against eps squared: no square root per corner). The
+      // neighbours are carried along rather than found by two divisions (% k) per corner, and the
+      // polygons compacted in place. Each vertex counts its outline corners in the low half and its
+      // triangle corners in the high half. `outline`: per polygon, whether it is a group's.
+      STYX_FORCE_INLINE void qh_drop_straight(
+        qh_polys &polys, const uint8 *outline, const vec3 *points, usize n, fp64 eps2,
+        mem::arena_ref scratch
+      ) {
         uint32 *corners = scratch.push_array_zeroed<uint32>( n );
         for( usize q = 0; q < polys.count(); ++q ) {
-          const uint32 add = loop_poly[q] != 0 ? 1u : 0x10000u;
+          const uint32 add = outline[q] != 0 ? 1u : 0x10000u;
           for( uint32 i = polys.first[q]; i < polys.first[q + 1]; ++i ) {
             corners[polys.verts[i]] += add;
           }
         }
         usize to = 0, kept_polys = 0;
         for( usize q = 0; q < polys.count(); ++q ) {
-          const uint32      b = polys.first[q], e = polys.first[q + 1];
-          const usize start = to;
-          if( loop_poly[q] == 0 ) {
+          const uint32 b = polys.first[q], e = polys.first[q + 1];
+          const usize  start = to;
+          if( outline[q] == 0 ) {
             for( uint32 i = b; i < e; ++i ) {
               polys.verts[to++] = polys.verts[i];
             }
           } else {
-            const usize k    = e - b;
-            uint32            prev = polys.verts[e - 1], cur = polys.verts[b];
-            uint32            first = cur; // read before the compaction can write over it
+            const usize  k    = e - b;
+            uint32       prev = polys.verts[e - 1], cur = polys.verts[b];
+            const uint32 first = cur; // read before the compaction can write over it
             for( usize i = 0; i < k; ++i ) {
               const uint32 nxt   = i + 1 < k ? polys.verts[b + i + 1] : first;
               const uint32 c     = corners[cur];
@@ -39762,6 +39822,55 @@ namespace styx {
         polys.first.count       = kept_polys + 1;
         polys.normals.count     = kept_polys;
         polys.verts.count       = to;
+      }
+
+      // Each group's polygon: its boundary edges, chained end to start, from the first one found;
+      // collinear corners dropped. The normal sums the triangles' area vectors.
+      STYX_FORCE_INLINE qh_polys qh_polygons(
+        const fm_mesh &m, const vec3 *points, usize n, const qh_live &lf, const qh_groups &groups,
+        fp64 eps, mem::arena_ref scratch
+      ) {
+        const uint32  nf   = lf.count;
+        const uint32 *live = lf.live;
+        const fp64    eps2 = eps * eps;
+        qh_polys      polys( scratch, nf, 3 * nf );
+        if( !groups.any ) {
+          // Nothing merged: every polygon is its triangle, and the groups' areas, boundaries
+          // and walks are not needed.
+          for( uint32 r = 0; r < nf; ++r ) {
+            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
+          }
+          return polys;
+        }
+        const qh_boundaries of      = qh_find_boundaries( m, points, lf, groups, scratch );
+        uint32             *loop    = scratch.push_array<uint32>( n + 1 );
+        uint8              *outline = scratch.push_array_zeroed<uint8>( nf );
+        for( uint32 r = 0; r < nf; ++r ) {
+          if( groups.merged[r] == 0 ) {
+            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
+            continue;
+          }
+          if( of.face[r] == qh_none ) {
+            continue; // not a group's oldest face
+          }
+          const usize k = qh_walk_boundary( m, lf, groups.group, of, r, loop, n );
+          if( k != of.count[r] ) {
+            // More than one boundary loop (a group round a face it left out, or one meeting
+            // itself at a corner): no polygon, so its triangles each give their own.
+            for( uint32 t = 0; t < nf; ++t ) {
+              if( groups.group[t] == r ) {
+                qh_push_triangle( polys, m.faces[live[t]], points, eps2 );
+              }
+            }
+            continue;
+          }
+          for( usize i = 0; i < k; ++i ) {
+            polys.verts.push( loop[i] );
+          }
+          outline[polys.count()] = 1;
+          polys.close( norm( of.area[r] ) );
+        }
+        qh_drop_straight( polys, outline, points, n, eps2, scratch );
         return polys;
       }
 

@@ -3214,32 +3214,27 @@ namespace styx {
         return slim[f] == 2;
       }
 
-      STYX_FORCE_INLINE qh_groups qh_merge_coplanar(
-        const fm_mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
-      ) {
-        const uint32  nf         = lf.count;
-        const uint32 *live       = lf.live;
-        const uint32 *number     = lf.number;
-        uint32       *group      = scratch.push_array<uint32>( nf );
-        uint8        *merged     = scratch.push_array<uint8>( nf );
-        bool          any        = false;
-        uint8        *slim       = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
-        uint32       *host       = scratch.push_array<uint32>( nf ); // a sliver's group to join
-        fp64         *host_shape = scratch.push_array<fp64>( nf ); // squared
-        for( usize f = 0; f < nf; ++f ) {
-          group[f]  = uint32( f );
-          merged[f] = 0;
-          host[f]   = qh_none;
-        }
-        // Each edge once, from its lower-numbered face: written every time, kept by advancing
-        // the count only then (no branch on the order of the faces' numbers).
-        struct qh_merge_edge {
-          uint32 f, g, sf, sg, far_f, far_g;
-        };
-        qh_merge_edge *edges = scratch.push_array<qh_merge_edge>( 3 * usize( nf ) / 2 + 2 );
-        usize    ne    = 0;
+      // An edge between two faces: their numbers, their places in the mesh, and each one's corner
+      // that the other doesn't have.
+      struct qh_merge_edge {
+        uint32 f, g, sf, sg, far_f, far_g;
+      };
+
+      struct qh_merge_edges {
+        qh_merge_edge *list;
+        usize          count;
+      };
+
+      // Each edge once, from its lower-numbered face: written every time, kept by advancing the
+      // count only then (no branch on the order of the faces' numbers).
+      STYX_FORCE_INLINE qh_merge_edges
+        qh_find_merge_edges( const fm_mesh &m, const qh_live &lf, mem::arena_ref scratch ) {
+        const uint32   nf     = lf.count;
+        const uint32  *number = lf.number;
+        qh_merge_edge *edges  = scratch.push_array<qh_merge_edge>( 3 * usize( nf ) / 2 + 2 );
+        usize          ne     = 0;
         for( uint32 f = 0; f < nf; ++f ) {
-          const uint32   sf = live[f];
+          const uint32   sf = lf.live[f];
           const fm_face &x  = m.faces[sf];
           for( uint32 e = 0; e < 3; ++e ) {
             const uint32   sg = x.n[e];
@@ -3255,89 +3250,127 @@ namespace styx {
             ne += q.g > f ? 1 : 0;
           }
         }
+        return { edges, ne };
+      }
+
+      // Whether the edge's faces lie in one plane. df, dg: how far each one's far corner is from
+      // the other's plane.
+      //
+      // Both planes first: within eps of each other's (every edge of a sphere's hull, far apart)
+      // the shapes, each a cross product and a division, aren't needed. A triangle's plane is only
+      // good to about eps over its shape (the sine of its smallest angle), so near that, judged by
+      // the better-shaped triangle's plane, within eps over its shape (at most 64 eps): a thin
+      // triangle's plane can reject a coplanar neighbour (a prism's cap, split by Quickhull into
+      // slivers between consecutive rim points), and a face left out of the group round it would
+      // leave a vertex of the group's outline with only two neighbours, where a climb stops.
+      STYX_FORCE_INLINE bool qh_coplanar(
+        const fm_mesh &m, const vec3 *points, const qh_merge_edge &q, fp64 df, fp64 dg, fp64 eps
+      ) {
+        if( df > -eps && dg > -eps ) {
+          return true;
+        }
+        if( !( df > -64 * eps || dg > -64 * eps ) ) {
+          return false;
+        }
+        const fp64 shape_f = qh_shape_sqr( m, points, q.sf );
+        const fp64 shape_g = qh_shape_sqr( m, points, q.sg );
+        const fp64 shape   = fmax( fmax( shape_f, shape_g ), 1.0 / ( 64 * 64 ) );
+        const fp64 d       = shape_f >= shape_g ? df : dg;
+        return d >= 0 || d * d * shape < eps * eps;
+      }
+
+      // The first face of f's group, whose `group` is itself.
+      STYX_FORCE_INLINE uint32 qh_group_of( const uint32 *group, uint32 f ) {
+        while( group[f] != f ) {
+          f = group[f];
+        }
+        return f;
+      }
+
+      // Per face the best-shaped neighbour that a sliver may join, or qh_none.
+      //
+      // A sliver (a face under 1024 eps high, its plane good to only about 1e-3) can lie within eps
+      // of the planes of neighbours that are not coplanar, and join them all into one bent group:
+      // it joins no group with the others, only that neighbour's afterwards.
+      struct qh_hosts {
+        uint32 *host;
+        fp64   *shape; // squared
+      };
+
+      STYX_FORCE_INLINE void qh_offer_host(
+        qh_hosts &h, const fm_mesh &m, const vec3 *points, uint32 sliver, uint32 to, uint32 place
+      ) {
+        const fp64 shape = qh_shape_sqr( m, points, place );
+        if( h.host[sliver] == qh_none || shape > h.shape[sliver] ) {
+          h.host[sliver]  = to;
+          h.shape[sliver] = shape;
+        }
+      }
+
+      STYX_FORCE_INLINE qh_groups qh_merge_coplanar(
+        const fm_mesh &m, const vec3 *points, const qh_live &lf, fp64 eps, mem::arena_ref scratch
+      ) {
+        const uint32 nf     = lf.count;
+        uint32      *group  = scratch.push_array<uint32>( nf );
+        uint8       *merged = scratch.push_array<uint8>( nf );
+        bool         any    = false;
+        uint8       *slim   = scratch.push_array_zeroed<uint8>( nf ); // 0 unknown, 1 no, 2 yes
+        qh_hosts     hosts  = { scratch.push_array<uint32>( nf ), scratch.push_array<fp64>( nf ) };
+        for( usize f = 0; f < nf; ++f ) {
+          group[f]      = uint32( f );
+          merged[f]     = 0;
+          hosts.host[f] = qh_none;
+        }
+        const qh_merge_edges edges = qh_find_merge_edges( m, lf, scratch );
+        const usize          ne    = edges.count;
         // Each edge's far corners against the other face's plane, in a pass of their own: the
         // loads of every edge's records overlap, with no branch between them.
         fp64 *by_f_dist = scratch.push_array<fp64>( ne + 1 );
         fp64 *by_g_dist = scratch.push_array<fp64>( ne + 1 );
         for( usize k = 0; k < ne; ++k ) {
-          by_f_dist[k] = m.distance( edges[k].sf, points[edges[k].far_g] );
-          by_g_dist[k] = m.distance( edges[k].sg, points[edges[k].far_f] );
+          by_f_dist[k] = m.distance( edges.list[k].sf, points[edges.list[k].far_g] );
+          by_g_dist[k] = m.distance( edges.list[k].sg, points[edges.list[k].far_f] );
         }
         for( usize k = 0; k < ne; ++k ) {
-          const qh_merge_edge &q = edges[k];
-          const uint32         f = q.f, g = q.g, sf = q.sf, sg = q.sg;
-          // Both planes first: within eps of each other's (every edge of a sphere's hull, far
-          // apart) the shapes, each a cross product and a division, aren't needed. A triangle's
-          // plane is only good to about eps over its shape (the sine of its smallest angle), so
-          // near that, judged by the better-shaped triangle's plane, within eps over its shape (at
-          // most 64 eps): a thin triangle's plane can reject a coplanar neighbour (a prism's cap,
-          // split by Quickhull into slivers between consecutive rim points), and a face left out
-          // of the group round it would leave a vertex of the group's outline with only two
-          // neighbours, where a climb stops.
-          const fp64 df = by_f_dist[k], dg = by_g_dist[k];
-          bool       merge = df > -eps && dg > -eps;
-          if( !merge && ( df > -64 * eps || dg > -64 * eps ) ) {
-            const fp64 shape_f = qh_shape_sqr( m, points, sf );
-            const fp64 shape_g = qh_shape_sqr( m, points, sg );
-            const fp64 shape   = fmax( fmax( shape_f, shape_g ), 1.0 / ( 64 * 64 ) );
-            const fp64 d       = shape_f >= shape_g ? df : dg;
-            merge              = d >= 0 || d * d * shape < eps * eps;
+          const qh_merge_edge &q = edges.list[k];
+          if( !qh_coplanar( m, points, q, by_f_dist[k], by_g_dist[k], eps ) ) {
+            continue;
           }
-          // A sliver (a face under 1024 eps high, its plane good to only about 1e-3) can lie
-          // within eps of the planes of neighbours that are not coplanar, and join them all
-          // into one bent group: it joins no group here, only its best-shaped mergeable
-          // neighbour's below.
-          if( merge ) {
-            const bool slim_f = qh_slim( m, points, sf, slim, f, eps );
-            const bool slim_g = qh_slim( m, points, sg, slim, g, eps );
-            if( slim_f || slim_g ) {
-              if( slim_f != slim_g ) {
-                const uint32 sliver = slim_f ? f : g;
-                const fp64   shape  = qh_shape_sqr( m, points, slim_f ? sg : sf );
-                if( host[sliver] == qh_none || shape > host_shape[sliver] ) {
-                  host[sliver]       = slim_f ? g : f;
-                  host_shape[sliver] = shape;
-                }
-              }
-              continue;
-            }
-            any       = true;
-            merged[f] = 1;
-            merged[g] = 1;
-            uint32 a = f, b = g;
-            while( group[a] != a ) {
-              a = group[a];
-            }
-            while( group[b] != b ) {
-              b = group[b];
-            }
-            if( a < b ) {
-              group[b] = a;
-            } else {
-              group[a] = b;
-            }
+          const bool slim_f = qh_slim( m, points, q.sf, slim, q.f, eps );
+          const bool slim_g = qh_slim( m, points, q.sg, slim, q.g, eps );
+          if( slim_f && slim_g ) {
+            continue;
+          }
+          if( slim_f ) {
+            qh_offer_host( hosts, m, points, q.f, q.g, q.sg );
+            continue;
+          }
+          if( slim_g ) {
+            qh_offer_host( hosts, m, points, q.g, q.f, q.sf );
+            continue;
+          }
+          any            = true;
+          merged[q.f]    = 1;
+          merged[q.g]    = 1;
+          const uint32 a = qh_group_of( group, q.f ), b = qh_group_of( group, q.g );
+          if( a < b ) {
+            group[b] = a;
+          } else {
+            group[a] = b;
           }
         }
         for( uint32 f = 0; f < nf; ++f ) {
-          const uint32 g = host[f];
+          const uint32 g = hosts.host[f];
           if( g == qh_none ) {
             continue;
           }
           any       = true;
           merged[f] = 1;
           merged[g] = 1;
-          uint32 b  = g;
-          while( group[b] != b ) {
-            b = group[b];
-          }
-          group[f] = b; // f was alone: nothing else hangs on it
+          group[f]  = qh_group_of( group, g ); // f was alone: nothing else hangs on it
         }
-        for( usize f = 0; f < nf && any; ++f ) {
-          uint32 r = uint32( f );
-          while( group[r] != r ) {
-            r = group[r];
-          }
-          group[f] = r;
+        for( uint32 f = 0; f < nf && any; ++f ) {
+          group[f] = qh_group_of( group, f );
         }
         return qh_groups{ group, merged, any };
       }
@@ -3355,126 +3388,109 @@ namespace styx {
         }
       }
 
-      // Each group's polygon: its boundary edges, chained end to start, from the first one
-      // found; collinear corners dropped. The normal sums the triangles' area vectors. From a
-      // boundary edge the next one starts at its end: turn around that corner through the
-      // group's faces until an edge leaves the group.
-      STYX_FORCE_INLINE qh_polys qh_polygons(
-        const fm_mesh &m, const vec3 *points, usize n, const qh_live &lf,
-        const qh_groups &groups, fp64 eps, mem::arena_ref scratch
+      // Per group, by its oldest face: its triangles' area vectors summed, and its boundary's
+      // edges: how many, and the first one found, as a face and its edge (qh_none without a group).
+      struct qh_boundaries {
+        vec3   *area;
+        uint32 *face;
+        uint32 *edge;
+        uint32 *count;
+      };
+
+      STYX_FORCE_INLINE qh_boundaries qh_find_boundaries(
+        const fm_mesh &m, const vec3 *points, const qh_live &lf, const qh_groups &groups,
+        mem::arena_ref scratch
       ) {
-        const uint32  nf     = lf.count;
-        const uint32 *live   = lf.live;
-        const uint32 *number = lf.number;
-        const uint32 *group  = groups.group;
-        const uint8  *merged = groups.merged;
-        const fp64    eps2   = eps * eps;
-        qh_polys      polys( scratch, nf, 3 * nf );
-        if( !groups.any ) {
-          // Nothing merged: every polygon is its triangle, and the groups' areas, boundaries
-          // and walks are not needed.
-          for( uint32 r = 0; r < nf; ++r ) {
-            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
-          }
-          return polys;
-        }
-        vec3   *area       = scratch.push_array<vec3>( nf );
-        uint32 *start_face = scratch.push_array<uint32>( nf ); // the first boundary edge's face
-        uint32 *start_edge = scratch.push_array<uint32>( nf ); // and its edge
-        uint32 *boundary   = scratch.push_array<uint32>( nf ); // its boundary edges
+        const uint32  nf    = lf.count;
+        const uint32 *group = groups.group;
+        qh_boundaries r;
+        r.area  = scratch.push_array<vec3>( nf );
+        r.face  = scratch.push_array<uint32>( nf );
+        r.edge  = scratch.push_array<uint32>( nf );
+        r.count = scratch.push_array<uint32>( nf );
         for( usize f = 0; f < nf; ++f ) {
-          area[f]       = vec3( 0, 0, 0 );
-          start_face[f] = qh_none;
-          boundary[f]   = 0;
+          r.area[f]  = vec3( 0, 0, 0 );
+          r.face[f]  = qh_none;
+          r.count[f] = 0;
         }
         for( uint32 f = 0; f < nf; ++f ) {
-          if( merged[f] == 0 ) {
-            continue; // its own triangle, below
+          if( groups.merged[f] == 0 ) {
+            continue; // a triangle on its own
           }
-          const fm_face &x = m.faces[live[f]];
-          uint32         r = group[f];
-          area[r] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
+          const fm_face &x = m.faces[lf.live[f]];
+          const uint32   g = group[f];
+          r.area[g] += cross( points[x.v[1]] - points[x.v[0]], points[x.v[2]] - points[x.v[0]] );
           for( uint32 e = 0; e < 3; ++e ) {
-            if( group[number[x.n[e]]] != r ) {
-              boundary[r] += 1;
-              if( start_face[r] == qh_none ) {
-                start_face[r] = f;
-                start_edge[r] = e;
+            if( group[lf.number[x.n[e]]] != g ) {
+              r.count[g] += 1;
+              if( r.face[g] == qh_none ) {
+                r.face[g] = f;
+                r.edge[g] = e;
               }
             }
           }
         }
-        uint32 *loop = scratch.push_array<uint32>( n + 1 );
-        uint8  *loop_poly =
-          scratch.push_array_zeroed<uint8>( nf ); // a group's outline, not a triangle
-        for( uint32 r = 0; r < nf; ++r ) {
-          if( merged[r] == 0 ) {
-            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
-            continue;
-          }
-          if( start_face[r] == qh_none ) {
-            continue; // not a group's oldest face
-          }
-          usize k = 0;
-          uint32      f = start_face[r], e = start_edge[r];
-          do {
-            loop[k++] = m.faces[live[f]].v[e];
-            uint32 ee = ( e + 1 ) % 3; // the next edge, from this one's end
-            for( ;; ) {
-              const uint32 g = number[m.faces[live[f]].n[ee]];
-              if( group[g] != r ) {
-                break;
-              }
-              ee = ( m.edge_to( live[g], live[f] ) + 1 ) % 3;
-              f  = g;
-            }
-            e = ee;
-          } while( ( f != start_face[r] || e != start_edge[r] ) && k <= n );
-          if( k != boundary[r] ) {
-            // More than one boundary loop (a group round a face it left out, or one meeting
-            // itself at a corner): no polygon, so its triangles each give their own.
-            for( uint32 t = 0; t < nf; ++t ) {
-              if( group[t] == r ) {
-                qh_push_triangle( polys, m.faces[live[t]], points, eps2 );
-              }
-            }
-            continue;
-          }
-          for( usize i = 0; i < k; ++i ) {
-            polys.verts.push( loop[i] );
-          }
-          loop_poly[polys.count()] = 1;
-          polys.close( norm( area[r] ) );
-        }
+        return r;
+      }
 
-        // The group outlines' corners where they run straight on, dropped. A vertex where more
-        // than two polygons meet is a corner of the others and stays (dropped from this outline
-        // alone it would leave a T-junction). One on exactly two outlines lies on the line where
-        // their planes meet and goes whatever rounding says: kept, its two neighbours both
-        // along that line, a climb would stop there. One on a lone triangle too is dropped only
-        // within eps of the line through its neighbours (squared, against eps squared: no square
-        // root per corner). The neighbours are carried along rather than found by two divisions
-        // (% k) per corner, and the polygons compacted in place. Each vertex counts its outline
-        // corners in the low half and its triangle corners in the high half.
+      // Group g's boundary from its first edge round, its corners into `loop`, which has room for
+      // most + 1. Returns their count. From a boundary edge the next one starts at its end: turn
+      // around that corner through the group's faces until an edge leaves the group.
+      STYX_FORCE_INLINE usize qh_walk_boundary(
+        const fm_mesh &m, const qh_live &lf, const uint32 *group, const qh_boundaries &of, uint32 g,
+        uint32 *loop, usize most
+      ) {
+        const uint32 *live = lf.live;
+        const uint32  face = of.face[g], edge = of.edge[g];
+        uint32        f = face, e = edge;
+        usize         k = 0;
+        do {
+          loop[k++] = m.faces[live[f]].v[e];
+          e         = ( e + 1 ) % 3; // the next edge, from this one's end
+          for( ;; ) {
+            const uint32 to = lf.number[m.faces[live[f]].n[e]];
+            if( group[to] != g ) {
+              break;
+            }
+            e = ( m.edge_to( live[to], live[f] ) + 1 ) % 3;
+            f = to;
+          }
+        } while( ( f != face || e != edge ) && k <= most );
+        return k;
+      }
+
+      // The group outlines' corners where they run straight on, dropped. A vertex where more than
+      // two polygons meet is a corner of the others and stays (dropped from this outline alone it
+      // would leave a T-junction). One on exactly two outlines lies on the line where their planes
+      // meet and goes whatever rounding says: kept, its two neighbours both along that line, a
+      // climb would stop there. One on a lone triangle too is dropped only within eps of the line
+      // through its neighbours (squared, against eps squared: no square root per corner). The
+      // neighbours are carried along rather than found by two divisions (% k) per corner, and the
+      // polygons compacted in place. Each vertex counts its outline corners in the low half and its
+      // triangle corners in the high half. `outline`: per polygon, whether it is a group's.
+      STYX_FORCE_INLINE void qh_drop_straight(
+        qh_polys &polys, const uint8 *outline, const vec3 *points, usize n, fp64 eps2,
+        mem::arena_ref scratch
+      ) {
         uint32 *corners = scratch.push_array_zeroed<uint32>( n );
         for( usize q = 0; q < polys.count(); ++q ) {
-          const uint32 add = loop_poly[q] != 0 ? 1u : 0x10000u;
+          const uint32 add = outline[q] != 0 ? 1u : 0x10000u;
           for( uint32 i = polys.first[q]; i < polys.first[q + 1]; ++i ) {
             corners[polys.verts[i]] += add;
           }
         }
         usize to = 0, kept_polys = 0;
         for( usize q = 0; q < polys.count(); ++q ) {
-          const uint32      b = polys.first[q], e = polys.first[q + 1];
-          const usize start = to;
-          if( loop_poly[q] == 0 ) {
+          const uint32 b = polys.first[q], e = polys.first[q + 1];
+          const usize  start = to;
+          if( outline[q] == 0 ) {
             for( uint32 i = b; i < e; ++i ) {
               polys.verts[to++] = polys.verts[i];
             }
           } else {
-            const usize k    = e - b;
-            uint32            prev = polys.verts[e - 1], cur = polys.verts[b];
-            uint32            first = cur; // read before the compaction can write over it
+            const usize  k    = e - b;
+            uint32       prev = polys.verts[e - 1], cur = polys.verts[b];
+            const uint32 first = cur; // read before the compaction can write over it
             for( usize i = 0; i < k; ++i ) {
               const uint32 nxt   = i + 1 < k ? polys.verts[b + i + 1] : first;
               const uint32 c     = corners[cur];
@@ -3500,6 +3516,55 @@ namespace styx {
         polys.first.count       = kept_polys + 1;
         polys.normals.count     = kept_polys;
         polys.verts.count       = to;
+      }
+
+      // Each group's polygon: its boundary edges, chained end to start, from the first one found;
+      // collinear corners dropped. The normal sums the triangles' area vectors.
+      STYX_FORCE_INLINE qh_polys qh_polygons(
+        const fm_mesh &m, const vec3 *points, usize n, const qh_live &lf, const qh_groups &groups,
+        fp64 eps, mem::arena_ref scratch
+      ) {
+        const uint32  nf   = lf.count;
+        const uint32 *live = lf.live;
+        const fp64    eps2 = eps * eps;
+        qh_polys      polys( scratch, nf, 3 * nf );
+        if( !groups.any ) {
+          // Nothing merged: every polygon is its triangle, and the groups' areas, boundaries
+          // and walks are not needed.
+          for( uint32 r = 0; r < nf; ++r ) {
+            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
+          }
+          return polys;
+        }
+        const qh_boundaries of      = qh_find_boundaries( m, points, lf, groups, scratch );
+        uint32             *loop    = scratch.push_array<uint32>( n + 1 );
+        uint8              *outline = scratch.push_array_zeroed<uint8>( nf );
+        for( uint32 r = 0; r < nf; ++r ) {
+          if( groups.merged[r] == 0 ) {
+            qh_push_triangle( polys, m.faces[live[r]], points, eps2 );
+            continue;
+          }
+          if( of.face[r] == qh_none ) {
+            continue; // not a group's oldest face
+          }
+          const usize k = qh_walk_boundary( m, lf, groups.group, of, r, loop, n );
+          if( k != of.count[r] ) {
+            // More than one boundary loop (a group round a face it left out, or one meeting
+            // itself at a corner): no polygon, so its triangles each give their own.
+            for( uint32 t = 0; t < nf; ++t ) {
+              if( groups.group[t] == r ) {
+                qh_push_triangle( polys, m.faces[live[t]], points, eps2 );
+              }
+            }
+            continue;
+          }
+          for( usize i = 0; i < k; ++i ) {
+            polys.verts.push( loop[i] );
+          }
+          outline[polys.count()] = 1;
+          polys.close( norm( of.area[r] ) );
+        }
+        qh_drop_straight( polys, outline, points, n, eps2, scratch );
         return polys;
       }
 
