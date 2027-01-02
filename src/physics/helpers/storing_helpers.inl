@@ -252,7 +252,7 @@ namespace styx {
 
       // Writes a contact behind the body at `place`, if it belongs there. How many it wrote.
       inline uint32 write_contact(
-        const world &w, const save_plan &p, uint32 place, const old_contact &from,
+        const world &w, const save_plan &p, uint32 place, const contact_parts &from,
         mem::arena_ref memory
       ) {
         const contact_key &c    = *from.key;
@@ -330,11 +330,12 @@ namespace styx {
           ++r.joints;
         }
         for( uint32 i = p.first_contact[place]; i != no_contact; i = p.next_contact[i] ) {
-          r.contacts += write_contact( w, p, place, old_at( w.contacts, i ), memory );
+          r.contacts += write_contact( w, p, place, parts_at( w.contacts, i ), memory );
         }
         for( uint32 at            = r.kind == stored_static ? no_contact : w.resting.first[slot];
              at != no_contact; at = next_resting( w, at, slot ) ) {
-          r.contacts += write_contact( w, p, place, old_of( w.resting.items[at].contact ), memory );
+          r.contacts +=
+            write_contact( w, p, place, parts_of( w.resting.items[at].contact ), memory );
         }
         p.joints += r.joints;
         p.contacts += r.contacts;

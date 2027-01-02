@@ -50,6 +50,23 @@ namespace styx {
         uint32                                        first; // of last_contacts, in a row
         const uint32 *resting;                               // where they lie in w.resting, or null
       };
+      inline uint32 place_of( const old_contacts &old, usize k ) {
+        return old.resting != nullptr ? old.resting[k] : old.first + uint32( k );
+      }
+      inline contact_parts parts_of( const world &w, const old_contacts &old, usize k ) {
+        const uint32 place = place_of( old, k );
+        return old.resting != nullptr ? parts_of( w.resting.items[place].contact ) :
+                                        parts_at( w.last_contacts, place );
+      }
+      // Goes on from the k-th of them, which is o.
+      inline void continue_from(
+        contact_pair &c, const old_contacts &old, usize k, const contact_parts &o
+      ) {
+        c.key.from         = place_of( old, k );
+        c.key.from_resting = old.resting != nullptr;
+        match_points( c, o );
+        c.sleep = *o.sleep;
+      }
 
       // `next` is the first of last_contacts that doesn't come before the pair. Those set aside are
       // gathered in scratch: 4 bytes and a history for each.
@@ -80,18 +97,12 @@ namespace styx {
       ) {
         const body_parts p = { c.key.a, c.key.b, c.key.part_a, c.key.part_b };
         for( ; at < old.histories.count; ++at ) {
-          const bool        resting = old.resting != nullptr;
-          const uint32      place   = resting ? old.resting[at] : old.first + uint32( at );
-          const old_contact o =
-            resting ? old_of( w.resting.items[place].contact ) : old_at( w.last_contacts, place );
+          const contact_parts o = parts_of( w, old, at );
           if( comes_before( *o.key, p ) ) {
             continue;
           }
           if( o.key->part_a == p.part_a && o.key->part_b == p.part_b ) {
-            c.key.from         = place;
-            c.key.from_resting = resting;
-            match_points( c, o );
-            c.sleep = *o.sleep;
+            continue_from( c, old, at, o );
           }
           return;
         }
@@ -123,31 +134,21 @@ namespace styx {
         const usize mark  = scratch.pos();
         uint8      *taken = scratch.push_array_zeroed<uint8>( old.histories.count );
         for( usize i = 0; i < count; ++i ) {
-          contact_pair &c     = found[i];
-          uint32        place = no_contact;
-          usize         which = 0;
-          fp64          most  = geometric::helpers::goes_on;
+          contact_pair &c    = found[i];
+          usize         best = old.histories.count;
+          fp64          most = geometric::helpers::goes_on;
           for( usize k = 0; k < old.histories.count; ++k ) {
-            const uint32 at     = old.resting != nullptr ? old.resting[k] : old.first + uint32( k );
-            const old_contact o = old.resting != nullptr ? old_of( w.resting.items[at].contact ) :
-                                                           old_at( w.last_contacts, at );
-            const fp64        along = dot( o.anchors->normal_b, c.anchors.normal_b );
+            const fp64 along = dot( parts_of( w, old, k ).anchors->normal_b, c.anchors.normal_b );
             if( !taken[k] && along > most ) {
-              most  = along;
-              place = at;
-              which = k;
+              most = along;
+              best = k;
             }
           }
-          if( place != no_contact ) {
-            const old_contact o = old.resting != nullptr ?
-                                    old_of( w.resting.items[place].contact ) :
-                                    old_at( w.last_contacts, place );
-            taken[which]        = 1;
-            c.key.from          = place;
-            c.key.from_resting  = old.resting != nullptr;
-            match_points( c, o );
+          if( best < old.histories.count ) {
+            const contact_parts o = parts_of( w, old, best );
+            taken[best]           = 1;
+            continue_from( c, old, best, o );
             forget_moved( c, *o.anchors );
-            c.sleep = *o.sleep;
           }
         }
         scratch.pop( scratch.pos() - mark );
@@ -321,6 +322,11 @@ namespace styx {
         bool   missed[pieces_a_round]; // had no room for all
       };
 
+      // A piece's n-th contact, which lies in `chunk`.
+      inline contact_parts found_at( const search_round &r, uint32 chunk, uint32 n ) {
+        return parts_of( r.found[usize( chunk ) * chunk_room + n % chunk_room] );
+      }
+
       inline void search_piece( search_round &r, uint32 piece, mem::arena_ref scratch ) {
         const pair_search &s    = *r.search;
         const contact_set &old  = s.w->last_contacts;
@@ -343,7 +349,7 @@ namespace styx {
               chunk                                        = more;
             }
             if( !missed ) {
-              copy_contact( r.found[usize( chunk ) * chunk_room + n % chunk_room], c.data[k] );
+              copy_contact( found_at( r, chunk, n ), parts_of( c.data[k] ) );
             }
           }
           scratch.pop( scratch.pos() - mark );
@@ -366,9 +372,7 @@ namespace styx {
           uint32       chunk = r.chunk[piece];
           for( uint32 i = 0; i < r.counts[piece] && !r.missed[piece]; ++i ) {
             chunk = i > 0 && i % chunk_room == 0 ? r.later[chunk] : chunk;
-            put_contact(
-              *r.to, r.starts[piece] + i, r.found[usize( chunk ) * chunk_room + i % chunk_room]
-            );
+            copy_contact( parts_at( *r.to, r.starts[piece] + i ), found_at( r, chunk, i ) );
           }
         }
       }
@@ -484,7 +488,7 @@ namespace styx {
             if( old.count >= fetch_contacts_from && key.from != no_contact ) {
               fetch_ahead( w.contacts, old, key.from_resting ? next : key.from, key.count );
             }
-            put_contact( w.contacts, w.contacts.count++, c.data[k] );
+            copy_contact( parts_at( w.contacts, w.contacts.count++ ), parts_of( c.data[k] ) );
           }
           scratch.pop( scratch.pos() - mark );
         }

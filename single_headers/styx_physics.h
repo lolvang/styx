@@ -66190,20 +66190,22 @@ namespace styx {
         return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ) };
       }
 
-      // What the next search reads of a contact, wherever it lies; all null for none.
-      struct old_contact {
-        const contact_key                 *key;
-        const geometric::manifold_history *history;
-        const contact_anchors             *anchors;
-        const contact_impulse             *impulse;
-        const contact_sleep               *sleep;
+      // One contact's parts, wherever they lie: in the arrays of a set or together in a pair.
+      struct contact_parts {
+        contact_key                 *key;
+        contact_manifold            *m;
+        geometric::manifold_history *history;
+        contact_anchors             *anchors;
+        contact_impulse             *impulse;
+        contact_blow                *blow;
+        contact_sleep               *sleep;
       };
-      constexpr old_contact no_old_contact = { nullptr, nullptr, nullptr, nullptr, nullptr };
-      inline old_contact    old_at( const contact_set &s, uint32 i ) {
-        return { s.keys + i, s.histories + i, s.anchors + i, s.impulses + i, s.sleeps + i };
+      inline contact_parts parts_at( const contact_set &s, uint32 i ) {
+        return { s.keys + i,     s.manifolds + i, s.histories + i, s.anchors + i,
+                 s.impulses + i, s.blows + i,     s.sleeps + i };
       }
-      inline old_contact old_of( const contact_pair &c ) {
-        return { &c.key, &c.h, &c.anchors, &c.impulse, &c.sleep };
+      inline contact_parts parts_of( contact_pair &c ) {
+        return { &c.key, &c.m, &c.h, &c.anchors, &c.impulse, &c.blow, &c.sleep };
       }
 
       // The old point, not taken yet, closest to the new point i and within one slop of it: on
@@ -66233,7 +66235,7 @@ namespace styx {
       // its normal impulse: first the points that stayed where they were on both bodies, then
       // those that stayed on one of them (a box's corner sliding over the ground), and a lone
       // point to a lone point. The friction, at the contact's centre, comes along whole.
-      inline void match_points( contact_pair &c, const old_contact &old ) {
+      inline void match_points( contact_pair &c, const contact_parts &old ) {
         const uint32 count = c.key.count, old_count = old.key->count;
         bool         taken[geometric::manifold_point_room] = {};
         c.impulse.friction                                 = old.impulse->friction;
@@ -66325,14 +66327,15 @@ namespace styx {
         to.part_b          = from.part_b;
       }
 
-      inline void copy_contact( contact_pair &to, const contact_pair &from ) {
-        to.key = from.key;
-        copy_manifold( to.m, from.m, from.key.count );
-        copy_history( to.h, from.h );
-        copy_anchors( to.anchors, from.anchors, from.key.count );
-        to.impulse = from.impulse;
-        to.blow    = from.blow;
-        to.sleep   = from.sleep;
+      inline void copy_contact( const contact_parts &to, const contact_parts &from ) {
+        const uint32 count = from.key->count;
+        *to.key            = *from.key;
+        copy_manifold( *to.m, *from.m, count );
+        copy_history( *to.history, *from.history );
+        copy_anchors( *to.anchors, *from.anchors, count );
+        *to.impulse = *from.impulse;
+        *to.blow    = *from.blow;
+        *to.sleep   = *from.sleep;
       }
 
       // How many contacts ahead of the search their memory is asked for. As the places without
@@ -66378,26 +66381,6 @@ namespace styx {
         if( place < s.room ) {
           fetch_place( s, place, n );
         }
-      }
-
-      inline void put_contact( contact_set &s, uint32 i, const contact_pair &c ) {
-        s.keys[i] = c.key;
-        copy_manifold( s.manifolds[i], c.m, c.key.count );
-        copy_history( s.histories[i], c.h );
-        copy_anchors( s.anchors[i], c.anchors, c.key.count );
-        s.impulses[i] = c.impulse;
-        s.blows[i]    = c.blow;
-        s.sleeps[i]   = c.sleep;
-      }
-
-      inline void move_contact( contact_set &s, uint32 to, uint32 from ) {
-        s.keys[to] = s.keys[from];
-        copy_manifold( s.manifolds[to], s.manifolds[from], s.keys[from].count );
-        copy_history( s.histories[to], s.histories[from] );
-        copy_anchors( s.anchors[to], s.anchors[from], s.keys[from].count );
-        s.impulses[to] = s.impulses[from];
-        s.blows[to]    = s.blows[from];
-        s.sleeps[to]   = s.sleeps[from];
       }
 
       // The order of contacts and pairs, by a, then b, then the parts.
@@ -66791,6 +66774,23 @@ namespace styx {
         uint32                                        first; // of last_contacts, in a row
         const uint32 *resting;                               // where they lie in w.resting, or null
       };
+      inline uint32 place_of( const old_contacts &old, usize k ) {
+        return old.resting != nullptr ? old.resting[k] : old.first + uint32( k );
+      }
+      inline contact_parts parts_of( const world &w, const old_contacts &old, usize k ) {
+        const uint32 place = place_of( old, k );
+        return old.resting != nullptr ? parts_of( w.resting.items[place].contact ) :
+                                        parts_at( w.last_contacts, place );
+      }
+      // Goes on from the k-th of them, which is o.
+      inline void continue_from(
+        contact_pair &c, const old_contacts &old, usize k, const contact_parts &o
+      ) {
+        c.key.from         = place_of( old, k );
+        c.key.from_resting = old.resting != nullptr;
+        match_points( c, o );
+        c.sleep = *o.sleep;
+      }
 
       // `next` is the first of last_contacts that doesn't come before the pair. Those set aside are
       // gathered in scratch: 4 bytes and a history for each.
@@ -66821,18 +66821,12 @@ namespace styx {
       ) {
         const body_parts p = { c.key.a, c.key.b, c.key.part_a, c.key.part_b };
         for( ; at < old.histories.count; ++at ) {
-          const bool        resting = old.resting != nullptr;
-          const uint32      place   = resting ? old.resting[at] : old.first + uint32( at );
-          const old_contact o =
-            resting ? old_of( w.resting.items[place].contact ) : old_at( w.last_contacts, place );
+          const contact_parts o = parts_of( w, old, at );
           if( comes_before( *o.key, p ) ) {
             continue;
           }
           if( o.key->part_a == p.part_a && o.key->part_b == p.part_b ) {
-            c.key.from         = place;
-            c.key.from_resting = resting;
-            match_points( c, o );
-            c.sleep = *o.sleep;
+            continue_from( c, old, at, o );
           }
           return;
         }
@@ -66864,31 +66858,21 @@ namespace styx {
         const usize mark  = scratch.pos();
         uint8      *taken = scratch.push_array_zeroed<uint8>( old.histories.count );
         for( usize i = 0; i < count; ++i ) {
-          contact_pair &c     = found[i];
-          uint32        place = no_contact;
-          usize         which = 0;
-          fp64          most  = geometric::helpers::goes_on;
+          contact_pair &c    = found[i];
+          usize         best = old.histories.count;
+          fp64          most = geometric::helpers::goes_on;
           for( usize k = 0; k < old.histories.count; ++k ) {
-            const uint32 at     = old.resting != nullptr ? old.resting[k] : old.first + uint32( k );
-            const old_contact o = old.resting != nullptr ? old_of( w.resting.items[at].contact ) :
-                                                           old_at( w.last_contacts, at );
-            const fp64        along = dot( o.anchors->normal_b, c.anchors.normal_b );
+            const fp64 along = dot( parts_of( w, old, k ).anchors->normal_b, c.anchors.normal_b );
             if( !taken[k] && along > most ) {
-              most  = along;
-              place = at;
-              which = k;
+              most = along;
+              best = k;
             }
           }
-          if( place != no_contact ) {
-            const old_contact o = old.resting != nullptr ?
-                                    old_of( w.resting.items[place].contact ) :
-                                    old_at( w.last_contacts, place );
-            taken[which]        = 1;
-            c.key.from          = place;
-            c.key.from_resting  = old.resting != nullptr;
-            match_points( c, o );
+          if( best < old.histories.count ) {
+            const contact_parts o = parts_of( w, old, best );
+            taken[best]           = 1;
+            continue_from( c, old, best, o );
             forget_moved( c, *o.anchors );
-            c.sleep = *o.sleep;
           }
         }
         scratch.pop( scratch.pos() - mark );
@@ -67062,6 +67046,11 @@ namespace styx {
         bool   missed[pieces_a_round]; // had no room for all
       };
 
+      // A piece's n-th contact, which lies in `chunk`.
+      inline contact_parts found_at( const search_round &r, uint32 chunk, uint32 n ) {
+        return parts_of( r.found[usize( chunk ) * chunk_room + n % chunk_room] );
+      }
+
       inline void search_piece( search_round &r, uint32 piece, mem::arena_ref scratch ) {
         const pair_search &s    = *r.search;
         const contact_set &old  = s.w->last_contacts;
@@ -67084,7 +67073,7 @@ namespace styx {
               chunk                                        = more;
             }
             if( !missed ) {
-              copy_contact( r.found[usize( chunk ) * chunk_room + n % chunk_room], c.data[k] );
+              copy_contact( found_at( r, chunk, n ), parts_of( c.data[k] ) );
             }
           }
           scratch.pop( scratch.pos() - mark );
@@ -67107,9 +67096,7 @@ namespace styx {
           uint32       chunk = r.chunk[piece];
           for( uint32 i = 0; i < r.counts[piece] && !r.missed[piece]; ++i ) {
             chunk = i > 0 && i % chunk_room == 0 ? r.later[chunk] : chunk;
-            put_contact(
-              *r.to, r.starts[piece] + i, r.found[usize( chunk ) * chunk_room + i % chunk_room]
-            );
+            copy_contact( parts_at( *r.to, r.starts[piece] + i ), found_at( r, chunk, i ) );
           }
         }
       }
@@ -67225,7 +67212,7 @@ namespace styx {
             if( old.count >= fetch_contacts_from && key.from != no_contact ) {
               fetch_ahead( w.contacts, old, key.from_resting ? next : key.from, key.count );
             }
-            put_contact( w.contacts, w.contacts.count++, c.data[k] );
+            copy_contact( parts_at( w.contacts, w.contacts.count++ ), parts_of( c.data[k] ) );
           }
           scratch.pop( scratch.pos() - mark );
         }
@@ -68556,7 +68543,7 @@ namespace styx {
 
       // Writes a contact behind the body at `place`, if it belongs there. How many it wrote.
       inline uint32 write_contact(
-        const world &w, const save_plan &p, uint32 place, const old_contact &from,
+        const world &w, const save_plan &p, uint32 place, const contact_parts &from,
         mem::arena_ref memory
       ) {
         const contact_key &c    = *from.key;
@@ -68634,11 +68621,12 @@ namespace styx {
           ++r.joints;
         }
         for( uint32 i = p.first_contact[place]; i != no_contact; i = p.next_contact[i] ) {
-          r.contacts += write_contact( w, p, place, old_at( w.contacts, i ), memory );
+          r.contacts += write_contact( w, p, place, parts_at( w.contacts, i ), memory );
         }
         for( uint32 at            = r.kind == stored_static ? no_contact : w.resting.first[slot];
              at != no_contact; at = next_resting( w, at, slot ) ) {
-          r.contacts += write_contact( w, p, place, old_of( w.resting.items[at].contact ), memory );
+          r.contacts +=
+            write_contact( w, p, place, parts_of( w.resting.items[at].contact ), memory );
         }
         p.joints += r.joints;
         p.contacts += r.contacts;
@@ -70156,7 +70144,9 @@ namespace styx {
           continue;
         }
         if( kept != i ) {
-          helpers::move_contact( w.contacts, kept, i );
+          helpers::copy_contact(
+            helpers::parts_at( w.contacts, kept ), helpers::parts_at( w.contacts, i )
+          );
         }
         ++kept;
       }

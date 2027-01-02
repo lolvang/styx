@@ -550,7 +550,7 @@ namespace styx {
       from.impulse.twist     = 11;
       from.blow.given[1]     = 12;
       from.sleep.force       = 13;
-      ph::copy_contact( to, from );
+      ph::copy_contact( ph::parts_of( to ), ph::parts_of( from ) );
       for( uint32 k = 0; k < geo::manifold_point_room; ++k ) { // what isn't there is not copied
         if( k >= from.key.count ) {
           CHECK( to.m.points[k].distance == 0 );

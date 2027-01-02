@@ -43,7 +43,9 @@ namespace styx {
           continue;
         }
         if( kept != i ) {
-          helpers::move_contact( w.contacts, kept, i );
+          helpers::copy_contact(
+            helpers::parts_at( w.contacts, kept ), helpers::parts_at( w.contacts, i )
+          );
         }
         ++kept;
       }

@@ -318,20 +318,22 @@ namespace styx {
         return contact_impulse{ {}, vec3( 0, 0, 0 ), 0, vec3( 0, 0, 0 ) };
       }
 
-      // What the next search reads of a contact, wherever it lies; all null for none.
-      struct old_contact {
-        const contact_key                 *key;
-        const geometric::manifold_history *history;
-        const contact_anchors             *anchors;
-        const contact_impulse             *impulse;
-        const contact_sleep               *sleep;
+      // One contact's parts, wherever they lie: in the arrays of a set or together in a pair.
+      struct contact_parts {
+        contact_key                 *key;
+        contact_manifold            *m;
+        geometric::manifold_history *history;
+        contact_anchors             *anchors;
+        contact_impulse             *impulse;
+        contact_blow                *blow;
+        contact_sleep               *sleep;
       };
-      constexpr old_contact no_old_contact = { nullptr, nullptr, nullptr, nullptr, nullptr };
-      inline old_contact    old_at( const contact_set &s, uint32 i ) {
-        return { s.keys + i, s.histories + i, s.anchors + i, s.impulses + i, s.sleeps + i };
+      inline contact_parts parts_at( const contact_set &s, uint32 i ) {
+        return { s.keys + i,     s.manifolds + i, s.histories + i, s.anchors + i,
+                 s.impulses + i, s.blows + i,     s.sleeps + i };
       }
-      inline old_contact old_of( const contact_pair &c ) {
-        return { &c.key, &c.h, &c.anchors, &c.impulse, &c.sleep };
+      inline contact_parts parts_of( contact_pair &c ) {
+        return { &c.key, &c.m, &c.h, &c.anchors, &c.impulse, &c.blow, &c.sleep };
       }
 
       // The old point, not taken yet, closest to the new point i and within one slop of it: on
@@ -361,7 +363,7 @@ namespace styx {
       // its normal impulse: first the points that stayed where they were on both bodies, then
       // those that stayed on one of them (a box's corner sliding over the ground), and a lone
       // point to a lone point. The friction, at the contact's centre, comes along whole.
-      inline void match_points( contact_pair &c, const old_contact &old ) {
+      inline void match_points( contact_pair &c, const contact_parts &old ) {
         const uint32 count = c.key.count, old_count = old.key->count;
         bool         taken[geometric::manifold_point_room] = {};
         c.impulse.friction                                 = old.impulse->friction;
@@ -453,14 +455,15 @@ namespace styx {
         to.part_b          = from.part_b;
       }
 
-      inline void copy_contact( contact_pair &to, const contact_pair &from ) {
-        to.key = from.key;
-        copy_manifold( to.m, from.m, from.key.count );
-        copy_history( to.h, from.h );
-        copy_anchors( to.anchors, from.anchors, from.key.count );
-        to.impulse = from.impulse;
-        to.blow    = from.blow;
-        to.sleep   = from.sleep;
+      inline void copy_contact( const contact_parts &to, const contact_parts &from ) {
+        const uint32 count = from.key->count;
+        *to.key            = *from.key;
+        copy_manifold( *to.m, *from.m, count );
+        copy_history( *to.history, *from.history );
+        copy_anchors( *to.anchors, *from.anchors, count );
+        *to.impulse = *from.impulse;
+        *to.blow    = *from.blow;
+        *to.sleep   = *from.sleep;
       }
 
       // How many contacts ahead of the search their memory is asked for. As the places without
@@ -506,26 +509,6 @@ namespace styx {
         if( place < s.room ) {
           fetch_place( s, place, n );
         }
-      }
-
-      inline void put_contact( contact_set &s, uint32 i, const contact_pair &c ) {
-        s.keys[i] = c.key;
-        copy_manifold( s.manifolds[i], c.m, c.key.count );
-        copy_history( s.histories[i], c.h );
-        copy_anchors( s.anchors[i], c.anchors, c.key.count );
-        s.impulses[i] = c.impulse;
-        s.blows[i]    = c.blow;
-        s.sleeps[i]   = c.sleep;
-      }
-
-      inline void move_contact( contact_set &s, uint32 to, uint32 from ) {
-        s.keys[to] = s.keys[from];
-        copy_manifold( s.manifolds[to], s.manifolds[from], s.keys[from].count );
-        copy_history( s.histories[to], s.histories[from] );
-        copy_anchors( s.anchors[to], s.anchors[from], s.keys[from].count );
-        s.impulses[to] = s.impulses[from];
-        s.blows[to]    = s.blows[from];
-        s.sleeps[to]   = s.sleeps[from];
       }
 
       // The order of contacts and pairs, by a, then b, then the parts.

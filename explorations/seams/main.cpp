@@ -184,7 +184,9 @@ static void take_out_hidden(
       const physics::contact_pair d = physics::contact_at( w.contacts, h );
       const uint32                m = c.key.a == d.key.a || c.key.a == d.key.b ? c.key.a : c.key.b;
       turn( w, c, m, side_of( c, m ).normal + side_of( d, m ).normal );
-      physics::helpers::put_contact( w.contacts, i, c );
+      physics::helpers::copy_contact(
+        physics::helpers::parts_at( w.contacts, i ), physics::helpers::parts_of( c )
+      );
       by[i] = ~0u;
       ++n.turned;
     }
@@ -196,7 +198,9 @@ static void take_out_hidden(
       continue;
     }
     if( kept != i ) {
-      physics::helpers::move_contact( w.contacts, kept, i );
+      physics::helpers::copy_contact(
+        physics::helpers::parts_at( w.contacts, kept ), physics::helpers::parts_at( w.contacts, i )
+      );
     }
     ++kept;
   }
