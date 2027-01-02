@@ -55907,6 +55907,20 @@ namespace styx {
       // A freed slot's next generation: 0 is left out, since zeroed ids have it.
       inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
 
+      // Of a pair of bodies a and b (a contact, a joint or an edge) that body i is one of: the
+      // other one, and which side i is on, 0 for a.
+      template <class T> inline uint32 other_of( const T &pair, uint32 i ) {
+        return pair.a == i ? pair.b : pair.a;
+      }
+      template <class T> inline int side_of( const T &pair, uint32 i ) {
+        return pair.a == i ? 0 : 1;
+      }
+
+      // The body of a pair that moves, a if both do.
+      template <class T> inline uint32 moving_end( const world &w, const T &pair ) {
+        return w.bodies[pair.a].inverse_mass > 0 ? pair.a : pair.b;
+      }
+
       // m: how far from the contact's middle rolling resistance counts a point at most (body).
       constexpr fp64 rolling_reach = 0.05;
 
@@ -57070,7 +57084,7 @@ namespace styx {
       // The next contact in a body's list.
       inline uint32 next_resting( const world &w, uint32 at, uint32 slot ) {
         const resting_contact &c = w.resting.items[at];
-        return c.next[c.contact.key.a == slot ? 0 : 1];
+        return c.next[side_of( c.contact.key, slot )];
       }
 
       // Whether the old contact is between the pair, and not bodies since removed.
@@ -57187,7 +57201,7 @@ namespace styx {
           for( uint32 at = w.resting.first[i]; at != no_contact && r.up[i] == 3;
                at        = next_resting( w, at, i ) ) {
             const contact_key &c          = w.resting.items[at].contact.key;
-            const uint32       other      = c.a == i ? c.b : c.a;
+            const uint32       other      = other_of( c, i );
             const uint32       generation = c.a == i ? c.generation_b : c.generation_a;
             if( w.bodies[other].generation == generation ) {
               raise_island( w, r, other, true );
@@ -57214,7 +57228,7 @@ namespace styx {
         uint32 *link = &w.resting.first[slot];
         while( *link != no_contact && *link != at ) {
           resting_contact &c = w.resting.items[*link];
-          link               = &c.next[c.contact.key.a == slot ? 0 : 1];
+          link               = &c.next[side_of( c.contact.key, slot )];
         }
         if( *link == at ) {
           *link = next_resting( w, at, slot );
@@ -57228,7 +57242,7 @@ namespace styx {
         while( r.first[slot] != no_contact ) {
           const uint32     at    = r.first[slot];
           resting_contact &c     = r.items[at];
-          const uint32     other = c.contact.key.a == slot ? c.contact.key.b : c.contact.key.a;
+          const uint32     other = other_of( c.contact.key, slot );
           r.first[slot]          = next_resting( w, at, slot );
           unlink_resting( w, at, other );
           c.held    = false;
@@ -58842,7 +58856,7 @@ namespace styx {
         sum.twist      = inertia * off * ih2;
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
           const avbd_contact &c = record_of( s, s.pairs.by_body.index[k] );
-          add_pair( sum, c, c.a == i ? 0 : 1, s, st, t );
+          add_pair( sum, c, side_of( c, i ), s, st, t );
         }
         return sum;
       }
@@ -59772,8 +59786,7 @@ namespace styx {
           for( uint32 q = start; q < in_trees; ++q ) {
             const uint32 i = t.body[q];
             for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
-              const algo::edge e     = js.ends[js.by_body.index[k]];
-              const uint32     other = e.a == i ? e.b : e.a;
+              const uint32 other = other_of( js.ends[js.by_body.index[k]], i );
               if( !visited[other] && w.bodies[other].inverse_mass > 0 ) {
                 visited[other]     = 1;
                 t.parent[other]    = i;
@@ -59875,7 +59888,7 @@ namespace styx {
         body_sum sum = touched_sum( w.bodies[i], i, s, st, t );
         for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
           avbd_joint &j = js.items[js.by_body.index[k]];
-          add_joint( sum, w, j, j.a == i ? 0 : 1, in_one_tree( s, j.a, j.b ), st, t, pass );
+          add_joint( sum, w, j, side_of( j, i ), in_one_tree( s, j.a, j.b ), st, t, pass );
         }
         return sum;
       }
@@ -59886,20 +59899,20 @@ namespace styx {
       inline mat6 coupling_of( uint32 i, uint32 parent, const step_rows &s, const joint_rows &js ) {
         mat6 out = {};
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
-          const avbd_contact &c    = record_of( s, s.pairs.by_body.index[k] );
-          const int           side = c.a == i ? 0 : 1;
-          if( parent == ( side == 0 ? c.b : c.a ) ) {
-            const coupled_lines l = lines_of( c );
+          const avbd_contact &c = record_of( s, s.pairs.by_body.index[k] );
+          if( parent == other_of( c, i ) ) {
+            const int           side = side_of( c, i );
+            const coupled_lines l    = lines_of( c );
             for( uint32 x = 0; x < l.count; ++x ) {
               add_block( out, l.line[x], side );
             }
           }
         }
         for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
-          const avbd_joint &j    = js.items[js.by_body.index[k]];
-          const int         side = j.a == i ? 0 : 1;
-          if( parent == ( side == 0 ? j.b : j.a ) ) {
-            const coupled_lines l = lines_of( j );
+          const avbd_joint &j = js.items[js.by_body.index[k]];
+          if( parent == other_of( j, i ) ) {
+            const int           side = side_of( j, i );
+            const coupled_lines l    = lines_of( j );
             for( uint32 x = 0; x < l.count; ++x ) {
               add_block( out, l.line[x], side );
             }
@@ -59954,7 +59967,7 @@ namespace styx {
           const uint32 up = t.place[t.parent[i]];
           if( t.pinned[i] != no_joint ) {
             const avbd_joint &j    = js.items[t.pinned[i]];
-            const int         side = j.a == i ? 0 : 1;
+            const int         side = side_of( j, i );
             t.link[q]              = eliminate_pinned(
               t.lhs[q], t.rhs[q], j.arm[side], j.arm[1 - side], j.stiff, t.lhs[up], t.rhs[up]
             );
@@ -59987,7 +60000,7 @@ namespace styx {
           const vec6  &up = t.move[t.place[t.parent[i]]];
           if( t.pinned[i] != no_joint ) {
             const avbd_joint &j = js.items[t.pinned[i]];
-            t.move[q]           = pinned_moves( t.link[q], j.arm[j.a == i ? 1 : 0], j.stiff, up );
+            t.move[q] = pinned_moves( t.link[q], j.arm[1 - side_of( j, i )], j.stiff, up );
             continue;
           }
           for( int r = 0; r < 6; ++r ) {
@@ -60250,7 +60263,7 @@ namespace styx {
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
           const uint32        at   = s.pairs.by_body.index[k];
           const avbd_contact &c    = record_of( s, at );
-          const int           side = c.a == i ? 0 : 1;
+          const int           side = side_of( c, i );
           body_sum            sum  = empty_sum();
           add_pair( sum, c, side, s, st, t );
           s.forces[at].push[side]  = sum.push;
@@ -60318,7 +60331,7 @@ namespace styx {
         vec3        push( 0, 0, 0 ), twist( 0, 0, 0 );
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
           const uint32 at   = s.pairs.by_body.index[k];
-          const int    side = s.pairs.ends[at].a == i ? 0 : 1;
+          const int    side = side_of( s.pairs.ends[at], i );
           push              = push + s.forces[at].push[side];
           twist             = twist + s.forces[at].twist[side];
         }
@@ -60926,7 +60939,7 @@ namespace styx {
             const uint32 i = body[q];
             for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
               const joint &j     = w.joints[link[k]];
-              const uint32 other = j.a == i ? j.b : j.a;
+              const uint32 other = other_of( j, i );
               if( w.bodies[other].inverse_mass == 0 ) {
                 continue;
               }
@@ -61356,7 +61369,7 @@ namespace styx {
             continue;
           }
           join_moving( islands, w, j.a, j.b );
-          const uint32 moves = w.bodies[j.a].inverse_mass > 0 ? j.a : j.b;
+          const uint32 moves = moving_end( w, j );
           if( machines.machine[moves] == no_machine ) {
             links[link_count++] = i;
           }
@@ -61395,7 +61408,7 @@ namespace styx {
             const contact_anchors &anchors = cs.anchors[i];
             body                  &ba      = w.bodies[c.a];
             body                  &bb      = w.bodies[c.b];
-            fp64                  &off     = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
+            fp64                  &off     = worst[root[moving_end( w, c )]];
             const bool moves_a = ba.inverse_mass > 0 && machines.machine[c.a] == no_machine &&
                                  ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
             const bool moves_b = bb.inverse_mass > 0 && machines.machine[c.b] == no_machine &&
@@ -61429,7 +61442,7 @@ namespace styx {
             const joint &j    = w.joints[i];
             body        &ba   = w.bodies[j.a];
             body        &bb   = w.bodies[j.b];
-            fp64        &most = worst[root[ba.inverse_mass > 0 ? j.a : j.b]];
+            fp64        &most = worst[root[moving_end( w, j )]];
             if( j.hinge ) {
               // the axes turned back onto each other
               const vec3 a    = rotate( j.axis_a, ba.rotation );
@@ -61462,7 +61475,7 @@ namespace styx {
           uint32 kept = 0;
           for( uint32 at = 0; at < contact_count; ++at ) {
             const contact_key &c = cs.keys[contacts[at]];
-            if( worst[root[w.bodies[c.a].inverse_mass > 0 ? c.a : c.b]] >= close ) {
+            if( worst[root[moving_end( w, c )]] >= close ) {
               contacts[kept++] = contacts[at];
             }
           }
@@ -61470,7 +61483,7 @@ namespace styx {
           kept          = 0;
           for( uint32 at = 0; at < link_count; ++at ) {
             const joint &j = w.joints[links[at]];
-            if( worst[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] >= close ) {
+            if( worst[root[moving_end( w, j )]] >= close ) {
               links[kept++] = links[at];
             }
           }
@@ -61721,8 +61734,8 @@ namespace styx {
             const impact_row &r     = limits.row[k];
             const fp64        reach = std::fmax( len( j.arm[0] ), len( j.arm[1] ) );
             if( ( speed_of( w, r ) - r.target ) * reach < -t.impact_speed ) {
-              hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] = 1;
-              any                                                   = true;
+              hit[root[moving_end( w, j )]] = 1;
+              any                           = true;
             }
           }
         }
@@ -61750,7 +61763,7 @@ namespace styx {
         const vec3   none( 0, 0, 0 );
         for( uint32 i = 0; i < js.count; ++i ) {
           const avbd_joint &j = js.items[i];
-          if( j.spring || !hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] ) {
+          if( j.spring || !hit[root[moving_end( w, j )]] ) {
             continue;
           }
           for( uint32 k = 0; k < 3; ++k ) {
@@ -62283,8 +62296,7 @@ namespace styx {
         while( head < tail ) {
           const uint32 i = queue[head++];
           for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
-            const algo::edge e    = ends[by_body.index[k]];
-            const uint32     next = e.a == i ? e.b : e.a;
+            const uint32 next = other_of( ends[by_body.index[k]], i );
             if( level[next] == no_level ) {
               tail = reach( machines, next, level[i] + 1, level, queue, tail );
             }
@@ -63661,8 +63673,8 @@ namespace styx {
               const uint32     pair  = by_body.index[by_body.first[self] + n];
               const uint32     at    = s.pairs.contact[pair];
               const algo::edge e     = s.pairs.ends[pair];
-              const uint32     other = e.a == self ? e.b : e.a;
-              side                   = e.a == self ? 0 : 1;
+              const uint32     other = other_of( e, self );
+              side                   = side_of( e, self );
               p.index[i]             = pair;
               p.moved[i]             = &st.move[other].moved;
               p.turned[i]            = &st.move[other].turned;
@@ -64499,8 +64511,7 @@ namespace styx {
           if( joints != nullptr ) {
             const algo::key_groups &by_joint = joints->rows.by_body;
             for( uint32 k = by_joint.first[i]; k < by_joint.first[i + 1]; ++k ) {
-              const algo::edge e     = joints->rows.ends[by_joint.index[k]];
-              const uint32     other = e.a == i ? e.b : e.a;
+              const uint32 other = other_of( joints->rows.ends[by_joint.index[k]], i );
               if( seen[other] != i ) {
                 seen[other] = i;
                 touching[i] += 1;
@@ -64509,8 +64520,7 @@ namespace styx {
             }
           }
           for( uint32 k = by_pair.first[i]; k < by_pair.first[i + 1]; ++k ) {
-            const algo::edge e     = pairs.ends[by_pair.index[k]];
-            const uint32     other = e.a == i ? e.b : e.a;
+            const uint32 other = other_of( pairs.ends[by_pair.index[k]], i );
             if( seen[other] != i ) {
               seen[other] = i;
               touching[i] += 1;
@@ -64596,8 +64606,7 @@ namespace styx {
             const algo::key_groups &by_body = list == 0 ? pairs.by_body : joints->rows.by_body;
             const algo::edge       *of      = list == 0 ? pairs.ends : joints->rows.ends;
             for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
-              const algo::edge e     = of[by_body.index[k]];
-              const uint32     other = e.a == i ? e.b : e.a;
+              const uint32 other = other_of( of[by_body.index[k]], i );
               if( other < i && out.colour[other] <= last_colour ) {
                 used |= uint64( 1 ) << out.colour[other];
               }
@@ -64639,9 +64648,9 @@ namespace styx {
         bool   any = false;
         for( uint32 i = 0; i < pairs.count; ++i ) {
           if( ( marks[i] & mark_hit ) != 0 ) {
-            const algo::edge e                                     = pairs.ends[i];
-            hit[group[w.bodies[e.a].inverse_mass > 0 ? e.a : e.b]] = 1;
-            any                                                    = true;
+            const algo::edge e             = pairs.ends[i];
+            hit[group[moving_end( w, e )]] = 1;
+            any                            = true;
           }
         }
         if( !any ) {
@@ -64859,8 +64868,7 @@ namespace styx {
           for( uint32 q = t.from[n]; q < t.from[n + 1]; ++q ) {
             const uint32 i = t.body[q];
             for( uint32 k = by_pair.first[i]; k < by_pair.first[i + 1]; ++k ) {
-              const algo::edge e     = pairs.ends[by_pair.index[k]];
-              const uint32     other = t.tree[e.a == i ? e.b : e.a];
+              const uint32 other = t.tree[other_of( pairs.ends[by_pair.index[k]], i )];
               if( other != no_tree && other < n && round[other] >= round[n] ) {
                 round[n] = round[other] + 1;
               }
@@ -68603,7 +68611,7 @@ namespace styx {
         mem::arena_ref memory
       ) {
         const contact_key &c    = *from.key;
-        const uint32       slot = p.slots[place], other = c.a == slot ? c.b : c.a;
+        const uint32       slot = p.slots[place], other = other_of( c, slot );
         const body        &o = w.bodies[other];
         const bool         here =
           c.generation_a == w.bodies[c.a].generation && c.generation_b == w.bodies[c.b].generation;
@@ -68897,7 +68905,7 @@ namespace styx {
         const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
         for( usize i = 0; i < pairs.count; ++i ) {
           const body_pair &p     = pairs.data[i];
-          const uint32     other = p.a == id.slot ? p.b : p.a;
+          const uint32     other = other_of( p, id.slot );
           const body      &b     = w.bodies[other];
           if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
             continue;

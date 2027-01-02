@@ -111,7 +111,7 @@ namespace styx {
       // The next contact in a body's list.
       inline uint32 next_resting( const world &w, uint32 at, uint32 slot ) {
         const resting_contact &c = w.resting.items[at];
-        return c.next[c.contact.key.a == slot ? 0 : 1];
+        return c.next[side_of( c.contact.key, slot )];
       }
 
       // Whether the old contact is between the pair, and not bodies since removed.
@@ -228,7 +228,7 @@ namespace styx {
           for( uint32 at = w.resting.first[i]; at != no_contact && r.up[i] == 3;
                at        = next_resting( w, at, i ) ) {
             const contact_key &c          = w.resting.items[at].contact.key;
-            const uint32       other      = c.a == i ? c.b : c.a;
+            const uint32       other      = other_of( c, i );
             const uint32       generation = c.a == i ? c.generation_b : c.generation_a;
             if( w.bodies[other].generation == generation ) {
               raise_island( w, r, other, true );
@@ -255,7 +255,7 @@ namespace styx {
         uint32 *link = &w.resting.first[slot];
         while( *link != no_contact && *link != at ) {
           resting_contact &c = w.resting.items[*link];
-          link               = &c.next[c.contact.key.a == slot ? 0 : 1];
+          link               = &c.next[side_of( c.contact.key, slot )];
         }
         if( *link == at ) {
           *link = next_resting( w, at, slot );
@@ -269,7 +269,7 @@ namespace styx {
         while( r.first[slot] != no_contact ) {
           const uint32     at    = r.first[slot];
           resting_contact &c     = r.items[at];
-          const uint32     other = c.contact.key.a == slot ? c.contact.key.b : c.contact.key.a;
+          const uint32     other = other_of( c.contact.key, slot );
           r.first[slot]          = next_resting( w, at, slot );
           unlink_resting( w, at, other );
           c.held    = false;

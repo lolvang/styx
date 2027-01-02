@@ -94,8 +94,7 @@ namespace styx {
         while( head < tail ) {
           const uint32 i = queue[head++];
           for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
-            const algo::edge e    = ends[by_body.index[k]];
-            const uint32     next = e.a == i ? e.b : e.a;
+            const uint32 next = other_of( ends[by_body.index[k]], i );
             if( level[next] == no_level ) {
               tail = reach( machines, next, level[i] + 1, level, queue, tail );
             }

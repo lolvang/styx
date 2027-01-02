@@ -256,7 +256,7 @@ namespace styx {
         mem::arena_ref memory
       ) {
         const contact_key &c    = *from.key;
-        const uint32       slot = p.slots[place], other = c.a == slot ? c.b : c.a;
+        const uint32       slot = p.slots[place], other = other_of( c, slot );
         const body        &o = w.bodies[other];
         const bool         here =
           c.generation_a == w.bodies[c.a].generation && c.generation_b == w.bodies[c.b].generation;
@@ -550,7 +550,7 @@ namespace styx {
         const col::slice<body_pair> pairs = find_pairs_of( w, id, o.reach, scratch );
         for( usize i = 0; i < pairs.count; ++i ) {
           const body_pair &p     = pairs.data[i];
-          const uint32     other = p.a == id.slot ? p.b : p.a;
+          const uint32     other = other_of( p, id.slot );
           const body      &b     = w.bodies[other];
           if( b.inverse_mass != 0 || !( b.asleep || w.bodies[id.slot].asleep ) ) {
             continue;

@@ -219,8 +219,8 @@ namespace styx {
             const impact_row &r     = limits.row[k];
             const fp64        reach = std::fmax( len( j.arm[0] ), len( j.arm[1] ) );
             if( ( speed_of( w, r ) - r.target ) * reach < -t.impact_speed ) {
-              hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] = 1;
-              any                                                   = true;
+              hit[root[moving_end( w, j )]] = 1;
+              any                           = true;
             }
           }
         }
@@ -248,7 +248,7 @@ namespace styx {
         const vec3   none( 0, 0, 0 );
         for( uint32 i = 0; i < js.count; ++i ) {
           const avbd_joint &j = js.items[i];
-          if( j.spring || !hit[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] ) {
+          if( j.spring || !hit[root[moving_end( w, j )]] ) {
             continue;
           }
           for( uint32 k = 0; k < 3; ++k ) {

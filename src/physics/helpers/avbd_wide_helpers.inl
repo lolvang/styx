@@ -1095,8 +1095,8 @@ namespace styx {
               const uint32     pair  = by_body.index[by_body.first[self] + n];
               const uint32     at    = s.pairs.contact[pair];
               const algo::edge e     = s.pairs.ends[pair];
-              const uint32     other = e.a == self ? e.b : e.a;
-              side                   = e.a == self ? 0 : 1;
+              const uint32     other = other_of( e, self );
+              side                   = side_of( e, self );
               p.index[i]             = pair;
               p.moved[i]             = &st.move[other].moved;
               p.turned[i]            = &st.move[other].turned;

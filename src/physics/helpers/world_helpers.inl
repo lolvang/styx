@@ -21,6 +21,20 @@ namespace styx {
       // A freed slot's next generation: 0 is left out, since zeroed ids have it.
       inline uint32 next_generation( uint32 g ) { return g + 1 == 0 ? 1 : g + 1; }
 
+      // Of a pair of bodies a and b (a contact, a joint or an edge) that body i is one of: the
+      // other one, and which side i is on, 0 for a.
+      template <class T> inline uint32 other_of( const T &pair, uint32 i ) {
+        return pair.a == i ? pair.b : pair.a;
+      }
+      template <class T> inline int side_of( const T &pair, uint32 i ) {
+        return pair.a == i ? 0 : 1;
+      }
+
+      // The body of a pair that moves, a if both do.
+      template <class T> inline uint32 moving_end( const world &w, const T &pair ) {
+        return w.bodies[pair.a].inverse_mass > 0 ? pair.a : pair.b;
+      }
+
       // m: how far from the contact's middle rolling resistance counts a point at most (body).
       constexpr fp64 rolling_reach = 0.05;
 

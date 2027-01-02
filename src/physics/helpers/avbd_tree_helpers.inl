@@ -324,8 +324,7 @@ namespace styx {
           for( uint32 q = start; q < in_trees; ++q ) {
             const uint32 i = t.body[q];
             for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
-              const algo::edge e     = js.ends[js.by_body.index[k]];
-              const uint32     other = e.a == i ? e.b : e.a;
+              const uint32 other = other_of( js.ends[js.by_body.index[k]], i );
               if( !visited[other] && w.bodies[other].inverse_mass > 0 ) {
                 visited[other]     = 1;
                 t.parent[other]    = i;
@@ -427,7 +426,7 @@ namespace styx {
         body_sum sum = touched_sum( w.bodies[i], i, s, st, t );
         for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
           avbd_joint &j = js.items[js.by_body.index[k]];
-          add_joint( sum, w, j, j.a == i ? 0 : 1, in_one_tree( s, j.a, j.b ), st, t, pass );
+          add_joint( sum, w, j, side_of( j, i ), in_one_tree( s, j.a, j.b ), st, t, pass );
         }
         return sum;
       }
@@ -438,20 +437,20 @@ namespace styx {
       inline mat6 coupling_of( uint32 i, uint32 parent, const step_rows &s, const joint_rows &js ) {
         mat6 out = {};
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
-          const avbd_contact &c    = record_of( s, s.pairs.by_body.index[k] );
-          const int           side = c.a == i ? 0 : 1;
-          if( parent == ( side == 0 ? c.b : c.a ) ) {
-            const coupled_lines l = lines_of( c );
+          const avbd_contact &c = record_of( s, s.pairs.by_body.index[k] );
+          if( parent == other_of( c, i ) ) {
+            const int           side = side_of( c, i );
+            const coupled_lines l    = lines_of( c );
             for( uint32 x = 0; x < l.count; ++x ) {
               add_block( out, l.line[x], side );
             }
           }
         }
         for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
-          const avbd_joint &j    = js.items[js.by_body.index[k]];
-          const int         side = j.a == i ? 0 : 1;
-          if( parent == ( side == 0 ? j.b : j.a ) ) {
-            const coupled_lines l = lines_of( j );
+          const avbd_joint &j = js.items[js.by_body.index[k]];
+          if( parent == other_of( j, i ) ) {
+            const int           side = side_of( j, i );
+            const coupled_lines l    = lines_of( j );
             for( uint32 x = 0; x < l.count; ++x ) {
               add_block( out, l.line[x], side );
             }
@@ -506,7 +505,7 @@ namespace styx {
           const uint32 up = t.place[t.parent[i]];
           if( t.pinned[i] != no_joint ) {
             const avbd_joint &j    = js.items[t.pinned[i]];
-            const int         side = j.a == i ? 0 : 1;
+            const int         side = side_of( j, i );
             t.link[q]              = eliminate_pinned(
               t.lhs[q], t.rhs[q], j.arm[side], j.arm[1 - side], j.stiff, t.lhs[up], t.rhs[up]
             );
@@ -539,7 +538,7 @@ namespace styx {
           const vec6  &up = t.move[t.place[t.parent[i]]];
           if( t.pinned[i] != no_joint ) {
             const avbd_joint &j = js.items[t.pinned[i]];
-            t.move[q]           = pinned_moves( t.link[q], j.arm[j.a == i ? 1 : 0], j.stiff, up );
+            t.move[q] = pinned_moves( t.link[q], j.arm[1 - side_of( j, i )], j.stiff, up );
             continue;
           }
           for( int r = 0; r < 6; ++r ) {

@@ -178,7 +178,7 @@ namespace styx {
             const uint32 i = body[q];
             for( uint32 k = first[i]; k < first[i + 1]; ++k ) {
               const joint &j     = w.joints[link[k]];
-              const uint32 other = j.a == i ? j.b : j.a;
+              const uint32 other = other_of( j, i );
               if( w.bodies[other].inverse_mass == 0 ) {
                 continue;
               }
@@ -608,7 +608,7 @@ namespace styx {
             continue;
           }
           join_moving( islands, w, j.a, j.b );
-          const uint32 moves = w.bodies[j.a].inverse_mass > 0 ? j.a : j.b;
+          const uint32 moves = moving_end( w, j );
           if( machines.machine[moves] == no_machine ) {
             links[link_count++] = i;
           }
@@ -647,7 +647,7 @@ namespace styx {
             const contact_anchors &anchors = cs.anchors[i];
             body                  &ba      = w.bodies[c.a];
             body                  &bb      = w.bodies[c.b];
-            fp64                  &off     = worst[root[ba.inverse_mass > 0 ? c.a : c.b]];
+            fp64                  &off     = worst[root[moving_end( w, c )]];
             const bool moves_a = ba.inverse_mass > 0 && machines.machine[c.a] == no_machine &&
                                  ( bb.inverse_mass == 0 || level[c.a] >= level[c.b] );
             const bool moves_b = bb.inverse_mass > 0 && machines.machine[c.b] == no_machine &&
@@ -681,7 +681,7 @@ namespace styx {
             const joint &j    = w.joints[i];
             body        &ba   = w.bodies[j.a];
             body        &bb   = w.bodies[j.b];
-            fp64        &most = worst[root[ba.inverse_mass > 0 ? j.a : j.b]];
+            fp64        &most = worst[root[moving_end( w, j )]];
             if( j.hinge ) {
               // the axes turned back onto each other
               const vec3 a    = rotate( j.axis_a, ba.rotation );
@@ -714,7 +714,7 @@ namespace styx {
           uint32 kept = 0;
           for( uint32 at = 0; at < contact_count; ++at ) {
             const contact_key &c = cs.keys[contacts[at]];
-            if( worst[root[w.bodies[c.a].inverse_mass > 0 ? c.a : c.b]] >= close ) {
+            if( worst[root[moving_end( w, c )]] >= close ) {
               contacts[kept++] = contacts[at];
             }
           }
@@ -722,7 +722,7 @@ namespace styx {
           kept          = 0;
           for( uint32 at = 0; at < link_count; ++at ) {
             const joint &j = w.joints[links[at]];
-            if( worst[root[w.bodies[j.a].inverse_mass > 0 ? j.a : j.b]] >= close ) {
+            if( worst[root[moving_end( w, j )]] >= close ) {
               links[kept++] = links[at];
             }
           }

@@ -198,8 +198,7 @@ namespace styx {
           if( joints != nullptr ) {
             const algo::key_groups &by_joint = joints->rows.by_body;
             for( uint32 k = by_joint.first[i]; k < by_joint.first[i + 1]; ++k ) {
-              const algo::edge e     = joints->rows.ends[by_joint.index[k]];
-              const uint32     other = e.a == i ? e.b : e.a;
+              const uint32 other = other_of( joints->rows.ends[by_joint.index[k]], i );
               if( seen[other] != i ) {
                 seen[other] = i;
                 touching[i] += 1;
@@ -208,8 +207,7 @@ namespace styx {
             }
           }
           for( uint32 k = by_pair.first[i]; k < by_pair.first[i + 1]; ++k ) {
-            const algo::edge e     = pairs.ends[by_pair.index[k]];
-            const uint32     other = e.a == i ? e.b : e.a;
+            const uint32 other = other_of( pairs.ends[by_pair.index[k]], i );
             if( seen[other] != i ) {
               seen[other] = i;
               touching[i] += 1;
@@ -295,8 +293,7 @@ namespace styx {
             const algo::key_groups &by_body = list == 0 ? pairs.by_body : joints->rows.by_body;
             const algo::edge       *of      = list == 0 ? pairs.ends : joints->rows.ends;
             for( uint32 k = by_body.first[i]; k < by_body.first[i + 1]; ++k ) {
-              const algo::edge e     = of[by_body.index[k]];
-              const uint32     other = e.a == i ? e.b : e.a;
+              const uint32 other = other_of( of[by_body.index[k]], i );
               if( other < i && out.colour[other] <= last_colour ) {
                 used |= uint64( 1 ) << out.colour[other];
               }
@@ -338,9 +335,9 @@ namespace styx {
         bool   any = false;
         for( uint32 i = 0; i < pairs.count; ++i ) {
           if( ( marks[i] & mark_hit ) != 0 ) {
-            const algo::edge e                                     = pairs.ends[i];
-            hit[group[w.bodies[e.a].inverse_mass > 0 ? e.a : e.b]] = 1;
-            any                                                    = true;
+            const algo::edge e             = pairs.ends[i];
+            hit[group[moving_end( w, e )]] = 1;
+            any                            = true;
           }
         }
         if( !any ) {
@@ -558,8 +555,7 @@ namespace styx {
           for( uint32 q = t.from[n]; q < t.from[n + 1]; ++q ) {
             const uint32 i = t.body[q];
             for( uint32 k = by_pair.first[i]; k < by_pair.first[i + 1]; ++k ) {
-              const algo::edge e     = pairs.ends[by_pair.index[k]];
-              const uint32     other = t.tree[e.a == i ? e.b : e.a];
+              const uint32 other = t.tree[other_of( pairs.ends[by_pair.index[k]], i )];
               if( other != no_tree && other < n && round[other] >= round[n] ) {
                 round[n] = round[other] + 1;
               }

@@ -19,7 +19,7 @@ namespace styx {
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
           const uint32        at   = s.pairs.by_body.index[k];
           const avbd_contact &c    = record_of( s, at );
-          const int           side = c.a == i ? 0 : 1;
+          const int           side = side_of( c, i );
           body_sum            sum  = empty_sum();
           add_pair( sum, c, side, s, st, t );
           s.forces[at].push[side]  = sum.push;
@@ -87,7 +87,7 @@ namespace styx {
         vec3        push( 0, 0, 0 ), twist( 0, 0, 0 );
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
           const uint32 at   = s.pairs.by_body.index[k];
-          const int    side = s.pairs.ends[at].a == i ? 0 : 1;
+          const int    side = side_of( s.pairs.ends[at], i );
           push              = push + s.forces[at].push[side];
           twist             = twist + s.forces[at].twist[side];
         }

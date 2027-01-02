@@ -243,7 +243,7 @@ namespace styx {
         sum.twist      = inertia * off * ih2;
         for( uint32 k = s.pairs.by_body.first[i]; k < s.pairs.by_body.first[i + 1]; ++k ) {
           const avbd_contact &c = record_of( s, s.pairs.by_body.index[k] );
-          add_pair( sum, c, c.a == i ? 0 : 1, s, st, t );
+          add_pair( sum, c, side_of( c, i ), s, st, t );
         }
         return sum;
       }
