@@ -55,6 +55,15 @@ namespace styx {
         vec3 w, a, b;
       };
 
+      // The support of the Minkowski difference A - B: its vertex furthest in direction d.
+      inline gjk_vertex minkowski_support( const gjk_shape &a, const gjk_shape &b, const vec3 &d ) {
+        gjk_vertex v;
+        v.a = gjk_support( a, d );
+        v.b = gjk_support( b, -d );
+        v.w = v.a - v.b;
+        return v;
+      }
+
       // The signed-volume step's answer: which simplex vertices span the closest point, their
       // barycentric weights in the order given, and the closest point itself. The point is the
       // origin's projection onto the segment or the triangle's plane, not the weighted sum of
@@ -381,10 +390,7 @@ namespace styx {
             run.intersect = vv <= rr;
             break;
           }
-          gjk_vertex n;
-          n.a = gjk_support( a, -v );
-          n.b = gjk_support( b, v );
-          n.w = n.a - n.b;
+          const gjk_vertex n = minkowski_support( a, b, -v );
           ++run.iterations;
           const fp64 vw = dot( v, n.w );
           if( ( radius >= 0 || motion != nullptr ) && vw > 0 && vw * vw > rr * vv ) {
@@ -459,11 +465,7 @@ namespace styx {
             d = vec3( 1, 0, 0 );
           }
         }
-        gjk_vertex first;
-        first.a = gjk_support( a, -d );
-        first.b = gjk_support( b, d );
-        first.w = first.a - first.b;
-        return first;
+        return minkowski_support( a, b, -d );
       }
 
       // GJK from that point.
@@ -475,7 +477,6 @@ namespace styx {
         return gjk_seeded( a, b, &first, 1, radius, 1, motion );
       }
 
-      // What distance() gives after a run to the distance.
       // For the queries that have no answer for combined shapes: reported through STYX_MEM_FAIL,
       // then abort.
       inline void need_convex( const shape &a, const shape &b, const char *what ) {
@@ -484,6 +485,7 @@ namespace styx {
         }
       }
 
+      // What distance() gives after a run to the distance.
       inline distance_res distance_of(
         const shape &a, const shape &b, const gjk_shape &sa, const gjk_shape &sb, const gjk_run &run
       ) {

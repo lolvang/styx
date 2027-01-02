@@ -20,7 +20,7 @@ namespace styx {
       if( m.end != helpers::mpr_core_near ) {
         return m.end == helpers::mpr_core_inside;
       }
-      return helpers::gjk_seeded( sa, sb, m.seed, m.seeds, r, 0 ).intersect;
+      return helpers::gjk_seeded( sa, sb, m.seed(), m.seeds, r, 0 ).intersect;
     }
 
     inline penetration_res mpr_penetration( const shape &a, const shape &b ) {

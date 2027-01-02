@@ -126,7 +126,7 @@ static bool far_apart( const gh::gjk_vertex &v, const vec3 &n, fp64 r ) {
 static gh::gjk_vertex grown_support(
   const gh::gjk_shape &a, const gh::gjk_shape &b, const vec3 &d, fp64 inner
 ) {
-  gh::gjk_vertex v = gh::mpr_support( a, b, d );
+  gh::gjk_vertex v = gh::minkowski_support( a, b, d );
   if( inner > 0 ) {
     const fp64 l = len( d );
     if( l > 0 ) {

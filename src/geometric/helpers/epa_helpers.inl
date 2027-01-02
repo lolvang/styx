@@ -49,15 +49,6 @@ namespace styx {
         vec3   point_b;
       };
 
-      // The point of A - B furthest in direction d, with the points of A and B it came from.
-      inline gjk_vertex epa_support( const gjk_shape &a, const gjk_shape &b, const vec3 &d ) {
-        gjk_vertex v;
-        v.a = gjk_support( a, d );
-        v.b = gjk_support( b, -d );
-        v.w = v.a - v.b;
-        return v;
-      }
-
       // The result when A - B has no volume (two points, segments or flat cores that overlap):
       // along `n`, a direction in which A - B has no extent, the cores need no move at all, so the
       // depth is 0 and the radii make the whole overlap. n is turned to point from B towards A.
@@ -303,7 +294,7 @@ namespace styx {
           const vec3 axes[6] = { vec3( 1, 0, 0 ),  vec3( -1, 0, 0 ), vec3( 0, 1, 0 ),
                                  vec3( 0, -1, 0 ), vec3( 0, 0, 1 ),  vec3( 0, 0, -1 ) };
           for( uint32 k = 0; k < 6 && count == 1; ++k ) {
-            const gjk_vertex v = epa_support( a, b, axes[k] );
+            const gjk_vertex v = minkowski_support( a, b, axes[k] );
             if( len( v.w - p[0].w ) > eps ) {
               p[count++] = v;
             }
@@ -340,7 +331,7 @@ namespace styx {
           const vec3 e2    = cross( t, e1 );
           const vec3 ds[4] = { e1, -e1, e2, -e2 };
           for( uint32 k = 0; k < 4 && count == 2; ++k ) {
-            const gjk_vertex v = epa_support( a, b, ds[k] );
+            const gjk_vertex v = minkowski_support( a, b, ds[k] );
             const vec3       d = v.w - p[0].w;
             if( len( d - t * dot( d, t ) ) > eps ) {
               p[count++] = v;
@@ -356,11 +347,11 @@ namespace styx {
         if( count == 3 ) {
           vec3 n              = cross( p[1].w - p[0].w, p[2].w - p[0].w );
           n                   = n / len( n );
-          const gjk_vertex up = epa_support( a, b, n );
+          const gjk_vertex up = minkowski_support( a, b, n );
           if( dot( up.w - p[0].w, n ) > eps ) {
             p[count++] = up;
           } else {
-            const gjk_vertex down = epa_support( a, b, -n );
+            const gjk_vertex down = minkowski_support( a, b, -n );
             if( dot( p[0].w - down.w, n ) <= eps ) {
               return epa_flat( p[0], n, len( hint ) > 0 ? hint : n );
             }
@@ -417,7 +408,7 @@ namespace styx {
               STYX_HOOK_EPA_EXIT( 4 );
               break;
             }
-            const gjk_vertex v = epa_support( a, b, face.normal );
+            const gjk_vertex v = minkowski_support( a, b, face.normal );
             ++iterations;
             const fp64 h   = dot( face.normal, v.w );
             upper          = h < upper ? h : upper;
