@@ -30085,6 +30085,26 @@ namespace styx {
       // more.
       constexpr usize quick_most = 256;
 
+      // The bits in which the items' keys differ, first being the first one's.
+      template <class T, class ByKey, class Key>
+      Key differing_bits( const T *items, usize count, const ByKey &by, Key first ) {
+        Key differ = 0;
+        for( usize i = 1; i < count; ++i ) {
+          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
+        }
+        return differ;
+      }
+
+      // How many items each bucket has, turned into where its first one goes.
+      inline void counts_to_starts( usize *place, uint32 buckets ) {
+        usize at = 0;
+        for( uint32 b = 0; b < buckets; ++b ) {
+          const usize here = place[b];
+          place[b]         = at;
+          at += here;
+        }
+      }
+
       // Least digit first, over the bits in which the keys differ: each pass is a counting sort
       // that keeps the order of the one before, from the items to the buffer and back.
       template <class T, class ByKey, class Key>
@@ -30093,10 +30113,7 @@ namespace styx {
       ) {
         constexpr uint32 digit_bits = 8, buckets = 1u << digit_bits;
         constexpr uint32 digits_most = ( 8 * sizeof( Key ) + digit_bits - 1 ) / digit_bits;
-        Key              differ      = 0;
-        for( usize i = 1; i < count; ++i ) {
-          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
-        }
+        const Key        differ      = differing_bits( items, count, by, first );
         if( differ == 0 ) {
           return;
         }
@@ -30124,12 +30141,7 @@ namespace styx {
           if( next[( first >> shift ) & ( buckets - 1 )] == count ) {
             continue; // every key has this digit
           }
-          usize at = 0;
-          for( uint32 b = 0; b < buckets; ++b ) {
-            const usize here = next[b];
-            next[b]          = at;
-            at += here;
-          }
+          counts_to_starts( next, buckets );
           for( usize i = 0; i < count; ++i ) {
             to[next[( by.key( from[i] ) >> shift ) & ( buckets - 1 )]++] = from[i];
           }
@@ -30150,10 +30162,7 @@ namespace styx {
       // sizeof( Key ) deep.
       template <class T, class ByKey, class Key>
       void radix_sort_buckets( T *items, usize count, const ByKey &by, Key first ) {
-        Key differ = 0;
-        for( usize i = 1; i < count; ++i ) {
-          differ = Key( differ | ( by.key( items[i] ) ^ first ) );
-        }
+        const Key differ = differing_bits( items, count, by, first );
         if( differ == 0 ) {
           return;
         }
@@ -30165,13 +30174,11 @@ namespace styx {
         for( usize i = 0; i < count; ++i ) {
           ++next[( by.key( items[i] ) >> shift ) & 255];
         }
-        usize at = 0;
-        for( uint32 b = 0; b < 256; ++b ) {
-          const usize here = next[b];
-          next[b]          = at;
-          at += here;
-          end[b] = at;
+        counts_to_starts( next, 256 );
+        for( uint32 b = 0; b < 255; ++b ) {
+          end[b] = next[b + 1];
         }
+        end[255] = count;
         // Each item not in its bucket is taken out and put in the next place of its own, whose item
         // is taken in turn, until one comes that belongs where the first was.
         for( uint32 b = 0; b < 256; ++b ) {
