@@ -17,21 +17,13 @@ namespace styx {
         const hull_dataf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3     &l  = end.along;
-        const cap_frame fl = local_frame( s, f );
-        cap             c;
-        c.room                 = 4 * h.vertex_count + 16;
-        c.count                = 0;
-        c.planes               = 0;
-        c.points               = scratch.push_array<vec3>( c.room );
-        c.plane                = scratch.push_array<cap_plane>( c.room );
-        c.edges                = 0;
-        c.edge                 = scratch.push_array<vec3>( 2 * c.room );
-        c.vertex               = scratch.push_array<bool>( c.room );
-        uint32      *in        = scratch.push_array<uint32>( c.room );
-        const uint32 v0        = end.vertex;
-        const fp64   floor     = end.height - w;
-        uint32       n_in      = 1;
+        const vec3     &l      = end.along;
+        const cap_frame fl     = local_frame( s, f );
+        cap             c      = empty_cap( 4 * h.vertex_count + 16, scratch );
+        uint32         *in     = scratch.push_array<uint32>( c.room );
+        const uint32    v0     = end.vertex;
+        const fp64      floor  = end.height - w;
+        uint32          n_in   = 1;
         in[0]                  = v0;
         const uint32 seen_bits = 8, seen_slots = 1u << seen_bits;
         uint32      *seen_set = scratch.push_array<uint32>( seen_slots );
@@ -139,17 +131,7 @@ namespace styx {
           d[v] = dot( vec3( h.x[v], h.y[v], h.z[v] ), l );
         }
         const fp64 floor = end.height - w;
-        cap        c;
-        c.room       = 4 * h.vertex_count + 16;
-        c.count      = 0;
-        c.planes     = 0;
-        c.edges      = 0;
-        c.points     = scratch.push_array<vec3>( c.room );
-        c.plane      = scratch.push_array<cap_plane>( c.room );
-        c.edge       = scratch.push_array<vec3>( 2 * c.room );
-        c.vertex     = scratch.push_array<bool>( c.room );
-        c.ring_first = 0;
-        c.ring_count = 0;
+        cap        c     = empty_cap( 4 * h.vertex_count + 16, scratch );
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
           in[v] = d[v] >= floor;
           if( in[v] ) {

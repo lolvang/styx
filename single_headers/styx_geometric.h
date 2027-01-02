@@ -36181,8 +36181,6 @@ namespace styx {
         return r;
       }
 
-      inline vec3 gjk_point( const gjk_vertex *, const gjk_sub &r ) { return r.point; }
-
       // The axis along which |a| is largest (the first, on a tie).
       inline uint32 gjk_largest_axis( const vec3 &a ) {
         const fp64 x = a.x < 0 ? -a.x : a.x;
@@ -36242,8 +36240,8 @@ namespace styx {
         return b;
       }
 
-      inline gjk_best gjk_closer( const gjk_vertex *s, const gjk_best &best, const gjk_sub &r ) {
-        const vec3 v = gjk_point( s, r );
+      inline gjk_best gjk_closer( const gjk_best &best, const gjk_sub &r ) {
+        const vec3 v = r.point;
         const fp64 d = dot( v, v );
         if( best.sub.count == 0 || d < best.dd ) {
           gjk_best b;
@@ -36306,13 +36304,13 @@ namespace styx {
         }
         gjk_best best = gjk_none();
         if( !gjk_same_sign( mu, ca ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, j, k ) );
+          best = gjk_closer( best, gjk_segment( s, j, k ) );
         }
         if( !gjk_same_sign( mu, cb ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, i, k ) );
+          best = gjk_closer( best, gjk_segment( s, i, k ) );
         }
         if( !gjk_same_sign( mu, cc ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, i, j ) );
+          best = gjk_closer( best, gjk_segment( s, i, j ) );
         }
         return best.sub;
       }
@@ -36346,16 +36344,16 @@ namespace styx {
         }
         gjk_best best = gjk_none();
         if( !gjk_same_sign( m, c0 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 1, 2, 3 ) );
+          best = gjk_closer( best, gjk_triangle( s, 1, 2, 3 ) );
         }
         if( !gjk_same_sign( m, c1 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 2, 3 ) );
+          best = gjk_closer( best, gjk_triangle( s, 0, 2, 3 ) );
         }
         if( !gjk_same_sign( m, c2 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 3 ) );
+          best = gjk_closer( best, gjk_triangle( s, 0, 1, 3 ) );
         }
         if( !gjk_same_sign( m, c3 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 2 ) );
+          best = gjk_closer( best, gjk_triangle( s, 0, 1, 2 ) );
         }
         return best.sub;
       }
@@ -36441,7 +36439,7 @@ namespace styx {
         }
         if( unique > 1 ) {
           const gjk_sub start = gjk_closest( u, unique );
-          v                   = gjk_point( u, start );
+          v                   = start.point;
           count               = start.count;
           sub                 = start;
           for( uint32 k = 0; k < count; ++k ) {
@@ -36508,7 +36506,7 @@ namespace styx {
           // The new simplex: the vertices the closest point needs, with the new one.
           s[count]           = n;
           const gjk_sub next = gjk_closest( s, count + 1 );
-          const vec3    nv   = gjk_point( s, next );
+          const vec3    nv   = next.point;
           const fp64    nvv  = dot( nv, nv );
           if( next.count == 4 ) {
             count         = 4;
@@ -47557,8 +47555,6 @@ namespace styx {
     namespace helpers {
       // ---- Polygons in a plane ----
 
-      // The convex hull (counter-clockwise) of n points given as ( u, v ), into hu / hv; its count.
-      // Also the input index of each corner, into hi unless it is null.
       // A hull vertex as a point.
       inline vec3 hull_point( const hull_data &h, uint32 v ) {
         return vec3( h.x[v], h.y[v], h.z[v] );
@@ -47683,6 +47679,22 @@ namespace styx {
         uint32 piece_count[4] = {};
       };
 
+      // Nothing yet, with room for so many points, planes and edges.
+      inline cap empty_cap( uint32 room, mem::arena_ref scratch ) {
+        cap c;
+        c.room       = room;
+        c.count      = 0;
+        c.planes     = 0;
+        c.edges      = 0;
+        c.points     = scratch.push_array<vec3>( room );
+        c.plane      = scratch.push_array<cap_plane>( room );
+        c.edge       = scratch.push_array<vec3>( 2 * room );
+        c.vertex     = scratch.push_array<bool>( room );
+        c.ring_first = 0;
+        c.ring_count = 0;
+        return c;
+      }
+
       // Whether the surface height of c from its planes is exact over ( u, v ): always but on a
       // curved cap, where ( u, v ) must lie on one of its pieces (within tol).
       inline bool exact_at( const cap &c, fp64 u, fp64 v, fp64 tol ) {
@@ -47723,15 +47735,13 @@ namespace styx {
         return false;
       }
 
-      // The cap's outline from its ring, counter-clockwise into hu / hv with the points' indices in
-      // hi; its count, or 0 when the ring can't give it: fewer than 3 points, or not convex. The
+      // The cap's outline from its ring, counter-clockwise into hu / hv;
+      // its count, or 0 when the ring can't give it: fewer than 3 points, or not convex. The
       // floor is parallel to the contact plane, so the ring is a plane section of the hull seen
       // straight on: convex. A corner of the cap outside it (a cap that reaches past the hull's
       // silhouette, as a box's bottom corners whose sides lean out) replaces the ring's edges it
       // sees.
-      inline uint32 ring_outline(
-        const cap &c, fp64 *hu, fp64 *hv, uint32 *hi, mem::arena_ref scratch
-      ) {
+      inline uint32 ring_outline( const cap &c, fp64 *hu, fp64 *hv, mem::arena_ref scratch ) {
         const uint32 f0 = c.ring_first;
         uint32       n  = c.ring_count;
         if( n < 3 ) {
@@ -47749,7 +47759,6 @@ namespace styx {
           const uint32 k = area > 0 ? f0 + i : f0 + n - 1 - i;
           hu[i]          = c.points[k].x;
           hv[i]          = c.points[k].y;
-          hi[i]          = k;
         }
         const fp64 eps = 1e-12 * std::fabs( area );
         bool       ok  = true;
@@ -47771,7 +47780,6 @@ namespace styx {
         bool        *sees = scratch.push_array<bool>( room );
         fp64        *tu   = scratch.push_array<fp64>( room );
         fp64        *tv   = scratch.push_array<fp64>( room );
-        uint32      *ti   = scratch.push_array<uint32>( room );
         for( uint32 k = 0; k < f0; ++k ) {
           const fp64 qu = c.points[k].x, qv = c.points[k].y;
           bool       out = false;
@@ -47801,24 +47809,52 @@ namespace styx {
           uint32 m = 0;
           for( uint32 i = end + 1 < n ? end + 1 : 0;; i = i + 1 < n ? i + 1 : 0 ) {
             tu[m]   = hu[i];
-            tv[m]   = hv[i];
-            ti[m++] = hi[i];
+            tv[m++] = hv[i];
             if( i == start ) {
               break;
             }
           }
           tu[m]   = qu;
-          tv[m]   = qv;
-          ti[m++] = k;
+          tv[m++] = qv;
           for( uint32 i = 0; i < m; ++i ) {
             hu[i] = tu[i];
             hv[i] = tv[i];
-            hi[i] = ti[i];
           }
           n = m;
         }
         scratch.pop( scratch.pos() - mark );
         return n;
+      }
+
+      // A cap seen along n: its corners on the contact plane, counter-clockwise.
+      struct cap_outline {
+        uint32 count = 0;
+        fp64  *u = nullptr, *v = nullptr;
+        bool   ring = false; // taken from the cap's ring, not from a hull of all its points
+      };
+
+      // Room for `room` corners. The ring is tried when `ring` is set.
+      inline cap_outline outline_of(
+        const cap &c, bool ring, uint32 room, mem::arena_ref scratch
+      ) {
+        cap_outline o;
+        o.u     = scratch.push_array<fp64>( room );
+        o.v     = scratch.push_array<fp64>( room );
+        o.count = ring ? ring_outline( c, o.u, o.v, scratch ) : 0;
+        o.ring  = o.count > 0;
+        if( !o.ring ) {
+          const usize   mark = scratch.pos();
+          fp64         *u    = scratch.push_array<fp64>( c.count );
+          fp64         *v    = scratch.push_array<fp64>( c.count );
+          hull_2d_item *work = scratch.push_array<hull_2d_item>( 3 * usize( c.count ) );
+          for( uint32 k = 0; k < c.count; ++k ) {
+            u[k] = c.points[k].x;
+            v[k] = c.points[k].y;
+          }
+          o.count = hull_2d( u, v, c.count, o.u, o.v, nullptr, work );
+          scratch.pop( scratch.pos() - mark );
+        }
+        return o;
       }
 
       // The frame of the contact plane: origin o, axes e1 and e2, normal n (from B towards A).
@@ -47937,21 +47973,13 @@ namespace styx {
         const hull_data &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3     &l  = end.along;
-        const cap_frame fl = local_frame( s, f );
-        cap             c;
-        c.room                 = 4 * h.vertex_count + 16;
-        c.count                = 0;
-        c.planes               = 0;
-        c.points               = scratch.push_array<vec3>( c.room );
-        c.plane                = scratch.push_array<cap_plane>( c.room );
-        c.edges                = 0;
-        c.edge                 = scratch.push_array<vec3>( 2 * c.room );
-        c.vertex               = scratch.push_array<bool>( c.room );
-        uint32      *in        = scratch.push_array<uint32>( c.room );
-        const uint32 v0        = end.vertex;
-        const fp64   floor     = end.height - w;
-        uint32       n_in      = 1;
+        const vec3     &l      = end.along;
+        const cap_frame fl     = local_frame( s, f );
+        cap             c      = empty_cap( 4 * h.vertex_count + 16, scratch );
+        uint32         *in     = scratch.push_array<uint32>( c.room );
+        const uint32    v0     = end.vertex;
+        const fp64      floor  = end.height - w;
+        uint32          n_in   = 1;
         in[0]                  = v0;
         const uint32 seen_bits = 8, seen_slots = 1u << seen_bits;
         uint32      *seen_set = scratch.push_array<uint32>( seen_slots );
@@ -48067,18 +48095,8 @@ namespace styx {
         const vec3         &l  = end.along;
         const cap_frame     fl = local_frame( s, f );
         const vec3          hx( p.box.half_x, p.box.half_y, p.box.half_z );
-        cap                 c;
-        c.room       = 24; // 8 corners and 12 edges' exits; 6 planes; 12 edges
-        c.count      = 0;
-        c.planes     = 0;
-        c.points     = scratch.push_array<vec3>( c.room );
-        c.plane      = scratch.push_array<cap_plane>( c.room );
-        c.edges      = 0;
-        c.edge       = scratch.push_array<vec3>( 2 * c.room );
-        c.vertex     = scratch.push_array<bool>( c.room );
-        c.ring_first = 0;
-        c.ring_count = 0;
-        vec3 corner[8], wc[8]; // the corners, and on the contact plane
+        cap  c = empty_cap( 24, scratch ); // 8 corners and 12 edges' exits; 6 planes; 12 edges
+        vec3 corner[8], wc[8];             // the corners, and on the contact plane
         fp64 d[8];
         for( uint32 k = 0; k < 8; ++k ) {
           corner[k] = vec3( k & 1 ? hx.x : -hx.x, k & 2 ? hx.y : -hx.y, k & 4 ? hx.z : -hx.z );
@@ -48158,20 +48176,6 @@ namespace styx {
       // the slab and the points where an edge leaves it are the points, the parts of edges in it
       // the edges. A polygon gives its plane when it faces that way; a side line gives its tangent
       // plane, a supporting plane exact on the line. Room for 64 points, edges and planes.
-      inline cap empty_cap( mem::arena_ref scratch ) {
-        cap c;
-        c.room       = 64;
-        c.count      = 0;
-        c.planes     = 0;
-        c.edges      = 0;
-        c.points     = scratch.push_array<vec3>( 64 );
-        c.plane      = scratch.push_array<cap_plane>( 64 );
-        c.edge       = scratch.push_array<vec3>( 128 );
-        c.vertex     = scratch.push_array<bool>( 64 );
-        c.ring_first = 0;
-        c.ring_count = 0;
-        return c;
-      }
 
       // The polygon pts[0 .. n) (local, convex, in order) with normal m (local, length 1). A ring
       // (curved) that gives no plane, seen edge on, adds nothing: its chords lie inside the rim,
@@ -48279,7 +48283,7 @@ namespace styx {
         const vec3         &l     = end.along;
         const cap_frame     fl    = local_frame( s, f );
         const fp64          floor = end.height - w; // the slab's floor along l
-        cap                 c     = empty_cap( scratch );
+        cap                 c     = empty_cap( 64, scratch );
         const fp64          up    = l.y >= 0 ? 1 : -1;
         vec3                ring[8];
         switch( s.core.type ) {
@@ -48365,17 +48369,7 @@ namespace styx {
           d[v] = dot( vec3( h.x[v], h.y[v], h.z[v] ), l );
         }
         const fp64 floor = end.height - w;
-        cap        c;
-        c.room       = 4 * h.vertex_count + 16;
-        c.count      = 0;
-        c.planes     = 0;
-        c.edges      = 0;
-        c.points     = scratch.push_array<vec3>( c.room );
-        c.plane      = scratch.push_array<cap_plane>( c.room );
-        c.edge       = scratch.push_array<vec3>( 2 * c.room );
-        c.vertex     = scratch.push_array<bool>( c.room );
-        c.ring_first = 0;
-        c.ring_count = 0;
+        cap        c     = empty_cap( 4 * h.vertex_count + 16, scratch );
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
           in[v] = d[v] >= floor;
           if( in[v] ) {
@@ -49134,48 +49128,39 @@ namespace styx {
         return s;
       }
 
-      // The manifold from the two cores' caps; the face manifold's for pairs without caps.
-      // The cap manifold's state between its stages. Each stage is a function of its own, kept out
-      // of line, so a sampling profiler gives each its own name.
+      // What the cap manifold's stages share, and the stages, in the order they run. Each is kept
+      // out of line, so a sampling profiler gives each its own name.
       struct cap_work {
-        manifold_res res;
-        fp64         ra = 0, rb = 0, size = 0, tol = 0, w = 0, reach = 0;
-        vec3         n;
-        cap_frame    f;
-        usize        start = 0;
-        cap          ca, cb;
-        fp64 *u = nullptr, *v = nullptr, *au = nullptr, *av = nullptr, *bu = nullptr, *bv = nullptr;
-        uint32                     *ai = nullptr, *bi = nullptr;
-        uint32                      na = 0, nb = 0, count = 0, kept = 0;
+        const shape                *sa, *sb; // with their margin
+        fp64                        margin;
+        const manifold_history     *history;
+        const cap_manifold_options *options;
+        cap_manifold_counts        *counts; // or nullptr
+        manifold_res                res;
+        fp64                        ra = 0, rb = 0, size = 0, tol = 0, w = 0, reach = 0;
+        vec3                        n;
+        cap_frame                   f;
+        cap                         ca, cb;
+        cap_outline                 oa, ob;
         cap_region                  r0, r1;
-        vec3                       *cand = nullptr;
-        fp64                       *cza  = nullptr;
-        const shape                *sa = nullptr, *sb = nullptr; // with their margin
+        uint32                      count = 0, kept = 0; // the region's corners, the candidates
+        vec3                       *cand    = nullptr;
+        fp64                       *cza     = nullptr;
         uint32                      wide[4] = {}; // the points that span the most of all, when
         uint32                      wides   = 0;  // touching_first() looked for them
-        fp64                        margin  = 0;
-        const manifold_history     *history = nullptr;
-        const cap_manifold_options *options = nullptr;
-        cap_manifold_counts        *counts  = nullptr;
+
+        void find_caps( mem::arena_ref scratch );
+        void find_outlines( mem::arena_ref scratch );
+        bool intersect_outlines( mem::arena_ref scratch );
+        void clip_region_to_reach( mem::arena_ref scratch );
+        void find_candidates( mem::arena_ref scratch );
+        void find_points( mem::arena_ref scratch );
       };
 
       // The two caps.
-      STYX_NOINLINE inline void cap_stage_caps(
-        cap_work &wk, fp64 margin, mem::arena_ref scratch
-      ) {
-        manifold_res &res   = wk.res;
-        const shape  &a     = *wk.sa;
-        const shape  &b     = *wk.sb;
-        fp64         &ra    = wk.ra;
-        fp64         &rb    = wk.rb;
-        fp64         &size  = wk.size;
-        fp64         &tol   = wk.tol;
-        fp64         &w     = wk.w;
-        vec3         &n     = wk.n;
-        cap_frame    &f     = wk.f;
-        usize        &start = wk.start;
-        cap          &ca    = wk.ca;
-        cap          &cb    = wk.cb;
+      STYX_NOINLINE inline void cap_work::find_caps( mem::arena_ref scratch ) {
+        const shape &a = *sa;
+        const shape &b = *sb;
 
         ra   = a.core.radius;
         rb   = b.core.radius;
@@ -49189,134 +49174,59 @@ namespace styx {
         const vec3     at_b     = b.position + rotate( end_b.point, b.rotation );
         const fp64     core_gap = dot( at_a - at_b, n );
         w                       = margin + ra + rb - core_gap + tol;
-        start                   = scratch.pos();
         f                       = make_frame( res.contact.point_b, n );
-        const fp64 rough        = wk.options->rough_limit;
+        const fp64 rough        = options->rough_limit;
         ca                      = face_or_cap( a, end_a, w, f, rough, scratch );
         cb                      = face_or_cap( b, end_b, w, f, rough, scratch );
       }
 
       // The outlines on the contact plane.
-      STYX_NOINLINE inline void cap_stage_outlines( cap_work &wk, mem::arena_ref scratch ) {
-        cap     &ca = wk.ca;
-        cap     &cb = wk.cb;
-        fp64   *&u  = wk.u;
-        fp64   *&v  = wk.v;
-        fp64   *&au = wk.au;
-        fp64   *&av = wk.av;
-        fp64   *&bu = wk.bu;
-        fp64   *&bv = wk.bv;
-        uint32 *&ai = wk.ai;
-        uint32 *&bi = wk.bi;
-        uint32  &na = wk.na;
-        uint32  &nb = wk.nb;
-        // The outlines on the contact plane, and their intersection.
-        const uint32 room = ca.count + cb.count + 8;
-        u                 = scratch.push_array<fp64>( room );
-        v                 = scratch.push_array<fp64>( room );
-        au                = scratch.push_array<fp64>( 2 * room );
-        av                = scratch.push_array<fp64>( 2 * room );
-        bu                = scratch.push_array<fp64>( 2 * room );
-        bv                = scratch.push_array<fp64>( 2 * room );
-        ai                = scratch.push_array<uint32>( 2 * room );
-        bi                = scratch.push_array<uint32>( 2 * room );
-        for( uint32 k = 0; k < ca.count; ++k ) {
-          u[k] = ca.points[k].x;
-          v[k] = ca.points[k].y;
-        }
-        na = wk.options->ring_outlines ? ring_outline( ca, au, av, ai, scratch ) : 0;
-        if( wk.counts != nullptr ) {
-          wk.counts->ring_outlines += na > 0 ? 1 : 0;
-        }
-        if( na == 0 ) {
-          const usize   mark = scratch.pos();
-          hull_2d_item *work = scratch.push_array<hull_2d_item>( 3 * usize( ca.count ) );
-          na                 = hull_2d( u, v, ca.count, au, av, ai, work );
-          scratch.pop( scratch.pos() - mark );
-        }
-        for( uint32 k = 0; k < cb.count; ++k ) {
-          u[k] = cb.points[k].x;
-          v[k] = cb.points[k].y;
-        }
-        nb = wk.options->ring_outlines ? ring_outline( cb, bu, bv, bi, scratch ) : 0;
-        if( nb == 0 ) {
-          const usize   mark = scratch.pos();
-          hull_2d_item *work = scratch.push_array<hull_2d_item>( 3 * usize( cb.count ) );
-          nb                 = hull_2d( u, v, cb.count, bu, bv, bi, work );
-          scratch.pop( scratch.pos() - mark );
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->points_a += ca.count;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->points_b += cb.count;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->planes_a += ca.planes;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->planes_b += cb.planes;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->edges_a += ca.edges;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->edges_b += cb.edges;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->outline_a += na;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->outline_b += nb;
+      STYX_NOINLINE inline void cap_work::find_outlines( mem::arena_ref scratch ) {
+        const uint32 room = 2 * ( ca.count + cb.count + 8 );
+        oa                = outline_of( ca, options->ring_outlines, room, scratch );
+        ob                = outline_of( cb, options->ring_outlines, room, scratch );
+        if( counts != nullptr ) {
+          counts->ring_outlines += oa.ring ? 1 : 0;
+          counts->points_a += ca.count;
+          counts->points_b += cb.count;
+          counts->planes_a += ca.planes;
+          counts->planes_b += cb.planes;
+          counts->edges_a += ca.edges;
+          counts->edges_b += cb.edges;
+          counts->outline_a += oa.count;
+          counts->outline_b += ob.count;
         }
       }
 
       // The outlines intersected: false when nothing is left.
-      STYX_NOINLINE inline bool cap_stage_intersect(
-        cap_work &wk, fp64 margin, mem::arena_ref scratch
-      ) {
-        fp64        &ra    = wk.ra;
-        fp64        &rb    = wk.rb;
-        fp64        &tol   = wk.tol;
-        fp64        &reach = wk.reach;
-        cap         &ca    = wk.ca;
-        cap         &cb    = wk.cb;
-        fp64       *&au    = wk.au;
-        fp64       *&av    = wk.av;
-        fp64       *&bu    = wk.bu;
-        fp64       *&bv    = wk.bv;
-        uint32      &na    = wk.na;
-        uint32      &nb    = wk.nb;
-        uint32      &count = wk.count;
-        cap_region  &r0    = wk.r0;
-        cap_region  &r1    = wk.r1;
-        vec3       *&cand  = wk.cand;
-        fp64       *&cza   = wk.cza;
+      STYX_NOINLINE inline bool cap_work::intersect_outlines( mem::arena_ref scratch ) {
         const uint32 clips = ca.planes * cb.planes;
         // The clips swap the two regions. Candidates go to cand, with their gap as z.
-        const uint32 space = na + nb + clips + 8 + ca.count + cb.count + ca.edges * cb.edges;
-        r0.point           = scratch.push_array<vec3>( space );
-        r0.own             = scratch.push_array<bool>( space );
-        r1.point           = scratch.push_array<vec3>( space );
-        r1.own             = scratch.push_array<bool>( space );
-        cand               = scratch.push_array<vec3>( space );
-        cza = scratch.push_array<fp64>( space ); // A's height there; B's is cza - gap
+        const uint32 space =
+          oa.count + ob.count + clips + 8 + ca.count + cb.count + ca.edges * cb.edges;
+        r0.point = scratch.push_array<vec3>( space );
+        r0.own   = scratch.push_array<bool>( space );
+        r1.point = scratch.push_array<vec3>( space );
+        r1.own   = scratch.push_array<bool>( space );
+        cand     = scratch.push_array<vec3>( space );
+        cza      = scratch.push_array<fp64>( space ); // A's height there; B's is cza - gap
         // Clip the outline with more corners by the other's edges (a 2-corner outline is a
         // segment). A segment outline (a line cap) is clipped by a polygon, not the other way
         // round.
-        const bool   a_first = ( na < 3 ) != ( nb < 3 ) ? na < 3 : na >= nb;
-        const fp64  *su = a_first ? au : bu, *sv = a_first ? av : bv;
-        const fp64  *cu = a_first ? bu : au, *cv = a_first ? bv : av;
-        const uint32 ns = a_first ? na : nb, nc = a_first ? nb : na;
+        const bool a_first =
+          ( oa.count < 3 ) != ( ob.count < 3 ) ? oa.count < 3 : oa.count >= ob.count;
+        const fp64  *su = a_first ? oa.u : ob.u, *sv = a_first ? oa.v : ob.v;
+        const fp64  *cu = a_first ? ob.u : oa.u, *cv = a_first ? ob.v : oa.v;
+        const uint32 ns = a_first ? oa.count : ob.count, nc = a_first ? ob.count : oa.count;
         r0.count = ns;
         for( uint32 k = 0; k < ns; ++k ) {
           r0.point[k] = vec3( su[k], sv[k], 0 );
           r0.own[k]   = true;
         }
-        if( nc >= 3 && ns >= 3 && wk.options->interval_outlines ) {
+        if( nc >= 3 && ns >= 3 && options->interval_outlines ) {
           interval_region( su, sv, ns, cu, cv, nc, r0, scratch );
         } else if( nc >= 3 ) {
-          const uint32 least = wk.options->clip_stop && r0.count >= 3 ? 3 : 1;
+          const uint32 least = options->clip_stop && r0.count >= 3 ? 3 : 1;
           for( uint32 k = 0; k < nc && r0.count >= least; ++k ) {
             const uint32 j  = k + 1 < nc ? k + 1 : 0;
             const fp64   dx = cu[j] - cu[k], dy = cv[j] - cv[k];
@@ -49363,48 +49273,26 @@ namespace styx {
       }
 
       // The region clipped where the gap exceeds the margin.
-      STYX_NOINLINE inline void cap_stage_clips( cap_work &wk, mem::arena_ref scratch ) {
-        fp64       &reach = wk.reach;
-        cap        &ca    = wk.ca;
-        cap        &cb    = wk.cb;
-        uint32     &count = wk.count;
-        cap_region &r0    = wk.r0;
-        cap_region &r1    = wk.r1;
+      STYX_NOINLINE inline void cap_work::clip_region_to_reach( mem::arena_ref scratch ) {
         // The gap is the largest of ( A's plane - B's plane ) over every pair, so the part of the
         // region within reach is where each pair's difference is: one clip per pair. Each cap rises
         // up to the slab's depth over its outline, so the region's corners can lie up to twice that
         // beyond the margin, and the part within it strictly inside.
-        if( wk.counts != nullptr ) {
-          wk.counts->region_outlines += count;
+        if( counts != nullptr ) {
+          counts->region_outlines += count;
         }
         clip_pairs(
-          r0, r1, ca, cb, reach, wk.options->prune_planes, wk.options->clip_stop, wk.counts, scratch
+          r0, r1, ca, cb, reach, options->prune_planes, options->clip_stop, counts, scratch
         );
         count = r0.count;
-        if( wk.counts != nullptr ) {
-          wk.counts->region_clips += count;
+        if( counts != nullptr ) {
+          counts->region_clips += count;
         }
       }
 
       // The candidates: the region's corners, the caps' points in it, the edges' crossings.
-      STYX_NOINLINE inline void cap_stage_candidates( cap_work &wk, mem::arena_ref scratch ) {
-        fp64       &tol   = wk.tol;
-        fp64       &reach = wk.reach;
-        cap        &ca    = wk.ca;
-        cap        &cb    = wk.cb;
-        fp64      *&au    = wk.au;
-        fp64      *&av    = wk.av;
-        fp64      *&bu    = wk.bu;
-        fp64      *&bv    = wk.bv;
-        uint32     &na    = wk.na;
-        uint32     &nb    = wk.nb;
-        uint32     &count = wk.count;
-        uint32     &kept  = wk.kept;
-        cap_region &r0    = wk.r0;
-        cap_region &r1    = wk.r1;
-        vec3      *&cand  = wk.cand;
-        fp64      *&cza   = wk.cza;
-        kept              = 0;
+      STYX_NOINLINE inline void cap_work::find_candidates( mem::arena_ref scratch ) {
+        kept = 0;
 
         // The caps' own points inside the region and within the margin: a steep side's crossing
         // with the slab floor lies just outside the face it bounds, so the region's corners are
@@ -49477,13 +49365,13 @@ namespace styx {
         // Each cap's points lie in its own outline, so they are tested against the other's only.
         for( uint32 side = 0; side < 2; ++side ) {
           const cap   &c  = side == 0 ? ca : cb;
-          const fp64  *ou = side == 0 ? bu : au, *ov = side == 0 ? bv : av;
-          const uint32 on = side == 0 ? nb : na;
+          const fp64  *ou = side == 0 ? ob.u : oa.u, *ov = side == 0 ? ob.v : oa.v;
+          const uint32 on = side == 0 ? ob.count : oa.count;
           if( on < 3 ) {
             continue;
           }
           for( uint32 k = 0; k < c.count; ++k ) {
-            if( wk.options->candidates == cap_candidates_vertices && !c.vertex[k] ) {
+            if( options->candidates == cap_candidates_vertices && !c.vertex[k] ) {
               continue;
             }
             const fp64 qu = c.points[k].x, qv = c.points[k].y;
@@ -49505,13 +49393,13 @@ namespace styx {
         }
         // The region's corners, by the mode.
         if(
-          wk.options->candidates == cap_candidates_region ||
-          ( ( wk.options->candidates == cap_candidates_points ||
-              wk.options->candidates == cap_candidates_vertices ) &&
+          options->candidates == cap_candidates_region ||
+          ( ( options->candidates == cap_candidates_points ||
+              options->candidates == cap_candidates_vertices ) &&
             kept == 0 )
         ) {
           for( uint32 k = 0; k < count; ++k ) {
-            if( r0.own[k] && wk.options->candidates == cap_candidates_region ) {
+            if( r0.own[k] && options->candidates == cap_candidates_region ) {
               continue; // the cap's own point, among the candidates when in the other's outline
             }
             const vec3 &q  = r0.point[k];
@@ -49519,12 +49407,12 @@ namespace styx {
             cza[kept]      = za;
             cand[kept++]   = vec3( q.x, q.y, za - cap_upper( cb, q.x, q.y ) );
           }
-        } else if( wk.options->candidates == cap_candidates_deep ) {
+        } else if( options->candidates == cap_candidates_deep ) {
           fp64 low = reach;
           for( uint32 k = 0; k < kept; ++k ) {
             low = cand[k].z < low ? cand[k].z : low;
           }
-          const fp64 level = low + wk.options->deep_share * ( reach - low ) + 100 * tol;
+          const fp64 level = low + options->deep_share * ( reach - low ) + 100 * tol;
           uint32     stay  = 0;
           for( uint32 k = 0; k < kept; ++k ) {
             if( cand[k].z <= level ) {
@@ -49534,8 +49422,7 @@ namespace styx {
           }
           kept = stay;
           clip_pairs(
-            r0, r1, ca, cb, level, wk.options->prune_planes, wk.options->clip_stop, wk.counts,
-            scratch
+            r0, r1, ca, cb, level, options->prune_planes, options->clip_stop, counts, scratch
           );
           for( uint32 k = 0; k < r0.count; ++k ) {
             const vec3 &q  = r0.point[k];
@@ -49546,7 +49433,6 @@ namespace styx {
         }
       }
 
-      // The points on both surfaces, reduced to four.
       // Which points the choice of four is made from: puts the ones that touch, or would after a
       // tilt of touch_tilt, first and returns how many they are, or np where they span too little
       // beside all of them to rest on (a box tipped onto an edge).
@@ -49777,19 +49663,8 @@ namespace styx {
         return count;
       }
 
-      STYX_NOINLINE inline void cap_stage_points( cap_work &wk, mem::arena_ref scratch ) {
-        manifold_res &res  = wk.res;
-        fp64         &ra   = wk.ra;
-        fp64         &rb   = wk.rb;
-        fp64         &size = wk.size;
-        fp64         &tol  = wk.tol;
-        vec3         &n    = wk.n;
-        cap_frame    &f    = wk.f;
-        cap          &ca   = wk.ca;
-        cap          &cb   = wk.cb;
-        uint32       &kept = wk.kept;
-        vec3        *&cand = wk.cand;
-        fp64        *&cza  = wk.cza;
+      // The points on both surfaces, reduced to four.
+      STYX_NOINLINE inline void cap_work::find_points( mem::arena_ref scratch ) {
         // The points on both surfaces, then four of them as the library keeps them.
         // Candidates closer than `merge` on the contact plane whose depths differ by more than
         // it are one point, the deepest: where a face meets a steep side the region has a corner
@@ -49800,7 +49675,7 @@ namespace styx {
         fp64           *pv      = scratch.push_array<fp64>( kept > 0 ? kept : 1 );
         uint32          np      = 0;
         fp64            deepest = 1e300;
-        const fp64      merge   = std::fmax( 0.05 * wk.margin, tol );
+        const fp64      merge   = std::fmax( 0.05 * margin, tol );
         for( uint32 k = 0; k < kept; ++k ) {
           const fp64 qu = cand[k].x, qv = cand[k].y;
           if( !exact_at( ca, qu, qv, 100 * tol ) || !exact_at( cb, qu, qv, 100 * tol ) ) {
@@ -49839,14 +49714,12 @@ namespace styx {
           deepest          = d < deepest ? d : deepest;
           ++np;
         }
-        if( wk.counts != nullptr ) {
-          wk.counts->candidates += kept;
-        }
-        if( wk.counts != nullptr ) {
-          wk.counts->points += np;
+        if( counts != nullptr ) {
+          counts->candidates += kept;
+          counts->points += np;
         }
         if( np > 0 ) {
-          const uint32 limit = wk.options->point_limit;
+          const uint32 limit = options->point_limit;
           const uint32 room  = limit < manifold_point_room ? limit : manifold_point_room;
           uint32       pick[4], extra[3];
           uint32       picked = 0, extras = 0;
@@ -49856,13 +49729,13 @@ namespace styx {
             }
             picked = np;
           } else {
-            const uint32 touching = touching_first( pts, np, n, f, wk );
-            picked                = choose_points( pts, touching, n, f, pick, wk, scratch );
+            const uint32 touching = touching_first( pts, np, n, f, *this );
+            picked                = choose_points( pts, touching, n, f, pick, *this, scratch );
             if( picked == 3 && touching < np ) {
               picked = fill_pick( pts, np, n, pick, picked );
             }
-            if( room > 4 && wk.options->carry_sink >= 0 ) {
-              extras = add_carrying( pts, np, pick, picked, n, f, wk, merge, extra );
+            if( room > 4 && options->carry_sink >= 0 ) {
+              extras = add_carrying( pts, np, pick, picked, n, f, *this, merge, extra );
             }
           }
           uint32 out = 0;
@@ -49910,21 +49783,13 @@ namespace styx {
         const hull_dataf &h, const shape &s, const core_end &end, fp64 w, const cap_frame &f,
         mem::arena_ref scratch
       ) {
-        const vec3     &l  = end.along;
-        const cap_frame fl = local_frame( s, f );
-        cap             c;
-        c.room                 = 4 * h.vertex_count + 16;
-        c.count                = 0;
-        c.planes               = 0;
-        c.points               = scratch.push_array<vec3>( c.room );
-        c.plane                = scratch.push_array<cap_plane>( c.room );
-        c.edges                = 0;
-        c.edge                 = scratch.push_array<vec3>( 2 * c.room );
-        c.vertex               = scratch.push_array<bool>( c.room );
-        uint32      *in        = scratch.push_array<uint32>( c.room );
-        const uint32 v0        = end.vertex;
-        const fp64   floor     = end.height - w;
-        uint32       n_in      = 1;
+        const vec3     &l      = end.along;
+        const cap_frame fl     = local_frame( s, f );
+        cap             c      = empty_cap( 4 * h.vertex_count + 16, scratch );
+        uint32         *in     = scratch.push_array<uint32>( c.room );
+        const uint32    v0     = end.vertex;
+        const fp64      floor  = end.height - w;
+        uint32          n_in   = 1;
         in[0]                  = v0;
         const uint32 seen_bits = 8, seen_slots = 1u << seen_bits;
         uint32      *seen_set = scratch.push_array<uint32>( seen_slots );
@@ -50032,17 +49897,7 @@ namespace styx {
           d[v] = dot( vec3( h.x[v], h.y[v], h.z[v] ), l );
         }
         const fp64 floor = end.height - w;
-        cap        c;
-        c.room       = 4 * h.vertex_count + 16;
-        c.count      = 0;
-        c.planes     = 0;
-        c.edges      = 0;
-        c.points     = scratch.push_array<vec3>( c.room );
-        c.plane      = scratch.push_array<cap_plane>( c.room );
-        c.edge       = scratch.push_array<vec3>( 2 * c.room );
-        c.vertex     = scratch.push_array<bool>( c.room );
-        c.ring_first = 0;
-        c.ring_count = 0;
+        cap        c     = empty_cap( 4 * h.vertex_count + 16, scratch );
         for( uint32 v = 0; v < h.vertex_count; ++v ) {
           in[v] = d[v] >= floor;
           if( in[v] ) {
@@ -50540,34 +50395,31 @@ namespace styx {
         if( found.status == contact_separated || !has_cap( with.a ) || !has_cap( with.b ) ) {
           return face_points( with, scratch, margin, found, history, manifold_options() );
         }
-        helpers::cap_work wk;
-        manifold_res     &res  = wk.res;
+        cap_work wk;
         wk.sa                  = &with.a;
         wk.sb                  = &with.b;
         wk.margin              = margin;
         wk.history             = &history;
         wk.options             = &options;
         wk.counts              = options.counts;
+        manifold_res &res      = wk.res;
         res.contact            = found;
         res.normal             = res.contact.normal;
         res.count              = 1;
         res.points[0].point_a  = res.contact.point_a;
         res.points[0].point_b  = res.contact.point_b;
         res.points[0].distance = res.contact.distance;
-        helpers::cap_stage_caps( wk, margin, scratch );
-        if( wk.ca.planes == 0 || wk.cb.planes == 0 ) {
-          scratch.pop( scratch.pos() - wk.start );
-          return res;
+        const usize mark       = scratch.pos();
+        wk.find_caps( scratch );
+        if( wk.ca.planes > 0 && wk.cb.planes > 0 ) {
+          wk.find_outlines( scratch );
+          if( wk.intersect_outlines( scratch ) ) {
+            wk.clip_region_to_reach( scratch );
+            wk.find_candidates( scratch );
+            wk.find_points( scratch );
+          }
         }
-        helpers::cap_stage_outlines( wk, scratch );
-        if( !helpers::cap_stage_intersect( wk, margin, scratch ) ) {
-          scratch.pop( scratch.pos() - wk.start );
-          return res;
-        }
-        helpers::cap_stage_clips( wk, scratch );
-        helpers::cap_stage_candidates( wk, scratch );
-        helpers::cap_stage_points( wk, scratch );
-        scratch.pop( scratch.pos() - wk.start );
+        scratch.pop( scratch.pos() - mark );
         return res;
       }
     } // namespace helpers

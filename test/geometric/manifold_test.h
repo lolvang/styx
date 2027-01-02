@@ -664,7 +664,7 @@ namespace styx {
         c.points[4 + k] = vec3( 100 * std::cos( q ), 100 * std::sin( q ), 0 );
       }
       const usize before = scratch.pos();
-      CHECK( geometric::helpers::ring_outline( c, hu, hv, hi, scratch ) == 4 );
+      CHECK( geometric::helpers::ring_outline( c, hu, hv, scratch ) == 4 );
       CHECK( scratch.pos() == before );
     }
 
@@ -684,9 +684,8 @@ namespace styx {
       c.ring_first = 1;
       c.ring_count = 3;
       fp64        hu[8], hv[8];
-      uint32      hi[8];
       const usize before = scratch.pos();
-      CHECK( geometric::helpers::ring_outline( c, hu, hv, hi, scratch ) == 0 );
+      CHECK( geometric::helpers::ring_outline( c, hu, hv, scratch ) == 0 );
       CHECK( scratch.pos() == before );
     }
 

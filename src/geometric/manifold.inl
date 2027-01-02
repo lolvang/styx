@@ -461,34 +461,31 @@ namespace styx {
         if( found.status == contact_separated || !has_cap( with.a ) || !has_cap( with.b ) ) {
           return face_points( with, scratch, margin, found, history, manifold_options() );
         }
-        helpers::cap_work wk;
-        manifold_res     &res  = wk.res;
+        cap_work wk;
         wk.sa                  = &with.a;
         wk.sb                  = &with.b;
         wk.margin              = margin;
         wk.history             = &history;
         wk.options             = &options;
         wk.counts              = options.counts;
+        manifold_res &res      = wk.res;
         res.contact            = found;
         res.normal             = res.contact.normal;
         res.count              = 1;
         res.points[0].point_a  = res.contact.point_a;
         res.points[0].point_b  = res.contact.point_b;
         res.points[0].distance = res.contact.distance;
-        helpers::cap_stage_caps( wk, margin, scratch );
-        if( wk.ca.planes == 0 || wk.cb.planes == 0 ) {
-          scratch.pop( scratch.pos() - wk.start );
-          return res;
+        const usize mark       = scratch.pos();
+        wk.find_caps( scratch );
+        if( wk.ca.planes > 0 && wk.cb.planes > 0 ) {
+          wk.find_outlines( scratch );
+          if( wk.intersect_outlines( scratch ) ) {
+            wk.clip_region_to_reach( scratch );
+            wk.find_candidates( scratch );
+            wk.find_points( scratch );
+          }
         }
-        helpers::cap_stage_outlines( wk, scratch );
-        if( !helpers::cap_stage_intersect( wk, margin, scratch ) ) {
-          scratch.pop( scratch.pos() - wk.start );
-          return res;
-        }
-        helpers::cap_stage_clips( wk, scratch );
-        helpers::cap_stage_candidates( wk, scratch );
-        helpers::cap_stage_points( wk, scratch );
-        scratch.pop( scratch.pos() - wk.start );
+        scratch.pop( scratch.pos() - mark );
         return res;
       }
     } // namespace helpers

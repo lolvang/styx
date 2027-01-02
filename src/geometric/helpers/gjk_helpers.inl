@@ -86,8 +86,6 @@ namespace styx {
         return r;
       }
 
-      inline vec3 gjk_point( const gjk_vertex *, const gjk_sub &r ) { return r.point; }
-
       // The axis along which |a| is largest (the first, on a tie).
       inline uint32 gjk_largest_axis( const vec3 &a ) {
         const fp64 x = a.x < 0 ? -a.x : a.x;
@@ -147,8 +145,8 @@ namespace styx {
         return b;
       }
 
-      inline gjk_best gjk_closer( const gjk_vertex *s, const gjk_best &best, const gjk_sub &r ) {
-        const vec3 v = gjk_point( s, r );
+      inline gjk_best gjk_closer( const gjk_best &best, const gjk_sub &r ) {
+        const vec3 v = r.point;
         const fp64 d = dot( v, v );
         if( best.sub.count == 0 || d < best.dd ) {
           gjk_best b;
@@ -211,13 +209,13 @@ namespace styx {
         }
         gjk_best best = gjk_none();
         if( !gjk_same_sign( mu, ca ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, j, k ) );
+          best = gjk_closer( best, gjk_segment( s, j, k ) );
         }
         if( !gjk_same_sign( mu, cb ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, i, k ) );
+          best = gjk_closer( best, gjk_segment( s, i, k ) );
         }
         if( !gjk_same_sign( mu, cc ) ) {
-          best = gjk_closer( s, best, gjk_segment( s, i, j ) );
+          best = gjk_closer( best, gjk_segment( s, i, j ) );
         }
         return best.sub;
       }
@@ -251,16 +249,16 @@ namespace styx {
         }
         gjk_best best = gjk_none();
         if( !gjk_same_sign( m, c0 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 1, 2, 3 ) );
+          best = gjk_closer( best, gjk_triangle( s, 1, 2, 3 ) );
         }
         if( !gjk_same_sign( m, c1 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 2, 3 ) );
+          best = gjk_closer( best, gjk_triangle( s, 0, 2, 3 ) );
         }
         if( !gjk_same_sign( m, c2 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 3 ) );
+          best = gjk_closer( best, gjk_triangle( s, 0, 1, 3 ) );
         }
         if( !gjk_same_sign( m, c3 ) ) {
-          best = gjk_closer( s, best, gjk_triangle( s, 0, 1, 2 ) );
+          best = gjk_closer( best, gjk_triangle( s, 0, 1, 2 ) );
         }
         return best.sub;
       }
@@ -346,7 +344,7 @@ namespace styx {
         }
         if( unique > 1 ) {
           const gjk_sub start = gjk_closest( u, unique );
-          v                   = gjk_point( u, start );
+          v                   = start.point;
           count               = start.count;
           sub                 = start;
           for( uint32 k = 0; k < count; ++k ) {
@@ -413,7 +411,7 @@ namespace styx {
           // The new simplex: the vertices the closest point needs, with the new one.
           s[count]           = n;
           const gjk_sub next = gjk_closest( s, count + 1 );
-          const vec3    nv   = gjk_point( s, next );
+          const vec3    nv   = next.point;
           const fp64    nvv  = dot( nv, nv );
           if( next.count == 4 ) {
             count         = 4;
