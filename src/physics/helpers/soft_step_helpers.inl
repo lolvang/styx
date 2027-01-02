@@ -197,53 +197,17 @@ namespace styx {
         }
       }
 
-      // Fills in the rows of the pairs in r.source; their bodies, count and room are set.
+      // The middle of a pair's points from each body's centre, weighed by how near each point is.
+      template <class F> struct wide_middle {
+        vec3x<F> a, b;
+      };
+
+      // Fills in the points of the pairs in r.source, whose normals are set.
       template <class F>
-      inline void prepare_wide(
-        const world &w, wide_contact<F> &r, const softness &soft, const softness &static_soft,
-        fp64 share
+      STYX_FORCE_INLINE wide_middle<F> prepare_points(
+        const world &w, wide_contact<F> &r, fp64 share
       ) {
-        const F    zero( 0.0 ), one( 1.0 );
-        const vec3 none( 0, 0, 0 );
-        r.sleeps = false;
-        alignas( 64 ) vec3 normal[F::width], t1[F::width], t2[F::width], pushed[F::width];
-        r.bounces = false;
-        for( uint32 i = 0; i < F::width; ++i ) {
-          const body &ba = *r.a[i], &bb = *r.b[i];
-          r.sleeps = r.sleeps || ba.asleep || bb.asleep;
-          if( r.source[i] == no_contact ) {
-            normal[i] = t1[i] = t2[i] = pushed[i] = none;
-            set_lane( r.friction, i, 0 );
-            set_lane( r.restitution, i, 0 );
-            set_lane( r.bias_rate, i, 0 );
-            set_lane( r.mass_scale, i, 0 );
-            set_lane( r.impulse_scale, i, 0 );
-            set_lane( r.twist_impulse, i, 0 );
-            continue;
-          }
-          const contact_impulse &gave = w.contacts.impulses[r.source[i]];
-          // one that sleeps keeps its spring, or it would push what touches it away; its mass,
-          // which the spring's strength goes by, comes below
-          const softness &s      = is_static( ba ) || is_static( bb ) ? static_soft : soft;
-          const fp64      bounce = std::fmax( ba.restitution, bb.restitution );
-          normal[i]              = -w.contacts.manifolds[r.source[i]].normal;
-          t1[i]                  = any_perpendicular( normal[i] );
-          t2[i]                  = cross( normal[i], t1[i] );
-          pushed[i]              = gave.friction * -share;
-          r.bounces              = r.bounces || bounce != 0;
-          set_lane( r.friction, i, std::sqrt( ba.friction * bb.friction ) );
-          set_lane( r.restitution, i, bounce );
-          set_lane( r.bias_rate, i, s.bias_rate );
-          set_lane( r.mass_scale, i, s.mass_scale );
-          set_lane( r.impulse_scale, i, s.impulse_scale );
-          set_lane( r.twist_impulse, i, gave.twist * share );
-        }
-        r.mass_a                       = take_field<F>( r.a, &body::inverse_mass );
-        r.mass_b                       = take_field<F>( r.b, &body::inverse_mass );
-        r.normal                       = take_row<F>( normal );
-        r.t1                           = take_row<F>( t1 );
-        r.t2                           = take_row<F>( t2 );
-        const vec3x<F>           fi    = take_row<F>( pushed );
+        const F                  zero( 0.0 ), one( 1.0 );
         const vec3x<F>           pa    = take_field<F>( r.a, &body::position );
         const vec3x<F>           pb    = take_field<F>( r.b, &body::position );
         const vec3x<F>           n     = r.normal;
@@ -306,10 +270,60 @@ namespace styx {
           const vec3x<F> flat = mul_take( n, dot( d, n ), d );
           r.p[k].lever        = root( dot( flat, flat ) );
         }
-        const vec3x<F> t[2] = { r.t1, r.t2 };
+        return { centre_a, centre_b };
+      }
+
+      // Fills in the rows of the pairs in r.source; their bodies, count and room are set.
+      template <class F>
+      inline void prepare_wide(
+        const world &w, wide_contact<F> &r, const softness &soft, const softness &static_soft,
+        fp64 share
+      ) {
+        const vec3 none( 0, 0, 0 );
+        r.sleeps = false;
+        alignas( 64 ) vec3 normal[F::width], t1[F::width], t2[F::width], pushed[F::width];
+        r.bounces = false;
+        for( uint32 i = 0; i < F::width; ++i ) {
+          const body &ba = *r.a[i], &bb = *r.b[i];
+          r.sleeps = r.sleeps || ba.asleep || bb.asleep;
+          if( r.source[i] == no_contact ) {
+            normal[i] = t1[i] = t2[i] = pushed[i] = none;
+            set_lane( r.friction, i, 0 );
+            set_lane( r.restitution, i, 0 );
+            set_lane( r.bias_rate, i, 0 );
+            set_lane( r.mass_scale, i, 0 );
+            set_lane( r.impulse_scale, i, 0 );
+            set_lane( r.twist_impulse, i, 0 );
+            continue;
+          }
+          const contact_impulse &gave = w.contacts.impulses[r.source[i]];
+          // one that sleeps keeps its spring, or it would push what touches it away; its mass,
+          // which the spring's strength goes by, comes below
+          const softness &s      = is_static( ba ) || is_static( bb ) ? static_soft : soft;
+          const fp64      bounce = std::fmax( ba.restitution, bb.restitution );
+          normal[i]              = -w.contacts.manifolds[r.source[i]].normal;
+          t1[i]                  = any_perpendicular( normal[i] );
+          t2[i]                  = cross( normal[i], t1[i] );
+          pushed[i]              = gave.friction * -share;
+          r.bounces              = r.bounces || bounce != 0;
+          set_lane( r.friction, i, std::sqrt( ba.friction * bb.friction ) );
+          set_lane( r.restitution, i, bounce );
+          set_lane( r.bias_rate, i, s.bias_rate );
+          set_lane( r.mass_scale, i, s.mass_scale );
+          set_lane( r.impulse_scale, i, s.impulse_scale );
+          set_lane( r.twist_impulse, i, gave.twist * share );
+        }
+        r.mass_a                    = take_field<F>( r.a, &body::inverse_mass );
+        r.mass_b                    = take_field<F>( r.b, &body::inverse_mass );
+        r.normal                    = take_row<F>( normal );
+        r.t1                        = take_row<F>( t1 );
+        r.t2                        = take_row<F>( t2 );
+        const vec3x<F>       fi     = take_row<F>( pushed );
+        const wide_middle<F> middle = prepare_points( w, r, share );
+        const vec3x<F>       t[2]   = { r.t1, r.t2 };
         for( int i = 0; i < 2; ++i ) {
-          r.turn_a[i] = cross( centre_a, t[i] );
-          r.turn_b[i] = cross( centre_b, t[i] );
+          r.turn_a[i] = cross( middle.a, t[i] );
+          r.turn_b[i] = cross( middle.b, t[i] );
         }
         r.friction_impulse[0] = dot( fi, r.t1 );
         r.friction_impulse[1] = dot( fi, r.t2 );
