@@ -177,50 +177,32 @@ namespace styx {
         }
       }
 
-      // Moves the bodies apart, and `points` with them. depth: each contact's as they are now
-      // (depth_of), so that those with nothing to push, most of them, need not be read again.
-      // touched: touched_slots.
-      inline void push_overlaps_apart(
-        world &w, col::slice<const uint32> touched, const moved_points &points, const fp64 *depth,
-        const avbd_contact_memory *memory, const avbd_options &o, fp64 h, mem::arena_ref scratch
-      ) {
-        const contact_set &cs   = w.contacts;
-        const fp64         held = held_overlap( o );
-        const usize        mark = scratch.pos();
-        // the bodies a joint holds, which are pushed apart with their joints
-        uint8 *joined = clear_marks( w, scratch );
-        bool   some   = false;
+      // The bodies that rigid joints hold, which are pushed apart with their joints.
+      struct joined_bodies {
+        uint8 *joined; // per body
+        bool   any;
+      };
+      inline joined_bodies joined_bodies_of( const world &w, mem::arena_ref scratch ) {
+        joined_bodies r = { clear_marks( w, scratch ), false };
         for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
-          if( j.hertz == 0 && holds_moving( w, j ) ) {
-            joined[j.a] = w.bodies[j.a].inverse_mass > 0 ? 1 : 0;
-            joined[j.b] = w.bodies[j.b].inverse_mass > 0 ? 1 : 0;
-            some        = true;
+          if( holds_rigidly( w, j ) ) {
+            r.joined[j.a] = w.bodies[j.a].inverse_mass > 0 ? 1 : 0;
+            r.joined[j.b] = w.bodies[j.b].inverse_mass > 0 ? 1 : 0;
+            r.any         = true;
           }
         }
-        bool deep = false;
-        for( uint32 i = 0; i < cs.count && !deep; ++i ) {
-          deep = depth[i] < 0;
-        }
-        if( !some && !deep ) {
-          scratch.pop( scratch.pos() - mark );
-          return; // nothing to push
-        }
-        // the contacts at each body
-        algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          const contact_key &c = cs.keys[i];
-          ends[i] =
-            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
-        }
-        const algo::key_groups by_body =
-          algo::edges_by_node( { ends, cs.count }, w.body_count, listed_slots( w ), scratch );
-        joint_machines machines{};
-        if( some ) {
-          machines = find_machines( w, touched, by_body, scratch );
-        }
-        // levels by breadth-first search over the contacts with points, a machine of joined bodies
-        // as one: from the statics, then on from the machines that hang from one, at level 1
+        return r;
+      }
+
+      // Each body's level, its distance in contacts with points from a static body, or no_level: a
+      // breadth-first search with a machine of joined bodies as one, from the statics, then on from
+      // the machines that hang from one, at level 1. ends: each contact's bodies, by_body: the
+      // contacts at each.
+      inline const uint32 *levels_from_ground(
+        const world &w, col::slice<const uint32> touched, const joint_machines &machines,
+        const algo::key_groups &by_body, const algo::edge *ends, mem::arena_ref scratch
+      ) {
         uint32 *level = scratch.push_array<uint32>( w.body_count );
         uint32 *queue = scratch.push_array<uint32>( w.body_count + 1 );
         uint32 *hung  = scratch.push_array<uint32>( w.body_count + 1 );
@@ -231,9 +213,9 @@ namespace styx {
             queue[tail++] = i;
           }
         }
-        for( uint32 i = 0; i < w.joint_count && some; ++i ) {
+        for( uint32 i = 0; i < w.joint_count; ++i ) {
           const joint &j = w.joints[i];
-          if( j.hertz > 0 || !holds_moving( w, j ) ) {
+          if( !holds_rigidly( w, j ) ) {
             continue;
           }
           if( w.bodies[j.a].inverse_mass == 0 && level[j.b] == no_level ) {
@@ -248,7 +230,14 @@ namespace styx {
           queue[tail++] = hung[i];
         }
         spread_levels( machines, by_body, ends, level, queue, grounded, tail );
-        // the contacts by their lower body's level, floating groups last
+        return level;
+      }
+
+      // The contacts by their lower body's level, those of floating groups last.
+      inline const uint32 *contacts_from_ground(
+        const contact_set &cs, col::slice<const uint32> touched, const uint32 *level,
+        mem::arena_ref scratch
+      ) {
         uint32 most = 0;
         for( const uint32 i : touched ) {
           if( level[i] != no_level && level[i] > most ) {
@@ -261,57 +250,48 @@ namespace styx {
           const uint32       lo = level[c.a] < level[c.b] ? level[c.a] : level[c.b];
           bucket[i]             = lo == no_level ? most + 1 : lo;
         }
-        const uint32 *order =
-          algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
-        vec3 *from = some ? scratch.push_array<vec3>( w.body_count ) : nullptr;
+        return algo::group_by_key( { bucket, cs.count }, most + 2, scratch ).index.data;
+      }
+
+      // Pushes the jointed bodies apart, and then the loose ones that they moved from their loose
+      // neighbours. p: as the loose bodies' push left it, the bodies moved by it. from: where the
+      // bodies were before that. p.moved is the whole move after it.
+      inline void push_joined_then_loose(
+        world &w, col::slice<const uint32> touched, const moved_points &points, const loose_push &p,
+        const joint_machines &machines, const vec3 *from, const avbd_contact_memory *memory,
+        fp64 held, const avbd_tuning &t, mem::arena_ref scratch
+      ) {
+        push_joined_apart( w, touched, points, p.joined, p.level, machines, t, scratch );
+        vec3 *start = scratch.push_array<vec3>( w.body_count );
+        bool  any   = false;
         for( const uint32 i : touched ) {
-          if( some ) {
-            from[i] = w.bodies[i].position;
-          }
+          const vec3 d         = w.bodies[i].position - from[i] - p.moved[i];
+          const bool by_joined = !p.joined[i] && dot( d, d ) > 1e-24; // not only rounding
+          start[i] = p.moved[i] = by_joined ? d : vec3( 0, 0, 0 );
+          any                   = any || by_joined;
         }
-        // each body's move so far, applied to its later contacts' points as they are reached
-        vec3 *moved  = scratch.push_array<vec3>( w.body_count );
-        vec3 *seen_a = scratch.push_array<vec3>( cs.count + 1 );
-        vec3 *seen_b = scratch.push_array<vec3>( cs.count + 1 );
+        if( any ) {
+          // the points at joined bodies have followed already
+          for( uint32 i = 0; i < w.contacts.count; ++i ) {
+            const algo::edge c        = p.ends[i];
+            const bool       followed = c.a != algo::no_group && ( p.joined[c.a] || p.joined[c.b] );
+            p.seen_a[i]               = followed ? p.moved[c.a] : vec3( 0, 0, 0 );
+            p.seen_b[i]               = followed ? p.moved[c.b] : vec3( 0, 0, 0 );
+          }
+          push_loose_apart( w, points, p, nullptr, memory, held, t.push_apart );
+        }
         for( const uint32 i : touched ) {
-          moved[i] = vec3( 0, 0, 0 );
+          w.bodies[i].position = w.bodies[i].position + ( p.moved[i] - start[i] );
+          p.moved[i]           = w.bodies[i].position - from[i];
         }
-        for( uint32 i = 0; i < cs.count; ++i ) {
-          seen_a[i] = seen_b[i] = vec3( 0, 0, 0 );
-        }
-        const loose_push loose{ ends, order, level, joined, moved, seen_a, seen_b };
-        push_loose_apart( w, points, loose, depth, memory, held, o.tuning.push_apart );
-        for( const uint32 i : touched ) {
-          w.bodies[i].position = w.bodies[i].position + moved[i];
-        }
-        if( some ) {
-          push_joined_apart( w, touched, points, joined, level, machines, o.tuning, scratch );
-          // the loose bodies that the joined ones moved, now apart from their loose neighbours
-          vec3 *start = scratch.push_array<vec3>( w.body_count );
-          bool  any   = false;
-          for( const uint32 i : touched ) {
-            const vec3 d         = w.bodies[i].position - from[i] - moved[i];
-            const bool by_joined = !joined[i] && dot( d, d ) > 1e-24; // not only rounding
-            start[i] = moved[i] = by_joined ? d : vec3( 0, 0, 0 );
-            any                 = any || by_joined;
-          }
-          if( any ) {
-            // the points at joined bodies have followed already
-            for( uint32 i = 0; i < cs.count; ++i ) {
-              const algo::edge c        = ends[i];
-              const bool       followed = c.a != algo::no_group && ( joined[c.a] || joined[c.b] );
-              seen_a[i]                 = followed ? moved[c.a] : vec3( 0, 0, 0 );
-              seen_b[i]                 = followed ? moved[c.b] : vec3( 0, 0, 0 );
-            }
-            push_loose_apart( w, points, loose, nullptr, memory, held, o.tuning.push_apart );
-          }
-          for( const uint32 i : touched ) {
-            w.bodies[i].position = w.bodies[i].position + ( moved[i] - start[i] );
-            moved[i]             = w.bodies[i].position - from[i];
-          }
-        }
-        // Gravity added speed over the distance moved: a body that fell d into another spent about
-        // d / |v| inside it, at most a step, and gained g t, which a bounce would return as height.
+      }
+
+      // Gravity added speed over the distance moved: a body that fell d into another spent about
+      // d / |v| inside it, at most a step, and gained g t, which a bounce would return as height.
+      // Takes that back.
+      inline void take_back_fall(
+        world &w, col::slice<const uint32> touched, const vec3 *moved, fp64 h
+      ) {
         for( const uint32 i : touched ) {
           body      &b = w.bodies[i];
           const fp64 d = len( moved[i] );
@@ -319,9 +299,8 @@ namespace styx {
             continue;
           }
           const vec3 u = moved[i] / d;
-          const fp64 vn =
-            dot( b.velocity, u );              // below 0: moving against the push, into the overlap
-          const fp64 gn = dot( w.gravity, u ); // below 0: gravity drove it in
+          // below 0: moving against the push, into the overlap, and gravity drove it in
+          const fp64 vn = dot( b.velocity, u ), gn = dot( w.gravity, u );
           if( vn < 0 && gn < 0 ) {
             // the time inside, at most a step: gravity adds no more than a step's worth per step
             const fp64 inside = std::fmin( d / -vn, h );
@@ -329,6 +308,68 @@ namespace styx {
             b.velocity        = b.velocity + u * back;
           }
         }
+      }
+
+      // Moves the bodies apart, and `points` with them. depth: each contact's as they are now
+      // (depth_of), so that those with nothing to push, most of them, need not be read again.
+      // touched: touched_slots.
+      inline void push_overlaps_apart(
+        world &w, col::slice<const uint32> touched, const moved_points &points, const fp64 *depth,
+        const avbd_contact_memory *memory, const avbd_options &o, fp64 h, mem::arena_ref scratch
+      ) {
+        const contact_set  &cs   = w.contacts;
+        const usize         mark = scratch.pos();
+        const joined_bodies jb   = joined_bodies_of( w, scratch );
+        bool                deep = false;
+        for( uint32 i = 0; i < cs.count && !deep; ++i ) {
+          deep = depth[i] < 0;
+        }
+        if( !jb.any && !deep ) {
+          scratch.pop( scratch.pos() - mark );
+          return; // nothing to push
+        }
+        algo::edge *ends = scratch.push_array<algo::edge>( cs.count );
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          const contact_key &c = cs.keys[i];
+          ends[i] =
+            c.count > 0 ? algo::edge{ c.a, c.b } : algo::edge{ algo::no_group, algo::no_group };
+        }
+        const algo::key_groups by_body =
+          algo::edges_by_node( { ends, cs.count }, w.body_count, listed_slots( w ), scratch );
+        joint_machines machines{};
+        if( jb.any ) {
+          machines = find_machines( w, touched, by_body, scratch );
+        }
+        loose_push loose;
+        loose.ends   = ends;
+        loose.joined = jb.joined;
+        loose.level  = levels_from_ground( w, touched, machines, by_body, ends, scratch );
+        loose.order  = contacts_from_ground( cs, touched, loose.level, scratch );
+        loose.moved  = scratch.push_array<vec3>( w.body_count );
+        loose.seen_a = scratch.push_array<vec3>( cs.count + 1 );
+        loose.seen_b = scratch.push_array<vec3>( cs.count + 1 );
+        for( const uint32 i : touched ) {
+          loose.moved[i] = vec3( 0, 0, 0 );
+        }
+        for( uint32 i = 0; i < cs.count; ++i ) {
+          loose.seen_a[i] = loose.seen_b[i] = vec3( 0, 0, 0 );
+        }
+        const fp64 held = held_overlap( o );
+        push_loose_apart( w, points, loose, depth, memory, held, o.tuning.push_apart );
+        vec3 *from = jb.any ? scratch.push_array<vec3>( w.body_count ) : nullptr;
+        for( const uint32 i : touched ) {
+          const vec3 was = w.bodies[i].position;
+          if( jb.any ) {
+            from[i] = was;
+          }
+          w.bodies[i].position = was + loose.moved[i];
+        }
+        if( jb.any ) {
+          push_joined_then_loose(
+            w, touched, points, loose, machines, from, memory, held, o.tuning, scratch
+          );
+        }
+        take_back_fall( w, touched, loose.moved, h );
         scratch.pop( scratch.pos() - mark );
       }
     } // namespace helpers

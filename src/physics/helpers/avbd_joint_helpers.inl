@@ -68,6 +68,11 @@ namespace styx {
         return j.used && ( w.bodies[j.a].inverse_mass > 0 || w.bodies[j.b].inverse_mass > 0 );
       }
 
+      // The same, and no spring: the joint keeps its anchors together.
+      inline bool holds_rigidly( const world &w, const joint &j ) {
+        return j.hertz == 0 && holds_moving( w, j );
+      }
+
       inline vec3 world_axis( uint32 i ) {
         return vec3( i == 0 ? 1 : 0, i == 1 ? 1 : 0, i == 2 ? 1 : 0 );
       }
