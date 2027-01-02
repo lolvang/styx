@@ -87,128 +87,37 @@ namespace styx {
 
   inline bool operator==( const vec2 &a, const vec2 &b ) { return a.x == b.x && a.y == b.y; }
 
-  inline bool operator!=( const vec2 &a, const vec2 &b ) { return a.x != b.x || a.y != b.y; }
+  inline bool operator!=( const vec2 &a, const vec2 &b ) { return !( a == b ); }
 
   inline bool close( const vec2 &a, const vec2 &b ) {
     return close( a.x, b.x ) && close( a.y, b.y );
   }
 
-  inline vec2 operator-( const vec2 &v ) {
-    vec2 r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const vec2 &v ) { return vec2( -v.x, -v.y ); }
 
-  inline vec2 operator+( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator+( const vec2 &a, const vec2 &b ) { return vec2( a.x + b.x, a.y + b.y ); }
 
-  inline vec2 operator+( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x + s;
-    r.y = v.y + s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator+( const vec2 &v, const fp64 s ) { return vec2( v.x + s, v.y + s ); }
 
-  inline vec2 operator+( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s + v.x;
-    r.y = s + v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator+( const fp64 s, const vec2 &v ) { return vec2( s + v.x, s + v.y ); }
 
-  inline vec2 operator-( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const vec2 &a, const vec2 &b ) { return vec2( a.x - b.x, a.y - b.y ); }
 
-  inline vec2 operator-( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x - s;
-    r.y = v.y - s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const vec2 &v, const fp64 s ) { return vec2( v.x - s, v.y - s ); }
 
-  inline vec2 operator-( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s - v.x;
-    r.y = s - v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const fp64 s, const vec2 &v ) { return vec2( s - v.x, s - v.y ); }
 
-  inline vec2 operator*( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x * b.x;
-    r.y = a.y * b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator*( const vec2 &a, const vec2 &b ) { return vec2( a.x * b.x, a.y * b.y ); }
 
-  inline vec2 operator*( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x * s;
-    r.y = v.y * s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator*( const vec2 &v, const fp64 s ) { return vec2( v.x * s, v.y * s ); }
 
-  inline vec2 operator*( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s * v.x;
-    r.y = s * v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator*( const fp64 s, const vec2 &v ) { return vec2( s * v.x, s * v.y ); }
 
-  inline vec2 operator/( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x / b.x;
-    r.y = a.y / b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator/( const vec2 &a, const vec2 &b ) { return vec2( a.x / b.x, a.y / b.y ); }
 
-  inline vec2 operator/( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x / s;
-    r.y = v.y / s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator/( const vec2 &v, const fp64 s ) { return vec2( v.x / s, v.y / s ); }
 
-  inline vec2 operator/( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s / v.x;
-    r.y = s / v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator/( const fp64 s, const vec2 &v ) { return vec2( s / v.x, s / v.y ); }
 
 
   // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
@@ -229,28 +138,13 @@ namespace styx {
     return r;
   }
   inline vec2 clamp( const vec2 &a, const vec2 &min, const vec2 &max ) {
-    vec2 r;
-    r.x = clamp( a.x, min.x, max.x );
-    r.y = clamp( a.y, min.y, max.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2( clamp( a.x, min.x, max.x ), clamp( a.y, min.y, max.y ) );
   }
   inline vec2 emin( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = min_define( a.x, b.x );
-    r.y = min_define( a.y, b.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2( min_define( a.x, b.x ), min_define( a.y, b.y ) );
   }
   inline vec2 emax( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = max_define( a.x, b.x );
-    r.y = max_define( a.y, b.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2( max_define( a.x, b.x ), max_define( a.y, b.y ) );
   }
 
   inline vec2 rot_90( const vec2 &a ) { return vec2( -a.y, a.x ); }

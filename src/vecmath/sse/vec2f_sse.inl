@@ -6,7 +6,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec2f::vec2f( fp32 x, fp32 y ) { s = _mm_setr_ps( x, y, 0, 0 ); }
-  inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ); }
+  inline vec2f::vec2f( fp32 o ) { s = helpers::set1_xy_ps( o ); }
   inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xy_ps() ); }
 
   inline vec2f::vec2f( const vec_union &d ) {
@@ -27,7 +27,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator+=( const fp32 o ) {
-    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) );
+    s = _mm_add_ps( s, helpers::set1_xy_ps( o ) );
     return *this;
   }
 
@@ -36,7 +36,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator-=( const fp32 o ) {
-    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) );
+    s = _mm_sub_ps( s, helpers::set1_xy_ps( o ) );
     return *this;
   }
 
@@ -111,28 +111,20 @@ namespace styx {
   // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
   // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    return sse::vec2f_no_mask(
-      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) )
-    );
+    return sse::vec2f_no_mask( _mm_add_ps( v.s, helpers::set1_xy_ps( o ) ) );
   }
   inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    return sse::vec2f_no_mask(
-      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s )
-    );
+    return sse::vec2f_no_mask( _mm_add_ps( helpers::set1_xy_ps( o ), v.s ) );
   }
 
   inline vec2f operator-( const vec2f &a, const vec2f &b ) {
     return sse::vec2f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec2f operator-( const vec2f &v, const fp32 s ) {
-    return sse::vec2f_no_mask(
-      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) )
-    );
+    return sse::vec2f_no_mask( _mm_sub_ps( v.s, helpers::set1_xy_ps( s ) ) );
   }
   inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    return sse::vec2f_no_mask(
-      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s )
-    );
+    return sse::vec2f_no_mask( _mm_sub_ps( helpers::set1_xy_ps( s ), v.s ) );
   }
 
   inline vec2f operator*( const vec2f &a, const vec2f &b ) {

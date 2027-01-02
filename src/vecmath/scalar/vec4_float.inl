@@ -112,126 +112,57 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
   }
 
-  inline bool operator!=( const vec4f &a, const vec4f &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
-  }
+  inline bool operator!=( const vec4f &a, const vec4f &b ) { return !( a == b ); }
 
   inline bool close( const vec4f &a, const vec4f &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4f operator-( const vec4f &v ) {
-    vec4f ret;
-    ret.x = -v.x;
-    ret.y = -v.y;
-    ret.z = -v.z;
-    ret.w = -v.w;
-    return ret;
-  }
+  inline vec4f operator-( const vec4f &v ) { return vec4f( -v.x, -v.y, -v.z, -v.w ); }
 
   inline vec4f operator+( const vec4f &a, const vec4f &b ) {
-    vec4f r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = a.z + b.z;
-    r.w = a.w + b.w;
-    return r;
+    return vec4f( a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w );
   }
   inline vec4f operator+( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x + o;
-    ret.y = v.y + o;
-    ret.z = v.z + o;
-    ret.w = v.w + o;
-    return ret;
+    return vec4f( v.x + o, v.y + o, v.z + o, v.w + o );
   }
 
   inline vec4f operator+( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o + v.x;
-    ret.y = o + v.y;
-    ret.z = o + v.z;
-    ret.w = o + v.w;
-    return ret;
+    return vec4f( o + v.x, o + v.y, o + v.z, o + v.w );
   }
 
   inline vec4f operator-( const vec4f &a, const vec4f &b ) {
-    vec4f r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = a.z - b.z;
-    r.w = a.w - b.w;
-    return r;
+    return vec4f( a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w );
   }
 
   inline vec4f operator-( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x - o;
-    ret.y = v.y - o;
-    ret.z = v.z - o;
-    ret.w = v.w - o;
-    return ret;
+    return vec4f( v.x - o, v.y - o, v.z - o, v.w - o );
   }
 
   inline vec4f operator-( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o - v.x;
-    ret.y = o - v.y;
-    ret.z = o - v.z;
-    ret.w = o - v.w;
-    return ret;
+    return vec4f( o - v.x, o - v.y, o - v.z, o - v.w );
   }
 
   inline vec4f operator*( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = a.x * b.x;
-    ret.y = a.y * b.y;
-    ret.z = a.z * b.z;
-    ret.w = a.w * b.w;
-    return ret;
+    return vec4f( a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w );
   }
   inline vec4f operator*( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x * o;
-    ret.y = v.y * o;
-    ret.z = v.z * o;
-    ret.w = v.w * o;
-    return ret;
+    return vec4f( v.x * o, v.y * o, v.z * o, v.w * o );
   }
 
   inline vec4f operator*( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o * v.x;
-    ret.y = o * v.y;
-    ret.z = o * v.z;
-    ret.w = o * v.w;
-    return ret;
+    return vec4f( o * v.x, o * v.y, o * v.z, o * v.w );
   }
 
   inline vec4f operator/( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = a.x / b.x;
-    ret.y = a.y / b.y;
-    ret.z = a.z / b.z;
-    ret.w = a.w / b.w;
-    return ret;
+    return vec4f( a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w );
   }
   inline vec4f operator/( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x / o;
-    ret.y = v.y / o;
-    ret.z = v.z / o;
-    ret.w = v.w / o;
-    return ret;
+    return vec4f( v.x / o, v.y / o, v.z / o, v.w / o );
   }
 
   inline vec4f operator/( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o / v.x;
-    ret.y = o / v.y;
-    ret.z = o / v.z;
-    ret.w = o / v.w;
-    return ret;
+    return vec4f( o / v.x, o / v.y, o / v.z, o / v.w );
   }
 
   // ( ax bx + ay by ) + ( az bz + aw bw ), each pair fused with VECMATH_HAS_FMA: the order of the
@@ -255,28 +186,20 @@ namespace styx {
     return ret;
   }
   inline vec4f clamp( const vec4f &a, const vec4f &min, const vec4f &max ) {
-    vec4f ret;
-    ret.x = clampf( a.x, min.x, max.x );
-    ret.y = clampf( a.y, min.y, max.y );
-    ret.z = clampf( a.z, min.z, max.z );
-    ret.w = clampf( a.w, min.w, max.w );
-    return ret;
+    return vec4f(
+      clampf( a.x, min.x, max.x ), clampf( a.y, min.y, max.y ), clampf( a.z, min.z, max.z ),
+      clampf( a.w, min.w, max.w )
+    );
   }
   inline vec4f emin( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = min_define( a.x, b.x );
-    ret.y = min_define( a.y, b.y );
-    ret.z = min_define( a.z, b.z );
-    ret.w = min_define( a.w, b.w );
-    return ret;
+    return vec4f(
+      min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ), min_define( a.w, b.w )
+    );
   }
   inline vec4f emax( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = max_define( a.x, b.x );
-    ret.y = max_define( a.y, b.y );
-    ret.z = max_define( a.z, b.z );
-    ret.w = max_define( a.w, b.w );
-    return ret;
+    return vec4f(
+      max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ), max_define( a.w, b.w )
+    );
   }
 
   inline vec4f sgn( const vec4f &a ) {

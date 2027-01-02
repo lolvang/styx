@@ -14,6 +14,14 @@ namespace styx {
       return _mm256_castsi256_pd( _mm256_setr_epi64x( -1, -1, -1, 0 ) );
     }
 
+    // s in the named lanes, +0 elsewhere.
+    inline __m256d set1_xy_pd( fp64 s ) {
+      return _mm256_and_pd( _mm256_set1_pd( s ), mask_xy_pd() );
+    }
+    inline __m256d set1_xyz_pd( fp64 s ) {
+      return _mm256_and_pd( _mm256_set1_pd( s ), mask_xyz_pd() );
+    }
+
     // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
     // negative or infinite s, 0 / s, 0 / 0).
     inline __m256d keep_xyz_pd( const __m256d &x ) {

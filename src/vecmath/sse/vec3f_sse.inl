@@ -6,7 +6,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) { s = _mm_setr_ps( x, y, z, 0 ); }
-  inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ); }
+  inline vec3f::vec3f( fp32 o ) { s = helpers::set1_xyz_ps( o ); }
   inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xyz_ps() ); }
   inline vec3f::vec3f( const vec_union &d ) {
     s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xyz_ps() );
@@ -26,7 +26,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator+=( const fp32 o ) {
-    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) );
+    s = _mm_add_ps( s, helpers::set1_xyz_ps( o ) );
     return *this;
   }
   inline vec3f &vec3f::operator-=( const vec3f &o ) {
@@ -34,7 +34,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator-=( const fp32 o ) {
-    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) );
+    s = _mm_sub_ps( s, helpers::set1_xyz_ps( o ) );
     return *this;
   }
   inline vec3f &vec3f::operator*=( const vec3f &o ) {
@@ -97,28 +97,20 @@ namespace styx {
   // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
   // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    return sse::vec3f_no_mask(
-      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
-    );
+    return sse::vec3f_no_mask( _mm_add_ps( v.s, helpers::set1_xyz_ps( o ) ) );
   }
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    return sse::vec3f_no_mask(
-      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
-    );
+    return sse::vec3f_no_mask( _mm_add_ps( helpers::set1_xyz_ps( o ), v.s ) );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
     return sse::vec3f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    return sse::vec3f_no_mask(
-      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
-    );
+    return sse::vec3f_no_mask( _mm_sub_ps( v.s, helpers::set1_xyz_ps( o ) ) );
   }
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    return sse::vec3f_no_mask(
-      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
-    );
+    return sse::vec3f_no_mask( _mm_sub_ps( helpers::set1_xyz_ps( o ), v.s ) );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {

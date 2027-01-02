@@ -95,129 +95,60 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z;
   }
 
-  inline bool operator!=( const vec3f &a, const vec3f &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z;
-  }
+  inline bool operator!=( const vec3f &a, const vec3f &b ) { return !( a == b ); }
 
   inline bool close( const vec3f &a, const vec3f &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
-  inline vec3f operator-( const vec3f &v ) {
-    vec3f r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = -v.z;
-    r.w = 0;
-    return r;
-  }
+  inline vec3f operator-( const vec3f &v ) { return vec3f( -v.x, -v.y, -v.z ); }
 
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
-    vec3f r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = a.z + b.z;
-    r.w = 0;
-    return r;
+    return vec3f( a.x + b.x, a.y + b.y, a.z + b.z );
   }
 
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x + o;
-    ret.y = v.y + o;
-    ret.z = v.z + o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x + o, v.y + o, v.z + o );
   }
 
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o + v.x;
-    ret.y = o + v.y;
-    ret.z = o + v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o + v.x, o + v.y, o + v.z );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
-    vec3f r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = a.z - b.z;
-    r.w = 0;
-    return r;
+    return vec3f( a.x - b.x, a.y - b.y, a.z - b.z );
   }
 
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x - o;
-    ret.y = v.y - o;
-    ret.z = v.z - o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x - o, v.y - o, v.z - o );
   }
 
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o - v.x;
-    ret.y = o - v.y;
-    ret.z = o - v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o - v.x, o - v.y, o - v.z );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = a.x * b.x;
-    ret.y = a.y * b.y;
-    ret.z = a.z * b.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( a.x * b.x, a.y * b.y, a.z * b.z );
   }
 
   inline vec3f operator*( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x * o;
-    ret.y = v.y * o;
-    ret.z = v.z * o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x * o, v.y * o, v.z * o );
   }
 
   inline vec3f operator*( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o * v.x;
-    ret.y = o * v.y;
-    ret.z = o * v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o * v.x, o * v.y, o * v.z );
   }
 
   inline vec3f operator/( const vec3f &a, const vec3f &b ) {
-    vec3f r;
-    r.x = a.x / b.x;
-    r.y = a.y / b.y;
-    r.z = a.z / b.z;
-    r.w = 0;
-    return r;
+    return vec3f( a.x / b.x, a.y / b.y, a.z / b.z );
   }
 
   inline vec3f operator/( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x / o;
-    ret.y = v.y / o;
-    ret.z = v.z / o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x / o, v.y / o, v.z / o );
   }
 
   inline vec3f operator/( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o / v.x;
-    ret.y = o / v.y;
-    ret.z = o / v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o / v.x, o / v.y, o / v.z );
   }
 
   // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
@@ -230,12 +161,10 @@ namespace styx {
 
   // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = helpers::fmsub( a.y, b.z, a.z * b.y );
-    ret.y = helpers::fmsub( a.z, b.x, a.x * b.z );
-    ret.z = helpers::fmsub( a.x, b.y, a.y * b.x );
-    ret.w = 0;
-    return ret;
+    return vec3f(
+      helpers::fmsub( a.y, b.z, a.z * b.y ), helpers::fmsub( a.z, b.x, a.x * b.z ),
+      helpers::fmsub( a.x, b.y, a.y * b.x )
+    );
   }
 
   inline fp32 len( const vec3f &a ) { return sqrtf( dot( a, a ) ); }
@@ -253,28 +182,15 @@ namespace styx {
     return ret;
   }
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
-    vec3f r;
-    r.x = clampf( a.x, min.x, max.x );
-    r.y = clampf( a.y, min.y, max.y );
-    r.z = clampf( a.z, min.z, max.z );
-    r.w = 0;
-    return r;
+    return vec3f(
+      clampf( a.x, min.x, max.x ), clampf( a.y, min.y, max.y ), clampf( a.z, min.z, max.z )
+    );
   }
   inline vec3f emin( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = min_define( a.x, b.x );
-    ret.y = min_define( a.y, b.y );
-    ret.z = min_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3f( min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ) );
   }
   inline vec3f emax( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = max_define( a.x, b.x );
-    ret.y = max_define( a.y, b.y );
-    ret.z = max_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3f( max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ) );
   }
   inline vec3f sgn( const vec3f &a ) {
     using std::copysign;

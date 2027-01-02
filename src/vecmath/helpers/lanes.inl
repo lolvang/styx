@@ -13,6 +13,10 @@ namespace styx {
     inline __m128 mask_xy_ps() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) ); }
     inline __m128 mask_xyz_ps() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) ); }
 
+    // s in the named lanes, +0 elsewhere.
+    inline __m128 set1_xy_ps( fp32 s ) { return _mm_and_ps( _mm_set1_ps( s ), mask_xy_ps() ); }
+    inline __m128 set1_xyz_ps( fp32 s ) { return _mm_and_ps( _mm_set1_ps( s ), mask_xyz_ps() ); }
+
     // x with the other lanes cleared to +0: after an operation that turns zero lanes into -0 or NaN
     // (0 s for negative or infinite s, 0 / s, 0 / 0).
     inline __m128 keep_xy_ps( const __m128 &x ) { return _mm_and_ps( x, mask_xy_ps() ); }

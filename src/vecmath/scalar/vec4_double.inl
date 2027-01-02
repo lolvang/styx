@@ -109,124 +109,55 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
   }
 
-  inline bool operator!=( const vec4 &a, const vec4 &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
-  }
+  inline bool operator!=( const vec4 &a, const vec4 &b ) { return !( a == b ); }
 
   inline bool close( const vec4 &a, const vec4 &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4 operator-( const vec4 &v ) {
-    vec4 r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = -v.z;
-    r.w = -v.w;
-    return r;
-  }
+  inline vec4 operator-( const vec4 &v ) { return vec4( -v.x, -v.y, -v.z, -v.w ); }
 
   inline vec4 operator+( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = a.z + b.z;
-    r.w = a.w + b.w;
-    return r;
+    return vec4( a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w );
   }
   inline vec4 operator+( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x + s;
-    r.y = v.y + s;
-    r.z = v.z + s;
-    r.w = v.w + s;
-    return r;
+    return vec4( v.x + s, v.y + s, v.z + s, v.w + s );
   }
 
   inline vec4 operator+( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s + v.x;
-    r.y = s + v.y;
-    r.z = s + v.z;
-    r.w = s + v.w;
-    return r;
+    return vec4( s + v.x, s + v.y, s + v.z, s + v.w );
   }
 
   inline vec4 operator-( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = a.z - b.z;
-    r.w = a.w - b.w;
-    return r;
+    return vec4( a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w );
   }
   inline vec4 operator-( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x - s;
-    r.y = v.y - s;
-    r.z = v.z - s;
-    r.w = v.w - s;
-    return r;
+    return vec4( v.x - s, v.y - s, v.z - s, v.w - s );
   }
 
   inline vec4 operator-( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s - v.x;
-    r.y = s - v.y;
-    r.z = s - v.z;
-    r.w = s - v.w;
-    return r;
+    return vec4( s - v.x, s - v.y, s - v.z, s - v.w );
   }
 
   inline vec4 operator*( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x * b.x;
-    r.y = a.y * b.y;
-    r.z = a.z * b.z;
-    r.w = a.w * b.w;
-    return r;
+    return vec4( a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w );
   }
   inline vec4 operator*( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x * s;
-    r.y = v.y * s;
-    r.z = v.z * s;
-    r.w = v.w * s;
-    return r;
+    return vec4( v.x * s, v.y * s, v.z * s, v.w * s );
   }
 
   inline vec4 operator*( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s * v.x;
-    r.y = s * v.y;
-    r.z = s * v.z;
-    r.w = s * v.w;
-    return r;
+    return vec4( s * v.x, s * v.y, s * v.z, s * v.w );
   }
 
   inline vec4 operator/( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x / b.x;
-    r.y = a.y / b.y;
-    r.z = a.z / b.z;
-    r.w = a.w / b.w;
-    return r;
+    return vec4( a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w );
   }
   inline vec4 operator/( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x / s;
-    r.y = v.y / s;
-    r.z = v.z / s;
-    r.w = v.w / s;
-    return r;
+    return vec4( v.x / s, v.y / s, v.z / s, v.w / s );
   }
   inline vec4 operator/( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s / v.x;
-    r.y = s / v.y;
-    r.z = s / v.z;
-    r.w = s / v.w;
-    return r;
+    return vec4( s / v.x, s / v.y, s / v.z, s / v.w );
   }
 
   // ( ( ax bx + ay by ) + az bz ) + aw bw, as ( fmadd( ax, bx, ay by ) + az bz ) + aw bw: the
@@ -253,28 +184,20 @@ namespace styx {
     return r;
   }
   inline vec4 clamp( const vec4 &a, const vec4 &min, const vec4 &max ) {
-    vec4 r;
-    r.x = clamp( a.x, min.x, max.x );
-    r.y = clamp( a.y, min.y, max.y );
-    r.z = clamp( a.z, min.z, max.z );
-    r.w = clamp( a.w, min.w, max.w );
-    return r;
+    return vec4(
+      clamp( a.x, min.x, max.x ), clamp( a.y, min.y, max.y ), clamp( a.z, min.z, max.z ),
+      clamp( a.w, min.w, max.w )
+    );
   }
   inline vec4 emin( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = min_define( a.x, b.x );
-    r.y = min_define( a.y, b.y );
-    r.z = min_define( a.z, b.z );
-    r.w = min_define( a.w, b.w );
-    return r;
+    return vec4(
+      min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ), min_define( a.w, b.w )
+    );
   }
   inline vec4 emax( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = max_define( a.x, b.x );
-    r.y = max_define( a.y, b.y );
-    r.z = max_define( a.z, b.z );
-    r.w = max_define( a.w, b.w );
-    return r;
+    return vec4(
+      max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ), max_define( a.w, b.w )
+    );
   }
 
   inline vec4 sgn( const vec4 &a ) {

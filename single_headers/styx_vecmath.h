@@ -1173,6 +1173,10 @@ namespace styx {
     inline __m128 mask_xy_ps() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, 0, 0 ) ); }
     inline __m128 mask_xyz_ps() { return _mm_castsi128_ps( _mm_setr_epi32( -1, -1, -1, 0 ) ); }
 
+    // s in the named lanes, +0 elsewhere.
+    inline __m128 set1_xy_ps( fp32 s ) { return _mm_and_ps( _mm_set1_ps( s ), mask_xy_ps() ); }
+    inline __m128 set1_xyz_ps( fp32 s ) { return _mm_and_ps( _mm_set1_ps( s ), mask_xyz_ps() ); }
+
     // x with the other lanes cleared to +0: after an operation that turns zero lanes into -0 or NaN
     // (0 s for negative or infinite s, 0 / s, 0 / 0).
     inline __m128 keep_xy_ps( const __m128 &x ) { return _mm_and_ps( x, mask_xy_ps() ); }
@@ -2960,6 +2964,11 @@ namespace styx {
     };
 #endif
 
+    // All ones in x, y and z of rows 0 and 1, +0 in w (and-mask for the unused lane).
+    inline __m256 m3f_mask_xyz() {
+      return _mm256_castsi256_ps( _mm256_setr_epi32( -1, -1, -1, 0, -1, -1, -1, 0 ) );
+    }
+
     // Rows 0 and 1 of m (mat3f is 64-byte aligned; helpers::assume_aligned says why the intrinsic
     // is the unaligned one).
     inline __m256 m3f_load01( const mat3f &m ) {
@@ -3063,60 +3072,45 @@ namespace styx {
       );
     }
 #else
-    inline mat3f_regs m3f_regs_y( const __m256 &r01, const __m128 &r2 ) {
-      mat3f_regs r;
-      r.r01 = r01;
-      r.r2  = r2;
-      return r;
-    }
-
     inline mat3f_regs m3f_add( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_add_ps( a.r01, b.r01 ), _mm_add_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_add_ps( a.r01, b.r01 ), _mm_add_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_sub( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_sub_ps( a.r01, b.r01 ), _mm_sub_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_sub_ps( a.r01, b.r01 ), _mm_sub_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_mul( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_mul_ps( a.r01, b.r01 ), _mm_mul_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_mul_ps( a.r01, b.r01 ), _mm_mul_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_div( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_div_ps( a.r01, b.r01 ), _mm_div_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_div_ps( a.r01, b.r01 ), _mm_div_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_and( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_and_ps( a.r01, b.r01 ), _mm_and_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_and_ps( a.r01, b.r01 ), _mm_and_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_xor( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_xor_ps( a.r01, b.r01 ), _mm_xor_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_xor_ps( a.r01, b.r01 ), _mm_xor_ps( a.r2, b.r2 ) );
     }
 
     // s in every element.
     inline mat3f_regs m3f_set1( fp32 s ) {
-      return m3f_regs_y( _mm256_set1_ps( s ), _mm_set1_ps( s ) );
+      return m3f_regs_of( _mm256_set1_ps( s ), _mm_set1_ps( s ) );
     }
 
     // All ones in x, y and z of every row, +0 in w (and-mask).
     inline mat3f_regs m3f_mask_xyz_regs() {
-      return m3f_regs_y(
-        _mm256_castsi256_ps( _mm256_setr_epi32( -1, -1, -1, 0, -1, -1, -1, 0 ) ),
-        helpers::mask_xyz_ps()
-      );
+      return m3f_regs_of( m3f_mask_xyz(), helpers::mask_xyz_ps() );
     }
 
     // -0 in x, y and z of every row, +0 in w (xor flips the signs).
     inline mat3f_regs m3f_signs_xyz() {
       __m128 sign = helpers::signs_xyz_ps();
-      return m3f_regs_y( _mm256_set_m128( sign, sign ), sign );
+      return m3f_regs_of( _mm256_set_m128( sign, sign ), sign );
     }
 #endif
 
     // [ r0 | r1 ].
     inline __m256 m3f_from_rows( const __m128 &r0, const __m128 &r1 ) {
       return _mm256_insertf128_ps( _mm256_castps128_ps256( r0 ), r1, 1 );
-    }
-
-    // All ones in x, y and z of both rows, +0 in w (and-mask for the unused lane).
-    inline __m256 m3f_mask_xyz() {
-      return _mm256_castsi256_ps( _mm256_setr_epi32( -1, -1, -1, 0, -1, -1, -1, 0 ) );
     }
 
     // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] + x2 b[2], each element
@@ -4784,7 +4778,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec2f::vec2f( fp32 x, fp32 y ) { s = _mm_setr_ps( x, y, 0, 0 ); }
-  inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ); }
+  inline vec2f::vec2f( fp32 o ) { s = helpers::set1_xy_ps( o ); }
   inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xy_ps() ); }
 
   inline vec2f::vec2f( const vec_union &d ) {
@@ -4991,7 +4985,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) { s = _mm_setr_ps( x, y, z, 0 ); }
-  inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ); }
+  inline vec3f::vec3f( fp32 o ) { s = helpers::set1_xyz_ps( o ); }
   inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xyz_ps() ); }
   inline vec3f::vec3f( const vec_union &d ) {
     s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xyz_ps() );
@@ -6651,7 +6645,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec2f::vec2f( fp32 x, fp32 y ) { s = _mm_setr_ps( x, y, 0, 0 ); }
-  inline vec2f::vec2f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ); }
+  inline vec2f::vec2f( fp32 o ) { s = helpers::set1_xy_ps( o ); }
   inline vec2f::vec2f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xy_ps() ); }
 
   inline vec2f::vec2f( const vec_union &d ) {
@@ -6672,7 +6666,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator+=( const fp32 o ) {
-    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) );
+    s = _mm_add_ps( s, helpers::set1_xy_ps( o ) );
     return *this;
   }
 
@@ -6681,7 +6675,7 @@ namespace styx {
     return *this;
   }
   inline vec2f &vec2f::operator-=( const fp32 o ) {
-    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) );
+    s = _mm_sub_ps( s, helpers::set1_xy_ps( o ) );
     return *this;
   }
 
@@ -6756,28 +6750,20 @@ namespace styx {
   // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
   // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    return sse::vec2f_no_mask(
-      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ) )
-    );
+    return sse::vec2f_no_mask( _mm_add_ps( v.s, helpers::set1_xy_ps( o ) ) );
   }
   inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    return sse::vec2f_no_mask(
-      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xy_ps() ), v.s )
-    );
+    return sse::vec2f_no_mask( _mm_add_ps( helpers::set1_xy_ps( o ), v.s ) );
   }
 
   inline vec2f operator-( const vec2f &a, const vec2f &b ) {
     return sse::vec2f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec2f operator-( const vec2f &v, const fp32 s ) {
-    return sse::vec2f_no_mask(
-      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ) )
-    );
+    return sse::vec2f_no_mask( _mm_sub_ps( v.s, helpers::set1_xy_ps( s ) ) );
   }
   inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    return sse::vec2f_no_mask(
-      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( s ), helpers::mask_xy_ps() ), v.s )
-    );
+    return sse::vec2f_no_mask( _mm_sub_ps( helpers::set1_xy_ps( s ), v.s ) );
   }
 
   inline vec2f operator*( const vec2f &a, const vec2f &b ) {
@@ -6864,7 +6850,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec3f::vec3f( fp32 x, fp32 y, fp32 z ) { s = _mm_setr_ps( x, y, z, 0 ); }
-  inline vec3f::vec3f( fp32 o ) { s = _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ); }
+  inline vec3f::vec3f( fp32 o ) { s = helpers::set1_xyz_ps( o ); }
   inline vec3f::vec3f( const __m128 &d ) { s = _mm_and_ps( d, helpers::mask_xyz_ps() ); }
   inline vec3f::vec3f( const vec_union &d ) {
     s = _mm_and_ps( helpers::cvt_m128( d ), helpers::mask_xyz_ps() );
@@ -6884,7 +6870,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator+=( const fp32 o ) {
-    s = _mm_add_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) );
+    s = _mm_add_ps( s, helpers::set1_xyz_ps( o ) );
     return *this;
   }
   inline vec3f &vec3f::operator-=( const vec3f &o ) {
@@ -6892,7 +6878,7 @@ namespace styx {
     return *this;
   }
   inline vec3f &vec3f::operator-=( const fp32 o ) {
-    s = _mm_sub_ps( s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) );
+    s = _mm_sub_ps( s, helpers::set1_xyz_ps( o ) );
     return *this;
   }
   inline vec3f &vec3f::operator*=( const vec3f &o ) {
@@ -6955,28 +6941,20 @@ namespace styx {
   // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
   // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    return sse::vec3f_no_mask(
-      _mm_add_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
-    );
+    return sse::vec3f_no_mask( _mm_add_ps( v.s, helpers::set1_xyz_ps( o ) ) );
   }
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    return sse::vec3f_no_mask(
-      _mm_add_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
-    );
+    return sse::vec3f_no_mask( _mm_add_ps( helpers::set1_xyz_ps( o ), v.s ) );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
     return sse::vec3f_no_mask( _mm_sub_ps( a.s, b.s ) );
   }
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    return sse::vec3f_no_mask(
-      _mm_sub_ps( v.s, _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ) )
-    );
+    return sse::vec3f_no_mask( _mm_sub_ps( v.s, helpers::set1_xyz_ps( o ) ) );
   }
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    return sse::vec3f_no_mask(
-      _mm_sub_ps( _mm_and_ps( _mm_set_ps1( o ), helpers::mask_xyz_ps() ), v.s )
-    );
+    return sse::vec3f_no_mask( _mm_sub_ps( helpers::set1_xyz_ps( o ), v.s ) );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
@@ -8886,10 +8864,7 @@ namespace styx {
            a._m.a[3] == b._m.a[3];
   }
 
-  inline bool operator!=( const mat2f &a, const mat2f &b ) {
-    return a._m.a[0] != b._m.a[0] || a._m.a[1] != b._m.a[1] || a._m.a[2] != b._m.a[2] ||
-           a._m.a[3] != b._m.a[3];
-  }
+  inline bool operator!=( const mat2f &a, const mat2f &b ) { return !( a == b ); }
 
   inline bool close( const mat2f &a, const mat2f &b ) {
     return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
@@ -9025,36 +9000,26 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat3f &mat3f::operator+=( const mat3f &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z;
-      return *this;
-    }
-
-    inline mat3f &mat3f::operator-=( const mat3f &o ) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z;
-      return *this;
-    }
-  // clang-format on
-
-  inline mat3f &mat3f::operator*=( const mat3f &o ) {
-    mat3f r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
-    r._r[2].a[3] = 0;
+  inline mat3f &mat3f::operator+=( const mat3f &o ) {
     for( uint32 i = 0; i < 3; ++i ) {
       for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = helpers::fmadd(
-          _r[i].a[2], o._r[2].a[j],
-          helpers::fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] )
-        );
+        _r[i].a[j] += o._r[i].a[j];
       }
     }
-    *this = r;
+    return *this;
+  }
+
+  inline mat3f &mat3f::operator-=( const mat3f &o ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
+    }
+    return *this;
+  }
+
+  inline mat3f &mat3f::operator*=( const mat3f &o ) {
+    *this = *this * o;
     return *this;
   }
 
@@ -9094,19 +9059,10 @@ namespace styx {
            a._r[2].y == b._r[2].y && a._r[2].z == b._r[2].z && a._r[2].w == b._r[2].w;
   }
 
-  inline bool operator!=( const mat3f &a, const mat3f &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w;
-  }
+  inline bool operator!=( const mat3f &a, const mat3f &b ) { return !( a == b ); }
 
   inline bool close( const mat3f &a, const mat3f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
+    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) );
   }
 
   inline mat3f operator-( const mat3f &m ) {
@@ -9180,12 +9136,7 @@ namespace styx {
     );
   }
 
-  inline mat3f operator*( const fp32 v, const mat3f &m ) {
-    return mat3f(
-      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
-      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
-    );
-  }
+  inline mat3f operator*( const fp32 v, const mat3f &m ) { return m * v; }
 
   inline mat3f operator/( const mat3f &m, const fp32 &s ) {
     // clang-format off
@@ -9300,23 +9251,23 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat4f & mat4f::operator+=(const mat4f &o) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
-      _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
-      return *this;
+  inline mat4f &mat4f::operator+=( const mat4f &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] += o._r[i].a[j];
+      }
     }
+    return *this;
+  }
 
-    inline mat4f & mat4f::operator-=(const mat4f &o) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
-      _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
-      return *this;
+  inline mat4f &mat4f::operator-=( const mat4f &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
     }
-  // clang-format on
+    return *this;
+  }
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     *this = *this * o;
@@ -9365,24 +9316,11 @@ namespace styx {
            a._r[3].w == b._r[3].w;
   }
 
-  inline bool operator!=( const mat4f &a, const mat4f &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w ||
-           a._r[3].x != b._r[3].x || a._r[3].y != b._r[3].y || a._r[3].z != b._r[3].z ||
-           a._r[3].w != b._r[3].w;
-  }
+  inline bool operator!=( const mat4f &a, const mat4f &b ) { return !( a == b ); }
 
   inline bool close( const mat4f &a, const mat4f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
+    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) ) &&
+           close( a( 3 ), b( 3 ) );
   }
 
   inline mat4f operator+( const mat4f &m ) { return m; }
@@ -9466,28 +9404,9 @@ namespace styx {
     // clang-format on
   }
 
-  inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    // clang-format off
-      return mat4f(
-        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
-        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
-        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
-        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
-      );
-    // clang-format on
-  }
+  inline mat4f operator*( const fp32 v, const mat4f &m ) { return m * v; }
 
-  inline mat4f operator/( const mat4f &m, const fp32 &s ) {
-    // clang-format off
-      fp32 n = 1/s;
-      return mat4f(
-        m._r[0].x*n, m._r[0].y*n, m._r[0].z*n, m._r[0].w*n,
-        m._r[1].x*n, m._r[1].y*n, m._r[1].z*n, m._r[1].w*n,
-        m._r[2].x*n, m._r[2].y*n, m._r[2].z*n, m._r[2].w*n,
-        m._r[3].x*n, m._r[3].y*n, m._r[3].z*n, m._r[3].w*n
-      );
-    // clang-format on
-  }
+  inline mat4f operator/( const mat4f &m, const fp32 &s ) { return m * ( 1 / s ); }
 
   inline mat4f transpose( const mat4f &m ) {
     mat4f r;
@@ -9659,14 +9578,8 @@ namespace styx {
     r -= o.r;
     return *this;
   }
-  // The sums of operator*( quatf, quatf ) below, in the same order.
   inline quatf &quatf::operator*=( const quatf &o ) {
-    fp32 ai = i, aj = j, ak = k, ar = r;
-    fp32 bi = o.i, bj = o.j, bk = o.k, br = o.r;
-    i = helpers::fmadd( ar, bi, ai * br ) + helpers::fmadd( aj, bk, -ak * bj );
-    j = helpers::fmadd( ar, bj, -ai * bk ) + helpers::fmadd( aj, br, ak * bi );
-    k = helpers::fmadd( ar, bk, ai * bj ) + helpers::fmadd( -aj, bi, ak * br );
-    r = helpers::fmadd( ar, br, -ai * bi ) + helpers::fmadd( -aj, bj, -ak * bk );
+    *this = *this * o;
     return *this;
   }
   inline quatf &quatf::operator*=( fp32 o ) {
@@ -9722,9 +9635,7 @@ namespace styx {
   inline bool operator==( const quatf &a, const quatf &b ) {
     return a.i == b.i && a.j == b.j && a.k == b.k && a.r == b.r;
   }
-  inline bool operator!=( const quatf &a, const quatf &b ) {
-    return a.i != b.i || a.j != b.j || a.k != b.k || a.r != b.r;
-  }
+  inline bool operator!=( const quatf &a, const quatf &b ) { return !( a == b ); }
   inline bool close( const quatf &a, const quatf &b ) {
     return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
@@ -9778,28 +9689,20 @@ namespace styx {
     return quatf( a.i / l, a.j / l, a.k / l, a.r / l );
   }
   inline quatf clamp( const quatf &a, const quatf &min, const quatf &max ) {
-    quatf r;
-    r.i = clampf( a.i, min.i, max.i );
-    r.j = clampf( a.j, min.j, max.j );
-    r.k = clampf( a.k, min.k, max.k );
-    r.r = clampf( a.r, min.r, max.r );
-    return r;
+    return quatf(
+      clampf( a.i, min.i, max.i ), clampf( a.j, min.j, max.j ), clampf( a.k, min.k, max.k ),
+      clampf( a.r, min.r, max.r )
+    );
   }
   inline quatf emin( const quatf &a, const quatf &b ) {
-    quatf r;
-    r.i = min_define( a.i, b.i );
-    r.j = min_define( a.j, b.j );
-    r.k = min_define( a.k, b.k );
-    r.r = min_define( a.r, b.r );
-    return r;
+    return quatf(
+      min_define( a.i, b.i ), min_define( a.j, b.j ), min_define( a.k, b.k ), min_define( a.r, b.r )
+    );
   }
   inline quatf emax( const quatf &a, const quatf &b ) {
-    quatf r;
-    r.i = max_define( a.i, b.i );
-    r.j = max_define( a.j, b.j );
-    r.k = max_define( a.k, b.k );
-    r.r = max_define( a.r, b.r );
-    return r;
+    return quatf(
+      max_define( a.i, b.i ), max_define( a.j, b.j ), max_define( a.k, b.k ), max_define( a.r, b.r )
+    );
   }
   inline quatf conj( const quatf &a ) { return quatf( -a.i, -a.j, -a.k, a.r ); }
   // r * quat( v, 0 ) * conj( r ). With VECMATH_HAS_FMA every product of t and of the result but
@@ -9935,128 +9838,37 @@ namespace styx {
 
   inline bool operator==( const vec2f &a, const vec2f &b ) { return a.x == b.x && a.y == b.y; }
 
-  inline bool operator!=( const vec2f &a, const vec2f &b ) { return a.x != b.x || a.y != b.y; }
+  inline bool operator!=( const vec2f &a, const vec2f &b ) { return !( a == b ); }
 
   inline bool close( const vec2f &a, const vec2f &b ) {
     return close( a.x, b.x ) && close( a.y, b.y );
   }
 
-  inline vec2f operator-( const vec2f &v ) {
-    vec2f ret;
-    ret.x = -v.x;
-    ret.y = -v.y;
-    ret.z = 0;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec2f operator-( const vec2f &v ) { return vec2f( -v.x, -v.y ); }
 
-  inline vec2f operator+( const vec2f &a, const vec2f &b ) {
-    vec2f r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator+( const vec2f &a, const vec2f &b ) { return vec2f( a.x + b.x, a.y + b.y ); }
 
-  inline vec2f operator+( const vec2f &v, const fp32 o ) {
-    vec2f ret;
-    ret.x = v.x + o;
-    ret.y = v.y + o;
-    ret.z = 0;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec2f operator+( const vec2f &v, const fp32 o ) { return vec2f( v.x + o, v.y + o ); }
 
-  inline vec2f operator+( const fp32 o, const vec2f &v ) {
-    vec2f ret;
-    ret.x = o + v.x;
-    ret.y = o + v.y;
-    ret.z = 0;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec2f operator+( const fp32 o, const vec2f &v ) { return vec2f( o + v.x, o + v.y ); }
 
-  inline vec2f operator-( const vec2f &a, const vec2f &b ) {
-    vec2f ret;
-    ret.x = a.x - b.x;
-    ret.y = a.y - b.y;
-    ret.z = 0;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec2f operator-( const vec2f &a, const vec2f &b ) { return vec2f( a.x - b.x, a.y - b.y ); }
 
-  inline vec2f operator-( const vec2f &v, const fp32 o ) {
-    vec2f ret;
-    ret.x = v.x - o;
-    ret.y = v.y - o;
-    ret.z = 0;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec2f operator-( const vec2f &v, const fp32 o ) { return vec2f( v.x - o, v.y - o ); }
 
-  inline vec2f operator-( const fp32 s, const vec2f &v ) {
-    vec2f r;
-    r.x = s - v.x;
-    r.y = s - v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator-( const fp32 s, const vec2f &v ) { return vec2f( s - v.x, s - v.y ); }
 
-  inline vec2f operator*( const vec2f &a, const vec2f &b ) {
-    vec2f r;
-    r.x = a.x * b.x;
-    r.y = a.y * b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator*( const vec2f &a, const vec2f &b ) { return vec2f( a.x * b.x, a.y * b.y ); }
 
-  inline vec2f operator*( const vec2f &v, const fp32 s ) {
-    vec2f r;
-    r.x = v.x * s;
-    r.y = v.y * s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator*( const vec2f &v, const fp32 s ) { return vec2f( v.x * s, v.y * s ); }
 
-  inline vec2f operator*( const fp32 s, const vec2f &v ) {
-    vec2f r;
-    r.x = s * v.x;
-    r.y = s * v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator*( const fp32 s, const vec2f &v ) { return vec2f( s * v.x, s * v.y ); }
 
-  inline vec2f operator/( const vec2f &a, const vec2f &b ) {
-    vec2f r;
-    r.x = a.x / b.x;
-    r.y = a.y / b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator/( const vec2f &a, const vec2f &b ) { return vec2f( a.x / b.x, a.y / b.y ); }
 
-  inline vec2f operator/( const vec2f &v, const fp32 s ) {
-    vec2f r;
-    r.x = v.x / s;
-    r.y = v.y / s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator/( const vec2f &v, const fp32 s ) { return vec2f( v.x / s, v.y / s ); }
 
-  inline vec2f operator/( const fp32 s, const vec2f &v ) {
-    vec2f r;
-    r.x = s / v.x;
-    r.y = s / v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2f operator/( const fp32 s, const vec2f &v ) { return vec2f( s / v.x, s / v.y ); }
 
   // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
   // family gives the same bits (see fmadd in vecmath.h).
@@ -10078,28 +9890,13 @@ namespace styx {
     return r;
   }
   inline vec2f clamp( const vec2f &a, const vec2f &min, const vec2f &max ) {
-    vec2f r;
-    r.x = clampf( a.x, min.x, max.x );
-    r.y = clampf( a.y, min.y, max.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2f( clampf( a.x, min.x, max.x ), clampf( a.y, min.y, max.y ) );
   }
   inline vec2f emin( const vec2f &a, const vec2f &b ) {
-    vec2f r;
-    r.x = min_define( a.x, b.x );
-    r.y = min_define( a.y, b.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2f( min_define( a.x, b.x ), min_define( a.y, b.y ) );
   }
   inline vec2f emax( const vec2f &a, const vec2f &b ) {
-    vec2f r;
-    r.x = max_define( a.x, b.x );
-    r.y = max_define( a.y, b.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2f( max_define( a.x, b.x ), max_define( a.y, b.y ) );
   }
 
   inline vec2f rot_90( const vec2f &a ) { return vec2f( -a.y, a.x ); }
@@ -10207,129 +10004,60 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z;
   }
 
-  inline bool operator!=( const vec3f &a, const vec3f &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z;
-  }
+  inline bool operator!=( const vec3f &a, const vec3f &b ) { return !( a == b ); }
 
   inline bool close( const vec3f &a, const vec3f &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
-  inline vec3f operator-( const vec3f &v ) {
-    vec3f r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = -v.z;
-    r.w = 0;
-    return r;
-  }
+  inline vec3f operator-( const vec3f &v ) { return vec3f( -v.x, -v.y, -v.z ); }
 
   inline vec3f operator+( const vec3f &a, const vec3f &b ) {
-    vec3f r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = a.z + b.z;
-    r.w = 0;
-    return r;
+    return vec3f( a.x + b.x, a.y + b.y, a.z + b.z );
   }
 
   inline vec3f operator+( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x + o;
-    ret.y = v.y + o;
-    ret.z = v.z + o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x + o, v.y + o, v.z + o );
   }
 
   inline vec3f operator+( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o + v.x;
-    ret.y = o + v.y;
-    ret.z = o + v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o + v.x, o + v.y, o + v.z );
   }
 
   inline vec3f operator-( const vec3f &a, const vec3f &b ) {
-    vec3f r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = a.z - b.z;
-    r.w = 0;
-    return r;
+    return vec3f( a.x - b.x, a.y - b.y, a.z - b.z );
   }
 
   inline vec3f operator-( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x - o;
-    ret.y = v.y - o;
-    ret.z = v.z - o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x - o, v.y - o, v.z - o );
   }
 
   inline vec3f operator-( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o - v.x;
-    ret.y = o - v.y;
-    ret.z = o - v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o - v.x, o - v.y, o - v.z );
   }
 
   inline vec3f operator*( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = a.x * b.x;
-    ret.y = a.y * b.y;
-    ret.z = a.z * b.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( a.x * b.x, a.y * b.y, a.z * b.z );
   }
 
   inline vec3f operator*( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x * o;
-    ret.y = v.y * o;
-    ret.z = v.z * o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x * o, v.y * o, v.z * o );
   }
 
   inline vec3f operator*( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o * v.x;
-    ret.y = o * v.y;
-    ret.z = o * v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o * v.x, o * v.y, o * v.z );
   }
 
   inline vec3f operator/( const vec3f &a, const vec3f &b ) {
-    vec3f r;
-    r.x = a.x / b.x;
-    r.y = a.y / b.y;
-    r.z = a.z / b.z;
-    r.w = 0;
-    return r;
+    return vec3f( a.x / b.x, a.y / b.y, a.z / b.z );
   }
 
   inline vec3f operator/( const vec3f &v, const fp32 o ) {
-    vec3f ret;
-    ret.x = v.x / o;
-    ret.y = v.y / o;
-    ret.z = v.z / o;
-    ret.w = 0;
-    return ret;
+    return vec3f( v.x / o, v.y / o, v.z / o );
   }
 
   inline vec3f operator/( const fp32 o, const vec3f &v ) {
-    vec3f ret;
-    ret.x = o / v.x;
-    ret.y = o / v.y;
-    ret.z = o / v.z;
-    ret.w = 0;
-    return ret;
+    return vec3f( o / v.x, o / v.y, o / v.z );
   }
 
   // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
@@ -10342,12 +10070,10 @@ namespace styx {
 
   // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3f cross( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = helpers::fmsub( a.y, b.z, a.z * b.y );
-    ret.y = helpers::fmsub( a.z, b.x, a.x * b.z );
-    ret.z = helpers::fmsub( a.x, b.y, a.y * b.x );
-    ret.w = 0;
-    return ret;
+    return vec3f(
+      helpers::fmsub( a.y, b.z, a.z * b.y ), helpers::fmsub( a.z, b.x, a.x * b.z ),
+      helpers::fmsub( a.x, b.y, a.y * b.x )
+    );
   }
 
   inline fp32 len( const vec3f &a ) { return sqrtf( dot( a, a ) ); }
@@ -10365,28 +10091,15 @@ namespace styx {
     return ret;
   }
   inline vec3f clamp( const vec3f &a, const vec3f &min, const vec3f &max ) {
-    vec3f r;
-    r.x = clampf( a.x, min.x, max.x );
-    r.y = clampf( a.y, min.y, max.y );
-    r.z = clampf( a.z, min.z, max.z );
-    r.w = 0;
-    return r;
+    return vec3f(
+      clampf( a.x, min.x, max.x ), clampf( a.y, min.y, max.y ), clampf( a.z, min.z, max.z )
+    );
   }
   inline vec3f emin( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = min_define( a.x, b.x );
-    ret.y = min_define( a.y, b.y );
-    ret.z = min_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3f( min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ) );
   }
   inline vec3f emax( const vec3f &a, const vec3f &b ) {
-    vec3f ret;
-    ret.x = max_define( a.x, b.x );
-    ret.y = max_define( a.y, b.y );
-    ret.z = max_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3f( max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ) );
   }
   inline vec3f sgn( const vec3f &a ) {
     using std::copysign;
@@ -10510,126 +10223,57 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
   }
 
-  inline bool operator!=( const vec4f &a, const vec4f &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
-  }
+  inline bool operator!=( const vec4f &a, const vec4f &b ) { return !( a == b ); }
 
   inline bool close( const vec4f &a, const vec4f &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4f operator-( const vec4f &v ) {
-    vec4f ret;
-    ret.x = -v.x;
-    ret.y = -v.y;
-    ret.z = -v.z;
-    ret.w = -v.w;
-    return ret;
-  }
+  inline vec4f operator-( const vec4f &v ) { return vec4f( -v.x, -v.y, -v.z, -v.w ); }
 
   inline vec4f operator+( const vec4f &a, const vec4f &b ) {
-    vec4f r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = a.z + b.z;
-    r.w = a.w + b.w;
-    return r;
+    return vec4f( a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w );
   }
   inline vec4f operator+( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x + o;
-    ret.y = v.y + o;
-    ret.z = v.z + o;
-    ret.w = v.w + o;
-    return ret;
+    return vec4f( v.x + o, v.y + o, v.z + o, v.w + o );
   }
 
   inline vec4f operator+( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o + v.x;
-    ret.y = o + v.y;
-    ret.z = o + v.z;
-    ret.w = o + v.w;
-    return ret;
+    return vec4f( o + v.x, o + v.y, o + v.z, o + v.w );
   }
 
   inline vec4f operator-( const vec4f &a, const vec4f &b ) {
-    vec4f r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = a.z - b.z;
-    r.w = a.w - b.w;
-    return r;
+    return vec4f( a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w );
   }
 
   inline vec4f operator-( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x - o;
-    ret.y = v.y - o;
-    ret.z = v.z - o;
-    ret.w = v.w - o;
-    return ret;
+    return vec4f( v.x - o, v.y - o, v.z - o, v.w - o );
   }
 
   inline vec4f operator-( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o - v.x;
-    ret.y = o - v.y;
-    ret.z = o - v.z;
-    ret.w = o - v.w;
-    return ret;
+    return vec4f( o - v.x, o - v.y, o - v.z, o - v.w );
   }
 
   inline vec4f operator*( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = a.x * b.x;
-    ret.y = a.y * b.y;
-    ret.z = a.z * b.z;
-    ret.w = a.w * b.w;
-    return ret;
+    return vec4f( a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w );
   }
   inline vec4f operator*( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x * o;
-    ret.y = v.y * o;
-    ret.z = v.z * o;
-    ret.w = v.w * o;
-    return ret;
+    return vec4f( v.x * o, v.y * o, v.z * o, v.w * o );
   }
 
   inline vec4f operator*( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o * v.x;
-    ret.y = o * v.y;
-    ret.z = o * v.z;
-    ret.w = o * v.w;
-    return ret;
+    return vec4f( o * v.x, o * v.y, o * v.z, o * v.w );
   }
 
   inline vec4f operator/( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = a.x / b.x;
-    ret.y = a.y / b.y;
-    ret.z = a.z / b.z;
-    ret.w = a.w / b.w;
-    return ret;
+    return vec4f( a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w );
   }
   inline vec4f operator/( const vec4f &v, const fp32 o ) {
-    vec4f ret;
-    ret.x = v.x / o;
-    ret.y = v.y / o;
-    ret.z = v.z / o;
-    ret.w = v.w / o;
-    return ret;
+    return vec4f( v.x / o, v.y / o, v.z / o, v.w / o );
   }
 
   inline vec4f operator/( const fp32 o, const vec4f &v ) {
-    vec4f ret;
-    ret.x = o / v.x;
-    ret.y = o / v.y;
-    ret.z = o / v.z;
-    ret.w = o / v.w;
-    return ret;
+    return vec4f( o / v.x, o / v.y, o / v.z, o / v.w );
   }
 
   // ( ax bx + ay by ) + ( az bz + aw bw ), each pair fused with VECMATH_HAS_FMA: the order of the
@@ -10653,28 +10297,20 @@ namespace styx {
     return ret;
   }
   inline vec4f clamp( const vec4f &a, const vec4f &min, const vec4f &max ) {
-    vec4f ret;
-    ret.x = clampf( a.x, min.x, max.x );
-    ret.y = clampf( a.y, min.y, max.y );
-    ret.z = clampf( a.z, min.z, max.z );
-    ret.w = clampf( a.w, min.w, max.w );
-    return ret;
+    return vec4f(
+      clampf( a.x, min.x, max.x ), clampf( a.y, min.y, max.y ), clampf( a.z, min.z, max.z ),
+      clampf( a.w, min.w, max.w )
+    );
   }
   inline vec4f emin( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = min_define( a.x, b.x );
-    ret.y = min_define( a.y, b.y );
-    ret.z = min_define( a.z, b.z );
-    ret.w = min_define( a.w, b.w );
-    return ret;
+    return vec4f(
+      min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ), min_define( a.w, b.w )
+    );
   }
   inline vec4f emax( const vec4f &a, const vec4f &b ) {
-    vec4f ret;
-    ret.x = max_define( a.x, b.x );
-    ret.y = max_define( a.y, b.y );
-    ret.z = max_define( a.z, b.z );
-    ret.w = max_define( a.w, b.w );
-    return ret;
+    return vec4f(
+      max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ), max_define( a.w, b.w )
+    );
   }
 
   inline vec4f sgn( const vec4f &a ) {
@@ -10709,6 +10345,14 @@ namespace styx {
     }
     inline __m256d mask_xyz_pd() {
       return _mm256_castsi256_pd( _mm256_setr_epi64x( -1, -1, -1, 0 ) );
+    }
+
+    // s in the named lanes, +0 elsewhere.
+    inline __m256d set1_xy_pd( fp64 s ) {
+      return _mm256_and_pd( _mm256_set1_pd( s ), mask_xy_pd() );
+    }
+    inline __m256d set1_xyz_pd( fp64 s ) {
+      return _mm256_and_pd( _mm256_set1_pd( s ), mask_xyz_pd() );
     }
 
     // x with w cleared to +0: after an operation that turns the zero lane into -0 or NaN (0 s for
@@ -12790,7 +12434,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec2::vec2( fp64 x, fp64 y ) { s = _mm256_setr_pd( x, y, 0, 0 ); }
-  inline vec2::vec2( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xy_pd() ); }
+  inline vec2::vec2( fp64 v ) { s = avx::set1_xy_pd( v ); }
   inline vec2::vec2( const __m128 &d ) {
     s = _mm256_and_pd( _mm256_cvtps_pd( d ), avx::mask_xy_pd() );
   }
@@ -12815,7 +12459,7 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator+=( const fp64 v ) {
-    s = _mm256_add_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xy_pd() ) );
+    s = _mm256_add_pd( s, avx::set1_xy_pd( v ) );
     return *this;
   }
   inline vec2 &vec2::operator-=( const vec2 &o ) {
@@ -12823,7 +12467,7 @@ namespace styx {
     return *this;
   }
   inline vec2 &vec2::operator-=( const fp64 v ) {
-    s = _mm256_sub_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xy_pd() ) );
+    s = _mm256_sub_pd( s, avx::set1_xy_pd( v ) );
     return *this;
   }
   inline vec2 &vec2::operator*=( const vec2 &o ) {
@@ -12894,28 +12538,20 @@ namespace styx {
   // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
   // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec2 operator+( const vec2 &v, const fp64 s ) {
-    return avx::vec2_no_mask(
-      _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) )
-    );
+    return avx::vec2_no_mask( _mm256_add_pd( v.s, avx::set1_xy_pd( s ) ) );
   }
   inline vec2 operator+( const fp64 s, const vec2 &v ) {
-    return avx::vec2_no_mask(
-      _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s )
-    );
+    return avx::vec2_no_mask( _mm256_add_pd( avx::set1_xy_pd( s ), v.s ) );
   }
 
   inline vec2 operator-( const vec2 &a, const vec2 &b ) {
     return avx::vec2_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec2 operator-( const vec2 &v, const fp64 s ) {
-    return avx::vec2_no_mask(
-      _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ) )
-    );
+    return avx::vec2_no_mask( _mm256_sub_pd( v.s, avx::set1_xy_pd( s ) ) );
   }
   inline vec2 operator-( const fp64 s, const vec2 &v ) {
-    return avx::vec2_no_mask(
-      _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( s ), avx::mask_xy_pd() ), v.s )
-    );
+    return avx::vec2_no_mask( _mm256_sub_pd( avx::set1_xy_pd( s ), v.s ) );
   }
 
   inline vec2 operator*( const vec2 &a, const vec2 &b ) {
@@ -13000,7 +12636,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec3::vec3( fp64 x, fp64 y, fp64 z ) { s = _mm256_setr_pd( x, y, z, 0 ); }
-  inline vec3::vec3( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ); }
+  inline vec3::vec3( fp64 v ) { s = avx::set1_xyz_pd( v ); }
   inline vec3::vec3( const __m128 &d ) {
     s = _mm256_and_pd( _mm256_cvtps_pd( d ), avx::mask_xyz_pd() );
   }
@@ -13025,7 +12661,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator+=( const fp64 v ) {
-    s = _mm256_add_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ) );
+    s = _mm256_add_pd( s, avx::set1_xyz_pd( v ) );
     return *this;
   }
   inline vec3 &vec3::operator-=( const vec3 &o ) {
@@ -13033,7 +12669,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator-=( const fp64 v ) {
-    s = _mm256_sub_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ) );
+    s = _mm256_sub_pd( s, avx::set1_xyz_pd( v ) );
     return *this;
   }
   inline vec3 &vec3::operator*=( const vec3 &o ) {
@@ -13106,28 +12742,20 @@ namespace styx {
   // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
   // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3 operator+( const vec3 &v, const fp64 o ) {
-    return avx::vec3_no_mask(
-      _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
-    );
+    return avx::vec3_no_mask( _mm256_add_pd( v.s, avx::set1_xyz_pd( o ) ) );
   }
   inline vec3 operator+( const fp64 o, const vec3 &v ) {
-    return avx::vec3_no_mask(
-      _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
-    );
+    return avx::vec3_no_mask( _mm256_add_pd( avx::set1_xyz_pd( o ), v.s ) );
   }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
     return avx::vec3_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec3 operator-( const vec3 &v, const fp64 o ) {
-    return avx::vec3_no_mask(
-      _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
-    );
+    return avx::vec3_no_mask( _mm256_sub_pd( v.s, avx::set1_xyz_pd( o ) ) );
   }
   inline vec3 operator-( const fp64 o, const vec3 &v ) {
-    return avx::vec3_no_mask(
-      _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
-    );
+    return avx::vec3_no_mask( _mm256_sub_pd( avx::set1_xyz_pd( o ), v.s ) );
   }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {
@@ -14053,50 +13681,40 @@ namespace styx {
     return *this;
   }
 
-  // The element-wise operations keep the scalar formulas: clang's scalar build ran the same
-  // instructions faster (a + b 1.46 against 1.75 ns, a * s 0.93 against 1.12; the avx code shows
-  // the same at v3 and v4), and MSVC gained 1.01-1.06x.
-  // clang-format off
-    inline mat4 & mat4::operator += (const mat4 &o) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
-      _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
-      return *this;
+  // += and -= in place, as the scalar code: through a + b clang takes 1.80 ns instead of 1.45, and
+  // MSVC is as fast.
+  inline mat4 &mat4::operator+=( const mat4 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] += o._r[i].a[j];
+      }
     }
+    return *this;
+  }
 
-    inline mat4 & mat4::operator -= (const mat4 &o) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
-      _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
-      return *this;
+  inline mat4 &mat4::operator-=( const mat4 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
     }
-  // clang-format on
+    return *this;
+  }
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     *this = *this * o;
     return *this;
   }
 
-  // clang-format off
-    inline mat4 & mat4::operator*=(fp64 o) {
-      _r[0].x *= o; _r[0].y *= o; _r[0].z *= o; _r[0].w *= o;
-      _r[1].x *= o; _r[1].y *= o; _r[1].z *= o; _r[1].w *= o;
-      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o; _r[2].w *= o;
-      _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
-      return *this;
-    }
+  inline mat4 &mat4::operator*=( fp64 o ) {
+    *this = *this * o;
+    return *this;
+  }
 
-    inline mat4 & mat4::operator/=(fp64 o) {
-      fp64 s = 1/o;
-      _r[0].x *= s; _r[0].y *= s; _r[0].z *= s; _r[0].w *= s;
-      _r[1].x *= s; _r[1].y *= s; _r[1].z *= s; _r[1].w *= s;
-      _r[2].x *= s; _r[2].y *= s; _r[2].z *= s; _r[2].w *= s;
-      _r[3].x *= s; _r[3].y *= s; _r[3].z *= s; _r[3].w *= s;
-      return *this;
-    }
-  // clang-format on
+  inline mat4 &mat4::operator/=( fp64 o ) {
+    *this = *this / o;
+    return *this;
+  }
 
   inline vec4 mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
 
@@ -17123,10 +16741,7 @@ namespace styx {
            a._m.a[3] == b._m.a[3];
   }
 
-  inline bool operator!=( const mat2 &a, const mat2 &b ) {
-    return a._m.a[0] != b._m.a[0] || a._m.a[1] != b._m.a[1] || a._m.a[2] != b._m.a[2] ||
-           a._m.a[3] != b._m.a[3];
-  }
+  inline bool operator!=( const mat2 &a, const mat2 &b ) { return !( a == b ); }
 
   inline bool close( const mat2 &a, const mat2 &b ) {
     return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&
@@ -17248,36 +16863,26 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat3 &mat3::operator+=( const mat3 &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z;
-      return *this;
-    }
-
-    inline mat3 &mat3::operator-=( const mat3 &o ) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z;
-      return *this;
-    }
-  // clang-format on
-
-  inline mat3 &mat3::operator*=( const mat3 &o ) {
-    mat3 r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
-    r._r[2].a[3] = 0;
+  inline mat3 &mat3::operator+=( const mat3 &o ) {
     for( uint32 i = 0; i < 3; ++i ) {
       for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = helpers::fmadd(
-          _r[i].a[2], o._r[2].a[j],
-          helpers::fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] )
-        );
+        _r[i].a[j] += o._r[i].a[j];
       }
     }
-    *this = r;
+    return *this;
+  }
+
+  inline mat3 &mat3::operator-=( const mat3 &o ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
+    }
+    return *this;
+  }
+
+  inline mat3 &mat3::operator*=( const mat3 &o ) {
+    *this = *this * o;
     return *this;
   }
 
@@ -17317,20 +16922,10 @@ namespace styx {
            a._r[2].y == b._r[2].y && a._r[2].z == b._r[2].z && a._r[2].w == b._r[2].w;
   }
 
-  inline bool operator!=( const mat3 &a, const mat3 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w;
-  }
+  inline bool operator!=( const mat3 &a, const mat3 &b ) { return !( a == b ); }
 
   inline bool close( const mat3 &a, const mat3 &b ) {
-
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
+    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) );
   }
 
   inline mat3 operator-( const mat3 &m ) {
@@ -17404,12 +16999,7 @@ namespace styx {
     );
   }
 
-  inline mat3 operator*( const fp64 v, const mat3 &m ) {
-    return mat3(
-      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
-      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
-    );
-  }
+  inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     // clang-format off
@@ -17524,23 +17114,23 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat4 & mat4::operator += (const mat4 &o) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
-      _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
-      return *this;
+  inline mat4 &mat4::operator+=( const mat4 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] += o._r[i].a[j];
+      }
     }
+    return *this;
+  }
 
-    inline mat4 & mat4::operator -= (const mat4 &o) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
-      _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
-      return *this;
+  inline mat4 &mat4::operator-=( const mat4 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
     }
-  // clang-format on
+    return *this;
+  }
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     *this = *this * o;
@@ -17589,24 +17179,11 @@ namespace styx {
            a._r[3].w == b._r[3].w;
   }
 
-  inline bool operator!=( const mat4 &a, const mat4 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w ||
-           a._r[3].x != b._r[3].x || a._r[3].y != b._r[3].y || a._r[3].z != b._r[3].z ||
-           a._r[3].w != b._r[3].w;
-  }
+  inline bool operator!=( const mat4 &a, const mat4 &b ) { return !( a == b ); }
 
   inline bool close( const mat4 &a, const mat4 &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
+    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) ) &&
+           close( a( 3 ), b( 3 ) );
   }
 
   inline mat4 operator+( const mat4 &m ) { return m; }
@@ -17690,28 +17267,9 @@ namespace styx {
     // clang-format on
   }
 
-  inline mat4 operator*( const fp64 v, const mat4 &m ) {
-    // clang-format off
-      return mat4(
-        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
-        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
-        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
-        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
-      );
-    // clang-format on
-  }
+  inline mat4 operator*( const fp64 v, const mat4 &m ) { return m * v; }
 
-  inline mat4 operator/( const mat4 &m, const fp64 &s ) {
-    // clang-format off
-      fp64 n = 1/s;
-      return mat4(
-        m._r[0].x*n, m._r[0].y*n, m._r[0].z*n, m._r[0].w*n,
-        m._r[1].x*n, m._r[1].y*n, m._r[1].z*n, m._r[1].w*n,
-        m._r[2].x*n, m._r[2].y*n, m._r[2].z*n, m._r[2].w*n,
-        m._r[3].x*n, m._r[3].y*n, m._r[3].z*n, m._r[3].w*n
-      );
-    // clang-format on
-  }
+  inline mat4 operator/( const mat4 &m, const fp64 &s ) { return m * ( 1 / s ); }
 
   inline mat4 transpose( const mat4 &m ) {
     mat4 r;
@@ -17878,14 +17436,8 @@ namespace styx {
     r -= o.r;
     return *this;
   }
-  // The sums of operator*( quat, quat ) below, in the same order.
   inline quat &quat::operator*=( const quat &o ) {
-    fp64 ai = i, aj = j, ak = k, ar = r;
-    fp64 bi = o.i, bj = o.j, bk = o.k, br = o.r;
-    i = helpers::fmadd( ar, bi, ai * br ) + helpers::fmadd( aj, bk, -ak * bj );
-    j = helpers::fmadd( ar, bj, -ai * bk ) + helpers::fmadd( aj, br, ak * bi );
-    k = helpers::fmadd( ar, bk, ai * bj ) + helpers::fmadd( -aj, bi, ak * br );
-    r = helpers::fmadd( ar, br, -ai * bi ) + helpers::fmadd( -aj, bj, -ak * bk );
+    *this = *this * o;
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -17943,9 +17495,7 @@ namespace styx {
   inline bool operator==( const quat &a, const quat &b ) {
     return a.i == b.i && a.j == b.j && a.k == b.k && a.r == b.r;
   }
-  inline bool operator!=( const quat &a, const quat &b ) {
-    return a.i != b.i || a.j != b.j || a.k != b.k || a.r != b.r;
-  }
+  inline bool operator!=( const quat &a, const quat &b ) { return !( a == b ); }
   inline bool close( const quat &a, const quat &b ) {
     return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
@@ -18002,28 +17552,20 @@ namespace styx {
     return quat( a.i / l, a.j / l, a.k / l, a.r / l );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
-    quat r;
-    r.i = clamp( a.i, min.i, max.i );
-    r.j = clamp( a.j, min.j, max.j );
-    r.k = clamp( a.k, min.k, max.k );
-    r.r = clamp( a.r, min.r, max.r );
-    return r;
+    return quat(
+      clamp( a.i, min.i, max.i ), clamp( a.j, min.j, max.j ), clamp( a.k, min.k, max.k ),
+      clamp( a.r, min.r, max.r )
+    );
   }
   inline quat emin( const quat &a, const quat &b ) {
-    quat r;
-    r.i = min_define( a.i, b.i );
-    r.j = min_define( a.j, b.j );
-    r.k = min_define( a.k, b.k );
-    r.r = min_define( a.r, b.r );
-    return r;
+    return quat(
+      min_define( a.i, b.i ), min_define( a.j, b.j ), min_define( a.k, b.k ), min_define( a.r, b.r )
+    );
   }
   inline quat emax( const quat &a, const quat &b ) {
-    quat r;
-    r.i = max_define( a.i, b.i );
-    r.j = max_define( a.j, b.j );
-    r.k = max_define( a.k, b.k );
-    r.r = max_define( a.r, b.r );
-    return r;
+    return quat(
+      max_define( a.i, b.i ), max_define( a.j, b.j ), max_define( a.k, b.k ), max_define( a.r, b.r )
+    );
   }
   inline quat conj( const quat &a ) { return quat( -a.i, -a.j, -a.k, a.r ); }
   // r * quat( v, 0 ) * conj( r ). With VECMATH_HAS_FMA every product of t and of the result but
@@ -18157,128 +17699,37 @@ namespace styx {
 
   inline bool operator==( const vec2 &a, const vec2 &b ) { return a.x == b.x && a.y == b.y; }
 
-  inline bool operator!=( const vec2 &a, const vec2 &b ) { return a.x != b.x || a.y != b.y; }
+  inline bool operator!=( const vec2 &a, const vec2 &b ) { return !( a == b ); }
 
   inline bool close( const vec2 &a, const vec2 &b ) {
     return close( a.x, b.x ) && close( a.y, b.y );
   }
 
-  inline vec2 operator-( const vec2 &v ) {
-    vec2 r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const vec2 &v ) { return vec2( -v.x, -v.y ); }
 
-  inline vec2 operator+( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator+( const vec2 &a, const vec2 &b ) { return vec2( a.x + b.x, a.y + b.y ); }
 
-  inline vec2 operator+( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x + s;
-    r.y = v.y + s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator+( const vec2 &v, const fp64 s ) { return vec2( v.x + s, v.y + s ); }
 
-  inline vec2 operator+( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s + v.x;
-    r.y = s + v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator+( const fp64 s, const vec2 &v ) { return vec2( s + v.x, s + v.y ); }
 
-  inline vec2 operator-( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const vec2 &a, const vec2 &b ) { return vec2( a.x - b.x, a.y - b.y ); }
 
-  inline vec2 operator-( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x - s;
-    r.y = v.y - s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const vec2 &v, const fp64 s ) { return vec2( v.x - s, v.y - s ); }
 
-  inline vec2 operator-( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s - v.x;
-    r.y = s - v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator-( const fp64 s, const vec2 &v ) { return vec2( s - v.x, s - v.y ); }
 
-  inline vec2 operator*( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x * b.x;
-    r.y = a.y * b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator*( const vec2 &a, const vec2 &b ) { return vec2( a.x * b.x, a.y * b.y ); }
 
-  inline vec2 operator*( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x * s;
-    r.y = v.y * s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator*( const vec2 &v, const fp64 s ) { return vec2( v.x * s, v.y * s ); }
 
-  inline vec2 operator*( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s * v.x;
-    r.y = s * v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator*( const fp64 s, const vec2 &v ) { return vec2( s * v.x, s * v.y ); }
 
-  inline vec2 operator/( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = a.x / b.x;
-    r.y = a.y / b.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator/( const vec2 &a, const vec2 &b ) { return vec2( a.x / b.x, a.y / b.y ); }
 
-  inline vec2 operator/( const vec2 &v, const fp64 s ) {
-    vec2 r;
-    r.x = v.x / s;
-    r.y = v.y / s;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator/( const vec2 &v, const fp64 s ) { return vec2( v.x / s, v.y / s ); }
 
-  inline vec2 operator/( const fp64 s, const vec2 &v ) {
-    vec2 r;
-    r.x = s / v.x;
-    r.y = s / v.y;
-    r.z = 0;
-    r.w = 0;
-    return r;
-  }
+  inline vec2 operator/( const fp64 s, const vec2 &v ) { return vec2( s / v.x, s / v.y ); }
 
 
   // ax bx + ay by, as fmadd( ax, bx, ay by ): fused with VECMATH_HAS_FMA, so every level of a
@@ -18299,28 +17750,13 @@ namespace styx {
     return r;
   }
   inline vec2 clamp( const vec2 &a, const vec2 &min, const vec2 &max ) {
-    vec2 r;
-    r.x = clamp( a.x, min.x, max.x );
-    r.y = clamp( a.y, min.y, max.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2( clamp( a.x, min.x, max.x ), clamp( a.y, min.y, max.y ) );
   }
   inline vec2 emin( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = min_define( a.x, b.x );
-    r.y = min_define( a.y, b.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2( min_define( a.x, b.x ), min_define( a.y, b.y ) );
   }
   inline vec2 emax( const vec2 &a, const vec2 &b ) {
-    vec2 r;
-    r.x = max_define( a.x, b.x );
-    r.y = max_define( a.y, b.y );
-    r.z = 0;
-    r.w = 0;
-    return r;
+    return vec2( max_define( a.x, b.x ), max_define( a.y, b.y ) );
   }
 
   inline vec2 rot_90( const vec2 &a ) { return vec2( -a.y, a.x ); }
@@ -18429,130 +17865,45 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z;
   }
 
-  inline bool operator!=( const vec3 &a, const vec3 &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z;
-  }
+  inline bool operator!=( const vec3 &a, const vec3 &b ) { return !( a == b ); }
 
   inline bool close( const vec3 &a, const vec3 &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
-  inline vec3 operator-( const vec3 &v ) {
-    vec3 r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = -v.z;
-    r.w = 0;
-    return r;
-  }
+  inline vec3 operator-( const vec3 &v ) { return vec3( -v.x, -v.y, -v.z ); }
 
   inline vec3 operator+( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x + b.x;
-    ret.y = a.y + b.y;
-    ret.z = a.z + b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x + b.x, a.y + b.y, a.z + b.z );
   }
 
-  inline vec3 operator+( const vec3 &v, const fp64 s ) {
-    vec3 ret;
-    ret.x = v.x + s;
-    ret.y = v.y + s;
-    ret.z = v.z + s;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator+( const vec3 &v, const fp64 s ) { return vec3( v.x + s, v.y + s, v.z + s ); }
 
-  inline vec3 operator+( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o + v.x;
-    ret.y = o + v.y;
-    ret.z = o + v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator+( const fp64 o, const vec3 &v ) { return vec3( o + v.x, o + v.y, o + v.z ); }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x - b.x;
-    ret.y = a.y - b.y;
-    ret.z = a.z - b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x - b.x, a.y - b.y, a.z - b.z );
   }
 
-  inline vec3 operator-( const vec3 &v, const fp64 o ) {
-    vec3 ret;
-    ret.x = v.x - o;
-    ret.y = v.y - o;
-    ret.z = v.z - o;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator-( const vec3 &v, const fp64 o ) { return vec3( v.x - o, v.y - o, v.z - o ); }
 
-  inline vec3 operator-( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o - v.x;
-    ret.y = o - v.y;
-    ret.z = o - v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator-( const fp64 o, const vec3 &v ) { return vec3( o - v.x, o - v.y, o - v.z ); }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x * b.x;
-    ret.y = a.y * b.y;
-    ret.z = a.z * b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x * b.x, a.y * b.y, a.z * b.z );
   }
 
-  inline vec3 operator*( const vec3 &v, const fp64 o ) {
-    vec3 ret;
-    ret.x = v.x * o;
-    ret.y = v.y * o;
-    ret.z = v.z * o;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator*( const vec3 &v, const fp64 o ) { return vec3( v.x * o, v.y * o, v.z * o ); }
 
-  inline vec3 operator*( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o * v.x;
-    ret.y = o * v.y;
-    ret.z = o * v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator*( const fp64 o, const vec3 &v ) { return vec3( o * v.x, o * v.y, o * v.z ); }
 
   inline vec3 operator/( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x / b.x;
-    ret.y = a.y / b.y;
-    ret.z = a.z / b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x / b.x, a.y / b.y, a.z / b.z );
   }
 
-  inline vec3 operator/( const vec3 &v, const fp64 o ) {
-    vec3 ret;
-    ret.x = v.x / o;
-    ret.y = v.y / o;
-    ret.z = v.z / o;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator/( const vec3 &v, const fp64 o ) { return vec3( v.x / o, v.y / o, v.z / o ); }
 
-  inline vec3 operator/( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o / v.x;
-    ret.y = o / v.y;
-    ret.z = o / v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator/( const fp64 o, const vec3 &v ) { return vec3( o / v.x, o / v.y, o / v.z ); }
 
   // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
   // VECMATH_HAS_FMA, so every level of a family gives the same bits (see fmadd in vecmath.h). The
@@ -18564,12 +17915,10 @@ namespace styx {
 
   // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = helpers::fmsub( a.y, b.z, a.z * b.y );
-    ret.y = helpers::fmsub( a.z, b.x, a.x * b.z );
-    ret.z = helpers::fmsub( a.x, b.y, a.y * b.x );
-    ret.w = 0;
-    return ret;
+    return vec3(
+      helpers::fmsub( a.y, b.z, a.z * b.y ), helpers::fmsub( a.z, b.x, a.x * b.z ),
+      helpers::fmsub( a.x, b.y, a.y * b.x )
+    );
   }
 
   inline fp64 len( const vec3 &a ) { return sqrt( dot( a, a ) ); }
@@ -18587,28 +17936,15 @@ namespace styx {
     return ret;
   }
   inline vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max ) {
-    vec3 ret;
-    ret.x = clamp( a.x, min.x, max.x );
-    ret.y = clamp( a.y, min.y, max.y );
-    ret.z = clamp( a.z, min.z, max.z );
-    ret.w = 0;
-    return ret;
+    return vec3(
+      clamp( a.x, min.x, max.x ), clamp( a.y, min.y, max.y ), clamp( a.z, min.z, max.z )
+    );
   }
   inline vec3 emin( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = min_define( a.x, b.x );
-    ret.y = min_define( a.y, b.y );
-    ret.z = min_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3( min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ) );
   }
   inline vec3 emax( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = max_define( a.x, b.x );
-    ret.y = max_define( a.y, b.y );
-    ret.z = max_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3( max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ) );
   }
   inline vec3 sgn( const vec3 &a ) {
     using std::copysign;
@@ -18738,124 +18074,55 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
   }
 
-  inline bool operator!=( const vec4 &a, const vec4 &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z || a.w != b.w;
-  }
+  inline bool operator!=( const vec4 &a, const vec4 &b ) { return !( a == b ); }
 
   inline bool close( const vec4 &a, const vec4 &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z ) && close( a.w, b.w );
   }
 
-  inline vec4 operator-( const vec4 &v ) {
-    vec4 r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = -v.z;
-    r.w = -v.w;
-    return r;
-  }
+  inline vec4 operator-( const vec4 &v ) { return vec4( -v.x, -v.y, -v.z, -v.w ); }
 
   inline vec4 operator+( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x + b.x;
-    r.y = a.y + b.y;
-    r.z = a.z + b.z;
-    r.w = a.w + b.w;
-    return r;
+    return vec4( a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w );
   }
   inline vec4 operator+( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x + s;
-    r.y = v.y + s;
-    r.z = v.z + s;
-    r.w = v.w + s;
-    return r;
+    return vec4( v.x + s, v.y + s, v.z + s, v.w + s );
   }
 
   inline vec4 operator+( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s + v.x;
-    r.y = s + v.y;
-    r.z = s + v.z;
-    r.w = s + v.w;
-    return r;
+    return vec4( s + v.x, s + v.y, s + v.z, s + v.w );
   }
 
   inline vec4 operator-( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x - b.x;
-    r.y = a.y - b.y;
-    r.z = a.z - b.z;
-    r.w = a.w - b.w;
-    return r;
+    return vec4( a.x - b.x, a.y - b.y, a.z - b.z, a.w - b.w );
   }
   inline vec4 operator-( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x - s;
-    r.y = v.y - s;
-    r.z = v.z - s;
-    r.w = v.w - s;
-    return r;
+    return vec4( v.x - s, v.y - s, v.z - s, v.w - s );
   }
 
   inline vec4 operator-( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s - v.x;
-    r.y = s - v.y;
-    r.z = s - v.z;
-    r.w = s - v.w;
-    return r;
+    return vec4( s - v.x, s - v.y, s - v.z, s - v.w );
   }
 
   inline vec4 operator*( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x * b.x;
-    r.y = a.y * b.y;
-    r.z = a.z * b.z;
-    r.w = a.w * b.w;
-    return r;
+    return vec4( a.x * b.x, a.y * b.y, a.z * b.z, a.w * b.w );
   }
   inline vec4 operator*( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x * s;
-    r.y = v.y * s;
-    r.z = v.z * s;
-    r.w = v.w * s;
-    return r;
+    return vec4( v.x * s, v.y * s, v.z * s, v.w * s );
   }
 
   inline vec4 operator*( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s * v.x;
-    r.y = s * v.y;
-    r.z = s * v.z;
-    r.w = s * v.w;
-    return r;
+    return vec4( s * v.x, s * v.y, s * v.z, s * v.w );
   }
 
   inline vec4 operator/( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = a.x / b.x;
-    r.y = a.y / b.y;
-    r.z = a.z / b.z;
-    r.w = a.w / b.w;
-    return r;
+    return vec4( a.x / b.x, a.y / b.y, a.z / b.z, a.w / b.w );
   }
   inline vec4 operator/( const vec4 &v, const fp64 s ) {
-    vec4 r;
-    r.x = v.x / s;
-    r.y = v.y / s;
-    r.z = v.z / s;
-    r.w = v.w / s;
-    return r;
+    return vec4( v.x / s, v.y / s, v.z / s, v.w / s );
   }
   inline vec4 operator/( const fp64 s, const vec4 &v ) {
-    vec4 r;
-    r.x = s / v.x;
-    r.y = s / v.y;
-    r.z = s / v.z;
-    r.w = s / v.w;
-    return r;
+    return vec4( s / v.x, s / v.y, s / v.z, s / v.w );
   }
 
   // ( ( ax bx + ay by ) + az bz ) + aw bw, as ( fmadd( ax, bx, ay by ) + az bz ) + aw bw: the
@@ -18882,28 +18149,20 @@ namespace styx {
     return r;
   }
   inline vec4 clamp( const vec4 &a, const vec4 &min, const vec4 &max ) {
-    vec4 r;
-    r.x = clamp( a.x, min.x, max.x );
-    r.y = clamp( a.y, min.y, max.y );
-    r.z = clamp( a.z, min.z, max.z );
-    r.w = clamp( a.w, min.w, max.w );
-    return r;
+    return vec4(
+      clamp( a.x, min.x, max.x ), clamp( a.y, min.y, max.y ), clamp( a.z, min.z, max.z ),
+      clamp( a.w, min.w, max.w )
+    );
   }
   inline vec4 emin( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = min_define( a.x, b.x );
-    r.y = min_define( a.y, b.y );
-    r.z = min_define( a.z, b.z );
-    r.w = min_define( a.w, b.w );
-    return r;
+    return vec4(
+      min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ), min_define( a.w, b.w )
+    );
   }
   inline vec4 emax( const vec4 &a, const vec4 &b ) {
-    vec4 r;
-    r.x = max_define( a.x, b.x );
-    r.y = max_define( a.y, b.y );
-    r.z = max_define( a.z, b.z );
-    r.w = max_define( a.w, b.w );
-    return r;
+    return vec4(
+      max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ), max_define( a.w, b.w )
+    );
   }
 
   inline vec4 sgn( const vec4 &a ) {

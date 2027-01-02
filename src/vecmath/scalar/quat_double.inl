@@ -49,14 +49,8 @@ namespace styx {
     r -= o.r;
     return *this;
   }
-  // The sums of operator*( quat, quat ) below, in the same order.
   inline quat &quat::operator*=( const quat &o ) {
-    fp64 ai = i, aj = j, ak = k, ar = r;
-    fp64 bi = o.i, bj = o.j, bk = o.k, br = o.r;
-    i = helpers::fmadd( ar, bi, ai * br ) + helpers::fmadd( aj, bk, -ak * bj );
-    j = helpers::fmadd( ar, bj, -ai * bk ) + helpers::fmadd( aj, br, ak * bi );
-    k = helpers::fmadd( ar, bk, ai * bj ) + helpers::fmadd( -aj, bi, ak * br );
-    r = helpers::fmadd( ar, br, -ai * bi ) + helpers::fmadd( -aj, bj, -ak * bk );
+    *this = *this * o;
     return *this;
   }
   inline quat &quat::operator*=( fp64 o ) {
@@ -114,9 +108,7 @@ namespace styx {
   inline bool operator==( const quat &a, const quat &b ) {
     return a.i == b.i && a.j == b.j && a.k == b.k && a.r == b.r;
   }
-  inline bool operator!=( const quat &a, const quat &b ) {
-    return a.i != b.i || a.j != b.j || a.k != b.k || a.r != b.r;
-  }
+  inline bool operator!=( const quat &a, const quat &b ) { return !( a == b ); }
   inline bool close( const quat &a, const quat &b ) {
     return close( a.i, b.i ) && close( a.j, b.j ) && close( a.k, b.k ) && close( a.r, b.r );
   }
@@ -173,28 +165,20 @@ namespace styx {
     return quat( a.i / l, a.j / l, a.k / l, a.r / l );
   }
   inline quat clamp( const quat &a, const quat &min, const quat &max ) {
-    quat r;
-    r.i = clamp( a.i, min.i, max.i );
-    r.j = clamp( a.j, min.j, max.j );
-    r.k = clamp( a.k, min.k, max.k );
-    r.r = clamp( a.r, min.r, max.r );
-    return r;
+    return quat(
+      clamp( a.i, min.i, max.i ), clamp( a.j, min.j, max.j ), clamp( a.k, min.k, max.k ),
+      clamp( a.r, min.r, max.r )
+    );
   }
   inline quat emin( const quat &a, const quat &b ) {
-    quat r;
-    r.i = min_define( a.i, b.i );
-    r.j = min_define( a.j, b.j );
-    r.k = min_define( a.k, b.k );
-    r.r = min_define( a.r, b.r );
-    return r;
+    return quat(
+      min_define( a.i, b.i ), min_define( a.j, b.j ), min_define( a.k, b.k ), min_define( a.r, b.r )
+    );
   }
   inline quat emax( const quat &a, const quat &b ) {
-    quat r;
-    r.i = max_define( a.i, b.i );
-    r.j = max_define( a.j, b.j );
-    r.k = max_define( a.k, b.k );
-    r.r = max_define( a.r, b.r );
-    return r;
+    return quat(
+      max_define( a.i, b.i ), max_define( a.j, b.j ), max_define( a.k, b.k ), max_define( a.r, b.r )
+    );
   }
   inline quat conj( const quat &a ) { return quat( -a.i, -a.j, -a.k, a.r ); }
   // r * quat( v, 0 ) * conj( r ). With VECMATH_HAS_FMA every product of t and of the result but

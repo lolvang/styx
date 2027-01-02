@@ -7,7 +7,7 @@ namespace styx {
 
   // Built in a register: element stores followed by a vector load stall store forwarding.
   inline vec3::vec3( fp64 x, fp64 y, fp64 z ) { s = _mm256_setr_pd( x, y, z, 0 ); }
-  inline vec3::vec3( fp64 v ) { s = _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ); }
+  inline vec3::vec3( fp64 v ) { s = avx::set1_xyz_pd( v ); }
   inline vec3::vec3( const __m128 &d ) {
     s = _mm256_and_pd( _mm256_cvtps_pd( d ), avx::mask_xyz_pd() );
   }
@@ -32,7 +32,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator+=( const fp64 v ) {
-    s = _mm256_add_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ) );
+    s = _mm256_add_pd( s, avx::set1_xyz_pd( v ) );
     return *this;
   }
   inline vec3 &vec3::operator-=( const vec3 &o ) {
@@ -40,7 +40,7 @@ namespace styx {
     return *this;
   }
   inline vec3 &vec3::operator-=( const fp64 v ) {
-    s = _mm256_sub_pd( s, _mm256_and_pd( _mm256_set1_pd( v ), avx::mask_xyz_pd() ) );
+    s = _mm256_sub_pd( s, avx::set1_xyz_pd( v ) );
     return *this;
   }
   inline vec3 &vec3::operator*=( const vec3 &o ) {
@@ -113,28 +113,20 @@ namespace styx {
   // drops a mask after the op when the padding is never read (chains damped spring, float: 7%
   // slower masked before). Dividing by the vector masks the result too (0 / 0 is NaN).
   inline vec3 operator+( const vec3 &v, const fp64 o ) {
-    return avx::vec3_no_mask(
-      _mm256_add_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
-    );
+    return avx::vec3_no_mask( _mm256_add_pd( v.s, avx::set1_xyz_pd( o ) ) );
   }
   inline vec3 operator+( const fp64 o, const vec3 &v ) {
-    return avx::vec3_no_mask(
-      _mm256_add_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
-    );
+    return avx::vec3_no_mask( _mm256_add_pd( avx::set1_xyz_pd( o ), v.s ) );
   }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
     return avx::vec3_no_mask( _mm256_sub_pd( a.s, b.s ) );
   }
   inline vec3 operator-( const vec3 &v, const fp64 o ) {
-    return avx::vec3_no_mask(
-      _mm256_sub_pd( v.s, _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ) )
-    );
+    return avx::vec3_no_mask( _mm256_sub_pd( v.s, avx::set1_xyz_pd( o ) ) );
   }
   inline vec3 operator-( const fp64 o, const vec3 &v ) {
-    return avx::vec3_no_mask(
-      _mm256_sub_pd( _mm256_and_pd( _mm256_set1_pd( o ), avx::mask_xyz_pd() ), v.s )
-    );
+    return avx::vec3_no_mask( _mm256_sub_pd( avx::set1_xyz_pd( o ), v.s ) );
   }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {

@@ -29,6 +29,11 @@ namespace styx {
     };
 #endif
 
+    // All ones in x, y and z of rows 0 and 1, +0 in w (and-mask for the unused lane).
+    inline __m256 m3f_mask_xyz() {
+      return _mm256_castsi256_ps( _mm256_setr_epi32( -1, -1, -1, 0, -1, -1, -1, 0 ) );
+    }
+
     // Rows 0 and 1 of m (mat3f is 64-byte aligned; helpers::assume_aligned says why the intrinsic
     // is the unaligned one).
     inline __m256 m3f_load01( const mat3f &m ) {
@@ -132,60 +137,45 @@ namespace styx {
       );
     }
 #else
-    inline mat3f_regs m3f_regs_y( const __m256 &r01, const __m128 &r2 ) {
-      mat3f_regs r;
-      r.r01 = r01;
-      r.r2  = r2;
-      return r;
-    }
-
     inline mat3f_regs m3f_add( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_add_ps( a.r01, b.r01 ), _mm_add_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_add_ps( a.r01, b.r01 ), _mm_add_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_sub( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_sub_ps( a.r01, b.r01 ), _mm_sub_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_sub_ps( a.r01, b.r01 ), _mm_sub_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_mul( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_mul_ps( a.r01, b.r01 ), _mm_mul_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_mul_ps( a.r01, b.r01 ), _mm_mul_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_div( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_div_ps( a.r01, b.r01 ), _mm_div_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_div_ps( a.r01, b.r01 ), _mm_div_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_and( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_and_ps( a.r01, b.r01 ), _mm_and_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_and_ps( a.r01, b.r01 ), _mm_and_ps( a.r2, b.r2 ) );
     }
     inline mat3f_regs m3f_xor( const mat3f_regs &a, const mat3f_regs &b ) {
-      return m3f_regs_y( _mm256_xor_ps( a.r01, b.r01 ), _mm_xor_ps( a.r2, b.r2 ) );
+      return m3f_regs_of( _mm256_xor_ps( a.r01, b.r01 ), _mm_xor_ps( a.r2, b.r2 ) );
     }
 
     // s in every element.
     inline mat3f_regs m3f_set1( fp32 s ) {
-      return m3f_regs_y( _mm256_set1_ps( s ), _mm_set1_ps( s ) );
+      return m3f_regs_of( _mm256_set1_ps( s ), _mm_set1_ps( s ) );
     }
 
     // All ones in x, y and z of every row, +0 in w (and-mask).
     inline mat3f_regs m3f_mask_xyz_regs() {
-      return m3f_regs_y(
-        _mm256_castsi256_ps( _mm256_setr_epi32( -1, -1, -1, 0, -1, -1, -1, 0 ) ),
-        helpers::mask_xyz_ps()
-      );
+      return m3f_regs_of( m3f_mask_xyz(), helpers::mask_xyz_ps() );
     }
 
     // -0 in x, y and z of every row, +0 in w (xor flips the signs).
     inline mat3f_regs m3f_signs_xyz() {
       __m128 sign = helpers::signs_xyz_ps();
-      return m3f_regs_y( _mm256_set_m128( sign, sign ), sign );
+      return m3f_regs_of( _mm256_set_m128( sign, sign ), sign );
     }
 #endif
 
     // [ r0 | r1 ].
     inline __m256 m3f_from_rows( const __m128 &r0, const __m128 &r1 ) {
       return _mm256_insertf128_ps( _mm256_castps128_ps256( r0 ), r1, 1 );
-    }
-
-    // All ones in x, y and z of both rows, +0 in w (and-mask for the unused lane).
-    inline __m256 m3f_mask_xyz() {
-      return _mm256_castsi256_ps( _mm256_setr_epi32( -1, -1, -1, 0, -1, -1, -1, 0 ) );
     }
 
     // x times b, for x a row of a (a * b) or v (v * m): x0 b[0] + x1 b[1] + x2 b[2], each element

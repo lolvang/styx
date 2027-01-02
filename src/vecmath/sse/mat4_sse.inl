@@ -75,50 +75,40 @@ namespace styx {
     return *this;
   }
 
-  // The element-wise operations keep the scalar formulas: clang's scalar build ran the same
-  // instructions faster (a + b 1.46 against 1.75 ns, a * s 0.93 against 1.12; the avx code shows
-  // the same at v3 and v4), and MSVC gained 1.01-1.06x.
-  // clang-format off
-    inline mat4 & mat4::operator += (const mat4 &o) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
-      _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
-      return *this;
+  // += and -= in place, as the scalar code: through a + b clang takes 1.80 ns instead of 1.45, and
+  // MSVC is as fast.
+  inline mat4 &mat4::operator+=( const mat4 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] += o._r[i].a[j];
+      }
     }
+    return *this;
+  }
 
-    inline mat4 & mat4::operator -= (const mat4 &o) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
-      _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
-      return *this;
+  inline mat4 &mat4::operator-=( const mat4 &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
     }
-  // clang-format on
+    return *this;
+  }
 
   inline mat4 &mat4::operator*=( const mat4 &o ) {
     *this = *this * o;
     return *this;
   }
 
-  // clang-format off
-    inline mat4 & mat4::operator*=(fp64 o) {
-      _r[0].x *= o; _r[0].y *= o; _r[0].z *= o; _r[0].w *= o;
-      _r[1].x *= o; _r[1].y *= o; _r[1].z *= o; _r[1].w *= o;
-      _r[2].x *= o; _r[2].y *= o; _r[2].z *= o; _r[2].w *= o;
-      _r[3].x *= o; _r[3].y *= o; _r[3].z *= o; _r[3].w *= o;
-      return *this;
-    }
+  inline mat4 &mat4::operator*=( fp64 o ) {
+    *this = *this * o;
+    return *this;
+  }
 
-    inline mat4 & mat4::operator/=(fp64 o) {
-      fp64 s = 1/o;
-      _r[0].x *= s; _r[0].y *= s; _r[0].z *= s; _r[0].w *= s;
-      _r[1].x *= s; _r[1].y *= s; _r[1].z *= s; _r[1].w *= s;
-      _r[2].x *= s; _r[2].y *= s; _r[2].z *= s; _r[2].w *= s;
-      _r[3].x *= s; _r[3].y *= s; _r[3].z *= s; _r[3].w *= s;
-      return *this;
-    }
-  // clang-format on
+  inline mat4 &mat4::operator/=( fp64 o ) {
+    *this = *this / o;
+    return *this;
+  }
 
   inline vec4 mat4::operator()( uint32 n ) const { return *( (const vec4 *)&_r[n] ); }
 

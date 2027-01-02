@@ -83,10 +83,7 @@ namespace styx {
            a._m.a[3] == b._m.a[3];
   }
 
-  inline bool operator!=( const mat2 &a, const mat2 &b ) {
-    return a._m.a[0] != b._m.a[0] || a._m.a[1] != b._m.a[1] || a._m.a[2] != b._m.a[2] ||
-           a._m.a[3] != b._m.a[3];
-  }
+  inline bool operator!=( const mat2 &a, const mat2 &b ) { return !( a == b ); }
 
   inline bool close( const mat2 &a, const mat2 &b ) {
     return close( a._m.a[0], b._m.a[0] ) && close( a._m.a[1], b._m.a[1] ) &&

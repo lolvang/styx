@@ -44,36 +44,26 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat3 &mat3::operator+=( const mat3 &o ) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z;
-      return *this;
-    }
-
-    inline mat3 &mat3::operator-=( const mat3 &o ) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z;
-      return *this;
-    }
-  // clang-format on
-
-  inline mat3 &mat3::operator*=( const mat3 &o ) {
-    mat3 r;
-    r._r[0].a[3] = 0;
-    r._r[1].a[3] = 0;
-    r._r[2].a[3] = 0;
+  inline mat3 &mat3::operator+=( const mat3 &o ) {
     for( uint32 i = 0; i < 3; ++i ) {
       for( uint32 j = 0; j < 3; ++j ) {
-        r._r[i].a[j] = helpers::fmadd(
-          _r[i].a[2], o._r[2].a[j],
-          helpers::fmadd( _r[i].a[0], o._r[0].a[j], _r[i].a[1] * o._r[1].a[j] )
-        );
+        _r[i].a[j] += o._r[i].a[j];
       }
     }
-    *this = r;
+    return *this;
+  }
+
+  inline mat3 &mat3::operator-=( const mat3 &o ) {
+    for( uint32 i = 0; i < 3; ++i ) {
+      for( uint32 j = 0; j < 3; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
+    }
+    return *this;
+  }
+
+  inline mat3 &mat3::operator*=( const mat3 &o ) {
+    *this = *this * o;
     return *this;
   }
 
@@ -113,20 +103,10 @@ namespace styx {
            a._r[2].y == b._r[2].y && a._r[2].z == b._r[2].z && a._r[2].w == b._r[2].w;
   }
 
-  inline bool operator!=( const mat3 &a, const mat3 &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w;
-  }
+  inline bool operator!=( const mat3 &a, const mat3 &b ) { return !( a == b ); }
 
   inline bool close( const mat3 &a, const mat3 &b ) {
-
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[1].x, b._r[1].x ) &&
-           close( a._r[1].y, b._r[1].y ) && close( a._r[1].z, b._r[1].z ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z );
+    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) );
   }
 
   inline mat3 operator-( const mat3 &m ) {
@@ -200,12 +180,7 @@ namespace styx {
     );
   }
 
-  inline mat3 operator*( const fp64 v, const mat3 &m ) {
-    return mat3(
-      m._r[0].x * v, m._r[0].y * v, m._r[0].z * v, m._r[1].x * v, m._r[1].y * v, m._r[1].z * v,
-      m._r[2].x * v, m._r[2].y * v, m._r[2].z * v
-    );
-  }
+  inline mat3 operator*( const fp64 v, const mat3 &m ) { return m * v; }
 
   inline mat3 operator/( const mat3 &m, const fp64 &s ) {
     // clang-format off

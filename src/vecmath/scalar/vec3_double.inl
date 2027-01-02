@@ -96,130 +96,45 @@ namespace styx {
     return a.x == b.x && a.y == b.y && a.z == b.z;
   }
 
-  inline bool operator!=( const vec3 &a, const vec3 &b ) {
-    return a.x != b.x || a.y != b.y || a.z != b.z;
-  }
+  inline bool operator!=( const vec3 &a, const vec3 &b ) { return !( a == b ); }
 
   inline bool close( const vec3 &a, const vec3 &b ) {
     return close( a.x, b.x ) && close( a.y, b.y ) && close( a.z, b.z );
   }
 
-  inline vec3 operator-( const vec3 &v ) {
-    vec3 r;
-    r.x = -v.x;
-    r.y = -v.y;
-    r.z = -v.z;
-    r.w = 0;
-    return r;
-  }
+  inline vec3 operator-( const vec3 &v ) { return vec3( -v.x, -v.y, -v.z ); }
 
   inline vec3 operator+( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x + b.x;
-    ret.y = a.y + b.y;
-    ret.z = a.z + b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x + b.x, a.y + b.y, a.z + b.z );
   }
 
-  inline vec3 operator+( const vec3 &v, const fp64 s ) {
-    vec3 ret;
-    ret.x = v.x + s;
-    ret.y = v.y + s;
-    ret.z = v.z + s;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator+( const vec3 &v, const fp64 s ) { return vec3( v.x + s, v.y + s, v.z + s ); }
 
-  inline vec3 operator+( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o + v.x;
-    ret.y = o + v.y;
-    ret.z = o + v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator+( const fp64 o, const vec3 &v ) { return vec3( o + v.x, o + v.y, o + v.z ); }
 
   inline vec3 operator-( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x - b.x;
-    ret.y = a.y - b.y;
-    ret.z = a.z - b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x - b.x, a.y - b.y, a.z - b.z );
   }
 
-  inline vec3 operator-( const vec3 &v, const fp64 o ) {
-    vec3 ret;
-    ret.x = v.x - o;
-    ret.y = v.y - o;
-    ret.z = v.z - o;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator-( const vec3 &v, const fp64 o ) { return vec3( v.x - o, v.y - o, v.z - o ); }
 
-  inline vec3 operator-( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o - v.x;
-    ret.y = o - v.y;
-    ret.z = o - v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator-( const fp64 o, const vec3 &v ) { return vec3( o - v.x, o - v.y, o - v.z ); }
 
   inline vec3 operator*( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x * b.x;
-    ret.y = a.y * b.y;
-    ret.z = a.z * b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x * b.x, a.y * b.y, a.z * b.z );
   }
 
-  inline vec3 operator*( const vec3 &v, const fp64 o ) {
-    vec3 ret;
-    ret.x = v.x * o;
-    ret.y = v.y * o;
-    ret.z = v.z * o;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator*( const vec3 &v, const fp64 o ) { return vec3( v.x * o, v.y * o, v.z * o ); }
 
-  inline vec3 operator*( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o * v.x;
-    ret.y = o * v.y;
-    ret.z = o * v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator*( const fp64 o, const vec3 &v ) { return vec3( o * v.x, o * v.y, o * v.z ); }
 
   inline vec3 operator/( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = a.x / b.x;
-    ret.y = a.y / b.y;
-    ret.z = a.z / b.z;
-    ret.w = 0;
-    return ret;
+    return vec3( a.x / b.x, a.y / b.y, a.z / b.z );
   }
 
-  inline vec3 operator/( const vec3 &v, const fp64 o ) {
-    vec3 ret;
-    ret.x = v.x / o;
-    ret.y = v.y / o;
-    ret.z = v.z / o;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator/( const vec3 &v, const fp64 o ) { return vec3( v.x / o, v.y / o, v.z / o ); }
 
-  inline vec3 operator/( const fp64 o, const vec3 &v ) {
-    vec3 ret;
-    ret.x = o / v.x;
-    ret.y = o / v.y;
-    ret.z = o / v.z;
-    ret.w = 0;
-    return ret;
-  }
+  inline vec3 operator/( const fp64 o, const vec3 &v ) { return vec3( o / v.x, o / v.y, o / v.z ); }
 
   // ( ax bx + ay by ) + az bz, as fmadd( ax, bx, ay by ) + az bz: the first pair fused with
   // VECMATH_HAS_FMA, so every level of a family gives the same bits (see fmadd in vecmath.h). The
@@ -231,12 +146,10 @@ namespace styx {
 
   // Each element a * b - c * d as fmsub( a, b, c d ), fused with VECMATH_HAS_FMA.
   inline vec3 cross( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = helpers::fmsub( a.y, b.z, a.z * b.y );
-    ret.y = helpers::fmsub( a.z, b.x, a.x * b.z );
-    ret.z = helpers::fmsub( a.x, b.y, a.y * b.x );
-    ret.w = 0;
-    return ret;
+    return vec3(
+      helpers::fmsub( a.y, b.z, a.z * b.y ), helpers::fmsub( a.z, b.x, a.x * b.z ),
+      helpers::fmsub( a.x, b.y, a.y * b.x )
+    );
   }
 
   inline fp64 len( const vec3 &a ) { return sqrt( dot( a, a ) ); }
@@ -254,28 +167,15 @@ namespace styx {
     return ret;
   }
   inline vec3 clamp( const vec3 &a, const vec3 &min, const vec3 &max ) {
-    vec3 ret;
-    ret.x = clamp( a.x, min.x, max.x );
-    ret.y = clamp( a.y, min.y, max.y );
-    ret.z = clamp( a.z, min.z, max.z );
-    ret.w = 0;
-    return ret;
+    return vec3(
+      clamp( a.x, min.x, max.x ), clamp( a.y, min.y, max.y ), clamp( a.z, min.z, max.z )
+    );
   }
   inline vec3 emin( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = min_define( a.x, b.x );
-    ret.y = min_define( a.y, b.y );
-    ret.z = min_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3( min_define( a.x, b.x ), min_define( a.y, b.y ), min_define( a.z, b.z ) );
   }
   inline vec3 emax( const vec3 &a, const vec3 &b ) {
-    vec3 ret;
-    ret.x = max_define( a.x, b.x );
-    ret.y = max_define( a.y, b.y );
-    ret.z = max_define( a.z, b.z );
-    ret.w = 0;
-    return ret;
+    return vec3( max_define( a.x, b.x ), max_define( a.y, b.y ), max_define( a.z, b.z ) );
   }
   inline vec3 sgn( const vec3 &a ) {
     using std::copysign;

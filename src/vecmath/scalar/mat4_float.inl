@@ -57,23 +57,23 @@ namespace styx {
     return *this;
   }
 
-  // clang-format off
-    inline mat4f & mat4f::operator+=(const mat4f &o) {
-      _r[0].x += o._r[0].x; _r[0].y += o._r[0].y; _r[0].z += o._r[0].z; _r[0].w += o._r[0].w;
-      _r[1].x += o._r[1].x; _r[1].y += o._r[1].y; _r[1].z += o._r[1].z; _r[1].w += o._r[1].w;
-      _r[2].x += o._r[2].x; _r[2].y += o._r[2].y; _r[2].z += o._r[2].z; _r[2].w += o._r[2].w;
-      _r[3].x += o._r[3].x; _r[3].y += o._r[3].y; _r[3].z += o._r[3].z; _r[3].w += o._r[3].w;
-      return *this;
+  inline mat4f &mat4f::operator+=( const mat4f &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] += o._r[i].a[j];
+      }
     }
+    return *this;
+  }
 
-    inline mat4f & mat4f::operator-=(const mat4f &o) {
-      _r[0].x -= o._r[0].x; _r[0].y -= o._r[0].y; _r[0].z -= o._r[0].z; _r[0].w -= o._r[0].w;
-      _r[1].x -= o._r[1].x; _r[1].y -= o._r[1].y; _r[1].z -= o._r[1].z; _r[1].w -= o._r[1].w;
-      _r[2].x -= o._r[2].x; _r[2].y -= o._r[2].y; _r[2].z -= o._r[2].z; _r[2].w -= o._r[2].w;
-      _r[3].x -= o._r[3].x; _r[3].y -= o._r[3].y; _r[3].z -= o._r[3].z; _r[3].w -= o._r[3].w;
-      return *this;
+  inline mat4f &mat4f::operator-=( const mat4f &o ) {
+    for( uint32 i = 0; i < 4; ++i ) {
+      for( uint32 j = 0; j < 4; ++j ) {
+        _r[i].a[j] -= o._r[i].a[j];
+      }
     }
-  // clang-format on
+    return *this;
+  }
 
   inline mat4f &mat4f::operator*=( const mat4f &o ) {
     *this = *this * o;
@@ -122,24 +122,11 @@ namespace styx {
            a._r[3].w == b._r[3].w;
   }
 
-  inline bool operator!=( const mat4f &a, const mat4f &b ) {
-    return a._r[0].x != b._r[0].x || a._r[0].y != b._r[0].y || a._r[0].z != b._r[0].z ||
-           a._r[0].w != b._r[0].w || a._r[1].x != b._r[1].x || a._r[1].y != b._r[1].y ||
-           a._r[1].z != b._r[1].z || a._r[1].w != b._r[1].w || a._r[2].x != b._r[2].x ||
-           a._r[2].y != b._r[2].y || a._r[2].z != b._r[2].z || a._r[2].w != b._r[2].w ||
-           a._r[3].x != b._r[3].x || a._r[3].y != b._r[3].y || a._r[3].z != b._r[3].z ||
-           a._r[3].w != b._r[3].w;
-  }
+  inline bool operator!=( const mat4f &a, const mat4f &b ) { return !( a == b ); }
 
   inline bool close( const mat4f &a, const mat4f &b ) {
-    return close( a._r[0].x, b._r[0].x ) && close( a._r[0].y, b._r[0].y ) &&
-           close( a._r[0].z, b._r[0].z ) && close( a._r[0].w, b._r[0].w ) &&
-           close( a._r[1].x, b._r[1].x ) && close( a._r[1].y, b._r[1].y ) &&
-           close( a._r[1].z, b._r[1].z ) && close( a._r[1].w, b._r[1].w ) &&
-           close( a._r[2].x, b._r[2].x ) && close( a._r[2].y, b._r[2].y ) &&
-           close( a._r[2].z, b._r[2].z ) && close( a._r[2].w, b._r[2].w ) &&
-           close( a._r[3].x, b._r[3].x ) && close( a._r[3].y, b._r[3].y ) &&
-           close( a._r[3].z, b._r[3].z ) && close( a._r[3].w, b._r[3].w );
+    return close( a( 0 ), b( 0 ) ) && close( a( 1 ), b( 1 ) ) && close( a( 2 ), b( 2 ) ) &&
+           close( a( 3 ), b( 3 ) );
   }
 
   inline mat4f operator+( const mat4f &m ) { return m; }
@@ -223,28 +210,9 @@ namespace styx {
     // clang-format on
   }
 
-  inline mat4f operator*( const fp32 v, const mat4f &m ) {
-    // clang-format off
-      return mat4f(
-        m._r[0].x*v, m._r[0].y*v, m._r[0].z*v, m._r[0].w*v,
-        m._r[1].x*v, m._r[1].y*v, m._r[1].z*v, m._r[1].w*v,
-        m._r[2].x*v, m._r[2].y*v, m._r[2].z*v, m._r[2].w*v,
-        m._r[3].x*v, m._r[3].y*v, m._r[3].z*v, m._r[3].w*v
-      );
-    // clang-format on
-  }
+  inline mat4f operator*( const fp32 v, const mat4f &m ) { return m * v; }
 
-  inline mat4f operator/( const mat4f &m, const fp32 &s ) {
-    // clang-format off
-      fp32 n = 1/s;
-      return mat4f(
-        m._r[0].x*n, m._r[0].y*n, m._r[0].z*n, m._r[0].w*n,
-        m._r[1].x*n, m._r[1].y*n, m._r[1].z*n, m._r[1].w*n,
-        m._r[2].x*n, m._r[2].y*n, m._r[2].z*n, m._r[2].w*n,
-        m._r[3].x*n, m._r[3].y*n, m._r[3].z*n, m._r[3].w*n
-      );
-    // clang-format on
-  }
+  inline mat4f operator/( const mat4f &m, const fp32 &s ) { return m * ( 1 / s ); }
 
   inline mat4f transpose( const mat4f &m ) {
     mat4f r;
