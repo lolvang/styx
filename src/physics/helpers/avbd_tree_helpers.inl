@@ -292,10 +292,11 @@ namespace styx {
         algo::key_groups inside;
       };
 
-      // The trees, by a breadth-first search over the joints.
-      inline tree_set make_trees(
+      // The trees and what hangs on what in them, by a breadth-first search over the joints; the
+      // rest of the set is for make_trees.
+      inline tree_set find_trees(
         const world &w, col::slice<const uint32> touched, const joint_rows &js,
-        const uint8 *is_free, const step_pairs &pairs, mem::arena_ref scratch
+        const uint8 *is_free, mem::arena_ref scratch
       ) {
         tree_set t;
         t.count         = 0;
@@ -304,14 +305,12 @@ namespace styx {
         t.tree          = scratch.push_array<uint32>( w.body_count );
         t.parent        = scratch.push_array<uint32>( w.body_count );
         t.place         = scratch.push_array<uint32>( w.body_count );
-        t.pinned        = scratch.push_array<uint32>( w.body_count );
         uint8 *visited  = clear_marks( w, scratch );
         uint32 in_trees = 0;
         for( const uint32 i : touched ) {
           t.tree[i]   = no_tree;
           t.parent[i] = no_body;
           t.place[i]  = 0;
-          t.pinned[i] = no_joint;
         }
         for( const uint32 root : touched ) {
           if( visited[root] || js.by_body.first[root] == js.by_body.first[root + 1] ) {
@@ -342,21 +341,27 @@ namespace styx {
           t.from[t.count++] = start;
         }
         t.from[t.count] = in_trees;
-        t.lhs           = scratch.push_array<mat6>( in_trees );
-        t.over          = scratch.push_array<mat6>( in_trees );
-        t.rhs           = scratch.push_array<vec6>( in_trees );
-        t.move          = scratch.push_array<vec6>( in_trees );
-        t.link          = scratch.push_array<pin_link>( in_trees );
-        // what holds each body to its parent
+        return t;
+      }
+
+      // Which of two coupled bodies hangs on the other in its tree, or no_body.
+      inline uint32 child_of( const tree_set &t, const algo::edge &e ) {
+        if( t.parent[e.a] == e.b ) {
+          return e.a;
+        }
+        return t.parent[e.b] == e.a ? e.b : no_body;
+      }
+
+      // Joint or pair k, as tree_set::inside counts them.
+      inline algo::edge coupled_by( const joint_rows &js, const step_pairs &pairs, uint32 k ) {
+        return k < js.count ? js.ends[k] : pairs.ends[k - js.count];
+      }
+
+      // Finds the bodies that one plain ball holds to their parents, as far as the joints go.
+      inline void find_pinned( tree_set &t, const joint_rows &js ) {
         for( uint32 pass = 0; pass < 2; ++pass ) {
           for( uint32 k = 0; k < js.count; ++k ) {
-            const uint32 a = js.ends[k].a, b = js.ends[k].b;
-            uint32       child = no_body;
-            if( t.parent[a] == b ) {
-              child = a;
-            } else if( t.parent[b] == a ) {
-              child = b;
-            }
+            const uint32 child = child_of( t, js.ends[k] );
             if( child == no_body ) {
               continue;
             }
@@ -370,49 +375,84 @@ namespace styx {
             }
           }
         }
-        // what is inside each tree, and which of them have loops
+      }
+
+      // Finds what is inside each tree, and which of them have loops. A body that touches its
+      // parent isn't pinned to it.
+      inline void find_inside(
+        tree_set &t, const joint_rows &js, const step_pairs &pairs, mem::arena_ref scratch
+      ) {
         const uint32 rows = js.count + pairs.count;
         uint32      *key  = scratch.push_array<uint32>( rows );
         t.loops           = scratch.push_array_zeroed<loop_system>( t.count );
         for( uint32 k = 0; k < rows; ++k ) {
-          const algo::edge e = k < js.count ? js.ends[k] : pairs.ends[k - js.count];
-          key[k]             = algo::no_group;
-          if( t.tree[e.a] == no_tree || t.tree[e.a] != t.tree[e.b] ) {
+          const algo::edge e    = coupled_by( js, pairs, k );
+          const uint32     tree = t.tree[e.a];
+          key[k]                = algo::no_group;
+          if( tree == no_tree || tree != t.tree[e.b] ) {
             continue;
           }
-          key[k] = t.tree[e.a];
-          if( t.parent[e.a] != e.b && t.parent[e.b] != e.a ) {
-            t.loops[key[k]].count = t.from[key[k] + 1] - t.from[key[k]];
+          key[k]             = tree;
+          const uint32 child = child_of( t, e );
+          if( child == no_body ) {
+            t.loops[tree].count = t.from[tree + 1] - t.from[tree];
           } else if( k >= js.count ) {
-            t.pinned[t.parent[e.a] == e.b ? e.a : e.b] = no_joint;
+            t.pinned[child] = no_joint;
           }
         }
         t.inside = algo::group_by_key( { key, rows }, t.count, scratch );
+      }
+
+      // Makes room for the system of a tree with loops: each body's row from the first one that it
+      // is coupled to.
+      inline void lay_out_loops(
+        const tree_set &t, uint32 tree, const joint_rows &js, const step_pairs &pairs,
+        mem::arena_ref scratch
+      ) {
+        loop_system &l    = t.loops[tree];
+        const uint32 last = t.from[tree + 1] - 1; // the leaves' end, first in the order
+        l.start           = scratch.push_array<uint32>( l.count );
+        l.at              = scratch.push_array<usize>( l.count );
+        l.rhs             = scratch.push_array<fp64>( usize( l.count ) * 6 );
+        for( uint32 i = 0; i < l.count; ++i ) {
+          l.start[i] = i;
+        }
+        for( uint32 q = t.inside.first[tree]; q < t.inside.first[tree + 1]; ++q ) {
+          const algo::edge e = coupled_by( js, pairs, t.inside.index[q] );
+          const uint32     a = last - t.place[e.a], b = last - t.place[e.b];
+          const uint32     i = a > b ? a : b, j = a > b ? b : a;
+          l.start[i] = j < l.start[i] ? j : l.start[i];
+        }
+        l.size = 0;
+        for( uint32 i = 0; i < l.count; ++i ) {
+          l.at[i] = l.size;
+          l.size += usize( i + 1 - l.start[i] ) * 36;
+        }
+        l.m = scratch.push_array<fp64>( l.size );
+      }
+
+      // The trees of the step, with room for solving them.
+      inline tree_set make_trees(
+        const world &w, col::slice<const uint32> touched, const joint_rows &js,
+        const uint8 *is_free, const step_pairs &pairs, mem::arena_ref scratch
+      ) {
+        tree_set     t        = find_trees( w, touched, js, is_free, scratch );
+        const uint32 in_trees = t.from[t.count];
+        t.lhs                 = scratch.push_array<mat6>( in_trees );
+        t.over                = scratch.push_array<mat6>( in_trees );
+        t.rhs                 = scratch.push_array<vec6>( in_trees );
+        t.move                = scratch.push_array<vec6>( in_trees );
+        t.link                = scratch.push_array<pin_link>( in_trees );
+        t.pinned              = scratch.push_array<uint32>( w.body_count );
+        for( const uint32 i : touched ) {
+          t.pinned[i] = no_joint;
+        }
+        find_pinned( t, js );
+        find_inside( t, js, pairs, scratch );
         for( uint32 n = 0; n < t.count; ++n ) {
-          loop_system &l = t.loops[n];
-          if( l.count == 0 ) {
-            continue;
+          if( t.loops[n].count > 0 ) {
+            lay_out_loops( t, n, js, pairs, scratch );
           }
-          const uint32 last = t.from[n + 1] - 1; // the leaves' end, first in the order
-          l.start           = scratch.push_array<uint32>( l.count );
-          l.at              = scratch.push_array<usize>( l.count );
-          l.rhs             = scratch.push_array<fp64>( usize( l.count ) * 6 );
-          for( uint32 i = 0; i < l.count; ++i ) {
-            l.start[i] = i;
-          }
-          for( uint32 q = t.inside.first[n]; q < t.inside.first[n + 1]; ++q ) {
-            const uint32     k = t.inside.index[q];
-            const algo::edge e = k < js.count ? js.ends[k] : pairs.ends[k - js.count];
-            const uint32     a = last - t.place[e.a], b = last - t.place[e.b];
-            const uint32     i = a > b ? a : b, j = a > b ? b : a;
-            l.start[i] = j < l.start[i] ? j : l.start[i];
-          }
-          l.size = 0;
-          for( uint32 i = 0; i < l.count; ++i ) {
-            l.at[i] = l.size;
-            l.size += usize( i + 1 - l.start[i] ) * 36;
-          }
-          l.m = scratch.push_array<fp64>( l.size );
         }
         return t;
       }
@@ -481,10 +521,9 @@ namespace styx {
           const bool          joint = k < js.count;
           const coupled_lines lines =
             joint ? lines_of( js.items[k] ) : lines_of( record_of( s, k - js.count ) );
-          const uint32 a = joint ? js.items[k].a : s.pairs.ends[k - js.count].a;
-          const uint32 b = joint ? js.items[k].b : s.pairs.ends[k - js.count].b;
+          const algo::edge e = coupled_by( js, s.pairs, k );
           for( uint32 x = 0; x < lines.count; ++x ) {
-            couple_line( l, lines.line[x], last - t.place[a], last - t.place[b] );
+            couple_line( l, lines.line[x], last - t.place[e.a], last - t.place[e.b] );
           }
         }
         solve_loops( l );

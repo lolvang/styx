@@ -174,16 +174,17 @@ namespace styx {
         return out;
       }
 
-      // What the impacts pushed, for the contacts' reported impulses: point k of contact i is at
-      // manifold_point_room * i + k. Null when nothing hit.
-      //
-      // Takes the speed that impacts take from the trees of joints, before the step: those with a
-      // contact or a limit that closes faster than impact_speed. Takes 5 bytes per body, and where
-      // a tree is hit a row of 192 bytes for each line of its joints and two for each point of its
-      // contacts, 48 bytes per body and 32 per contact from scratch.
-      inline const fp64 *take_impacts(
-        world &w, col::slice<const uint32> touched, avbd_state &state, const joint_rows &js,
-        const moved_points &points, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+      // The trees of joints with a contact or a limit that closes faster than impact_speed.
+      struct hit_trees {
+        const uint32 *root; // per body, its tree
+        uint8        *hit;  // per tree
+        bool          any;
+        usize         room; // for impact_rows_of, rows at most
+      };
+
+      inline hit_trees find_hit_trees(
+        const world &w, const joint_rows &js, const moved_points &points, const avbd_tuning &t,
+        fp64 h, mem::arena_ref scratch
       ) {
         const contact_set  &cs    = w.contacts;
         algo::disjoint_sets trees = listed_sets( w, scratch );
@@ -191,90 +192,119 @@ namespace styx {
           join_moving( trees, w, js.items[i].a, js.items[i].b );
         }
         algo::flatten( trees, listed_slots( w ) );
-        const uint32 *root = trees.root.data;
-        uint8        *hit  = clear_marks( w, scratch );
-        bool          any  = false;
-        usize         room = 1;
+        hit_trees r = { trees.root.data, clear_marks( w, scratch ), false, 1 };
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_key &c        = cs.keys[i];
           const bool         joined_a = is_joined( js, c.a ), joined_b = is_joined( js, c.b );
           if( !joined_a && !joined_b ) {
             continue;
           }
-          room += 2 * c.count;
+          r.room += 2 * c.count;
           for( uint32 k = 0; k < c.count; ++k ) {
-            const impact_row r = point_row( w, i, points_of( cs, points, i )[k], h );
-            if( speed_of( w, r ) - r.target < -t.impact_speed ) {
-              hit[root[c.a]] |= joined_a ? 1 : 0;
-              hit[root[c.b]] |= joined_b ? 1 : 0;
-              any = true;
+            const impact_row row = point_row( w, i, points_of( cs, points, i )[k], h );
+            if( speed_of( w, row ) - row.target < -t.impact_speed ) {
+              r.hit[r.root[c.a]] |= joined_a ? 1 : 0;
+              r.hit[r.root[c.b]] |= joined_b ? 1 : 0;
+              r.any = true;
             }
           }
         }
         for( uint32 i = 0; i < js.count; ++i ) {
           const avbd_joint &j = js.items[i];
-          room += 7;
+          r.room += 7;
           const limit_rows limits = limit_rows_of( w, j, h );
           for( uint32 k = 0; k < limits.count; ++k ) {
-            const impact_row &r     = limits.row[k];
+            const impact_row &row   = limits.row[k];
             const fp64        reach = std::fmax( len( j.arm[0] ), len( j.arm[1] ) );
-            if( ( speed_of( w, r ) - r.target ) * reach < -t.impact_speed ) {
-              hit[root[moving_end( w, j )]] = 1;
-              any                           = true;
+            if( ( speed_of( w, row ) - row.target ) * reach < -t.impact_speed ) {
+              r.hit[r.root[moving_end( w, j )]] = 1;
+              r.any                             = true;
             }
           }
         }
-        if( !any ) {
-          return nullptr;
-        }
-        // the rows of the trees that are hit: contacts first, so that the joints get the last word
-        const uint32 most  = geometric::manifold_point_room;
-        impact_row  *rows  = scratch.push_array<impact_row>( room );
-        uint32      *point = scratch.push_array<uint32>( room );
-        uint32       count = 0;
+        return r;
+      }
+
+      // The rows of the trees that are hit: contacts first, so that the joints get the last word.
+      struct impact_rows {
+        impact_row *row;
+        uint32     *point;    // per row of a contact, its point's place in take_impacts' result
+        uint32      touching; // rows of contacts, each point's push and its slide
+        uint32      count;
+      };
+
+      inline impact_rows impact_rows_of(
+        const world &w, const joint_rows &js, const moved_points &points, const hit_trees &trees,
+        fp64 h, mem::arena_ref scratch
+      ) {
+        const contact_set &cs = w.contacts;
+        const vec3         none( 0, 0, 0 );
+        impact_rows        r;
+        r.row   = scratch.push_array<impact_row>( trees.room );
+        r.point = scratch.push_array<uint32>( trees.room );
+        r.count = 0;
         for( uint32 i = 0; i < cs.count; ++i ) {
           const contact_key &c    = cs.keys[i];
-          const bool         in_a = is_joined( js, c.a ) && hit[root[c.a]];
-          const bool         in_b = is_joined( js, c.b ) && hit[root[c.b]];
+          const bool         in_a = is_joined( js, c.a ) && trees.hit[trees.root[c.a]];
+          const bool         in_b = is_joined( js, c.b ) && trees.hit[trees.root[c.b]];
           for( uint32 k = 0; k < c.count && ( in_a || in_b ); ++k ) {
-            point[count]         = most * i + k;
-            rows[count]          = point_row( w, i, points_of( cs, points, i )[k], h );
-            rows[count + 1]      = slide_row( w, i, points_of( cs, points, i )[k] );
-            rows[count + 1].push = count;
-            count += 2;
+            r.point[r.count]        = geometric::manifold_point_room * i + k;
+            r.row[r.count]          = point_row( w, i, points_of( cs, points, i )[k], h );
+            r.row[r.count + 1]      = slide_row( w, i, points_of( cs, points, i )[k] );
+            r.row[r.count + 1].push = r.count;
+            r.count += 2;
           }
         }
-        const uint32 touching = count;
-        const vec3   none( 0, 0, 0 );
+        r.touching = r.count;
         for( uint32 i = 0; i < js.count; ++i ) {
           const avbd_joint &j = js.items[i];
-          if( j.spring || !hit[root[moving_end( w, j )]] ) {
+          if( j.spring || !trees.hit[trees.root[moving_end( w, j )]] ) {
             continue;
           }
           for( uint32 k = 0; k < 3; ++k ) {
-            rows[count++] = impact_row_of(
+            r.row[r.count++] = impact_row_of(
               w, j.a, j.b, impact_joint, world_axis( k ), pin_turn( j, k, 0 ), pin_turn( j, k, 1 )
             );
           }
           for( uint32 k = 0; k < 2 && j.source->hinge; ++k ) {
-            rows[count++] =
+            r.row[r.count++] =
               impact_row_of( w, j.a, j.b, impact_joint, none, j.turn[0][k], j.turn[1][k] );
           }
           const limit_rows limits = limit_rows_of( w, j, h );
           for( uint32 k = 0; k < limits.count; ++k ) {
-            rows[count++] = with_anchors( w, j, limits.row[k] );
+            r.row[r.count++] = with_anchors( w, j, limits.row[k] );
           }
         }
-        vec3 *velocity = scratch.push_array<vec3>( w.body_count );
-        vec3 *angular  = scratch.push_array<vec3>( w.body_count );
+        return r;
+      }
+
+      // Takes the speed that impacts take from the trees of joints, before the step: those with a
+      // contact or a limit that closes faster than impact_speed. Returns what the impacts pushed,
+      // for the contacts' reported impulses: point k of contact i is at manifold_point_room * i +
+      // k. Null when nothing hit.
+      //
+      // Takes 5 bytes per body, and where a tree is hit a row of 192 bytes for each line of its
+      // joints and two for each point of its contacts, 48 bytes per body and 32 per contact from
+      // scratch.
+      inline const fp64 *take_impacts(
+        world &w, col::slice<const uint32> touched, avbd_state &state, const joint_rows &js,
+        const moved_points &points, const avbd_tuning &t, fp64 h, mem::arena_ref scratch
+      ) {
+        const hit_trees trees = find_hit_trees( w, js, points, t, h, scratch );
+        if( !trees.any ) {
+          return nullptr;
+        }
+        const impact_rows rows     = impact_rows_of( w, js, points, trees, h, scratch );
+        vec3             *velocity = scratch.push_array<vec3>( w.body_count );
+        vec3             *angular  = scratch.push_array<vec3>( w.body_count );
         for( const uint32 i : touched ) {
           velocity[i] = w.bodies[i].velocity;
           angular[i]  = w.bodies[i].angular_velocity;
         }
         // back and forth, so that a push gets through a tree either way
         for( uint32 pass = 0; pass < t.impact_passes; ++pass ) {
-          for( uint32 i = 0; i < count; ++i ) {
-            solve_impact_row( w, rows, rows[pass % 2 == 0 ? i : count - 1 - i] );
+          for( uint32 i = 0; i < rows.count; ++i ) {
+            solve_impact_row( w, rows.row, rows.row[pass % 2 == 0 ? i : rows.count - 1 - i] );
           }
         }
         for( const uint32 i : touched ) {
@@ -282,9 +312,11 @@ namespace styx {
           const vec3 dw = w.bodies[i].angular_velocity - angular[i];
           change_past( state.bodies[i], dv, dw, h );
         }
-        fp64 *pushed = scratch.push_array_zeroed<fp64>( usize( cs.count ) * most );
-        for( uint32 i = 0; i < touching; i += 2 ) {
-          pushed[point[i]] = rows[i].impulse;
+        fp64 *pushed = scratch.push_array_zeroed<fp64>(
+          usize( w.contacts.count ) * geometric::manifold_point_room
+        );
+        for( uint32 i = 0; i < rows.touching; i += 2 ) {
+          pushed[rows.point[i]] = rows.row[i].impulse;
         }
         return pushed;
       }
