@@ -88,7 +88,8 @@ namespace styx {
         vec3        a[F::width], b[F::width], back[F::width];
         quat        q[F::width];
         mat3        m[F::width];
-        const vec3 *pa[F::width], *pb[F::width], *rows[3][F::width];
+        const vec3 *pa[F::width];
+        const mat3 *pm[F::width];
         const quat *pq[F::width];
         vec3       *out[F::width];
         F           s;
@@ -99,18 +100,14 @@ namespace styx {
           const vec3 c = random_vec3( rng );
           m[i] =
             mat3( vec3( a[i].x, c.x, c.y ), vec3( c.x, a[i].y, c.z ), vec3( c.y, c.z, a[i].z ) );
-          pa[i] = &a[i];
-          pb[i] = &b[i];
-          pq[i] = &q[i];
-          for( int k = 0; k < 3; ++k ) {
-            rows[k][i] = reinterpret_cast<const vec3 *>( &m[i] ) + k;
-          }
+          pa[i]  = &a[i];
+          pq[i]  = &q[i];
+          pm[i]  = &m[i];
           out[i] = &back[i];
           wide::set_lane( s, i, b[i].x );
         }
-        const wide::vec3x<F> x = wide::take_vec3<F>( pa ), y = wide::take_vec3<F>( pb );
-        const wide::vec3x<F> r0 = wide::take_vec3<F>( rows[0] ), r1 = wide::take_vec3<F>( rows[1] );
-        const wide::sym3x<F> sym{ r0.x, r0.y, r0.z, r1.y, r1.z, wide::take_vec3<F>( rows[2] ).z };
+        const wide::vec3x<F> x = wide::take_vec3<F>( pa ), y = wide::take_row<F>( b );
+        const wide::sym3x<F> sym   = wide::take_sym3<F>( pm );
         const F              along = wide::dot( x, y );
         for( uint32 which = 0; which < 9; ++which ) {
           wide::vec3x<F> got = x;

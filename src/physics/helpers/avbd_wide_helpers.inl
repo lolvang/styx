@@ -4,8 +4,8 @@
 #include <cstddef>
 
 #include "../../algo/algo.h"
-#include "../../batch/batch.h"
 #include "avbd_body_helpers.inl"
+#include "lanes_helpers.inl"
 
 // AVBD's bodies in lanes: bodies of one colour share no pair, so several are solved at once, one
 // per lane, each with its own sum, 6 x 6 system and move. The arithmetic is that of
@@ -743,25 +743,16 @@ namespace styx {
       template <class F>
       inline wide_end<F> take_end( const body *const *b, const vec3 *const *position ) {
         wide_end<F> out;
-        const vec3 *v[5][F::width];
         for( uint32 i = 0; i < F::width; ++i ) {
-          const vec3 *rows = reinterpret_cast<const vec3 *>( &b[i]->inverse_inertia );
-          v[0][i]          = &b[i]->velocity;
-          v[1][i]          = &b[i]->angular_velocity;
-          for( int k = 0; k < 3; ++k ) {
-            v[2 + k][i] = rows + k;
-          }
-          set_lane( out.inverse_mass, i, b[i]->inverse_mass );
           set_lane( out.asleep, i, b[i]->asleep ? 1.0 : 0.0 );
-          set_lane( out.friction, i, b[i]->friction );
-          set_lane( out.rolling, i, b[i]->rolling );
         }
         out.position     = take_vec3<F>( position );
-        out.velocity     = take_vec3<F>( v[0] );
-        out.angular      = take_vec3<F>( v[1] );
-        const vec3x<F> x = take_vec3<F>( v[2] ), y = take_vec3<F>( v[3] );
-        const vec3x<F> z = take_vec3<F>( v[4] );
-        out.inertia      = sym3x<F>{ x.x, x.y, x.z, y.y, y.z, z.z };
+        out.velocity     = take_field<F>( b, &body::velocity );
+        out.angular      = take_field<F>( b, &body::angular_velocity );
+        out.inverse_mass = take_field<F>( b, &body::inverse_mass );
+        out.friction     = take_field<F>( b, &body::friction );
+        out.rolling      = take_field<F>( b, &body::rolling );
+        out.inertia      = take_field<F>( b, &body::inverse_inertia );
         return out;
       }
 
@@ -860,7 +851,6 @@ namespace styx {
           offsetof( avbd_line, most ) == 6 * sizeof( fp64 ),
         "lines are read and written four numbers at a time"
       );
-      static_assert( sizeof( mat3::_r ) == 3 * sizeof( vec3 ), "its rows are read as vec3s" );
       static_assert(
         offsetof( avbd_friction_memory, rolling_penalty ) ==
           offsetof( avbd_friction_memory, penalty ) + 6 * sizeof( fp64 ),
@@ -946,31 +936,31 @@ namespace styx {
         centre_own   = centre_own * each;
         centre_other = centre_other * each;
         // the friction, from the last step's as world vectors
-        const vec3 *v[4][F::width];
-        const fp64 *held[2][F::width];
-        F           extra[2];
+        using friction = avbd_friction_memory;
+        const friction *last[F::width];
+        const fp64     *held[2][F::width];
+        F               extra[2];
         for( uint32 i = 0; i < F::width; ++i ) {
-          const avbd_friction_memory &m = from.memory[i]->friction;
-          v[0][i]                       = &m.slid;
-          v[1][i]                       = &m.lambda_t;
-          v[2][i]                       = &m.rolled;
-          v[3][i]                       = &m.lambda_r;
-          held[0][i]                    = &m.penalty[0][0];
-          held[1][i]                    = &m.rolling_penalty[0][0];
+          const friction &m = from.memory[i]->friction;
+          last[i]           = &m;
+          held[0][i]        = &m.penalty[0][0];
+          held[1][i]        = &m.rolling_penalty[0][0];
           set_lane( extra[0], i, m.penalty[1][1] );
           set_lane( extra[1], i, m.penalty[1][2] );
-          set_lane( p.twist.start, i, m.twisted * slid );
-          set_lane( p.twist.lambda, i, m.lambda_w * keep );
         }
+        p.twist.start  = take_field<F>( last, &friction::twisted ) * F( slid );
+        p.twist.lambda = take_field<F>( last, &friction::lambda_w ) * F( keep );
         F grip[4], roll[4]; // A's two and its twist, then B's first; A's two, then B's
         take4( held[0], grip[0], grip[1], grip[2], grip[3] );
         take4( held[1], roll[0], roll[1], roll[2], roll[3] );
         const F        side_a[3] = { grip[0], grip[1], grip[2] };
         const F        side_b[3] = { grip[3], extra[0], extra[1] };
-        const vec3x<F> slid_by = take_vec3<F>( v[0] ), dragged = take_vec3<F>( v[1] );
-        const vec3x<F> rolled_by = take_vec3<F>( v[2] ), rolled = take_vec3<F>( v[3] );
-        p.rolling         = higher( own.rolling, other.rolling );
-        const F keep_roll = only( above( p.rolling, zero ), F( keep ) ); // as set_contact's
+        const vec3x<F> slid_by   = take_field<F>( last, &friction::slid );
+        const vec3x<F> dragged   = take_field<F>( last, &friction::lambda_t );
+        const vec3x<F> rolled_by = take_field<F>( last, &friction::rolled );
+        const vec3x<F> rolled    = take_field<F>( last, &friction::lambda_r );
+        p.rolling                = higher( own.rolling, other.rolling );
+        const F keep_roll        = only( above( p.rolling, zero ), F( keep ) ); // as set_contact's
         for( int x = 0; x < 2; ++x ) {
           p.slide_own[x]   = cross( centre_own, p.tangent[x] );
           p.slide_other[x] = cross(
@@ -1049,8 +1039,9 @@ namespace styx {
         const uint32            count   = plan.bodies;
         const vec3             &none    = spares.none;
         alignas( 64 ) vec3      target[F::width];
-        const vec3             *v[5][F::width];
-        const vec3             *rows[3][F::width];
+        const vec3             *moved[F::width], *turned[F::width], *free_turn[F::width];
+        const vec3             *places[F::width];
+        const mat3             *inertia[F::width];
         const body             *bodies[F::width];
         const F                 weight( s.weight );
         g.count = plan.count;
@@ -1059,31 +1050,27 @@ namespace styx {
         for( uint32 i = 0; i < F::width; ++i ) {
           const bool   some = i < count;
           const uint32 at   = some ? ranks[i].body : 0;
-          const mat3  &m    = some ? s.inertia[at] : spares.unit;
           bodies[i]         = some ? &w.bodies[at] : &spares.still;
           g.index[i]        = at;
           g.moved_at[i]     = some ? &st.move[at].moved : &g.nowhere[0];
           g.turned_at[i]    = some ? &st.move[at].turned : &g.nowhere[1];
           target[i]         = some ? s.inertial[at] - st.position[at] : none;
-          v[0][i]           = &target[i];
-          v[1][i]           = some ? &st.move[at].moved : &none;
-          v[2][i]           = some ? &st.move[at].turned : &none;
-          v[3][i]           = some ? &st.position[at] : &none;
-          v[4][i]           = some ? &s.free_turn[at] : &none;
-          for( int k = 0; k < 3; ++k ) {
-            rows[k][i] = reinterpret_cast<const vec3 *>( &m ) + k;
-          }
+          moved[i]          = some ? &st.move[at].moved : &none;
+          turned[i]         = some ? &st.move[at].turned : &none;
+          free_turn[i]      = some ? &s.free_turn[at] : &none;
+          places[i]         = some ? &st.position[at] : &none;
+          inertia[i]        = some ? &s.inertia[at] : &spares.unit;
           set_lane( g.mass, i, some ? s.weight / bodies[i]->inverse_mass : 1 );
-          set_lane( g.bound, i, bodies[i]->bound );
         }
-        const vec3x<F> x = take_vec3<F>( rows[0] ) * weight, y = take_vec3<F>( rows[1] ) * weight;
-        const vec3x<F> z      = take_vec3<F>( rows[2] ) * weight;
-        g.inertia             = sym3x<F>{ x.x, x.y, x.z, y.y, y.z, z.z };
-        g.target              = take_vec3<F>( v[0] );
-        g.moved               = take_vec3<F>( v[1] );
-        g.turned              = take_vec3<F>( v[2] );
-        g.target_turn         = take_vec3<F>( v[4] );
-        const wide_end<F> own = take_end<F>( bodies, v[3] );
+        const sym3x<F> m      = take_sym3<F>( inertia );
+        g.inertia             = sym3x<F>{ m.xx * weight, m.xy * weight, m.xz * weight,
+                                          m.yy * weight, m.yz * weight, m.zz * weight };
+        g.bound               = take_field<F>( bodies, &body::bound );
+        g.target              = take_row<F>( target );
+        g.moved               = take_vec3<F>( moved );
+        g.turned              = take_vec3<F>( turned );
+        g.target_turn         = take_vec3<F>( free_turn );
+        const wide_end<F> own = take_end<F>( bodies, places );
         for( uint32 n = 0; n < g.count; ++n ) {
           wide_pair<F> &p = g.pairs[n];
           wide_taken<F> of;
@@ -1199,17 +1186,17 @@ namespace styx {
         }
         // how far it has slid, rolled and twisted (store_slip); the memory still has what it
         // started from
-        const vec3 *had[2][F::width];
-        F           twisted;
+        using friction = avbd_friction_memory;
+        friction *kept[F::width];
         nowhere.friction.slid = nowhere.friction.rolled = vec3( 0, 0, 0 );
         nowhere.friction.twisted                        = 0;
         for( uint32 i = 0; i < F::width; ++i ) {
-          had[0][i] = &at[i]->friction.slid;
-          had[1][i] = &at[i]->friction.rolled;
-          set_lane( twisted, i, at[i]->friction.twisted );
+          kept[i] = &at[i]->friction;
         }
-        const vec3x<F> slid = take_vec3<F>( had[0] ), rolled = take_vec3<F>( had[1] );
-        const vec3x<F> turned = m.turned - m.other;
+        const vec3x<F> slid    = take_field<F>( kept, &friction::slid );
+        const vec3x<F> rolled  = take_field<F>( kept, &friction::rolled );
+        const F        twisted = take_field<F>( kept, &friction::twisted );
+        const vec3x<F> turned  = m.turned - m.other;
         const F        below( below_bound );
         F              drag[2], roll[2];
         for( int x = 0; x < 2; ++x ) {
@@ -1226,28 +1213,20 @@ namespace styx {
         const mask     still = above( p.bound_w * below, size_of( p.twist.lambda ) );
         const vec3x<F> t0 = p.tangent[0] * sign, t1 = p.tangent[1] * sign;
         const F        twist = only( still, twisted + dot( p.normal, turned ) );
-        const vec3x<F> vectors[4] =
-          { mul_add( t0, f0, t1 * f1 ), mul_add( t0, r0, t1 * r1 ),
-            only( sticks, mul_add( t0, drag[0], t1 * drag[1] ) ),
-            only( grips, mul_add( t0, roll[0], t1 * roll[1] ) ) };
-        vec3 *v[4][F::width];
+        give_field( kept, &friction::lambda_t, mul_add( t0, f0, t1 * f1 ) );
+        give_field( kept, &friction::lambda_r, mul_add( t0, r0, t1 * r1 ) );
+        give_field( kept, &friction::slid, only( sticks, mul_add( t0, drag[0], t1 * drag[1] ) ) );
+        give_field( kept, &friction::rolled, only( grips, mul_add( t0, roll[0], t1 * roll[1] ) ) );
         fp64 *out[2][F::width];
         for( uint32 i = 0; i < F::width; ++i ) {
-          avbd_friction_memory &f = at[i]->friction;
-          v[0][i]                 = &f.lambda_t;
-          v[1][i]                 = &f.lambda_r;
-          v[2][i]                 = &f.slid;
-          v[3][i]                 = &f.rolled;
-          out[0][i]               = &f.penalty[0][0];
-          out[1][i]               = &f.rolling_penalty[0][0];
-          const bool b_own        = lane( p.side, i ) > 0.5;
-          f.lambda_w              = lane( p.twist.lambda, i );
-          f.twisted               = lane( twist, i );
-          f.penalty[1][1]         = lane( b_own ? p.drag[1].own : p.drag_rest[1].other, i );
-          f.penalty[1][2]         = lane( b_own ? p.twist.own : p.twist_rest.other, i );
-        }
-        for( int k = 0; k < 4; ++k ) {
-          give_vec3( v[k], vectors[k] );
+          friction  &f     = *kept[i];
+          const bool b_own = lane( p.side, i ) > 0.5;
+          out[0][i]        = &f.penalty[0][0];
+          out[1][i]        = &f.rolling_penalty[0][0];
+          f.lambda_w       = lane( p.twist.lambda, i );
+          f.twisted        = lane( twist, i );
+          f.penalty[1][1]  = lane( b_own ? p.drag[1].own : p.drag_rest[1].other, i );
+          f.penalty[1][2]  = lane( b_own ? p.twist.own : p.twist_rest.other, i );
         }
         give4(
           out[0], pick( is_b, p.drag_rest[0].other, p.drag[0].own ),

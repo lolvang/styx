@@ -22022,6 +22022,15 @@ namespace styx {
         give4( at, a.x, a.y, a.z, F( 0.0 ) );
       }
 
+      // F::width of them in a row.
+      template <class F> STYX_FORCE_INLINE vec3x<F> take_row( const vec3 *v ) {
+        const vec3 *at[F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          at[i] = v + i;
+        }
+        return take_vec3<F>( at );
+      }
+
       template <class F> struct quatx {
         F x, y, z, w;
       };
@@ -22063,6 +22072,19 @@ namespace styx {
           mul_add( m.xy, v.x, mul_add( m.yy, v.y, m.yz * v.z ) ),
           mul_add( m.xz, v.x, mul_add( m.yz, v.y, m.zz * v.z ) )
         };
+      }
+
+      static_assert( sizeof( mat3::_r ) == 3 * sizeof( vec3 ), "its rows are read as vec3s" );
+      template <class F> STYX_FORCE_INLINE sym3x<F> take_sym3( const mat3 *const *m ) {
+        const vec3 *rows[3][F::width];
+        for( uint32 i = 0; i < F::width; ++i ) {
+          for( int k = 0; k < 3; ++k ) {
+            rows[k][i] = reinterpret_cast<const vec3 *>( m[i] ) + k;
+          }
+        }
+        const vec3x<F> x = take_vec3<F>( rows[0] ), y = take_vec3<F>( rows[1] );
+        const vec3x<F> z = take_vec3<F>( rows[2] );
+        return sym3x<F>{ x.x, x.y, x.z, y.y, y.z, z.z };
       }
     } // namespace wide
   } // namespace batch

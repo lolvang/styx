@@ -1,9 +1,9 @@
 #pragma once
 
 #include "../../algo/algo.h"
-#include "../../batch/batch.h"
 #include "energy_helpers.inl"
 #include "hits_helpers.inl"
+#include "lanes_helpers.inl"
 #include "motion_helpers.inl"
 #include "soft_joints_helpers.inl"
 #include "threads_helpers.inl"
@@ -77,16 +77,9 @@ namespace styx {
 
       template <class F>
       STYX_FORCE_INLINE wide_velocities<F> take_velocities( const wide_contact<F> &r ) {
-        const vec3 *p[4][F::width];
-        for( uint32 i = 0; i < F::width; ++i ) {
-          const body &ba = *r.a[i], &bb = *r.b[i];
-          p[0][i] = &ba.velocity;
-          p[1][i] = &ba.angular_velocity;
-          p[2][i] = &bb.velocity;
-          p[3][i] = &bb.angular_velocity;
-        }
         return wide_velocities<F>{
-          take_vec3<F>( p[0] ), take_vec3<F>( p[1] ), take_vec3<F>( p[2] ), take_vec3<F>( p[3] )
+          take_field<F>( r.a, &body::velocity ), take_field<F>( r.a, &body::angular_velocity ),
+          take_field<F>( r.b, &body::velocity ), take_field<F>( r.b, &body::angular_velocity )
         };
       }
 
@@ -120,18 +113,6 @@ namespace styx {
         give_vec3( p[3], v.wb );
       }
 
-      template <class F> inline sym3x<F> take_inertia( const mat3 *const *m ) {
-        const vec3 *rows[3][F::width];
-        for( uint32 i = 0; i < F::width; ++i ) {
-          for( int k = 0; k < 3; ++k ) {
-            rows[k][i] = reinterpret_cast<const vec3 *>( m[i] ) + k;
-          }
-        }
-        const vec3x<F> x = take_vec3<F>( rows[0] ), y = take_vec3<F>( rows[1] );
-        const vec3x<F> z = take_vec3<F>( rows[2] );
-        return sym3x<F>{ x.x, x.y, x.z, y.y, y.z, z.z };
-      }
-
       // What a sleeping body would add to its contacts' inverse masses if it were awake; nothing
       // for the others.
       template <class F> struct wide_sleepers {
@@ -150,7 +131,7 @@ namespace styx {
           at[i]           = &inertia[i];
           set_lane( s.mass, i, one.asleep ? one.awake_inverse_mass : 0 );
         }
-        s.inertia = take_inertia<F>( at );
+        s.inertia = take_sym3<F>( at );
         return s;
       }
 
@@ -167,13 +148,9 @@ namespace styx {
       // The part of the rows that the bodies' inertias in the world decide: the spins that a unit
       // impulse gives, and the masses. A point that a lane doesn't have keeps a normal_mass of 0.
       template <class F> inline void weigh_rows( wide_contact<F> &r ) {
-        const F     zero( 0.0 );
-        const mat3 *inertia[2][F::width];
-        for( uint32 i = 0; i < F::width; ++i ) {
-          inertia[0][i] = &r.a[i]->inverse_inertia;
-          inertia[1][i] = &r.b[i]->inverse_inertia;
-        }
-        const sym3x<F> ia = take_inertia<F>( inertia[0] ), ib = take_inertia<F>( inertia[1] );
+        const F        zero( 0.0 );
+        const sym3x<F> ia  = take_field<F>( r.a, &body::inverse_inertia );
+        const sym3x<F> ib  = take_field<F>( r.b, &body::inverse_inertia );
         const F        sum = r.mass_a + r.mass_b;
         for( uint32 k = 0; k < r.count; ++k ) {
           wide_point<F> &q = r.p[k];
@@ -226,19 +203,14 @@ namespace styx {
         const world &w, wide_contact<F> &r, const softness &soft, const softness &static_soft,
         fp64 share
       ) {
-        const F     zero( 0.0 ), one( 1.0 );
-        const vec3  none( 0, 0, 0 );
-        const vec3 *at[2][F::width];
+        const F    zero( 0.0 ), one( 1.0 );
+        const vec3 none( 0, 0, 0 );
         r.sleeps = false;
         alignas( 64 ) vec3 normal[F::width], t1[F::width], t2[F::width], pushed[F::width];
         r.bounces = false;
         for( uint32 i = 0; i < F::width; ++i ) {
           const body &ba = *r.a[i], &bb = *r.b[i];
           r.sleeps = r.sleeps || ba.asleep || bb.asleep;
-          at[0][i] = &ba.position;
-          at[1][i] = &bb.position;
-          set_lane( r.mass_a, i, ba.inverse_mass );
-          set_lane( r.mass_b, i, bb.inverse_mass );
           if( r.source[i] == no_contact ) {
             normal[i] = t1[i] = t2[i] = pushed[i] = none;
             set_lane( r.friction, i, 0 );
@@ -266,18 +238,14 @@ namespace styx {
           set_lane( r.impulse_scale, i, s.impulse_scale );
           set_lane( r.twist_impulse, i, gave.twist * share );
         }
-        const vec3 *list[4][F::width];
-        for( uint32 i = 0; i < F::width; ++i ) {
-          list[0][i] = &normal[i];
-          list[1][i] = &t1[i];
-          list[2][i] = &t2[i];
-          list[3][i] = &pushed[i];
-        }
-        const vec3x<F> pa = take_vec3<F>( at[0] ), pb = take_vec3<F>( at[1] );
-        const vec3x<F> fi              = take_vec3<F>( list[3] );
-        r.normal                       = take_vec3<F>( list[0] );
-        r.t1                           = take_vec3<F>( list[1] );
-        r.t2                           = take_vec3<F>( list[2] );
+        r.mass_a                       = take_field<F>( r.a, &body::inverse_mass );
+        r.mass_b                       = take_field<F>( r.b, &body::inverse_mass );
+        r.normal                       = take_row<F>( normal );
+        r.t1                           = take_row<F>( t1 );
+        r.t2                           = take_row<F>( t2 );
+        const vec3x<F>           fi    = take_row<F>( pushed );
+        const vec3x<F>           pa    = take_field<F>( r.a, &body::position );
+        const vec3x<F>           pb    = take_field<F>( r.b, &body::position );
         const vec3x<F>           n     = r.normal;
         const wide_velocities<F> v     = take_velocities( r );
         const vec3x<F>           dv    = v.vb - v.va;
@@ -287,6 +255,7 @@ namespace styx {
         F                        weights = zero;
         for( uint32 k = 0; k < r.count; ++k ) {
           wide_point<F> &q = r.p[k];
+          const vec3    *on_a[F::width], *on_b[F::width];
           F              distance, there;
           for( uint32 i = 0; i < F::width; ++i ) {
             const uint32 at_c = r.source[i];
@@ -294,16 +263,16 @@ namespace styx {
             const geometric::manifold_point *p =
               has ? &w.contacts.manifolds[at_c].points[k] : nullptr;
             // a lane without this point reads its body's position, an anchor of 0
-            list[0][i] = has ? &p->point_a : at[0][i];
-            list[1][i] = has ? &p->point_b : at[0][i];
+            on_a[i] = has ? &p->point_a : &r.a[i]->position;
+            on_b[i] = has ? &p->point_b : &r.a[i]->position;
             set_lane( distance, i, has ? p->distance : 0 );
             set_lane( there, i, has ? 1 : 0 );
             set_lane( q.normal_impulse, i, has ? w.contacts.impulses[at_c].normal[k] * share : 0 );
           }
           // at mid-gap, on each body: one place, unless the pair has yet to meet
           const vec3x<F> half = n * ( distance * F( 0.5 ) );
-          q.anchor_a          = take_vec3<F>( list[0] ) - half - pa;
-          q.anchor_b          = take_vec3<F>( list[1] ) + half - pb;
+          q.anchor_a          = take_vec3<F>( on_a ) - half - pa;
+          q.anchor_b          = take_vec3<F>( on_b ) + half - pb;
           q.base_separation   = distance - dot( q.anchor_b - q.anchor_a, n );
           q.turn_a            = cross( q.anchor_a, n );
           q.turn_b            = cross( q.anchor_b, n );
@@ -349,10 +318,9 @@ namespace styx {
           for( uint32 i = 0; i < F::width; ++i ) {
             const bool has = r.source[i] != no_contact;
             pushed[i]      = has ? w.contacts.impulses[r.source[i]].rolling * -share : none;
-            list[3][i]     = &pushed[i];
             set_lane( roll.share, i, std::fmax( r.a[i]->rolling, r.b[i]->rolling ) );
           }
-          const vec3x<F> turn = take_vec3<F>( list[3] );
+          const vec3x<F> turn = take_row<F>( pushed );
           for( int i = 0; i < 2; ++i ) {
             roll.impulse[i] = dot( turn, t[i] );
           }
