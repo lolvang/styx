@@ -2596,16 +2596,11 @@ namespace styx {
         return s;
       }
 
-      // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
-      // `initial` committed, at `address` if it isn't null (see place_at). Bad sizes or an OS
-      // refusal go through STYX_MEM_FAIL, then abort; unless `must` is false, when an OS
-      // refusal returns an empty state instead (data null), for try_place.
-      inline arena_state make_growing(
-        usize initial, usize step, usize cap, usize align, const char *kind,
-        void *address = nullptr, bool must = true
-      ) {
-        char msg[192];
+      // Goes through STYX_MEM_FAIL, then abort, unless an arena can grow from `initial` to `cap`
+      // bytes by `step`.
+      inline void check_growing_sizes( usize initial, usize step, usize cap, const char *kind ) {
         if( initial > cap || ( step == 0 && initial < cap ) ) {
+          char msg[192];
           std::snprintf(
             msg, sizeof msg,
             "styx: %s: bad sizes: initial %zu, step %zu, cap %zu (need initial <= cap, and step "
@@ -2614,15 +2609,47 @@ namespace styx {
           );
           fail( msg );
         }
+      }
+
+      // How much of a growing arena is usable from the start: `initial` in whole pages, or all of
+      // `cap` if that is less (the last page is then committed whole, but ends at cap).
+      inline usize first_commit( usize initial, usize cap ) {
+        const usize first = round_up( initial, os::info().page_size );
+        return first > cap ? cap : first;
+      }
+
+      // The state of a growing arena over the `reserved` bytes at `data`, of which the first
+      // `first` are committed.
+      inline arena_state growing_state(
+        char *data, usize first, usize step, usize cap, usize reserved
+      ) {
+        poison_new( data, first );
+        arena_state s = empty_state();
+        s.data        = data;
+        s.end         = first;
+        s.cap         = cap;
+        s.step        = step > SIZE_MAX / 2 ? reserved : round_up( step, os::info().page_size );
+        s.initial     = first;
+        s.reserved    = reserved;
+        s.data_align  = address_align( data );
+        return s;
+      }
+
+      // The state of a growing arena, its data aligned to `align`: `cap` bytes reserved,
+      // `initial` committed, at `address` if it isn't null (see place_at). Bad sizes or an OS
+      // refusal go through STYX_MEM_FAIL, then abort; unless `must` is false, when an OS
+      // refusal returns an empty state instead (data null), for try_place.
+      inline arena_state make_growing(
+        usize initial, usize step, usize cap, usize align, const char *kind,
+        void *address = nullptr, bool must = true
+      ) {
+        check_growing_sizes( initial, step, cap, kind );
         if( cap == 0 ) {
           return empty_state();
         }
-        const usize page  = os::info().page_size;
-        const usize body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
-        usize       first = round_up( initial, page );
-        if( first > cap ) {
-          first = cap; // the whole reserve: commit it all, end == cap
-        }
+        const usize           page  = os::info().page_size;
+        const usize           body  = cap > SIZE_MAX / 2 ? cap : round_up( cap, page );
+        const usize           first = first_commit( initial, cap );
         const aligned_reserve space = reserve_aligned( body, align, address );
         char                 *data  = space.data;
         if( data != nullptr && first != 0 && !os::commit( data, round_up( first, page ) ) ) {
@@ -2633,6 +2660,7 @@ namespace styx {
           if( !must ) {
             return empty_state();
           }
+          char msg[192];
           if( address != nullptr ) {
             std::snprintf(
               msg, sizeof msg, "styx: %s: the OS refused %zu bytes (%zu reserved) at %p", kind,
@@ -2646,17 +2674,9 @@ namespace styx {
           }
           fail( msg );
         }
-        const usize grow_by = step > SIZE_MAX / 2 ? body : round_up( step, page );
-        poison_new( data, first );
-        arena_state s = empty_state();
-        s.data        = data;
-        s.end         = first;
-        s.cap         = cap;
-        s.step        = grow_by;
-        s.initial     = first;
-        s.reserved    = space.reserved;
+        arena_state s = growing_state( data, first, step, cap, body );
+        s.reserved    = space.reserved; // with what the alignment took, before and after
         s.lead        = space.lead;
-        s.data_align  = address_align( data );
         return s;
       }
     } // namespace helpers
@@ -4647,14 +4667,9 @@ namespace styx {
 
     inline arena_ref region::add_arena( usize initial, usize step, usize cap ) {
       char msg[192];
-      if( initial > cap || ( step == 0 && initial < cap ) || cap == 0 ) {
-        std::snprintf(
-          msg, sizeof msg,
-          "styx: region: bad sizes: initial %zu, step %zu, cap %zu (need 0 < cap, initial <= "
-          "cap, and step > 0 when initial < cap)",
-          initial, step, cap
-        );
-        helpers::fail( msg );
+      helpers::check_growing_sizes( initial, step, cap, "region" );
+      if( cap == 0 ) {
+        helpers::fail( "styx: region: an arena needs a cap above 0" );
       }
       if( h_ == nullptr || h_->arena_count == h_->arena_capacity || cap > space_left() ) {
         std::snprintf(
@@ -4667,11 +4682,8 @@ namespace styx {
       }
       const usize page  = os::info().page_size;
       const usize slice = helpers::round_up( cap, page );
-      usize       first = helpers::round_up( initial, page );
-      if( first > cap ) {
-        first = cap; // the whole slice: commit it all, end == cap
-      }
-      char *data = h_->base + h_->used;
+      const usize first = helpers::first_commit( initial, cap );
+      char       *data  = h_->base + h_->used;
       if( first != 0 && !os::commit( data, helpers::round_up( first, page ) ) ) {
         std::snprintf(
           msg, sizeof msg, "styx: region: the OS refused to commit %zu bytes",
@@ -4679,16 +4691,9 @@ namespace styx {
         );
         helpers::fail( msg );
       }
-      helpers::poison_new( data, first );
+      // The slice is the grow limit; the region, not the arena, releases it.
       arena_state &s = states()[h_->arena_count];
-      s              = helpers::empty_state();
-      s.data         = data;
-      s.end          = first;
-      s.cap          = cap;
-      s.step         = step > SIZE_MAX / 2 ? slice : helpers::round_up( step, page );
-      s.initial      = first;
-      s.reserved     = slice; // the grow limit; the region, not the arena, releases it
-      s.data_align   = helpers::address_align( data );
+      s              = helpers::growing_state( data, first, step, cap, slice );
       h_->used += slice;
       h_->arena_count += 1;
       helpers::tracker_list::link( s, tracker_ );

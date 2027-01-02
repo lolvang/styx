@@ -124,14 +124,9 @@ namespace styx {
 
     inline arena_ref region::add_arena( usize initial, usize step, usize cap ) {
       char msg[192];
-      if( initial > cap || ( step == 0 && initial < cap ) || cap == 0 ) {
-        std::snprintf(
-          msg, sizeof msg,
-          "styx: region: bad sizes: initial %zu, step %zu, cap %zu (need 0 < cap, initial <= "
-          "cap, and step > 0 when initial < cap)",
-          initial, step, cap
-        );
-        helpers::fail( msg );
+      helpers::check_growing_sizes( initial, step, cap, "region" );
+      if( cap == 0 ) {
+        helpers::fail( "styx: region: an arena needs a cap above 0" );
       }
       if( h_ == nullptr || h_->arena_count == h_->arena_capacity || cap > space_left() ) {
         std::snprintf(
@@ -144,11 +139,8 @@ namespace styx {
       }
       const usize page  = os::info().page_size;
       const usize slice = helpers::round_up( cap, page );
-      usize       first = helpers::round_up( initial, page );
-      if( first > cap ) {
-        first = cap; // the whole slice: commit it all, end == cap
-      }
-      char *data = h_->base + h_->used;
+      const usize first = helpers::first_commit( initial, cap );
+      char       *data  = h_->base + h_->used;
       if( first != 0 && !os::commit( data, helpers::round_up( first, page ) ) ) {
         std::snprintf(
           msg, sizeof msg, "styx: region: the OS refused to commit %zu bytes",
@@ -156,16 +148,9 @@ namespace styx {
         );
         helpers::fail( msg );
       }
-      helpers::poison_new( data, first );
+      // The slice is the grow limit; the region, not the arena, releases it.
       arena_state &s = states()[h_->arena_count];
-      s              = helpers::empty_state();
-      s.data         = data;
-      s.end          = first;
-      s.cap          = cap;
-      s.step         = step > SIZE_MAX / 2 ? slice : helpers::round_up( step, page );
-      s.initial      = first;
-      s.reserved     = slice; // the grow limit; the region, not the arena, releases it
-      s.data_align   = helpers::address_align( data );
+      s              = helpers::growing_state( data, first, step, cap, slice );
       h_->used += slice;
       h_->arena_count += 1;
       helpers::tracker_list::link( s, tracker_ );
