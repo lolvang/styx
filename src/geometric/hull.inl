@@ -89,7 +89,8 @@ namespace styx {
         if( options.merge_angle <= 0 ) {
           return h;
         }
-        const fp64 distance = options.merge_distance * hull_form_half_diagonal( h );
+        const fp64 distance =
+          options.merge_distance * hull_half_diagonal( h.x, h.y, h.z, h.vertex_count );
         return hull_form_merge( h, options.merge_angle, distance, scratch );
       }
       inline hull_form hull_merged(
@@ -333,15 +334,9 @@ namespace styx {
         nz[f]        = m.z;
       }
       for( uint32 f = 0; f < h.face_count; ++f ) {
-        // the corners' largest distance along the normal, as the double builds' planes
-        const vec3 m( nx[f], ny[f], nz[f] );
-        fp64       o = -DBL_MAX;
-        for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
-          const uint32 v = h.face_vertices[k];
-          const fp64   d = dot( m, vec3( x[v], y[v], z[v] ) );
-          o              = d > o ? d : o;
-        }
-        offsets[f] = o;
+        const uint32 first = h.face_first[f], count = h.face_first[f + 1] - first;
+        const vec3   m( nx[f], ny[f], nz[f] );
+        offsets[f] = helpers::hull_face_offset( x, y, z, h.face_vertices + first, count, m );
       }
       const uint32 corners = h.face_first[h.face_count];
       r->x                 = x;

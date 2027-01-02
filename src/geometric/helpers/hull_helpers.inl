@@ -127,6 +127,12 @@ namespace styx {
           return dot( faces[f].normal, p ) - faces[f].offset;
         }
 
+        // Whether the face is there still: its slot holds another once it dies.
+        bool is_live( const fm_born &b ) const {
+          const fm_face &f = faces[b.face];
+          return f.born == b.born && f.alive;
+        }
+
         uint32 add_face( uint32 a, uint32 b, uint32 c ) {
           const vec3 n      = cross( points[b] - points[a], points[c] - points[a] );
           const fp64 l      = len( n );
@@ -921,6 +927,30 @@ namespace styx {
         return c;
       }
 
+      // The offset of a face's plane: its corners' largest distance along the normal, so that none
+      // lies above it. `corners`: indices into x, y and z.
+      STYX_FORCE_INLINE fp64 hull_face_offset(
+        const fp64 *x, const fp64 *y, const fp64 *z, const uint32 *corners, uint32 count,
+        const vec3 &normal
+      ) {
+        fp64 offset = -DBL_MAX;
+        for( uint32 k = 0; k < count; ++k ) {
+          const uint32 v = corners[k];
+          const fp64   d = dot( normal, vec3( x[v], y[v], z[v] ) );
+          offset         = d > offset ? d : offset;
+        }
+        return offset;
+      }
+
+      inline fp64 *hull_form_offsets( const hull_form &h, mem::arena_ref out ) {
+        fp64 *offsets = out.push_array<fp64>( h.face_count );
+        for( uint32 f = 0; f < h.face_count; ++f ) {
+          const uint32 first = h.face_first[f], count = h.face_first[f + 1] - first;
+          offsets[f] = hull_face_offset( h.x, h.y, h.z, h.corners + first, count, h.normals[f] );
+        }
+        return offsets;
+      }
+
       // The full hull (convex_hull) from the form: its face lists, the planes through the
       // vertices (the corners' largest distance along the normal), the neighbours in face order.
       inline const convex_hull *hull_form_full(
@@ -934,16 +964,8 @@ namespace styx {
         mem::copy( ffirst, h.face_first, sizeof( uint32 ) * ( nf + 1 ) );
         mem::copy( fverts, h.corners, sizeof( uint32 ) * h.face_first[nf] );
         const hull_neighbours nb      = hull_form_neighbours( h, false, out, scratch );
-        fp64                 *offsets = out.push_array<fp64>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          fp64 o = -DBL_MAX;
-          for( uint32 k = ffirst[f]; k < ffirst[f + 1]; ++k ) {
-            uint32 v = fverts[k];
-            fp64   d = dot( c.normals[f], vec3( c.x[v], c.y[v], c.z[v] ) );
-            o        = d > o ? d : o;
-          }
-          offsets[f] = o;
-        }
+        const fp64           *offsets = hull_form_offsets( h, out );
+
         convex_hull *r       = out.push<convex_hull>();
         r->x                 = c.x;
         r->y                 = c.y;
@@ -1856,18 +1878,21 @@ namespace styx {
         return r;
       }
 
-      // half the bounding box diagonal of the form's vertices, the merge distance's unit
-      inline fp64 hull_form_half_diagonal( const hull_form &h ) {
-        if( h.vertex_count == 0 ) {
+      // Half the vertices' bounding box diagonal: what the merge distance and a thin face's width
+      // are in.
+      inline fp64 hull_half_diagonal(
+        const fp64 *x, const fp64 *y, const fp64 *z, uint32 vertex_count
+      ) {
+        if( vertex_count == 0 ) {
           return 0;
         }
-        vec3 lo = hull_form_vertex( h, 0 ), hi = lo;
-        for( uint32 v = 1; v < h.vertex_count; ++v ) {
-          const vec3 p = hull_form_vertex( h, v );
-          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
-          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
+        vec3 low( x[0], y[0], z[0] ), high = low;
+        for( uint32 v = 1; v < vertex_count; ++v ) {
+          const vec3 p( x[v], y[v], z[v] );
+          low  = emin( p, low );
+          high = emax( p, high );
         }
-        return 0.5 * len( hi - lo );
+        return 0.5 * len( high - low );
       }
 
       // The polygon hull's parts in out: the vertices, the face lists and
@@ -1880,22 +1905,6 @@ namespace styx {
         uint32 *face_vertices;
         fp64   *offsets;
       };
-
-      // The faces' plane offsets, each the corners' largest distance along the normal.
-      inline fp64 *hull_form_offsets( const hull_form &h, mem::arena_ref out ) {
-        const uint32 nf      = h.face_count;
-        fp64        *offsets = out.push_array<fp64>( nf );
-        for( uint32 f = 0; f < nf; ++f ) {
-          fp64 o = -DBL_MAX;
-          for( uint32 k = h.face_first[f]; k < h.face_first[f + 1]; ++k ) {
-            const uint32 v = h.corners[k];
-            const fp64   d = dot( h.normals[f], vec3( h.x[v], h.y[v], h.z[v] ) );
-            o              = d > o ? d : o;
-          }
-          offsets[f] = o;
-        }
-        return offsets;
-      }
 
       // The normals in separate x, y and z arrays, padded to a multiple of 4 with face 0.
       struct hull_normal_arrays {
@@ -2066,13 +2075,7 @@ namespace styx {
         if( h.dimension != 3 || h.vertex_count == 0 ) {
           return r;
         }
-        vec3 lo( h.x[0], h.y[0], h.z[0] ), hi = lo;
-        for( uint32 v = 1; v < h.vertex_count; ++v ) {
-          const vec3 p( h.x[v], h.y[v], h.z[v] );
-          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
-          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
-        }
-        const fp64 unit = 0.5 * len( hi - lo );
+        const fp64 unit = hull_half_diagonal( h.x, h.y, h.z, h.vertex_count );
         if( unit == 0 ) {
           return r;
         }
@@ -2483,6 +2486,30 @@ namespace styx {
         return qh_box_of( p, batch::direction_extremes( p, n, 3 ) );
       }
 
+      // The rounding that the builds allow for: 3 eps of the largest | x | + | y | + | z |.
+      inline fp64 qh_rounding( const qh_box &box ) {
+        return 3 * ( box.most.x + box.most.y + box.most.z ) * DBL_EPSILON;
+      }
+
+      // The two of a list's points furthest apart, the first pair on a tie, and the square of
+      // their distance: 0, and the first point twice, when all are one point.
+      struct qh_pair {
+        uint32 a, b;
+        fp64   sqr;
+      };
+      inline qh_pair qh_furthest_apart( const vec3 *p, const uint32 *list, uint32 count ) {
+        qh_pair r = { list[0], list[0], 0 };
+        for( uint32 a = 0; a < count; ++a ) {
+          for( uint32 b = a + 1; b < count; ++b ) {
+            const fp64 d = len_sqr( p[list[b]] - p[list[a]] );
+            if( d > r.sqr ) {
+              r = { list[a], list[b], d };
+            }
+          }
+        }
+        return r;
+      }
+
       // What the filter and the build start from: the points' box, and when `count` isn't 0 the
       // distinct points furthest in the 2 * qh_pairs directions of batch::direction_of_pair
       // (hull vertices, the first on a tie) and a first tetrahedron of them. Found once: the
@@ -2519,19 +2546,13 @@ namespace styx {
             r.point[r.count++] = at;
           }
         }
-        r.corner[0] = r.corner[1] = r.corner[2] = r.corner[3] = r.point[0];
-        r.apart_sqr = r.off_line = r.off_plane = 0;
-        r.normal                               = vec3( 0, 0, 0 );
-        for( uint32 a = 0; a < r.count; ++a ) {
-          for( uint32 b = a + 1; b < r.count; ++b ) {
-            const fp64 d = len_sqr( p[r.point[b]] - p[r.point[a]] );
-            if( d > r.apart_sqr ) {
-              r.apart_sqr = d;
-              r.corner[0] = r.point[a];
-              r.corner[1] = r.point[b];
-            }
-          }
-        }
+        const qh_pair apart = qh_furthest_apart( p, r.point, r.count );
+        r.corner[0]         = apart.a;
+        r.corner[1]         = apart.b;
+        r.corner[2] = r.corner[3] = r.point[0];
+        r.apart_sqr               = apart.sqr;
+        r.off_line = r.off_plane = 0;
+        r.normal                 = vec3( 0, 0, 0 );
         if( !( r.apart_sqr > 0 ) ) {
           return r;
         }
@@ -2559,6 +2580,16 @@ namespace styx {
           }
         }
         return r;
+      }
+
+      // For each side of the box, the point furthest from the box's middle among those within
+      // `in` of the side.
+      inline batch::side_points qh_side_corners(
+        const vec3 *p, usize n, const qh_box &box, const vec3 &in
+      ) {
+        const vec3 low = box.low + in, high = box.high - in;
+        const fp64 bound[6] = { low.x, high.x, low.y, high.y, low.z, high.z };
+        return batch::furthest_at_sides( p, n, ( box.low + box.high ) * 0.5, bound, box.at );
       }
 
       // The full scan's first triangle, and each point's distance from its first two corners'
@@ -2603,44 +2634,25 @@ namespace styx {
       // best counts as a tie, and of the ties the one furthest from the bounding box's middle
       // is taken: on a side, its corner. For the third and fourth corners, only points at least
       // half as far out as the best tie, so that a thin input still gets a sound tetrahedron.
-      // `axis`: the six axis extremes, smallest and largest x, y, z. The scan's distances are
-      // reused while the corners they were measured from stay, and overwritten otherwise.
+      // The scan's distances are reused while the corners they were measured from stay, and
+      // overwritten otherwise.
       inline qh_start qh_lean_start(
-        const vec3 *points, usize n, const uint32 *axis, const vec3 &range, fp64 snap,
-        fp64 eps, fp64 size, const qh_scan &scan
+        const vec3 *points, usize n, const qh_box &box, fp64 snap, fp64 eps, fp64 size,
+        const qh_scan &scan
       ) {
         qh_start   r = { { 0, 0, 0, 0 }, vec3( 0, 0, 0 ), false };
-        const vec3 mid =
-          vec3(
-            points[axis[0]].x + points[axis[1]].x, points[axis[2]].y + points[axis[3]].y,
-            points[axis[4]].z + points[axis[5]].z
-          ) *
-          0.5;
-        const fp64 sx = fmin( snap, 0.25 * range.x ), sy = fmin( snap, 0.25 * range.y );
-        const fp64 sz       = fmin( snap, 0.25 * range.z );
-        const fp64 bound[6] = { points[axis[0]].x + sx, points[axis[1]].x - sx,
-                                points[axis[2]].y + sy, points[axis[3]].y - sy,
-                                points[axis[4]].z + sz, points[axis[5]].z - sz };
-        const batch::side_points at = batch::furthest_at_sides( points, n, mid, bound, axis );
-        const uint32 *const      ext = at.index;
-        uint32 i0 = ext[0], i1 = ext[0];
-        fp64   best = -1;
-        for( uint32 a = 0; a < 6; ++a ) {
-          for( uint32 b = a + 1; b < 6; ++b ) {
-            const vec3 e = points[ext[b]] - points[ext[a]];
-            if( dot( e, e ) > best ) {
-              best = dot( e, e );
-              i0   = ext[a];
-              i1   = ext[b];
-            }
-          }
-        }
-        if( best <= eps * eps ) {
+        const vec3 mid = ( box.low + box.high ) * 0.5, range = box.high - box.low;
+        // no further in than a quarter of the box
+        const vec3 in = emin( vec3( snap, snap, snap ), range * 0.25 );
+        const batch::side_points at    = qh_side_corners( points, n, box, in );
+        const qh_pair            apart = qh_furthest_apart( points, at.index, 6 );
+        const uint32             i0 = apart.a, i1 = apart.b;
+        if( apart.sqr <= eps * eps ) {
           return r;
         }
         const bool same_line = i0 == scan.i[0] && i1 == scan.i[1];
         const vec3 u         = norm( points[i1] - points[i0] );
-        best =
+        fp64       best =
           same_line ? scan.line_top :
                       batch::furthest_from_line( points, n, points[i0], u, scan.line ).distance;
         const batch::furthest_point third = batch::furthest_from_point(
@@ -2679,35 +2691,22 @@ namespace styx {
         // they save. They would go in ahead of a count budget, so it builds without them.
         const bool broad =
           prune && n >= broad_points && limits.vertex_limit == 0 && limits.face_limit == 0;
-        const qh_box &box   = spread.box;
-        const vec3    range = box.high - box.low;
-        const fp64 most = box.most.x + box.most.y + box.most.z;
-        const fp64 eps  = 3 * most * DBL_EPSILON * limits.margin;
-        const fp64 size = 0.5 * len( range ); // half the bounding box's diagonal
+        const qh_box &box  = spread.box;
+        const fp64    eps  = qh_rounding( box ) * limits.margin;
+        const fp64    size = 0.5 * len( box.high - box.low ); // half the bounding box's diagonal
 
         // The first simplex: the two furthest apart of the extremes (of the six along the axes
         // below the broad phase), the point furthest from their line, the point furthest from
         // their plane, among the extremes first. Each smaller than eps among all the points
         // means they are a point, a segment or flat.
-        uint32 i0 = box.at[0], i1 = box.at[0];
-        fp64   best = -1;
+        qh_pair apart;
         if( broad ) {
-          i0   = spread.corner[0];
-          i1   = spread.corner[1];
-          best = spread.apart_sqr;
+          apart = { spread.corner[0], spread.corner[1], spread.apart_sqr };
         } else {
-          for( uint32 a = 0; a < 6; ++a ) {
-            for( uint32 b = a + 1; b < 6; ++b ) {
-              const fp64 d = len_sqr( points[box.at[b]] - points[box.at[a]] );
-              if( d > best ) {
-                best = d;
-                i0   = box.at[a];
-                i1   = box.at[b];
-              }
-            }
-          }
+          apart = qh_furthest_apart( points, box.at, 6 );
         }
-        if( best <= eps * eps ) {
+        const uint32 i0 = apart.a, i1 = apart.b;
+        if( apart.sqr <= eps * eps ) {
           uint32 one = 0;
           return {
             qh_form( points, n, qh_polys( scratch, 0, 0 ), &one, 1, 0, 0, points[0], scratch )
@@ -2739,8 +2738,8 @@ namespace styx {
         vec3   u  = norm( points[i1] - points[i0] );
         const batch::furthest_point third =
           batch::furthest_from_line( points, n, points[i0], u, scan.line );
-        const uint32 i2 = third.index;
-        best            = third.distance;
+        const uint32 i2   = third.index;
+        fp64         best = third.distance;
         if( best <= eps ) {
           scratch.pop( scratch.pos() - mark );
           // A segment: its ends are the extremes along the line.
@@ -2775,7 +2774,7 @@ namespace styx {
           scan.line_top  = high;
           scan.plane_top = best;
           const qh_start st =
-            qh_lean_start( points, n, box.at, range, limits.tolerance * size, eps, size, scan );
+            qh_lean_start( points, n, box, limits.tolerance * size, eps, size, scan );
           scratch.pop( scratch.pos() - mark );
           if( st.ok ) {
             return quickhull_solid(
@@ -2899,8 +2898,7 @@ namespace styx {
           for( uint32 a = 0; a < candidates; ++a ) {
             // Only the new faces are looked at. One whose face died and that no new face sees
             // is left out here; if it lies outside, the steps below add it like any point.
-            const fm_face &cf = m.faces[cand_face[a].face];
-            if( cf.born != cand_face[a].born || !cf.alive ) {
+            if( !m.is_live( cand_face[a] ) ) {
               cand_dist[a] = -DBL_MAX;
             }
             {
@@ -2917,24 +2915,59 @@ namespace styx {
         return added;
       }
 
+      // The live faces' slots, in creation order, into `slots`. Returns how many.
+      inline uint32 qh_list_live( const fm_mesh &m, const qh_order &order, uint32 *slots ) {
+        uint32 count = 0;
+        for( usize k = 0; k < order.count; ++k ) {
+          if( m.is_live( order[k] ) ) {
+            slots[count++] = order[k].face;
+          }
+        }
+        return count;
+      }
+
       // The first hand-out: each point to the polytope's face it lies furthest above, if any
       // (the points already in it skipped).
       STYX_FORCE_INLINE void qh_first_handout(
         fm_mesh &m, const vec3 *points, usize n, const qh_added &added, bool inside_mostly,
         const qh_order &order, qh_work &work, qh_ring &ring, mem::arena_ref scratch
       ) {
-        uint32 nf0 = 0;
         qh_make_room( work, uint32( order.count ), uint32( n ), scratch );
-        for( usize k = 0; k < order.count; ++k ) {
-          const fm_born fb = order[k];
-          if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
-            work.faces[nf0++] = fb.face;
-          }
-        }
+        const uint32 nf0 = qh_list_live( m, order, work.faces );
         qh_distribute(
           m, nf0, nullptr, points, added.point, added.count, uint32( n ), inside_mostly, work, ring,
           0, uint32( order.count ), scratch
         );
+      }
+
+      // A step of the expansion, once the eye's horizon is found: the faces that see it give way to
+      // the cone from the horizon to the eye, which goes into `order` and work.faces. Their points
+      // apart from the eye, which need new faces, go into `taken`; returns how many. They are
+      // copied together first: handed on straight from their blocks, many of them short, the build
+      // took up to 13% longer (Zen 5, 2027-01-01). Not inlined: that made MSVC's builds up to 3%
+      // slower.
+      STYX_NOINLINE uint32 qh_replace_seen(
+        fm_mesh &m, uint32 eye, qh_order &order, qh_work &work, qh_point *taken,
+        mem::arena_ref scratch
+      ) {
+        uint32 nt = 0;
+        for( usize v = 0; v < m.visible.count; ++v ) {
+          fm_face &vf = m.faces[m.visible[v]];
+          for( uint32 j = 0; j < vf.bucket_count; ++j ) {
+            taken[nt] = vf.bucket[j];
+            nt += vf.bucket[j].index != eye ? 1 : 0;
+          }
+          vf.bucket       = nullptr;
+          vf.bucket_count = 0;
+        }
+        m.add_cone( eye );
+        const uint32 nc = uint32( m.cone.count );
+        qh_make_room( work, nc, nt, scratch );
+        for( uint32 c = 0; c < nc; ++c ) {
+          work.faces[c] = m.cone[c];
+          order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
+        }
+        return nt;
       }
 
       // The expansion: each face with points, in creation order, gives a step: its furthest
@@ -2950,7 +2983,7 @@ namespace styx {
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born  fb = order[k];
           const fm_face &ff = m.faces[fb.face];
-          if( ff.born != fb.born || !ff.alive || ff.bucket_count == 0 ) {
+          if( !m.is_live( fb ) || ff.bucket_count == 0 ) {
             continue;
           }
           const uint32 eye = ff.eye;
@@ -2958,27 +2991,8 @@ namespace styx {
             return;
           }
 
-          // The seen faces' points, apart from the eye, need new faces. They are copied together
-          // first: handed on straight from their blocks, many of them short, the build took up to
-          // 13% longer (Zen 5, 2027-01-01).
-          uint32 nt = 0;
-          for( usize v = 0; v < m.visible.count; ++v ) {
-            fm_face &vf = m.faces[m.visible[v]];
-            for( uint32 j = 0; j < vf.bucket_count; ++j ) {
-              taken[nt] = vf.bucket[j];
-              nt += vf.bucket[j].index != eye ? 1 : 0;
-            }
-            vf.bucket       = nullptr;
-            vf.bucket_count = 0;
-          }
-
-          m.add_cone( eye );
+          const uint32 nt = qh_replace_seen( m, eye, order, work, taken, scratch );
           const uint32 nc = uint32( m.cone.count );
-          qh_make_room( work, nc, nt, scratch );
-          for( uint32 c = 0; c < nc; ++c ) {
-            work.faces[c] = m.cone[c];
-            order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
-          }
           // Face k's points are in taken, so the expansion has passed every face up to k.
           qh_distribute(
             m, nc, taken, points, nullptr, 0, nt, false, work, ring, k + 1, uint32( order.count ),
@@ -3023,7 +3037,7 @@ namespace styx {
         col::heap<qh_waiting, qh_furthest, waiting> heap{ waiting( scratch ) };
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
-          if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
+          if( m.is_live( fb ) ) {
             ++faces;
             qh_wait( m, fb.face, heap );
           }
@@ -3039,7 +3053,7 @@ namespace styx {
         while( heap.count() > 0 ) {
           const qh_waiting w  = heap.pop();
           const fm_face   &ff = m.faces[w.face];
-          if( ff.born != w.born || !ff.alive || ff.bucket_count == 0 ) {
+          if( !m.is_live( fm_born{ w.face, w.born } ) || ff.bucket_count == 0 ) {
             continue;
           }
           const uint32 eye = ff.eye;
@@ -3053,24 +3067,9 @@ namespace styx {
           ) {
             return true;
           }
-          faces     = next;
-          uint32 nt = 0;
-          for( usize v = 0; v < m.visible.count; ++v ) {
-            fm_face &vf = m.faces[m.visible[v]];
-            for( uint32 j = 0; j < vf.bucket_count; ++j ) {
-              taken[nt] = vf.bucket[j];
-              nt += vf.bucket[j].index != eye ? 1 : 0;
-            }
-            vf.bucket       = nullptr;
-            vf.bucket_count = 0;
-          }
-          m.add_cone( eye );
+          faces           = next;
+          const uint32 nt = qh_replace_seen( m, eye, order, work, taken, scratch );
           const uint32 nc = uint32( m.cone.count );
-          qh_make_room( work, nc, nt, scratch );
-          for( uint32 c = 0; c < nc; ++c ) {
-            work.faces[c] = m.cone[c];
-            order.push( fm_born{ m.cone[c], m.faces[m.cone[c]].born } );
-          }
           qh_distribute( m, nc, taken, points, nullptr, 0, nt, false, work, ring, 0, 0, scratch );
           for( uint32 c = 0; c < nc; ++c ) {
             qh_wait( m, m.cone[c], heap );
@@ -3093,7 +3092,7 @@ namespace styx {
         qh_live r = { live, number, 0 };
         for( usize k = 0; k < order.count; ++k ) {
           const fm_born fb = order[k];
-          if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
+          if( m.is_live( fb ) ) {
             r.number[fb.face] = r.count;
             r.live[r.count++] = fb.face;
           }
@@ -3601,13 +3600,7 @@ namespace styx {
             work.defer         = false;
             const uint32 count = work.deferred_count;
             qh_make_room( work, uint32( order.count ), count, scratch );
-            uint32 nf = 0;
-            for( usize k = 0; k < order.count; ++k ) {
-              const fm_born fb = order[k];
-              if( m.faces[fb.face].born == fb.born && m.faces[fb.face].alive ) {
-                work.faces[nf++] = fb.face;
-              }
-            }
+            const uint32 nf = qh_list_live( m, order, work.faces );
             qh_ring arena_blocks = qh_make_ring( 0, scratch );
             qh_distribute(
               m, nf, work.deferred, points, nullptr, 0, count, false, work, arena_blocks,
@@ -4172,8 +4165,7 @@ namespace styx {
         const vec3 *p, uint32 n, qh_spread &spread, vec3 *kept, uint32 levels,
         const qh_filter_limits &limits, mem::arena_ref scratch
       ) {
-        const vec3 most = spread.box.most;
-        const fp64 eps  = 3 * ( most.x + most.y + most.z ) * DBL_EPSILON;
+        const fp64 eps = qh_rounding( spread.box );
         if( !( spread.off_plane > eps ) ) {
           return n;
         }
@@ -4696,31 +4688,16 @@ namespace styx {
         const vec3 *p, uint32 n, const qh_box &box, fp64 tol
       ) {
         qh_plain_start r        = { { 0, 0, 0, 0 }, false };
-        const vec3     mid      = ( box.low + box.high ) * 0.5;
-        const fp64     bound[6] = { box.low.x + tol, box.high.x - tol, box.low.y + tol,
-                                    box.high.y - tol, box.low.z + tol, box.high.z - tol };
-        const batch::side_points at   = batch::furthest_at_sides( p, n, mid, bound, box.at );
-        const uint32 *const      axis = at.index;
-        uint32 a = axis[0], b = axis[0];
-        fp64   best = 0;
-        for( int x = 0; x < 6; ++x ) {
-          for( int y = x + 1; y < 6; ++y ) {
-            const fp64 d = len_sqr( p[axis[y]] - p[axis[x]] );
-            if( d > best ) {
-              best = d;
-              a    = axis[x];
-              b    = axis[y];
-            }
-          }
-        }
-        if( best <= 0 ) {
+        const batch::side_points at    = qh_side_corners( p, n, box, vec3( tol, tol, tol ) );
+        const qh_pair            apart = qh_furthest_apart( p, at.index, 6 );
+        const uint32             a = apart.a, b = apart.b;
+        if( apart.sqr <= 0 ) {
           return r;
         }
         const batch::furthest_point third = batch::largest_triangle( p, n, p[a], p[b] );
         const uint32                c     = third.index;
-        best                              = third.distance;
         // |ab x ac|^2: the third corner's distance from the line ab, squared, times |ab|^2
-        if( best <= 32 * tol * 32 * tol * len_sqr( p[b] - p[a] ) ) {
+        if( third.distance <= 32 * tol * 32 * tol * len_sqr( p[b] - p[a] ) ) {
           return r;
         }
         qh_plain_face base;
@@ -4756,7 +4733,7 @@ namespace styx {
         const qh_box box = qh_box_of( p, n );
         qh_plain_state b;
         b.p                    = p;
-        b.eps                  = 3 * ( box.most.x + box.most.y + box.most.z ) * DBL_EPSILON;
+        b.eps                  = qh_rounding( box );
         b.tol = fmax( limits.tolerance * 0.5 * len( box.high - box.low ), b.eps );
         const qh_plain_start t = qh_plain_first( p, n, box, b.tol );
         if( !t.ok ) {
@@ -5027,18 +5004,13 @@ namespace styx {
       inline gh_points gh_make_points(
         const vec3 *points, usize n, fp64 resolution, mem::arena_ref scratch
       ) {
-        gh_points s;
-        vec3      lo = points[0], hi = points[0];
-        for( usize i = 1; i < n; ++i ) {
-          const vec3 &p = points[i];
-          lo = vec3( p.x < lo.x ? p.x : lo.x, p.y < lo.y ? p.y : lo.y, p.z < lo.z ? p.z : lo.z );
-          hi = vec3( p.x > hi.x ? p.x : hi.x, p.y > hi.y ? p.y : hi.y, p.z > hi.z ? p.z : hi.z );
-        }
-        const vec3 ext  = hi - lo;
-        fp64       wide = ext.x > ext.y ? ext.x : ext.y;
-        wide            = ext.z > wide ? ext.z : wide;
-        const fp64 r    = std::floor( resolution );
-        s.low           = lo;
+        gh_points    s;
+        const qh_box box  = qh_box_of( points, n );
+        const vec3   ext  = box.high - box.low;
+        fp64         wide = ext.x > ext.y ? ext.x : ext.y;
+        wide              = ext.z > wide ? ext.z : wide;
+        const fp64 r      = std::floor( resolution );
+        s.low           = box.low;
         s.step          = wide > 0 ? wide / r : 1;
         s.inv           = 1 / s.step;
         s.count         = 0;
