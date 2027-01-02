@@ -55,7 +55,7 @@ namespace styx {
     //
     // Of combined shapes it is the distance of the closest two parts, or of the first two found
     // whose cores overlap, and part_a and part_b say which. `direction` isn't read for those. With
-    // two combined ones, each part of A goes through the tree of B.
+    // two combined ones, each part that A's tree leaves goes through the tree of B.
     distance_res distance_within(
       const shape &a, const shape &b, fp64 reach, const vec3 &direction = vec3( 0, 0, 0 )
     );

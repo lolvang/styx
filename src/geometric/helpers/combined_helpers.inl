@@ -484,7 +484,8 @@ namespace styx {
         );
       }
 
-      // A convex shape against a combined one. Hits later than `until` may be left out.
+      // Any shape against a combined one: the first hit of its parts, and of a combined A's by the
+      // same search the other way round. Hits later than `until` may be left out.
       inline cast_res cast_at_parts(
         const shape &a, const shape_motion &move_a, const shape &b, const shape_motion &move_b,
         const cast_options &o, fp64 until
@@ -495,8 +496,14 @@ namespace styx {
         uint32                part = no_part;
         box_met               m    = next_met( c.nodes, q, until );
         for( ; m.slot != no_box; m = next_met( c.nodes, q, until ) ) {
-          const cast_res r =
-            cast( a, move_a, part_of( b, m.slot ), part_motion( b, move_b, m.slot ), o );
+          const shape        p      = part_of( b, m.slot );
+          const shape_motion move_p = part_motion( b, move_b, m.slot );
+          cast_res           r;
+          if( is_combined( a.core ) ) {
+            r = other_way( cast_at_parts( p, move_p, a, move_a, o, until ) );
+          } else {
+            r = cast( a, move_a, p, move_p, o );
+          }
           if( r.status != cast_missed && part_is_earlier( r.time, m.slot, best.time, part ) ) {
             best        = r;
             best.part_b = uint16( m.slot );
@@ -515,26 +522,7 @@ namespace styx {
         if( !is_combined( a.core ) ) {
           return cast_at_parts( a, move_a, b, move_b, o, 1 );
         }
-        if( !is_combined( b.core ) ) {
-          return other_way( cast_at_parts( b, move_b, a, move_a, o, 1 ) );
-        }
-        // A's parts by when the whole of B can meet them, so that an early hit leaves out the rest
-        const combined_shape &c    = combined_of( a.core );
-        box_search            q    = parts_in_the_way( b, move_b, a, move_a, o );
-        cast_res              best = missed_cast();
-        uint32                part = no_part;
-        box_met               m    = next_met( c.nodes, q, 1 );
-        for( ; m.slot != no_box; m = next_met( c.nodes, q, best.time ) ) {
-          const cast_res r = cast_at_parts(
-            part_of( a, m.slot ), part_motion( a, move_a, m.slot ), b, move_b, o, best.time
-          );
-          if( r.status != cast_missed && part_is_earlier( r.time, m.slot, best.time, part ) ) {
-            best        = r;
-            best.part_a = uint16( m.slot );
-            part        = m.slot;
-          }
-        }
-        return best;
+        return other_way( cast_at_parts( b, move_b, a, move_a, o, 1 ) );
       }
 
       // ---- Distances ----
@@ -544,6 +532,7 @@ namespace styx {
         return distance_res{ gjk_beyond, true, 0, 0, 0, reach, none, none, none };
       }
 
+      // A may be combined too: distance_within then comes back here for each part of B.
       inline distance_res distance_to_parts( const shape &a, const shape &b, fp64 reach ) {
         distance_res best = beyond( reach );
         uint32       part = no_part;
@@ -555,25 +544,10 @@ namespace styx {
         if( !is_combined( a.core ) ) {
           return distance_to_parts( a, b, reach );
         }
-        if( !is_combined( b.core ) ) {
-          return other_way( distance_to_parts( b, a, reach ) );
-        }
-        distance_res best  = beyond( reach );
-        const uint32 count = combined_of( a.core ).count;
-        for( uint32 i = 0; i < count && best.status != gjk_deep; ++i ) {
-          const distance_res r = distance_to_parts( part_of( a, i ), b, best.distance );
-          if(
-            r.status == gjk_deep || ( r.status != gjk_beyond &&
-                                      ( best.status == gjk_beyond || r.distance < best.distance ) )
-          ) {
-            best        = r;
-            best.part_a = uint16( i );
-          }
-        }
-        return best;
+        return other_way( distance_to_parts( b, a, reach ) );
       }
 
-      // Stops at the first part that is near enough.
+      // Stops at the first part that is near enough. A may be combined, as for the distance.
       inline bool within_of_parts( const shape &a, const shape &b, fp64 reach ) {
         const combined_shape &c    = combined_of( b.core );
         const fp64            slop = 1e-6 * ( 1 + len( a.position - b.position ) );
@@ -592,16 +566,7 @@ namespace styx {
         if( !is_combined( a.core ) ) {
           return within_of_parts( a, b, reach );
         }
-        if( !is_combined( b.core ) ) {
-          return within_of_parts( b, a, reach );
-        }
-        const uint32 count = combined_of( a.core ).count;
-        for( uint32 i = 0; i < count; ++i ) {
-          if( within_of_parts( part_of( a, i ), b, reach ) ) {
-            return true;
-          }
-        }
-        return false;
+        return within_of_parts( b, a, reach );
       }
 
       // ---- Contacts ----
