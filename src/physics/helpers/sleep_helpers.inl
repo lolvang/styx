@@ -290,14 +290,13 @@ namespace styx {
         }
         for( uint32 at = 0; at < w.active.count; ++at ) {
           const uint32 i = w.active.slots[at];
-          r.sleeps[i]    = r.sleeps[algo::find( r.rings, i )];
-        }
-        for( uint32 at = 0; at < w.active.count; ++at ) {
-          const uint32 i = w.active.slots[at];
           if( w.bodies[i].inverse_mass == 0 ) {
             r.sleeps[i] = 0;
           } else if( least[island[i]] >= o.time ) {
             r.sleeps[i] = 1;
+          } else {
+            // the first of its ring is of the same island, so it still has the ring's answer
+            r.sleeps[i] = r.sleeps[algo::find( r.rings, i )];
           }
         }
         for( uint32 i = 0; i < w.contacts.count; ++i ) {

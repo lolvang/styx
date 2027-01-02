@@ -38235,12 +38235,6 @@ namespace styx {
         return norm( cross( u, w - u * dot( w, u ) ) );
       }
 
-      // Distance from p to the line through a with direction u (length 1).
-      inline fp64 qh_line_distance( const vec3 &p, const vec3 &a, const vec3 &u ) {
-        vec3 d = p - a;
-        return len( d - u * dot( d, u ) );
-      }
-
       // Indices by ( u[i], v[i] ), then index.
       struct qh_by_uv {
         const fp64 *u, *v;
@@ -70808,14 +70802,13 @@ namespace styx {
         }
         for( uint32 at = 0; at < w.active.count; ++at ) {
           const uint32 i = w.active.slots[at];
-          r.sleeps[i]    = r.sleeps[algo::find( r.rings, i )];
-        }
-        for( uint32 at = 0; at < w.active.count; ++at ) {
-          const uint32 i = w.active.slots[at];
           if( w.bodies[i].inverse_mass == 0 ) {
             r.sleeps[i] = 0;
           } else if( least[island[i]] >= o.time ) {
             r.sleeps[i] = 1;
+          } else {
+            // the first of its ring is of the same island, so it still has the ring's answer
+            r.sleeps[i] = r.sleeps[algo::find( r.rings, i )];
           }
         }
         for( uint32 i = 0; i < w.contacts.count; ++i ) {
@@ -72494,12 +72487,6 @@ namespace styx {
 namespace styx {
   namespace physics {
     namespace helpers {
-      inline void smooth_seams( world &w, const step_options &o, mem::arena_ref scratch ) {
-        if( o.seams.enabled ) {
-          drop_covered_contacts( w, o.seams, scratch );
-        }
-      }
-
       inline void solve(
         world &w, avbd_state *state, fp64 dt, const step_options &o, mem::arena_ref scratch,
         thr::worker *threads
@@ -72534,14 +72521,13 @@ namespace styx {
         find_pairs( w, o.contacts.reach, ahead, scratch, threads );
       find_contacts( w, pairs, o.contacts, ahead, scratch, threads );
       scratch.pop( scratch.pos() - mark );
+      const uint32 *island = o.sleep.enabled ? wake_islands( w, scratch ) : nullptr;
+      if( o.seams.enabled ) {
+        drop_covered_contacts( w, o.seams, scratch );
+      }
+      helpers::solve( w, state, dt, o, scratch, threads );
       if( o.sleep.enabled ) {
-        const uint32 *island = wake_islands( w, scratch );
-        helpers::smooth_seams( w, o, scratch );
-        helpers::solve( w, state, dt, o, scratch, threads );
         sleep_islands( w, island, dt, o.sleep, scratch );
-      } else {
-        helpers::smooth_seams( w, o, scratch );
-        helpers::solve( w, state, dt, o, scratch, threads );
       }
       scratch.pop( scratch.pos() - mark );
       update_boxes( w, scratch, threads );

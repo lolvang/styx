@@ -38235,12 +38235,6 @@ namespace styx {
         return norm( cross( u, w - u * dot( w, u ) ) );
       }
 
-      // Distance from p to the line through a with direction u (length 1).
-      inline fp64 qh_line_distance( const vec3 &p, const vec3 &a, const vec3 &u ) {
-        vec3 d = p - a;
-        return len( d - u * dot( d, u ) );
-      }
-
       // Indices by ( u[i], v[i] ), then index.
       struct qh_by_uv {
         const fp64 *u, *v;
