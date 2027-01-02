@@ -24,7 +24,10 @@ namespace styx {
       // By u, then v, then index.
       struct hull_2d_order {
         bool before( const hull_2d_item &a, const hull_2d_item &b ) const {
-          return a.u != b.u ? a.u < b.u : a.v != b.v ? a.v < b.v : a.i < b.i;
+          if( a.u != b.u ) {
+            return a.u < b.u;
+          }
+          return a.v != b.v ? a.v < b.v : a.i < b.i;
         }
       };
 
@@ -162,7 +165,7 @@ namespace styx {
           if( n == 2 ) {
             const fp64 du = p[1].x - p[0].x, dv = p[1].y - p[0].y, ll = du * du + dv * dv;
             const fp64 t  = ll > 0 ? ( ( u - p[0].x ) * du + ( v - p[0].y ) * dv ) / ll : 0;
-            const fp64 tc = t < 0 ? 0 : ( t > 1 ? 1 : t );
+            const fp64 tc = clamp( t, 0, 1 );
             const fp64 eu = p[0].x + du * tc - u, ev = p[0].y + dv * tc - v;
             if( eu * eu + ev * ev <= tol * tol ) {
               return true;
@@ -535,8 +538,8 @@ namespace styx {
       inline uint32 box_after( uint32 k, uint32 j ) {
         const uint32 bits = ( k & 1 ) + ( ( k >> 1 ) & 1 ) + ( ( k >> 2 ) & 1 );
         const uint32 b    = k ^ j;
-        const uint32 xyz  = b == 1 ? 2 : b == 2 ? 4 : 1; // x, y, z
-        const uint32 xzy  = b == 1 ? 4 : b == 4 ? 2 : 1; // x, z, y
+        const uint32 xyz  = b == 4 ? 1 : b << 1; // x, y, z
+        const uint32 xzy  = b == 1 ? 4 : b >> 1; // x, z, y
         return k ^ ( bits & 1 ? xyz : xzy );
       }
 
@@ -944,7 +947,12 @@ namespace styx {
             const shape_params &p  = s.core.params;
             const fp64          ax = fabs( l.x ), ay = fabs( l.y ), az = fabs( l.z );
             const fp64          most = std::fmax( ax, std::fmax( ay, az ) );
-            const fp64 half = ax == most ? p.box.half_x : ay == most ? p.box.half_y : p.box.half_z;
+            fp64                half = p.box.half_z;
+            if( ax == most ) {
+              half = p.box.half_x;
+            } else if( ay == most ) {
+              half = p.box.half_y;
+            }
             if( most >= box_face_cos && 2 * half * most > w ) {
               f.points                  = scratch.push_array<vec3>( ring_vertices );
               const local_feature_res r = local_feature( s.core, l, f.points );
@@ -1977,9 +1985,13 @@ namespace styx {
         const fp64 away = 1e4 * extent;
         const fp64 high = 1e3 * away; // steeper than any facet that matters
         cap_facet  t;
+        t.u[0] = away;
+        t.v[0] = -away;
+        t.u[1] = -away;
+        t.v[1] = -away;
+        t.u[2] = 0;
+        t.v[2] = away;
         for( uint32 i = 0; i < 3; ++i ) {
-          t.u[i]  = i == 0 ? away : i == 1 ? -away : 0;
-          t.v[i]  = i == 2 ? away : -away;
           t.z[i]  = high;
           t.at[i] = cap_no_point;
         }

@@ -5975,7 +5975,10 @@ namespace styx {
       if( c != 0 ) {
         return c;
       }
-      return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
+      if( a.size < b.size ) {
+        return -1;
+      }
+      return a.size > b.size ? 1 : 0;
     }
     // Texts up to 32 bytes, as map keys mostly are, are compared here a word at a time: a call to
     // memcmp cost the hash map about 3 ns per hit with clang and MSVC. Longer ones go to
@@ -8353,7 +8356,10 @@ namespace styx {
 
       inline uint32 grain_for( uint32 count, uint32 grain, uint32 threads ) {
         const uint32 own = count / ( threads * 8 );
-        return grain != 0 ? grain : own != 0 ? own : 1;
+        if( grain != 0 ) {
+          return grain;
+        }
+        return own != 0 ? own : 1;
       }
 
       // Tells the threads about fn over 0 to count, `grain` at a time, on `most_threads` at most.

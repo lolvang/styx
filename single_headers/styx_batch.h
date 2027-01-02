@@ -958,11 +958,11 @@ namespace styx {
 #endif
   };
 
-  inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
+  STYX_FORCE_INLINE fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
     fp64 t = max_define( lo, a );
     return min_define( t, hi );
   }
-  inline fp32 clampf( fp32 a, fp32 lo, fp32 hi ) {
+  STYX_FORCE_INLINE fp32 clampf( fp32 a, fp32 lo, fp32 hi ) {
     fp32 t = max_define( lo, a );
     return min_define( t, hi );
   }
@@ -20798,8 +20798,7 @@ namespace styx {
             }
           }
           if( b != 0 ) {
-            const uint32 lane = ( b & 1 ) != 0 ? 0 : ( b & 2 ) != 0 ? 1 : ( b & 4 ) != 0 ? 2 : 3;
-            return uint32( i ) + lane;
+            return uint32( i ) + styx::helpers::lowest_bit( b );
           }
         }
         return 0; // only with NaN in d or the points
@@ -20951,7 +20950,13 @@ namespace styx {
         const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         const fp64 ax = d.x < 0 ? -d.x : d.x, ay = d.y < 0 ? -d.y : d.y, az = d.z < 0 ? -d.z : d.z;
-        const fp64 top_d = ax > ay ? ( ax > az ? ax : az ) : ( ay > az ? ay : az );
+        fp64       top_d = ax;
+        if( ay > top_d ) {
+          top_d = ay;
+        }
+        if( az > top_d ) {
+          top_d = az;
+        }
         // A zero or non-finite d, or a bound too large or too small for fp32's arithmetic:
         // the widened scan (a zero d ties every point).
         if( !( top_d > 0 && top_d < 1e300 && bound > 1e-30f && bound < 1e30f ) ) {

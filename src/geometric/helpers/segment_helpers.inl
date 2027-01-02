@@ -14,8 +14,7 @@ namespace styx {
         const fp64 l2 = len_sqr( ab );
         fp64       t  = 0;
         if( l2 > 0 ) {
-          t = dot( p - a, ab ) / l2;
-          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
+          t = clamp( dot( p - a, ab ) / l2, 0, 1 );
         }
         return len_sqr( p - ( a + ab * t ) );
       }

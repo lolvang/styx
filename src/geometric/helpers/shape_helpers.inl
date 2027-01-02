@@ -61,7 +61,10 @@ namespace styx {
           s           = s > 0 ? sqrt( s ) : 0;
           fp64 radius = rim_radius + s;
           fp64 w      = radius * radius * 2 * u; // R^2 dt / du
-          fp64 c      = ( i == 0 || i == n ) ? 1 : ( i % 2 == 1 ? 4 : 2 );
+          fp64 c      = 1;
+          if( i > 0 && i < n ) {
+            c = i % 2 == 1 ? 4 : 2;
+          }
           res.volume += c * w;
           res.moment += c * ( rim_y + t ) * w;
         }
@@ -341,14 +344,22 @@ namespace styx {
         return h.x[v] * d.x + h.y[v] * d.y + h.z[v] * d.z;
       }
 
+      // -1, 0 or 1: whether x lies beyond a distance either way, whose square is given.
+      inline int side_beyond( fp64 x, fp64 distance_sqr ) {
+        if( !( x * x > distance_sqr ) ) {
+          return 0;
+        }
+        return x > 0 ? 1 : -1;
+      }
+
       // The start table's entry for d: each component as -1, 0 or 1 by whether it lies beyond
       // sin( 22.5 degrees ) of |d| either way, compared squared. A non-zero d always has a
       // component beyond it, so the middle entry (13) is used only for d = 0.
       inline uint32 hull_start_cell( const vec3 &d ) {
         const fp64 t2 = 0.1464466094067262 * ( d.x * d.x + d.y * d.y + d.z * d.z ); // sin^2 22.5
-        const int  x  = d.x * d.x > t2 ? ( d.x > 0 ? 1 : -1 ) : 0;
-        const int  y  = d.y * d.y > t2 ? ( d.y > 0 ? 1 : -1 ) : 0;
-        const int  z  = d.z * d.z > t2 ? ( d.z > 0 ? 1 : -1 ) : 0;
+        const int  x  = side_beyond( d.x, t2 );
+        const int  y  = side_beyond( d.y, t2 );
+        const int  z  = side_beyond( d.z, t2 );
         return uint32( 9 * ( x + 1 ) + 3 * ( y + 1 ) + z + 1 );
       }
 

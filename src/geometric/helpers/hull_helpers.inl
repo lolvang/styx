@@ -164,7 +164,10 @@ namespace styx {
         // Which edge of face f borders face g.
         uint32 edge_to( uint32 f, uint32 g ) const {
           const fm_face &x = faces[f];
-          return x.n[0] == g ? 0 : ( x.n[1] == g ? 1 : 2 );
+          if( x.n[0] == g ) {
+            return 0;
+          }
+          return x.n[1] == g ? 1 : 2;
         }
 
         // Whether the fan face over edge e of face f, to the eye, would fold over the face g
@@ -176,8 +179,12 @@ namespace styx {
           const fm_face &y = faces[g];
           const uint32   a = x.v[e];
           const uint32   b = x.v[( e + 1 ) % 3];
-          const uint32   c =
-            y.v[0] != a && y.v[0] != b ? y.v[0] : ( y.v[1] != a && y.v[1] != b ? y.v[1] : y.v[2] );
+          uint32         c = y.v[2]; // g's third corner
+          if( y.v[0] != a && y.v[0] != b ) {
+            c = y.v[0];
+          } else if( y.v[1] != a && y.v[1] != b ) {
+            c = y.v[1];
+          }
           const vec3 n = cross( points[b] - points[a], eye - points[a] );
           return dot( n, y.normal ) < 0 || dot( n, points[c] - points[a] ) > eps * len( n );
         }
@@ -3137,10 +3144,14 @@ namespace styx {
             qh_wait( m, fb.face, heap );
           }
         }
-        const uint32 vertex_limit =
-          out.vertex_limit == 0 ? 0 : ( out.vertex_limit < 4 ? 4 : out.vertex_limit );
-        const uint32 face_limit =
-          out.face_limit == 0 ? 0 : ( out.face_limit < 4 ? 4 : out.face_limit );
+        // 0 is no limit, and no hull has fewer than 4
+        uint32 vertex_limit = out.vertex_limit, face_limit = out.face_limit;
+        if( vertex_limit > 0 && vertex_limit < 4 ) {
+          vertex_limit = 4;
+        }
+        if( face_limit > 0 && face_limit < 4 ) {
+          face_limit = 4;
+        }
         while( heap.count() > 0 ) {
           const qh_waiting w  = heap.pop();
           const fm_face   &ff = m.faces[w.face];
@@ -3228,7 +3239,13 @@ namespace styx {
       ) {
         const vec3 ab = b - a, bc = c - b, ca = a - c;
         const fp64 l0 = len_sqr( ab ), l1 = len_sqr( bc ), l2 = len_sqr( ca );
-        const fp64 longest = l0 > l1 ? ( l0 > l2 ? l0 : l2 ) : ( l1 > l2 ? l1 : l2 );
+        fp64       longest = l0;
+        if( l1 > longest ) {
+          longest = l1;
+        }
+        if( l2 > longest ) {
+          longest = l2;
+        }
         // height^2 = |ab x ac|^2 / longest, against eps^2.
         return len_sqr( cross( ab, ca ) ) > eps2 * longest;
       }
@@ -4399,8 +4416,8 @@ namespace styx {
         }
         const fp64 c  = fp64( hull_error_cells );
         fp64       cs = ( s / m + 1 ) * 0.5 * c, ct = ( t / m + 1 ) * 0.5 * c;
-        cs = cs < 0 ? 0 : ( cs > c - 1 ? c - 1 : cs );
-        ct = ct < 0 ? 0 : ( ct > c - 1 ? c - 1 : ct );
+        cs = clamp( cs, 0, c - 1 );
+        ct = clamp( ct, 0, c - 1 );
         return ( side * hull_error_cells + uint32( cs ) ) * hull_error_cells + uint32( ct );
       }
 
@@ -5204,9 +5221,9 @@ namespace styx {
         fp64 cx          = std::floor( ( p.x - s.low.x ) * s.inv + 0.5 );
         fp64 cy          = std::floor( ( p.y - s.low.y ) * s.inv + 0.5 );
         fp64 cz          = std::floor( ( p.z - s.low.z ) * s.inv + 0.5 );
-        cx               = cx < 0 ? 0 : ( cx > r ? r : cx );
-        cy               = cy < 0 ? 0 : ( cy > r ? r : cy );
-        cz               = cz < 0 ? 0 : ( cz > r ? r : cz );
+        cx               = clamp( cx, 0, r );
+        cy               = clamp( cy, 0, r );
+        cz               = clamp( cz, 0, r );
         const uint64 key = uint64( cx ) | ( uint64( cy ) << 20 ) | ( uint64( cz ) << 40 );
         uint32       i   = uint32( ( key * 0x9E3779B97F4A7C15ull ) >> 32 ) & s.mask;
         while( s.keys[i] != ~uint64( 0 ) ) {
@@ -5610,8 +5627,7 @@ namespace styx {
         const vec3 *points, usize n, const grid_hull_options &options, mem::arena_ref scratch
       ) {
         const bool measure = options.measure_error;
-        fp64       r       = std::floor( options.resolution );
-        r                  = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
+        const fp64 r       = clamp( std::floor( options.resolution ), 1, gh_resolution_limit );
         gh_points s        = gh_make_points( points, n, r, scratch );
         for( usize i = 0; i < n; ++i ) {
           gh_add( s, points[i], r );
@@ -5683,7 +5699,10 @@ namespace styx {
           y[i] = points[i].y;
           z[i] = points[i].z;
         }
-        const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
+        uint32 s = steps < 1 ? 1 : steps;
+        if( s > ss_steps_limit ) {
+          s = ss_steps_limit;
+        }
         const int32  side  = int32( s );
         uint32       found = 0;
         for( int32 i = -side; i <= side; ++i ) {

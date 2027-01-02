@@ -178,7 +178,11 @@ namespace styx {
               r.slots[r.count++] = at;
             }
             if( r.up[at] != 1 ) {
-              r.up[at] = hit ? 3 : r.up[at] == 0 ? 2 : r.up[at];
+              if( hit ) {
+                r.up[at] = 3;
+              } else if( r.up[at] == 0 ) {
+                r.up[at] = 2;
+              }
             }
           }
           r.raised[at] = 1;

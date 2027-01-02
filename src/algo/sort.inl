@@ -23,9 +23,15 @@ namespace styx {
       template <class T, class Order>
       const T &middle_of( const T &a, const T &b, const T &c, const Order &order ) {
         if( order.before( b, a ) ) {
-          return order.before( c, b ) ? b : order.before( c, a ) ? c : a;
+          if( order.before( c, b ) ) {
+            return b;
+          }
+          return order.before( c, a ) ? c : a;
         }
-        return order.before( c, a ) ? a : order.before( c, b ) ? c : b;
+        if( order.before( c, a ) ) {
+          return a;
+        }
+        return order.before( c, b ) ? c : b;
       }
 
       template <class T, class Order>

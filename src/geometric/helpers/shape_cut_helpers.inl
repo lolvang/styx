@@ -171,7 +171,7 @@ namespace styx {
           { shape_part_z_up, shape_part_x_down, shape_part_z_down, shape_part_x_up };
         for( uint32 i = 0; i <= steps; ++i ) {
           const fp64 a = 1.5707963267948966 * i / steps;
-          const fp64 u = i == steps ? 0 : cos( a ), v = i == 0 ? 0 : i == steps ? 1 : sin( a );
+          const fp64 u = i == steps ? 0 : cos( a ), v = i == steps ? 1 : sin( a );
           c[i]                     = { u, v, half_x, half_z, shape_part_round };
           c[( steps + 1 ) + i]     = { -v, u, -half_x, half_z, shape_part_round };
           c[2 * ( steps + 1 ) + i] = { -u, -v, -half_x, -half_z, shape_part_round };
@@ -235,8 +235,7 @@ namespace styx {
           default: {
           } break;
         }
-        const fp64 longest = scale.x > scale.y ? ( scale.x > scale.z ? scale.x : scale.z ) :
-                                                 ( scale.y > scale.z ? scale.y : scale.z );
+        const fp64 longest = fmax( scale.x, fmax( scale.y, scale.z ) );
         const fp64 widest  = ( bottom_radius > top_radius ? bottom_radius : top_radius ) + r;
         // Over a rounding the errors along and across it add up, so each gets half.
         const fp64 whole  = options.max_error > 0 ? options.max_error / longest : 0.03 * widest;
@@ -305,8 +304,12 @@ namespace styx {
           }
           for( uint32 i = 0; i < f.face_count; ++i ) {
             const fp64 y = f.normals[i].y;
-            source[i]    = y > 1 - 1e-9 ? shape_part_y_up :
-                                          ( y < -1 + 1e-9 ? shape_part_y_down : shape_part_round );
+            source[i]    = shape_part_round;
+            if( y > 1 - 1e-9 ) {
+              source[i] = shape_part_y_up;
+            } else if( y < -1 + 1e-9 ) {
+              source[i] = shape_part_y_down;
+            }
           }
           f.points = moved;
           f.source = source;

@@ -267,11 +267,11 @@ namespace styx {
 #endif
   };
 
-  inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
+  STYX_FORCE_INLINE fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
     fp64 t = max_define( lo, a );
     return min_define( t, hi );
   }
-  inline fp32 clampf( fp32 a, fp32 lo, fp32 hi ) {
+  STYX_FORCE_INLINE fp32 clampf( fp32 a, fp32 lo, fp32 hi ) {
     fp32 t = max_define( lo, a );
     return min_define( t, hi );
   }

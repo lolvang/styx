@@ -236,7 +236,10 @@ namespace styx {
           if( a == no_body && b == no_body ) {
             continue;
           }
-          const uint32 later     = a == no_body ? b : b == no_body ? a : a > b ? a : b;
+          uint32 later = a; // of those that are there
+          if( a == no_body || ( b != no_body && b > a ) ) {
+            later = b;
+          }
           p.next_contact[i]      = p.first_contact[later];
           p.first_contact[later] = i;
         }
@@ -294,9 +297,12 @@ namespace styx {
         stored_body  r;
         r.b = w.bodies[slot];
         r.b.position -= origin;
-        r.kind     = is_static( r.b )          ? stored_static :
-                     r.b.asleep && !r.b.frozen ? stored_asleep :
-                                                 stored_moving;
+        r.kind = stored_moving;
+        if( is_static( r.b ) ) {
+          r.kind = stored_static;
+        } else if( r.b.asleep && !r.b.frozen ) {
+          r.kind = stored_asleep;
+        }
         r.ring     = ring[place];
         r.joints   = 0;
         r.contacts = 0;
@@ -335,7 +341,10 @@ namespace styx {
         s = mem::write_stream( room, sizeof room ); // once more, now that the numbers are known
         pass_body( s, r );
         std::memcpy( start, room, s.at );
-        return !named ? storing_unnamed_hull : is_sound( r, place ) ? storing_ok : storing_unsound;
+        if( !named ) {
+          return storing_unnamed_hull;
+        }
+        return is_sound( r, place ) ? storing_ok : storing_unsound;
       }
 
       // Per place, the first body of the ring it sleeps in; itself when it has none.

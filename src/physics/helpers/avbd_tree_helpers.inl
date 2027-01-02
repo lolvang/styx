@@ -353,7 +353,12 @@ namespace styx {
         for( uint32 pass = 0; pass < 2; ++pass ) {
           for( uint32 k = 0; k < js.count; ++k ) {
             const uint32 a = js.ends[k].a, b = js.ends[k].b;
-            const uint32 child = t.parent[a] == b ? a : t.parent[b] == a ? b : no_body;
+            uint32       child = no_body;
+            if( t.parent[a] == b ) {
+              child = a;
+            } else if( t.parent[b] == a ) {
+              child = b;
+            }
             if( child == no_body ) {
               continue;
             }

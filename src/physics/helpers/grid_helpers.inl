@@ -95,11 +95,16 @@ namespace styx {
       };
       struct by_place {
         bool before( const leaver &a, const leaver &b ) const {
-          return a.place.x != b.place.x ? a.place.x < b.place.x :
-                 a.place.y != b.place.y ? a.place.y < b.place.y :
-                 a.place.z != b.place.z ? a.place.z < b.place.z :
-                 a.root != b.root       ? a.root < b.root :
-                                          a.slot < b.slot;
+          if( a.place.x != b.place.x ) {
+            return a.place.x < b.place.x;
+          }
+          if( a.place.y != b.place.y ) {
+            return a.place.y < b.place.y;
+          }
+          if( a.place.z != b.place.z ) {
+            return a.place.z < b.place.z;
+          }
+          return a.root != b.root ? a.root < b.root : a.slot < b.slot;
         }
       };
 
@@ -301,9 +306,12 @@ namespace styx {
       inline void finish_place(
         cell_grid &g, place_id place, storing_status status, work_lists &lists
       ) {
-        const place_result r           = status == storing_ok      ? place_came :
-                                         status == storing_damaged ? place_damaged :
-                                                                     place_unnamed_hull;
+        place_result r = place_unnamed_hull;
+        if( status == storing_ok ) {
+          r = place_came;
+        } else if( status == storing_damaged ) {
+          r = place_damaged;
+        }
         lists.done[lists.done_count++] = done_place{ place, r };
         place_at( g, place ).state     = place_loaded;
       }
@@ -514,13 +522,16 @@ namespace styx {
           }
         }
         for( uint32 k = 0; k < 3; ++k ) {
-          const bool all      = g.any_loaded && !has_axis( g, k );
-          w.loaded.lower.a[k] = all          ? -unbounded :
-                                g.any_loaded ? border_of( g, g.lower.at[k], k ) :
-                                               unbounded; // nothing is inside
-          w.loaded.upper.a[k] = all          ? unbounded :
-                                g.any_loaded ? border_of( g, g.upper.at[k] + 1, k ) :
-                                               -unbounded;
+          fp64 lower = unbounded, upper = -unbounded; // nothing is inside
+          if( g.any_loaded && has_axis( g, k ) ) {
+            lower = border_of( g, g.lower.at[k], k );
+            upper = border_of( g, g.upper.at[k] + 1, k );
+          } else if( g.any_loaded ) {
+            lower = -unbounded;
+            upper = unbounded;
+          }
+          w.loaded.lower.a[k] = lower;
+          w.loaded.upper.a[k] = upper;
         }
       }
     } // namespace helpers

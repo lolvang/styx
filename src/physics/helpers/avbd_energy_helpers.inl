@@ -33,13 +33,13 @@ namespace styx {
         const free_twist none{ zero, false, 0 };
         vec3             line = zero;
         for( uint32 k = js.by_body.first[i]; k < js.by_body.first[i + 1]; ++k ) {
-          const joint &j      = *js.items[js.by_body.index[k]].source;
-          const vec3   arm    = j.a == i ? j.local_a : j.local_b;
-          const fp64   length = len( arm );
-          const vec3   along[2] =
-            { length > close * b.bound ? arm / length : zero, !j.hinge ? zero :
-                                                              j.a == i ? j.axis_a :
-                                                                         j.axis_b };
+          const joint &j        = *js.items[js.by_body.index[k]].source;
+          const vec3   arm      = j.a == i ? j.local_a : j.local_b;
+          const fp64   length   = len( arm );
+          vec3         along[2] = { length > close * b.bound ? arm / length : zero, zero };
+          if( j.hinge ) {
+            along[1] = j.a == i ? j.axis_a : j.axis_b;
+          }
           for( const vec3 &u : along ) {
             if( is_zero( u ) ) {
               continue;

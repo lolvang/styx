@@ -48,10 +48,11 @@ namespace styx {
         res.point_a  = pa - res.normal * ra;
         res.point_b  = pb + res.normal * rb;
         res.distance = core - ( ra + rb );
-        res.status =
-          !run.deep ? ( res.distance > touch_slack( sa.position, sb.position ) ? contact_separated :
-                                                                                 contact_shallow ) :
-                      contact_deep;
+        res.status   = contact_deep;
+        if( !run.deep ) {
+          const bool separated = res.distance > touch_slack( sa.position, sb.position );
+          res.status           = separated ? contact_separated : contact_shallow;
+        }
         return res;
       }
 
@@ -144,7 +145,10 @@ namespace styx {
         res.point_a  = pa - res.normal * ra;
         res.point_b  = pb + res.normal * rb;
         res.distance = core - ( ra + rb );
-        res.status   = run.deep ? contact_deep : ( apart ? contact_separated : contact_shallow );
+        res.status   = contact_deep;
+        if( !run.deep ) {
+          res.status = apart ? contact_separated : contact_shallow;
+        }
         return res;
       }
     } // namespace helpers

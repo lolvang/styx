@@ -5975,7 +5975,10 @@ namespace styx {
       if( c != 0 ) {
         return c;
       }
-      return a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
+      if( a.size < b.size ) {
+        return -1;
+      }
+      return a.size > b.size ? 1 : 0;
     }
     // Texts up to 32 bytes, as map keys mostly are, are compared here a word at a time: a call to
     // memcmp cost the hash map about 3 ns per hit with clang and MSVC. Longer ones go to
@@ -8353,7 +8356,10 @@ namespace styx {
 
       inline uint32 grain_for( uint32 count, uint32 grain, uint32 threads ) {
         const uint32 own = count / ( threads * 8 );
-        return grain != 0 ? grain : own != 0 ? own : 1;
+        if( grain != 0 ) {
+          return grain;
+        }
+        return own != 0 ? own : 1;
       }
 
       // Tells the threads about fn over 0 to count, `grain` at a time, on `most_threads` at most.
@@ -10139,11 +10145,11 @@ namespace styx {
 #endif
   };
 
-  inline fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
+  STYX_FORCE_INLINE fp64 clamp( fp64 a, fp64 lo, fp64 hi ) {
     fp64 t = max_define( lo, a );
     return min_define( t, hi );
   }
-  inline fp32 clampf( fp32 a, fp32 lo, fp32 hi ) {
+  STYX_FORCE_INLINE fp32 clampf( fp32 a, fp32 lo, fp32 hi ) {
     fp32 t = max_define( lo, a );
     return min_define( t, hi );
   }
@@ -29979,8 +29985,7 @@ namespace styx {
             }
           }
           if( b != 0 ) {
-            const uint32 lane = ( b & 1 ) != 0 ? 0 : ( b & 2 ) != 0 ? 1 : ( b & 4 ) != 0 ? 2 : 3;
-            return uint32( i ) + lane;
+            return uint32( i ) + styx::helpers::lowest_bit( b );
           }
         }
         return 0; // only with NaN in d or the points
@@ -30132,7 +30137,13 @@ namespace styx {
         const fp32 *x, const fp32 *y, const fp32 *z, usize n, const vec3 &d, fp32 bound
       ) {
         const fp64 ax = d.x < 0 ? -d.x : d.x, ay = d.y < 0 ? -d.y : d.y, az = d.z < 0 ? -d.z : d.z;
-        const fp64 top_d = ax > ay ? ( ax > az ? ax : az ) : ( ay > az ? ay : az );
+        fp64       top_d = ax;
+        if( ay > top_d ) {
+          top_d = ay;
+        }
+        if( az > top_d ) {
+          top_d = az;
+        }
         // A zero or non-finite d, or a bound too large or too small for fp32's arithmetic:
         // the widened scan (a zero d ties every point).
         if( !( top_d > 0 && top_d < 1e300 && bound > 1e-30f && bound < 1e30f ) ) {
@@ -31614,9 +31625,15 @@ namespace styx {
       template <class T, class Order>
       const T &middle_of( const T &a, const T &b, const T &c, const Order &order ) {
         if( order.before( b, a ) ) {
-          return order.before( c, b ) ? b : order.before( c, a ) ? c : a;
+          if( order.before( c, b ) ) {
+            return b;
+          }
+          return order.before( c, a ) ? c : a;
         }
-        return order.before( c, a ) ? a : order.before( c, b ) ? c : b;
+        if( order.before( c, a ) ) {
+          return a;
+        }
+        return order.before( c, b ) ? c : b;
       }
 
       template <class T, class Order>
@@ -32337,7 +32354,10 @@ namespace styx {
           s           = s > 0 ? sqrt( s ) : 0;
           fp64 radius = rim_radius + s;
           fp64 w      = radius * radius * 2 * u; // R^2 dt / du
-          fp64 c      = ( i == 0 || i == n ) ? 1 : ( i % 2 == 1 ? 4 : 2 );
+          fp64 c      = 1;
+          if( i > 0 && i < n ) {
+            c = i % 2 == 1 ? 4 : 2;
+          }
           res.volume += c * w;
           res.moment += c * ( rim_y + t ) * w;
         }
@@ -32617,14 +32637,22 @@ namespace styx {
         return h.x[v] * d.x + h.y[v] * d.y + h.z[v] * d.z;
       }
 
+      // -1, 0 or 1: whether x lies beyond a distance either way, whose square is given.
+      inline int side_beyond( fp64 x, fp64 distance_sqr ) {
+        if( !( x * x > distance_sqr ) ) {
+          return 0;
+        }
+        return x > 0 ? 1 : -1;
+      }
+
       // The start table's entry for d: each component as -1, 0 or 1 by whether it lies beyond
       // sin( 22.5 degrees ) of |d| either way, compared squared. A non-zero d always has a
       // component beyond it, so the middle entry (13) is used only for d = 0.
       inline uint32 hull_start_cell( const vec3 &d ) {
         const fp64 t2 = 0.1464466094067262 * ( d.x * d.x + d.y * d.y + d.z * d.z ); // sin^2 22.5
-        const int  x  = d.x * d.x > t2 ? ( d.x > 0 ? 1 : -1 ) : 0;
-        const int  y  = d.y * d.y > t2 ? ( d.y > 0 ? 1 : -1 ) : 0;
-        const int  z  = d.z * d.z > t2 ? ( d.z > 0 ? 1 : -1 ) : 0;
+        const int  x  = side_beyond( d.x, t2 );
+        const int  y  = side_beyond( d.y, t2 );
+        const int  z  = side_beyond( d.z, t2 );
         return uint32( 9 * ( x + 1 ) + 3 * ( y + 1 ) + z + 1 );
       }
 
@@ -37807,8 +37835,7 @@ namespace styx {
         const fp64 l2 = len_sqr( ab );
         fp64       t  = 0;
         if( l2 > 0 ) {
-          t = dot( p - a, ab ) / l2;
-          t = t < 0 ? 0 : ( t > 1 ? 1 : t );
+          t = clamp( dot( p - a, ab ) / l2, 0, 1 );
         }
         return len_sqr( p - ( a + ab * t ) );
       }
@@ -37976,7 +38003,10 @@ namespace styx {
         // Which edge of face f borders face g.
         uint32 edge_to( uint32 f, uint32 g ) const {
           const fm_face &x = faces[f];
-          return x.n[0] == g ? 0 : ( x.n[1] == g ? 1 : 2 );
+          if( x.n[0] == g ) {
+            return 0;
+          }
+          return x.n[1] == g ? 1 : 2;
         }
 
         // Whether the fan face over edge e of face f, to the eye, would fold over the face g
@@ -37988,8 +38018,12 @@ namespace styx {
           const fm_face &y = faces[g];
           const uint32   a = x.v[e];
           const uint32   b = x.v[( e + 1 ) % 3];
-          const uint32   c =
-            y.v[0] != a && y.v[0] != b ? y.v[0] : ( y.v[1] != a && y.v[1] != b ? y.v[1] : y.v[2] );
+          uint32         c = y.v[2]; // g's third corner
+          if( y.v[0] != a && y.v[0] != b ) {
+            c = y.v[0];
+          } else if( y.v[1] != a && y.v[1] != b ) {
+            c = y.v[1];
+          }
           const vec3 n = cross( points[b] - points[a], eye - points[a] );
           return dot( n, y.normal ) < 0 || dot( n, points[c] - points[a] ) > eps * len( n );
         }
@@ -40949,10 +40983,14 @@ namespace styx {
             qh_wait( m, fb.face, heap );
           }
         }
-        const uint32 vertex_limit =
-          out.vertex_limit == 0 ? 0 : ( out.vertex_limit < 4 ? 4 : out.vertex_limit );
-        const uint32 face_limit =
-          out.face_limit == 0 ? 0 : ( out.face_limit < 4 ? 4 : out.face_limit );
+        // 0 is no limit, and no hull has fewer than 4
+        uint32 vertex_limit = out.vertex_limit, face_limit = out.face_limit;
+        if( vertex_limit > 0 && vertex_limit < 4 ) {
+          vertex_limit = 4;
+        }
+        if( face_limit > 0 && face_limit < 4 ) {
+          face_limit = 4;
+        }
         while( heap.count() > 0 ) {
           const qh_waiting w  = heap.pop();
           const fm_face   &ff = m.faces[w.face];
@@ -41040,7 +41078,13 @@ namespace styx {
       ) {
         const vec3 ab = b - a, bc = c - b, ca = a - c;
         const fp64 l0 = len_sqr( ab ), l1 = len_sqr( bc ), l2 = len_sqr( ca );
-        const fp64 longest = l0 > l1 ? ( l0 > l2 ? l0 : l2 ) : ( l1 > l2 ? l1 : l2 );
+        fp64       longest = l0;
+        if( l1 > longest ) {
+          longest = l1;
+        }
+        if( l2 > longest ) {
+          longest = l2;
+        }
         // height^2 = |ab x ac|^2 / longest, against eps^2.
         return len_sqr( cross( ab, ca ) ) > eps2 * longest;
       }
@@ -42211,8 +42255,8 @@ namespace styx {
         }
         const fp64 c  = fp64( hull_error_cells );
         fp64       cs = ( s / m + 1 ) * 0.5 * c, ct = ( t / m + 1 ) * 0.5 * c;
-        cs = cs < 0 ? 0 : ( cs > c - 1 ? c - 1 : cs );
-        ct = ct < 0 ? 0 : ( ct > c - 1 ? c - 1 : ct );
+        cs = clamp( cs, 0, c - 1 );
+        ct = clamp( ct, 0, c - 1 );
         return ( side * hull_error_cells + uint32( cs ) ) * hull_error_cells + uint32( ct );
       }
 
@@ -43016,9 +43060,9 @@ namespace styx {
         fp64 cx          = std::floor( ( p.x - s.low.x ) * s.inv + 0.5 );
         fp64 cy          = std::floor( ( p.y - s.low.y ) * s.inv + 0.5 );
         fp64 cz          = std::floor( ( p.z - s.low.z ) * s.inv + 0.5 );
-        cx               = cx < 0 ? 0 : ( cx > r ? r : cx );
-        cy               = cy < 0 ? 0 : ( cy > r ? r : cy );
-        cz               = cz < 0 ? 0 : ( cz > r ? r : cz );
+        cx               = clamp( cx, 0, r );
+        cy               = clamp( cy, 0, r );
+        cz               = clamp( cz, 0, r );
         const uint64 key = uint64( cx ) | ( uint64( cy ) << 20 ) | ( uint64( cz ) << 40 );
         uint32       i   = uint32( ( key * 0x9E3779B97F4A7C15ull ) >> 32 ) & s.mask;
         while( s.keys[i] != ~uint64( 0 ) ) {
@@ -43422,8 +43466,7 @@ namespace styx {
         const vec3 *points, usize n, const grid_hull_options &options, mem::arena_ref scratch
       ) {
         const bool measure = options.measure_error;
-        fp64       r       = std::floor( options.resolution );
-        r                  = r < 1 ? 1 : ( r > gh_resolution_limit ? gh_resolution_limit : r );
+        const fp64 r       = clamp( std::floor( options.resolution ), 1, gh_resolution_limit );
         gh_points s        = gh_make_points( points, n, r, scratch );
         for( usize i = 0; i < n; ++i ) {
           gh_add( s, points[i], r );
@@ -43495,7 +43538,10 @@ namespace styx {
           y[i] = points[i].y;
           z[i] = points[i].z;
         }
-        const uint32 s     = steps < 1 ? 1 : ( steps > ss_steps_limit ? ss_steps_limit : steps );
+        uint32 s = steps < 1 ? 1 : steps;
+        if( s > ss_steps_limit ) {
+          s = ss_steps_limit;
+        }
         const int32  side  = int32( s );
         uint32       found = 0;
         for( int32 i = -side; i <= side; ++i ) {
@@ -46325,10 +46371,11 @@ namespace styx {
         res.point_a  = pa - res.normal * ra;
         res.point_b  = pb + res.normal * rb;
         res.distance = core - ( ra + rb );
-        res.status =
-          !run.deep ? ( res.distance > touch_slack( sa.position, sb.position ) ? contact_separated :
-                                                                                 contact_shallow ) :
-                      contact_deep;
+        res.status   = contact_deep;
+        if( !run.deep ) {
+          const bool separated = res.distance > touch_slack( sa.position, sb.position );
+          res.status           = separated ? contact_separated : contact_shallow;
+        }
         return res;
       }
 
@@ -46421,7 +46468,10 @@ namespace styx {
         res.point_a  = pa - res.normal * ra;
         res.point_b  = pb + res.normal * rb;
         res.distance = core - ( ra + rb );
-        res.status   = run.deep ? contact_deep : ( apart ? contact_separated : contact_shallow );
+        res.status   = contact_deep;
+        if( !run.deep ) {
+          res.status = apart ? contact_separated : contact_shallow;
+        }
         return res;
       }
     } // namespace helpers
@@ -47571,7 +47621,10 @@ namespace styx {
       // By u, then v, then index.
       struct hull_2d_order {
         bool before( const hull_2d_item &a, const hull_2d_item &b ) const {
-          return a.u != b.u ? a.u < b.u : a.v != b.v ? a.v < b.v : a.i < b.i;
+          if( a.u != b.u ) {
+            return a.u < b.u;
+          }
+          return a.v != b.v ? a.v < b.v : a.i < b.i;
         }
       };
 
@@ -47709,7 +47762,7 @@ namespace styx {
           if( n == 2 ) {
             const fp64 du = p[1].x - p[0].x, dv = p[1].y - p[0].y, ll = du * du + dv * dv;
             const fp64 t  = ll > 0 ? ( ( u - p[0].x ) * du + ( v - p[0].y ) * dv ) / ll : 0;
-            const fp64 tc = t < 0 ? 0 : ( t > 1 ? 1 : t );
+            const fp64 tc = clamp( t, 0, 1 );
             const fp64 eu = p[0].x + du * tc - u, ev = p[0].y + dv * tc - v;
             if( eu * eu + ev * ev <= tol * tol ) {
               return true;
@@ -48082,8 +48135,8 @@ namespace styx {
       inline uint32 box_after( uint32 k, uint32 j ) {
         const uint32 bits = ( k & 1 ) + ( ( k >> 1 ) & 1 ) + ( ( k >> 2 ) & 1 );
         const uint32 b    = k ^ j;
-        const uint32 xyz  = b == 1 ? 2 : b == 2 ? 4 : 1; // x, y, z
-        const uint32 xzy  = b == 1 ? 4 : b == 4 ? 2 : 1; // x, z, y
+        const uint32 xyz  = b == 4 ? 1 : b << 1; // x, y, z
+        const uint32 xzy  = b == 1 ? 4 : b >> 1; // x, z, y
         return k ^ ( bits & 1 ? xyz : xzy );
       }
 
@@ -48491,7 +48544,12 @@ namespace styx {
             const shape_params &p  = s.core.params;
             const fp64          ax = fabs( l.x ), ay = fabs( l.y ), az = fabs( l.z );
             const fp64          most = std::fmax( ax, std::fmax( ay, az ) );
-            const fp64 half = ax == most ? p.box.half_x : ay == most ? p.box.half_y : p.box.half_z;
+            fp64                half = p.box.half_z;
+            if( ax == most ) {
+              half = p.box.half_x;
+            } else if( ay == most ) {
+              half = p.box.half_y;
+            }
             if( most >= box_face_cos && 2 * half * most > w ) {
               f.points                  = scratch.push_array<vec3>( ring_vertices );
               const local_feature_res r = local_feature( s.core, l, f.points );
@@ -49524,9 +49582,13 @@ namespace styx {
         const fp64 away = 1e4 * extent;
         const fp64 high = 1e3 * away; // steeper than any facet that matters
         cap_facet  t;
+        t.u[0] = away;
+        t.v[0] = -away;
+        t.u[1] = -away;
+        t.v[1] = -away;
+        t.u[2] = 0;
+        t.v[2] = away;
         for( uint32 i = 0; i < 3; ++i ) {
-          t.u[i]  = i == 0 ? away : i == 1 ? -away : 0;
-          t.v[i]  = i == 2 ? away : -away;
           t.z[i]  = high;
           t.at[i] = cap_no_point;
         }
@@ -50114,8 +50176,8 @@ namespace styx {
           const uint32 most   = options.refine_depth_most < 255 ? options.refine_depth_most : 255;
           const bool   up_a   = grow_a.wants_deeper && da < most,
                        up_b   = grow_b.wants_deeper && db < most;
-          res.refine_depth[0] = uint8( up_a ? da + 1 : ( da < most ? da : most ) );
-          res.refine_depth[1] = uint8( up_b ? db + 1 : ( db < most ? db : most ) );
+          res.refine_depth[0] = uint8( ( da < most ? da : most ) + ( up_a ? 1 : 0 ) );
+          res.refine_depth[1] = uint8( ( db < most ? db : most ) + ( up_b ? 1 : 0 ) );
           res.refine_rising   = up_a || up_b;
         }
 
@@ -50231,9 +50293,8 @@ namespace styx {
             // the closest point of the reference edge: two edges side by side
             const vec3 e  = ref.points[1] - ref.points[0];
             const fp64 ee = dot( e, e );
-            fp64       t  = ee > 0 ? dot( q - ref.points[0], e ) / ee : 0;
-            t             = t < 0 ? 0 : ( t > 1 ? 1 : t );
-            other         = ref.points[0] + e * t;
+            const fp64 t  = ee > 0 ? dot( q - ref.points[0], e ) / ee : 0;
+            other         = ref.points[0] + e * clamp( t, 0, 1 );
           }
           const vec3 pa_core  = ref_a ? other : q;
           const vec3 pb_core  = ref_a ? q : other;
@@ -50634,8 +50695,13 @@ namespace styx {
           }
           const axis_box b    = box_of_parts( t, first[most], held[most] );
           const vec3     size = b.upper - b.lower;
-          const uint32   axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
-          const uint32 below  = ( held[most] / 2 + 7 ) / 8 * 8; // full nodes, less than all of them
+          uint32         axis = 2; // the longest
+          if( size.x >= size.y && size.x >= size.z ) {
+            axis = 0;
+          } else if( size.y >= size.z ) {
+            axis = 1;
+          }
+          const uint32 below = ( held[most] / 2 + 7 ) / 8 * 8; // full nodes, less than all of them
           first_to_front( t.index + first[most], held[most], below, by_middle{ t.boxes, axis } );
           first[groups] = first[most] + below;
           held[groups]  = held[most] - below;
@@ -54141,9 +54207,12 @@ namespace styx {
       inline void append_object( col::string_builder &b, const scene_object &o, uint32 hull_id ) {
         const shape_core &core = o.body.core;
         // A float hull is written as the double kind of its layout (its points widened).
-        const uint32 kind = core.type == shape_hullf         ? uint32( shape_hull ) :
-                            core.type == shape_polygon_hullf ? uint32( shape_polygon_hull ) :
-                                                               uint32( core.type );
+        uint32 kind = core.type;
+        if( core.type == shape_hullf ) {
+          kind = shape_hull;
+        } else if( core.type == shape_polygon_hullf ) {
+          kind = shape_polygon_hull;
+        }
         b.append( col::str_slice( kind_names[kind] ) );
         append_vec3( b, o.body.position );
         append_number( b, o.body.rotation.x );
@@ -55225,7 +55294,7 @@ namespace styx {
           { shape_part_z_up, shape_part_x_down, shape_part_z_down, shape_part_x_up };
         for( uint32 i = 0; i <= steps; ++i ) {
           const fp64 a = 1.5707963267948966 * i / steps;
-          const fp64 u = i == steps ? 0 : cos( a ), v = i == 0 ? 0 : i == steps ? 1 : sin( a );
+          const fp64 u = i == steps ? 0 : cos( a ), v = i == steps ? 1 : sin( a );
           c[i]                     = { u, v, half_x, half_z, shape_part_round };
           c[( steps + 1 ) + i]     = { -v, u, -half_x, half_z, shape_part_round };
           c[2 * ( steps + 1 ) + i] = { -u, -v, -half_x, -half_z, shape_part_round };
@@ -55289,8 +55358,7 @@ namespace styx {
           default: {
           } break;
         }
-        const fp64 longest = scale.x > scale.y ? ( scale.x > scale.z ? scale.x : scale.z ) :
-                                                 ( scale.y > scale.z ? scale.y : scale.z );
+        const fp64 longest = fmax( scale.x, fmax( scale.y, scale.z ) );
         const fp64 widest  = ( bottom_radius > top_radius ? bottom_radius : top_radius ) + r;
         // Over a rounding the errors along and across it add up, so each gets half.
         const fp64 whole  = options.max_error > 0 ? options.max_error / longest : 0.03 * widest;
@@ -55359,8 +55427,12 @@ namespace styx {
           }
           for( uint32 i = 0; i < f.face_count; ++i ) {
             const fp64 y = f.normals[i].y;
-            source[i]    = y > 1 - 1e-9 ? shape_part_y_up :
-                                          ( y < -1 + 1e-9 ? shape_part_y_down : shape_part_round );
+            source[i]    = shape_part_round;
+            if( y > 1 - 1e-9 ) {
+              source[i] = shape_part_y_up;
+            } else if( y < -1 + 1e-9 ) {
+              source[i] = shape_part_y_down;
+            }
           }
           f.points = moved;
           f.source = source;

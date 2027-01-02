@@ -204,7 +204,10 @@ namespace styx {
 
       inline uint32 grain_for( uint32 count, uint32 grain, uint32 threads ) {
         const uint32 own = count / ( threads * 8 );
-        return grain != 0 ? grain : own != 0 ? own : 1;
+        if( grain != 0 ) {
+          return grain;
+        }
+        return own != 0 ? own : 1;
       }
 
       // Tells the threads about fn over 0 to count, `grain` at a time, on `most_threads` at most.

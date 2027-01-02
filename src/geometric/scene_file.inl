@@ -85,9 +85,12 @@ namespace styx {
       inline void append_object( col::string_builder &b, const scene_object &o, uint32 hull_id ) {
         const shape_core &core = o.body.core;
         // A float hull is written as the double kind of its layout (its points widened).
-        const uint32 kind = core.type == shape_hullf         ? uint32( shape_hull ) :
-                            core.type == shape_polygon_hullf ? uint32( shape_polygon_hull ) :
-                                                               uint32( core.type );
+        uint32 kind = core.type;
+        if( core.type == shape_hullf ) {
+          kind = shape_hull;
+        } else if( core.type == shape_polygon_hullf ) {
+          kind = shape_polygon_hull;
+        }
         b.append( col::str_slice( kind_names[kind] ) );
         append_vec3( b, o.body.position );
         append_number( b, o.body.rotation.x );

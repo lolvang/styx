@@ -245,11 +245,13 @@ namespace styx {
       ) {
         body      &a = w.bodies[c.a], &b = w.bodies[c.b];
         const fp64 to_a = a.inverse_mass / ( a.inverse_mass + b.inverse_mass );
-        const bool both = a.inverse_mass > 0 && b.inverse_mass > 0;
         // on A, and the opposite on B; the sums hold the forces' negatives
-        const vec3 push = both               ? f.push[0] * to_a - f.push[1] * ( 1 - to_a ) :
-                          a.inverse_mass > 0 ? f.push[0] :
-                                               -f.push[1];
+        vec3 push = -f.push[1];
+        if( a.inverse_mass > 0 && b.inverse_mass > 0 ) {
+          push = f.push[0] * to_a - f.push[1] * ( 1 - to_a );
+        } else if( a.inverse_mass > 0 ) {
+          push = f.push[0];
+        }
         for( int side = 0; side < 2; ++side ) {
           if( !afresh[side == 0 ? c.a : c.b] ) {
             body &to            = side == 0 ? a : b;

@@ -159,7 +159,10 @@ namespace styx {
         avbd_joint &r, const world &w, const avbd_joint_memory &m, fp64 keep, const avbd_tuning &t
       ) {
         const joint &j = *r.source;
-        r.rub_count    = !( j.friction > 0 ) ? 0 : j.hinge ? 1 : 3;
+        r.rub_count    = 0;
+        if( j.friction > 0 ) {
+          r.rub_count = j.hinge ? 1 : 3;
+        }
         r.driven[0] = r.driven[1] = r.driven[2] = 0; // until prepare_joint, which has the step
         // counted from the poses, as closing the joints' gaps before the step turns bodies too
         const quat qa = w.bodies[j.a].rotation, qb = w.bodies[j.b].rotation;

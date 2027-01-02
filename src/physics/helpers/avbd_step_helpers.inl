@@ -893,11 +893,12 @@ namespace styx {
           // without a hit don't take those passes, so the last iteration is their last move.
           const bool last = s.iteration + 1 == o.iterations;
           s.stop          = stop;
-          s.notes         = !notes                   ? note_none :
-                            last && !passes_on       ? note_all :
-                            last                     ? note_unhit :
-                            stops && s.iteration > 0 ? note_calm :
-                                                       note_none;
+          s.notes         = note_none;
+          if( notes && last ) {
+            s.notes = passes_on ? note_unhit : note_all;
+          } else if( notes && stops && s.iteration > 0 ) {
+            s.notes = note_calm;
+          }
           ++s.pass;
           sweep_bodies( s );
           if( passes_on ) {

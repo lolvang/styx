@@ -25,7 +25,10 @@ namespace styx {
       inline uint32 threads_for( const thr::worker *me, uint32 count, uint32 least ) {
         const uint32 worth = count / least;
         const uint32 most  = me != nullptr ? me->of->threads : 1;
-        return worth < least_shares || most < 2 ? 1 : worth < most ? worth : most;
+        if( worth < least_shares || most < 2 ) {
+          return 1;
+        }
+        return worth < most ? worth : most;
       }
 
       // How many things a thread takes at a time: a part each.

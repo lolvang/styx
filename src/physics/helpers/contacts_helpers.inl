@@ -532,10 +532,13 @@ namespace styx {
 
       // The order of contacts and pairs, by a, then b, then the parts.
       inline bool comes_before( const contact_key &c, const body_parts &p ) {
-        return c.a != p.a           ? c.a < p.a :
-               c.b != p.b           ? c.b < p.b :
-               c.part_a != p.part_a ? c.part_a < p.part_a :
-                                      c.part_b < p.part_b;
+        if( c.a != p.a ) {
+          return c.a < p.a;
+        }
+        if( c.b != p.b ) {
+          return c.b < p.b;
+        }
+        return c.part_a != p.part_a ? c.part_a < p.part_a : c.part_b < p.part_b;
       }
 
       // contact_blow::closing, from where the points and how fast the bodies are.

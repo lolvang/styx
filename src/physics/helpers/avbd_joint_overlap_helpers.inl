@@ -317,9 +317,13 @@ namespace styx {
           for( int r = 0; r < 6; ++r ) {
             for( int c = 0; c < 6; ++c ) {
               over.m[r][c] = 0;
-              lhs.m[r][c]  = r >= 3 && c >= 3 ? I( uint32( r - 3 ), uint32( c - 3 ) ) :
-                             r == c           ? 1 / b.inverse_mass :
-                                                0;
+              lhs.m[r][c]  = 0;
+            }
+          }
+          for( uint32 r = 0; r < 3; ++r ) {
+            lhs.m[r][r] = 1 / b.inverse_mass;
+            for( uint32 c = 0; c < 3; ++c ) {
+              lhs.m[3 + r][3 + c] = I( r, c );
             }
           }
           for( uint32 k = m.links.first[i]; k < m.links.first[i + 1]; ++k ) {

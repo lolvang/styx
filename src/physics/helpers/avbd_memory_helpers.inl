@@ -92,10 +92,15 @@ namespace styx {
         m.lambda[4] = p.align[1] * per;
         m.lambda[5] = -std::fabs( p.limit ) * per;
         m.lambda[6] = -p.tilt * per;
-        m.side      = p.limit < 0 ? 1 : p.limit > 0 ? -1 : 0;
-        m.friction  = p.friction * -per;
-        m.held      = quat::identity();
-        m.holds     = false;
+        m.side      = 0;
+        if( p.limit < 0 ) {
+          m.side = 1;
+        } else if( p.limit > 0 ) {
+          m.side = -1;
+        }
+        m.friction = p.friction * -per;
+        m.held     = quat::identity();
+        m.holds    = false;
         for( int i = 0; i < 3; ++i ) {
           m.friction_penalty[0][i] = m.friction_penalty[1][i] = 0; // the usual start
         }

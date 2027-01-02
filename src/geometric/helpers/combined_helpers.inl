@@ -103,8 +103,13 @@ namespace styx {
           }
           const axis_box b    = box_of_parts( t, first[most], held[most] );
           const vec3     size = b.upper - b.lower;
-          const uint32   axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
-          const uint32 below  = ( held[most] / 2 + 7 ) / 8 * 8; // full nodes, less than all of them
+          uint32         axis = 2; // the longest
+          if( size.x >= size.y && size.x >= size.z ) {
+            axis = 0;
+          } else if( size.y >= size.z ) {
+            axis = 1;
+          }
+          const uint32 below = ( held[most] / 2 + 7 ) / 8 * 8; // full nodes, less than all of them
           first_to_front( t.index + first[most], held[most], below, by_middle{ t.boxes, axis } );
           first[groups] = first[most] + below;
           held[groups]  = held[most] - below;

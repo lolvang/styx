@@ -103,7 +103,10 @@ namespace styx {
       // a number.
       inline fp64 share_kept( fp64 most, fp64 energy ) {
         const fp64 share = std::sqrt( most / energy );
-        return share < 1 ? share : energy <= most ? 1 : 0;
+        if( share < 1 ) {
+          return share;
+        }
+        return energy <= most ? 1 : 0;
       }
 
       // `keep` of v's difference from the mean; none of it at 0, so that one that isn't finite

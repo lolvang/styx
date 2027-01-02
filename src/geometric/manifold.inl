@@ -178,8 +178,8 @@ namespace styx {
           const uint32 most   = options.refine_depth_most < 255 ? options.refine_depth_most : 255;
           const bool   up_a   = grow_a.wants_deeper && da < most,
                        up_b   = grow_b.wants_deeper && db < most;
-          res.refine_depth[0] = uint8( up_a ? da + 1 : ( da < most ? da : most ) );
-          res.refine_depth[1] = uint8( up_b ? db + 1 : ( db < most ? db : most ) );
+          res.refine_depth[0] = uint8( ( da < most ? da : most ) + ( up_a ? 1 : 0 ) );
+          res.refine_depth[1] = uint8( ( db < most ? db : most ) + ( up_b ? 1 : 0 ) );
           res.refine_rising   = up_a || up_b;
         }
 
@@ -295,9 +295,8 @@ namespace styx {
             // the closest point of the reference edge: two edges side by side
             const vec3 e  = ref.points[1] - ref.points[0];
             const fp64 ee = dot( e, e );
-            fp64       t  = ee > 0 ? dot( q - ref.points[0], e ) / ee : 0;
-            t             = t < 0 ? 0 : ( t > 1 ? 1 : t );
-            other         = ref.points[0] + e * t;
+            const fp64 t  = ee > 0 ? dot( q - ref.points[0], e ) / ee : 0;
+            other         = ref.points[0] + e * clamp( t, 0, 1 );
           }
           const vec3 pa_core  = ref_a ? other : q;
           const vec3 pb_core  = ref_a ? q : other;
