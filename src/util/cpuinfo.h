@@ -133,95 +133,27 @@ namespace styx {
 
     cpuinfo() {
 #if defined( STYX_CPUINFO_X86 )
-      helpers::cpuid_res info                = helpers::cpuid( 0 );
-      int                nIds                = info.eax;
-      bool               osUsesXSAVE_XRSTORE = false;
-
-      info            = helpers::cpuid( 0x80000000 );
-      unsigned nExIds = info.eax;
-
-      //  Detect Features
-      if( nIds >= 0x00000001 ) {
-        info = helpers::cpuid( 0x00000001 );
-        MMX  = ( info.edx & ( (int)1 << 23 ) ) != 0;
-        SSE  = ( info.edx & ( (int)1 << 25 ) ) != 0;
-        SSE2 = ( info.edx & ( (int)1 << 26 ) ) != 0;
-        SSE3 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
-
-        SSSE3 = ( info.ecx & ( (int)1 << 9 ) ) != 0;
-        SSE41 = ( info.ecx & ( (int)1 << 19 ) ) != 0;
-        SSE42 = ( info.ecx & ( (int)1 << 20 ) ) != 0;
-        AES   = ( info.ecx & ( (int)1 << 25 ) ) != 0;
-
-        AVX  = ( info.ecx & ( (int)1 << 28 ) ) != 0;
-        FMA3 = ( info.ecx & ( (int)1 << 12 ) ) != 0;
-
-        RDRAND = ( info.ecx & ( (int)1 << 30 ) ) != 0;
-
-        osUsesXSAVE_XRSTORE = ( info.ecx & ( (int)1 << 27 ) ) != 0;
+      // The leaves that tell of features, 0 where the CPU has no such leaf
+      const unsigned     last          = unsigned( helpers::cpuid( 0 ).eax );
+      const unsigned     last_extended = unsigned( helpers::cpuid( int( 0x80000000 ) ).eax );
+      helpers::cpuid_res leaves[3]     = { { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 } };
+      if( last >= 1 ) {
+        leaves[0] = helpers::cpuid( 1 );
       }
-      if( nIds >= 0x00000007 ) {
-        info = helpers::cpuid( 0x00000007 );
-        AVX2 = ( info.ebx & ( (int)1 << 5 ) ) != 0;
-
-        BMI1        = ( info.ebx & ( (int)1 << 3 ) ) != 0;
-        BMI2        = ( info.ebx & ( (int)1 << 8 ) ) != 0;
-        ADX         = ( info.ebx & ( (int)1 << 19 ) ) != 0;
-        SHA         = ( info.ebx & ( (int)1 << 29 ) ) != 0;
-        PREFETCHWT1 = ( info.ecx & ( (int)1 << 0 ) ) != 0;
-
-        AVX512F    = ( info.ebx & ( (int)1 << 16 ) ) != 0;
-        AVX512CD   = ( info.ebx & ( (int)1 << 28 ) ) != 0;
-        AVX512PF   = ( info.ebx & ( (int)1 << 26 ) ) != 0;
-        AVX512ER   = ( info.ebx & ( (int)1 << 27 ) ) != 0;
-        AVX512VL   = ( info.ebx & ( (int)1 << 31 ) ) != 0;
-        AVX512BW   = ( info.ebx & ( (int)1 << 30 ) ) != 0;
-        AVX512DQ   = ( info.ebx & ( (int)1 << 17 ) ) != 0;
-        AVX512IFMA = ( info.ebx & ( (int)1 << 21 ) ) != 0;
-        AVX512VBMI = ( info.ecx & ( (int)1 << 1 ) ) != 0;
+      if( last >= 7 ) {
+        leaves[1] = helpers::cpuid( 7 );
       }
-      if( nExIds >= 0x80000001 ) {
-        info  = helpers::cpuid( 0x80000001 );
-        x64   = ( info.edx & ( (int)1 << 29 ) ) != 0;
-        ABM   = ( info.ecx & ( (int)1 << 5 ) ) != 0;
-        SSE4a = ( info.ecx & ( (int)1 << 6 ) ) != 0;
-        FMA4  = ( info.ecx & ( (int)1 << 16 ) ) != 0;
-        XOP   = ( info.ecx & ( (int)1 << 11 ) ) != 0;
+      if( last_extended >= 0x80000001 ) {
+        leaves[2] = helpers::cpuid( int( 0x80000001 ) );
       }
-      bool avx_256_sup = false;
-      bool avx_512_sup = false;
-
-      // Checking for AVX requires 3 things:
-      // 1) CPUID indicates that the OS uses XSAVE and XRSTORE
-      //     instructions (allowing saving YMM registers on context
-      //     switch)
-      // 2) CPUID indicates support for AVX
-      // 3) XGETBV indicates the AVX registers will be saved and
-      //     restored on context switch
-      //
-      // Note that XGETBV is only available on 686 or later CPUs, so
-      // the instruction needs to be conditionally run.
-      if( osUsesXSAVE_XRSTORE ) {
-        // Check if the OS will save the YMM registers
-        unsigned long long xcrFeatureMask = helpers::xgetbv( _XCR_XFEATURE_ENABLED_MASK );
-        avx_256_sup = helpers::saves_state( xcrFeatureMask, helpers::avx_state );
-        avx_512_sup = helpers::saves_state( xcrFeatureMask, helpers::avx512_state );
+      // The CPU having ymm and zmm registers isn't enough, the OS must also save them when it
+      // switches threads. XGETBV tells, and is there only when the OS uses XSAVE.
+      const bool               asks  = ( leaves[0].ecx & ( 1 << 27 ) ) != 0;
+      const unsigned long long saved = asks ? helpers::xgetbv( _XCR_XFEATURE_ENABLED_MASK ) : 0;
+      for( const x86_flag &f : x86_flags() ) {
+        const bool has = ( unsigned( leaves[f.leaf].*f.part ) >> f.bit & 1 ) != 0;
+        this->*f.flag  = has && helpers::saves_state( saved, x86_groups()[f.group].needs );
       }
-      AVX  = AVX && avx_256_sup;
-      AVX2 = AVX2 && avx_256_sup;
-      FMA3 = FMA3 && avx_256_sup; // these work on ymm registers too
-      FMA4 = FMA4 && avx_256_sup;
-      XOP  = XOP && avx_256_sup;
-
-      AVX512F    = AVX512F && avx_512_sup;
-      AVX512CD   = AVX512CD && avx_512_sup;
-      AVX512PF   = AVX512PF && avx_512_sup;
-      AVX512ER   = AVX512ER && avx_512_sup;
-      AVX512VL   = AVX512VL && avx_512_sup;
-      AVX512BW   = AVX512BW && avx_512_sup;
-      AVX512DQ   = AVX512DQ && avx_512_sup;
-      AVX512IFMA = AVX512IFMA && avx_512_sup;
-      AVX512VBMI = AVX512VBMI && avx_512_sup;
 #elif defined( STYX_CPUINFO_ARM64 )
       ARM64   = true;
       NEON    = true; // Mandatory in AArch64
@@ -243,57 +175,101 @@ namespace styx {
 
     void print_support() const {
 #if defined( STYX_CPUINFO_ARM64 )
-      printf( "ARM64        = %s\n", ARM64 ? "true" : "false" );
-      printf( "NEON         = %s\n", NEON ? "true" : "false" );
-      printf( "ARM_FMA      = %s\n", ARM_FMA ? "true" : "false" );
-      printf( "ARM_FP16     = %s\n", ARM_FP16 ? "true" : "false" );
-      printf( "ARM_DOTPROD  = %s\n", ARM_DOTPROD ? "true" : "false" );
-      printf( "ARM_I8MM     = %s\n", ARM_I8MM ? "true" : "false" );
-      printf( "ARM_BF16     = %s\n", ARM_BF16 ? "true" : "false" );
-      printf( "ARM_SME      = %s\n", ARM_SME ? "true" : "false" );
-      printf( "ARM_SME2     = %s\n", ARM_SME2 ? "true" : "false" );
-      printf( "ARM_SME_F64  = %s\n", ARM_SME_F64 ? "true" : "false" );
+      print_flag( "ARM64", ARM64 );
+      print_flag( "NEON", NEON );
+      print_flag( "ARM_FMA", ARM_FMA );
+      print_flag( "ARM_FP16", ARM_FP16 );
+      print_flag( "ARM_DOTPROD", ARM_DOTPROD );
+      print_flag( "ARM_I8MM", ARM_I8MM );
+      print_flag( "ARM_BF16", ARM_BF16 );
+      print_flag( "ARM_SME", ARM_SME );
+      print_flag( "ARM_SME2", ARM_SME2 );
+      print_flag( "ARM_SME_F64", ARM_SME_F64 );
       printf( "ARM_SME_SVL  = %d bytes\n", ARM_SME_SVL );
-#else
-      printf( "MMX          = %s\n", MMX ? "true" : "false" );
-      printf( "x64          = %s\n", x64 ? "true" : "false" );
-      printf( "ABM          = %s\n", ABM ? "true" : "false" );
-      printf( "RDRAND       = %s\n", RDRAND ? "true" : "false" );
-      printf( "BMI1         = %s\n", BMI1 ? "true" : "false" );
-      printf( "BMI2         = %s\n", BMI2 ? "true" : "false" );
-      printf( "ADX          = %s\n", ADX ? "true" : "false" );
-      printf( "PREFETCHWT1  = %s\n", PREFETCHWT1 ? "true" : "false" );
-
-      printf( "\nSIMD: 128-bit operations:\n" );
-      printf( "SSE          = %s\n", SSE ? "true" : "false" );
-      printf( "SSE2         = %s\n", SSE2 ? "true" : "false" );
-      printf( "SSE3         = %s\n", SSE3 ? "true" : "false" );
-      printf( "SSSE3        = %s\n", SSSE3 ? "true" : "false" );
-      printf( "SSE41        = %s\n", SSE41 ? "true" : "false" );
-      printf( "SSE42        = %s\n", SSE42 ? "true" : "false" );
-      printf( "SSE4a        = %s\n", SSE4a ? "true" : "false" );
-      printf( "AES          = %s\n", AES ? "true" : "false" );
-      printf( "SHA          = %s\n", SHA ? "true" : "false" );
-
-      printf( "\nSIMD: 256-bit operations:\n" );
-      printf( "AVX          = %s\n", AVX ? "true" : "false" );
-      printf( "XOP          = %s\n", XOP ? "true" : "false" );
-      printf( "FMA3         = %s\n", FMA3 ? "true" : "false" );
-      printf( "FMA4         = %s\n", FMA4 ? "true" : "false" );
-      printf( "AVX2         = %s\n", AVX2 ? "true" : "false" );
-
-      printf( "\nSIMD: 512-bit operations:\n" );
-      printf( "AVX512F      = %s\n", AVX512F ? "true" : "false" );
-      printf( "AVX512CD     = %s\n", AVX512CD ? "true" : "false" );
-      printf( "AVX512PF     = %s\n", AVX512PF ? "true" : "false" );
-      printf( "AVX512ER     = %s\n", AVX512ER ? "true" : "false" );
-      printf( "AVX512VL     = %s\n", AVX512VL ? "true" : "false" );
-      printf( "AVX512BW     = %s\n", AVX512BW ? "true" : "false" );
-      printf( "AVX512DQ     = %s\n", AVX512DQ ? "true" : "false" );
-      printf( "AVX512IFMA   = %s\n", AVX512IFMA ? "true" : "false" );
-      printf( "AVX512VBMI   = %s\n", AVX512VBMI ? "true" : "false" );
+#elif defined( STYX_CPUINFO_X86 )
+      int group = 0;
+      for( const x86_flag &f : x86_flags() ) {
+        if( f.group != group ) {
+          group = f.group;
+          printf( "\n%s\n", x86_groups()[group].title );
+        }
+        print_flag( f.name, this->*f.flag );
+      }
 #endif
     }
+
+    private:
+    static void print_flag( const char *name, bool has ) {
+      printf( "%-12s = %s\n", name, has ? "true" : "false" );
+    }
+
+#if defined( STYX_CPUINFO_X86 )
+    // The flags come in groups by the registers they work on, in the order they are printed.
+    struct x86_group {
+      const char        *title;
+      unsigned long long needs; // what the OS must save for them (avx_state above)
+    };
+    struct x86_flag {
+      const char *name;
+      bool cpuinfo::*flag;
+      int            group;
+      int            leaf; // CPUID's 1, 7 or 0x80000001, as 0, 1 or 2; then the register and bit
+      int helpers::cpuid_res::*part;
+      int                      bit;
+    };
+    typedef x86_group x86_group_list[4];
+    typedef x86_flag  x86_flag_list[31];
+
+    static const x86_group_list &x86_groups() {
+      static const x86_group_list groups = {
+        { "", 0 },
+        { "SIMD: 128-bit operations:", 0 },
+        { "SIMD: 256-bit operations:", helpers::avx_state },
+        { "SIMD: 512-bit operations:", helpers::avx512_state },
+      };
+      return groups;
+    }
+
+    static const x86_flag_list &x86_flags() {
+      typedef helpers::cpuid_res cpuid_res;
+      // clang-format off
+      static const x86_flag_list flags = {
+        { "MMX", &cpuinfo::MMX, 0, 0, &cpuid_res::edx, 23 },
+        { "x64", &cpuinfo::x64, 0, 2, &cpuid_res::edx, 29 },
+        { "ABM", &cpuinfo::ABM, 0, 2, &cpuid_res::ecx, 5 },
+        { "RDRAND", &cpuinfo::RDRAND, 0, 0, &cpuid_res::ecx, 30 },
+        { "BMI1", &cpuinfo::BMI1, 0, 1, &cpuid_res::ebx, 3 },
+        { "BMI2", &cpuinfo::BMI2, 0, 1, &cpuid_res::ebx, 8 },
+        { "ADX", &cpuinfo::ADX, 0, 1, &cpuid_res::ebx, 19 },
+        { "PREFETCHWT1", &cpuinfo::PREFETCHWT1, 0, 1, &cpuid_res::ecx, 0 },
+        { "SSE", &cpuinfo::SSE, 1, 0, &cpuid_res::edx, 25 },
+        { "SSE2", &cpuinfo::SSE2, 1, 0, &cpuid_res::edx, 26 },
+        { "SSE3", &cpuinfo::SSE3, 1, 0, &cpuid_res::ecx, 0 },
+        { "SSSE3", &cpuinfo::SSSE3, 1, 0, &cpuid_res::ecx, 9 },
+        { "SSE41", &cpuinfo::SSE41, 1, 0, &cpuid_res::ecx, 19 },
+        { "SSE42", &cpuinfo::SSE42, 1, 0, &cpuid_res::ecx, 20 },
+        { "SSE4a", &cpuinfo::SSE4a, 1, 2, &cpuid_res::ecx, 6 },
+        { "AES", &cpuinfo::AES, 1, 0, &cpuid_res::ecx, 25 },
+        { "SHA", &cpuinfo::SHA, 1, 1, &cpuid_res::ebx, 29 },
+        { "AVX", &cpuinfo::AVX, 2, 0, &cpuid_res::ecx, 28 },
+        { "XOP", &cpuinfo::XOP, 2, 2, &cpuid_res::ecx, 11 },
+        { "FMA3", &cpuinfo::FMA3, 2, 0, &cpuid_res::ecx, 12 },
+        { "FMA4", &cpuinfo::FMA4, 2, 2, &cpuid_res::ecx, 16 },
+        { "AVX2", &cpuinfo::AVX2, 2, 1, &cpuid_res::ebx, 5 },
+        { "AVX512F", &cpuinfo::AVX512F, 3, 1, &cpuid_res::ebx, 16 },
+        { "AVX512CD", &cpuinfo::AVX512CD, 3, 1, &cpuid_res::ebx, 28 },
+        { "AVX512PF", &cpuinfo::AVX512PF, 3, 1, &cpuid_res::ebx, 26 },
+        { "AVX512ER", &cpuinfo::AVX512ER, 3, 1, &cpuid_res::ebx, 27 },
+        { "AVX512VL", &cpuinfo::AVX512VL, 3, 1, &cpuid_res::ebx, 31 },
+        { "AVX512BW", &cpuinfo::AVX512BW, 3, 1, &cpuid_res::ebx, 30 },
+        { "AVX512DQ", &cpuinfo::AVX512DQ, 3, 1, &cpuid_res::ebx, 17 },
+        { "AVX512IFMA", &cpuinfo::AVX512IFMA, 3, 1, &cpuid_res::ebx, 21 },
+        { "AVX512VBMI", &cpuinfo::AVX512VBMI, 3, 1, &cpuid_res::ecx, 1 },
+      };
+      // clang-format on
+      return flags;
+    }
+#endif
   };
 } // namespace styx
 
