@@ -399,202 +399,285 @@ namespace styx {
         dm_out( mem::arena_ref a, usize max_vertices )
         : pos( a, max_vertices ), nor( a, max_vertices ), idx( a, max_vertices ) {}
 
-        uint32 vertex( const vec3 &p, const vec3 &n ) {
+        uint32 vertex( const vec3 &p, const vec3f &n ) {
           pos.push( dm_float( p ) );
-          nor.push( dm_float( n ) );
+          nor.push( n );
           return uint32( pos.count - 1 );
         }
       };
 
-      // Merges the sphere's support points that lie within a tolerance of each other, keeps the
-      // triangles that stay triangles and face outwards, and writes the mesh to `out`.
-      inline debug_mesh dm_build(
-        const dm_sphere &s, const col::block_array<dm_tri> &tris, mem::arena_ref out,
-        mem::arena_ref scratch
-      ) {
-        usize nv     = s.dirs.count;
-        fp64  extent = 0;
-        for( usize i = 0; i < nv; ++i ) {
-          fp64 l = len( s.pts[i] );
-          extent = l > extent ? l : extent;
+      // n values of dm_none.
+      inline uint32 *dm_nones( usize n, mem::arena_ref scratch ) {
+        uint32 *r = scratch.push_array<uint32>( n );
+        for( usize i = 0; i < n; ++i ) {
+          r[i] = dm_none;
         }
-        const fp64 tol = extent > 0 ? extent * 1e-9 : 1, wide = 1024 * tol;
+        return r;
+      }
 
-        // Merge on a grid of cells much wider than tol, so that a point has to look in more than
-        // its own only close to a side: it joins an earlier point within tol, looked for in the
-        // same order every time.
-        uint32                       *rep  = scratch.push_array<uint32>( nv );
-        uint32                       *next = scratch.push_array<uint32>( nv );
-        uint32                       *mult = scratch.push_array_zeroed<uint32>( nv );
-        col::hash_map<uint64, uint32> cells( scratch, nv );
-        for( usize i = 0; i < nv; ++i ) {
-          const vec3 &p  = s.pts[i];
-          int64       cx = int64( std::floor( p.x / wide ) );
-          int64       cy = int64( std::floor( p.y / wide ) );
-          int64       cz = int64( std::floor( p.z / wide ) );
-          // the cells that hold what is within tol: mostly this one alone
-          const vec3  low = p - vec3( 2 * tol ), high = p + vec3( 2 * tol );
-          const int64 x0    = int64( std::floor( low.x / wide ) ) - cx;
-          const int64 y0    = int64( std::floor( low.y / wide ) ) - cy;
-          const int64 z0    = int64( std::floor( low.z / wide ) ) - cz;
-          const int64 x1    = int64( std::floor( high.x / wide ) ) - cx;
-          const int64 y1    = int64( std::floor( high.y / wide ) ) - cy;
-          const int64 z1    = int64( std::floor( high.z / wide ) ) - cz;
-          uint32      found = dm_none;
-          for( int64 dx = x0; dx <= x1 && found == dm_none; ++dx ) {
-            for( int64 dy = y0; dy <= y1 && found == dm_none; ++dy ) {
-              for( int64 dz = z0; dz <= z1 && found == dm_none; ++dz ) {
-                uint32 *head = cells.find( dm_cell_key( cx + dx, cy + dy, cz + dz ) );
-                for( uint32 j = head ? *head : dm_none; j != dm_none; j = next[j] ) {
-                  if( len( s.pts[j] - p ) <= tol ) {
-                    found = j;
-                    break;
-                  }
+      // The largest distance of the sphere's support points from the origin.
+      inline fp64 dm_extent( const dm_sphere &s ) {
+        fp64 extent = 0;
+        for( usize i = 0; i < s.pts.count; ++i ) {
+          const fp64 l = len( s.pts[i] );
+          extent       = l > extent ? l : extent;
+        }
+        return extent;
+      }
+
+      struct dm_cell {
+        int64 x, y, z;
+      };
+
+      inline dm_cell dm_cell_of( const vec3 &p, fp64 wide ) {
+        return {
+          int64( std::floor( p.x / wide ) ), int64( std::floor( p.y / wide ) ),
+          int64( std::floor( p.z / wide ) )
+        };
+      }
+
+      // The points that others are merged with, on a grid of cells `wide` across: each cell's last
+      // one, and for each the one before it in its cell.
+      struct dm_point_grid {
+        fp64                          wide;
+        uint32                       *next;
+        col::hash_map<uint64, uint32> cells;
+
+        dm_point_grid( fp64 cell_width, usize points, mem::arena_ref a )
+        : wide( cell_width ), next( a.push_array<uint32>( points ) ), cells( a, points ) {}
+      };
+
+      // A point of the grid within tol of p, or dm_none. The cells that hold what is within tol
+      // are mostly p's own alone, and always looked through in the same order.
+      inline uint32 dm_find_point(
+        const dm_sphere &s, dm_point_grid &grid, const vec3 &p, fp64 tol
+      ) {
+        const dm_cell low  = dm_cell_of( p - vec3( 2 * tol ), grid.wide );
+        const dm_cell high = dm_cell_of( p + vec3( 2 * tol ), grid.wide );
+        for( int64 x = low.x; x <= high.x; ++x ) {
+          for( int64 y = low.y; y <= high.y; ++y ) {
+            for( int64 z = low.z; z <= high.z; ++z ) {
+              const uint32 *last = grid.cells.find( dm_cell_key( x, y, z ) );
+              for( uint32 j = last ? *last : dm_none; j != dm_none; j = grid.next[j] ) {
+                if( len( s.pts[j] - p ) <= tol ) {
+                  return j;
                 }
               }
             }
           }
-          if( found != dm_none ) {
-            rep[i] = found;
-          } else {
-            rep[i]       = uint32( i );
-            uint64  key  = dm_cell_key( cx, cy, cz );
-            uint32 *head = cells.find( key );
-            if( head ) {
-              next[i] = *head;
-              *head   = uint32( i );
-            } else {
-              next[i] = dm_none;
-              cells.insert( key, uint32( i ) );
-            }
-          }
-          ++mult[rep[i]];
         }
+        return dm_none;
+      }
 
-        // The triangles kept: those that stay triangles and face outwards, with their merged
-        // corners and normals.
-        usize   nt   = tris.count;
-        uint32 *kept = scratch.push_array<uint32>( 3 * nt ); // merged corners, 3 per triangle
-        vec3   *fns  = scratch.push_array<vec3>( nt );       // their normals
-        usize   nk   = 0;
+      inline void dm_add_point( dm_point_grid &grid, const vec3 &p, uint32 i ) {
+        const dm_cell c    = dm_cell_of( p, grid.wide );
+        const uint64  key  = dm_cell_key( c.x, c.y, c.z );
+        uint32       *last = grid.cells.find( key );
+        if( last ) {
+          grid.next[i] = *last;
+          *last        = i;
+        } else {
+          grid.next[i] = dm_none;
+          grid.cells.insert( key, i );
+        }
+      }
+
+      // Per support point of the sphere: the one it is merged with, itself when it is the first of
+      // them, and how many are merged with it.
+      struct dm_merged {
+        uint32 *rep;
+        uint32 *mult;
+      };
+
+      // Merges the sphere's support points that lie within a tolerance of each other, on a grid of
+      // cells much wider than that, so that a point has to look in more than its own only close to
+      // a side.
+      inline dm_merged dm_merge_points( const dm_sphere &s, fp64 extent, mem::arena_ref scratch ) {
+        const usize nv  = s.pts.count;
+        const fp64  tol = extent > 0 ? extent * 1e-9 : 1;
+        dm_merged r = { scratch.push_array<uint32>( nv ), scratch.push_array_zeroed<uint32>( nv ) };
+        dm_point_grid grid( 1024 * tol, nv, scratch );
+        for( usize i = 0; i < nv; ++i ) {
+          uint32 found = dm_find_point( s, grid, s.pts[i], tol );
+          if( found == dm_none ) {
+            found = uint32( i );
+            dm_add_point( grid, s.pts[i], found );
+          }
+          r.rep[i] = found;
+          ++r.mult[found];
+        }
+        return r;
+      }
+
+      // The triangles of the mesh: their merged corners, 3 for each, and their normals.
+      struct dm_faces {
+        uint32 *corners;
+        vec3   *normals;
+        usize   count;
+      };
+
+      // Those that stay triangles and face outwards.
+      inline dm_faces dm_keep_faces(
+        const dm_sphere &s, const col::block_array<dm_tri> &tris, const uint32 *rep, fp64 extent,
+        mem::arena_ref scratch
+      ) {
+        const usize nt = tris.count;
+        dm_faces    r = { scratch.push_array<uint32>( 3 * nt ), scratch.push_array<vec3>( nt ), 0 };
         for( usize i = 0; i < nt; ++i ) {
           const dm_tri &t    = tris[i];
-          uint32        r[3] = { rep[t.v[0]], rep[t.v[1]], rep[t.v[2]] };
-          if( r[0] == r[1] || r[1] == r[2] || r[0] == r[2] ) {
+          const uint32  v[3] = { rep[t.v[0]], rep[t.v[1]], rep[t.v[2]] };
+          if( v[0] == v[1] || v[1] == v[2] || v[0] == v[2] ) {
             continue;
           }
-          vec3 a  = s.pts[r[0]];
-          vec3 n  = cross( s.pts[r[1]] - a, s.pts[r[2]] - a );
-          fp64 nl = len( n );
-          if( nl <= 1e-12 * extent * extent ) {
+          const vec3 a = s.pts[v[0]];
+          const vec3 n = cross( s.pts[v[1]] - a, s.pts[v[2]] - a );
+          const fp64 l = len( n );
+          if( l <= 1e-12 * extent * extent ) {
             continue;
           }
           if( dot( n, s.dirs[t.v[0]] + s.dirs[t.v[1]] + s.dirs[t.v[2]] ) <= 0 ) {
             continue; // facing inwards: the support function had a tie here
           }
           for( int c = 0; c < 3; ++c ) {
-            kept[3 * nk + c] = r[c];
+            r.corners[3 * r.count + c] = v[c];
           }
-          fns[nk++] = n / nl;
+          r.normals[r.count++] = n / l;
         }
+        return r;
+      }
 
-        // Each merged point's corners; corner k is one of triangle k / 3.
-        const algo::key_groups by_point =
-          algo::group_by_key( { kept, 3 * nk }, uint32( nv ), scratch );
+      constexpr fp64 dm_smooth_cos = 0.866; // within 30 degrees
 
-        dm_out  o( scratch, 3 * nk );
-        uint32 *shared = scratch.push_array<uint32>( nv );
-        for( usize i = 0; i < nv; ++i ) {
-          shared[i] = dm_none;
+      // The mesh's vertices while they are made from the faces' corners. Per merged point:
+      //
+      // shared: the vertex its smooth corners share
+      // sharp:  the last vertex made for its sharp corners, each with another normal; `sharp_next`
+      //         has the one before, per vertex
+      //
+      // `by_point` has each point's corners, and corner k is one of face k / 3. `angles` has the
+      // faces' angles there, filled in for a point when it gets its first sharp vertex.
+      struct dm_vertices {
+        const dm_sphere &s;
+        dm_merged        merged;
+        dm_faces         faces;
+        algo::key_groups by_point;
+        uint32          *shared;
+        uint32          *sharp;
+        uint32          *sharp_next;
+        fp64            *angles;
+        dm_out           out;
+
+        dm_vertices(
+          const dm_sphere &sphere, const dm_merged &m, const dm_faces &f, mem::arena_ref a
+        )
+        : s( sphere ), merged( m ), faces( f ),
+          by_point(
+            algo::group_by_key( { f.corners, 3 * f.count }, uint32( sphere.pts.count ), a )
+          ),
+          shared( dm_nones( sphere.pts.count, a ) ), sharp( dm_nones( sphere.pts.count, a ) ),
+          sharp_next( a.push_array<uint32>( 3 * f.count ) ),
+          angles( a.push_array<fp64>( 3 * f.count ) ), out( a, 3 * f.count ) {}
+      };
+
+      // The faces' angles at a point (styx's atan2: the same bits on every machine).
+      inline void dm_set_angles( dm_vertices &w, uint32 v ) {
+        const vec3 p = w.s.pts[v];
+        for( uint32 k = w.by_point.first[v]; k < w.by_point.first[v + 1]; ++k ) {
+          const uint32  at = w.by_point.index[k] % 3;
+          const uint32 *c  = w.faces.corners + ( w.by_point.index[k] - at );
+          const vec3    e1 = w.s.pts[c[( at + 1 ) % 3]] - p;
+          const vec3    e2 = w.s.pts[c[( at + 2 ) % 3]] - p;
+          w.angles[k]      = styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
         }
-        // The angles at by_point's corners, filled in for a point when it gets its first vertex.
-        fp64 *angles = scratch.push_array<fp64>( 3 * nk );
-        // The vertices made for a merged point's sharp corners, by normal: a list per point.
-        uint32 *sharp_head = scratch.push_array<uint32>( nv );
-        uint32 *sharp_next = scratch.push_array<uint32>( 3 * nk );
-        for( usize i = 0; i < nv; ++i ) {
-          sharp_head[i] = dm_none;
-        }
+      }
 
-        // A corner whose point came from one direction only, and whose direction is close to the
-        // face's normal, lies on a smooth part: it shares a vertex with its direction as normal.
-        // Other corners (merged points: edges and corners of the shape, points on flat faces) are
-        // sharp. A sharp corner's normal is the mean of the normals of the triangles round its
-        // point that lie within 30 degrees of its own, each weighted by its angle there: a box's
-        // faces, 90 degrees apart, keep their own normals, and the side of a cylinder or cone,
-        // whose points all lie on the rims, is smooth round the axis. Sharp corners of a point
-        // with the same normal share a vertex.
-        //
-        // On the axis of an unrounded shape built round it, in the middle of a flat cap or at a
-        // cone's tip, each triangle keeps its own normal: that is the surface's there, which a mean
-        // of the triangles round a tip would lean towards the axis.
-        const fp64 smooth_cos = 0.866; // within 30 degrees
+      // The normal of a point's sharp corner in a face with normal `fn`: the mean of the normals of
+      // the faces round the point that lie within 30 degrees of it, weighted by their angles there.
+      inline vec3 dm_mean_normal( const dm_vertices &w, uint32 v, const vec3 &fn ) {
+        vec3 sum( 0, 0, 0 );
+        for( uint32 k = w.by_point.first[v]; k < w.by_point.first[v + 1]; ++k ) {
+          const vec3 &n = w.faces.normals[w.by_point.index[k] / 3];
+          if( dot( n, fn ) > dm_smooth_cos ) {
+            sum = sum + n * w.angles[k];
+          }
+        }
+        const fp64 l = len( sum );
+        return l > 0 ? sum / l : fn;
+      }
+
+      // The vertex of a point's sharp corner with that normal: one made for it before, or a new
+      // one.
+      inline uint32 dm_sharp_vertex( dm_vertices &w, uint32 v, const vec3f &n ) {
+        uint32 i = w.sharp[v];
+        while( i != dm_none && !( w.out.nor.data[i] == n ) ) {
+          i = w.sharp_next[i];
+        }
+        if( i == dm_none ) {
+          i               = w.out.vertex( w.s.pts[v], n );
+          w.sharp_next[i] = w.sharp[v];
+          w.sharp[v]      = i;
+        }
+        return i;
+      }
+
+      // The vertex on the axis in a face with normal `fn`. A cap's triangles all face the same way
+      // and follow each other: they share the last one made.
+      inline uint32 dm_pole_vertex( dm_vertices &w, uint32 v, const vec3 &fn ) {
+        const vec3f  n    = dm_float( fn );
+        const uint32 last = w.sharp[v];
+        if( last == dm_none || !( w.out.nor.data[last] == n ) ) {
+          w.sharp[v] = w.out.vertex( w.s.pts[v], n );
+        }
+        return w.sharp[v];
+      }
+
+      // The vertex of point v's corner in a face with normal `fn`.
+      //
+      // A corner whose point came from one direction only, and whose direction is close to the
+      // face's normal, lies on a smooth part: it shares a vertex with its direction as normal.
+      // Other corners (merged points: edges and corners of the shape, points on flat faces) are
+      // sharp, with the mean normal of the faces within 30 degrees of their own: a box's faces, 90
+      // degrees apart, keep their own normals, and the side of a cylinder or cone, whose points all
+      // lie on the rims, is smooth round the axis.
+      //
+      // On the axis of an unrounded shape built round it (`flat_poles`), in the middle of a flat
+      // cap or at a cone's tip, each triangle keeps its own normal: that is the surface's there,
+      // which a mean of the triangles round a tip would lean towards the axis.
+      STYX_FORCE_INLINE uint32
+        dm_corner_vertex( dm_vertices &w, uint32 v, const vec3 &fn, bool flat_poles ) {
+        if( flat_poles && w.s.pts[v].x == 0 && w.s.pts[v].z == 0 ) {
+          return dm_pole_vertex( w, v, fn );
+        }
+        if( w.merged.mult[v] == 1 && dot( w.s.dirs[v], fn ) > dm_smooth_cos ) {
+          if( w.shared[v] == dm_none ) {
+            w.shared[v] = w.out.vertex( w.s.pts[v], dm_float( w.s.dirs[v] ) );
+          }
+          return w.shared[v];
+        }
+        if( w.sharp[v] == dm_none ) {
+          dm_set_angles( w, v );
+        }
+        return dm_sharp_vertex( w, v, dm_float( dm_mean_normal( w, v, fn ) ) );
+      }
+
+      // Merges the sphere's support points that lie together, keeps the triangles that stay
+      // triangles and face outwards, and writes the mesh to `out`.
+      inline debug_mesh dm_build(
+        const dm_sphere &s, const col::block_array<dm_tri> &tris, mem::arena_ref out,
+        mem::arena_ref scratch
+      ) {
+        const fp64      extent = dm_extent( s );
+        const dm_merged merged = dm_merge_points( s, extent, scratch );
+        const dm_faces  faces  = dm_keep_faces( s, tris, merged.rep, extent, scratch );
+        dm_vertices     w( s, merged, faces, scratch );
         const bool flat_poles = s.core->radius == 0 && dm_start_for( *s.core ) == dm_start_grid;
-        for( usize i = 0; i < nk; ++i ) {
-          const vec3 &fn = fns[i];
-          for( int c = 0; c < 3; ++c ) {
-            const uint32 v = kept[3 * i + c];
-            if( flat_poles && s.pts[v].x == 0 && s.pts[v].z == 0 ) {
-              // A cap's middle or a cone's tip. The cap's triangles all face the same way and
-              // follow each other: they share a vertex.
-              const vec3f  n = dm_float( fn );
-              const uint32 w = sharp_head[v];
-              if(
-                w != dm_none && o.nor.data[w].x == n.x && o.nor.data[w].y == n.y &&
-                o.nor.data[w].z == n.z
-              ) {
-                o.idx.push( w );
-              } else {
-                sharp_head[v] = o.vertex( s.pts[v], fn );
-                o.idx.push( sharp_head[v] );
-              }
-              continue;
-            }
-            if( mult[v] == 1 && dot( s.dirs[v], fn ) > smooth_cos ) {
-              if( shared[v] == dm_none ) {
-                shared[v] = o.vertex( s.pts[v], s.dirs[v] );
-              }
-              o.idx.push( shared[v] );
-              continue;
-            }
-            const uint32 from = by_point.first[v], to = by_point.first[v + 1];
-            if( sharp_head[v] == dm_none ) {
-              // The point's first: its triangles' angles there (styx's atan2: the same bits on
-              // every machine).
-              for( uint32 k = from; k < to; ++k ) {
-                const uint32 t = by_point.index[k] / 3, at = by_point.index[k] % 3;
-                const vec3   p  = s.pts[v];
-                const vec3   e1 = s.pts[kept[3 * t + ( at + 1 ) % 3]] - p;
-                const vec3   e2 = s.pts[kept[3 * t + ( at + 2 ) % 3]] - p;
-                angles[k]       = styx::atan2( len( cross( e1, e2 ) ), dot( e1, e2 ) );
-              }
-            }
-            vec3 sum( 0, 0, 0 );
-            for( uint32 k = from; k < to; ++k ) {
-              const uint32 t = by_point.index[k] / 3;
-              if( dot( fns[t], fn ) > smooth_cos ) {
-                sum = sum + fns[t] * angles[k];
-              }
-            }
-            const fp64  sl = len( sum );
-            const vec3f n  = dm_float( sl > 0 ? sum / sl : fn );
-            uint32      w  = sharp_head[v];
-            while( w != dm_none && !( o.nor.data[w].x == n.x && o.nor.data[w].y == n.y &&
-                                      o.nor.data[w].z == n.z ) ) {
-              w = sharp_next[w];
-            }
-            if( w == dm_none ) {
-              w = uint32( o.pos.count );
-              o.pos.push( dm_float( s.pts[v] ) );
-              o.nor.push( n );
-              sharp_next[w] = sharp_head[v];
-              sharp_head[v] = w;
-            }
-            o.idx.push( w );
-          }
+        for( usize k = 0; k < 3 * faces.count; ++k ) {
+          w.out.idx.push(
+            dm_corner_vertex( w, faces.corners[k], faces.normals[k / 3], flat_poles )
+          );
         }
-
-        debug_mesh m;
+        const dm_out &o = w.out;
+        debug_mesh    m;
         m.positions = { out.push_array( o.pos.data, o.pos.count ), o.pos.count };
         m.normals   = { out.push_array( o.nor.data, o.nor.count ), o.nor.count };
         m.indices   = { out.push_array( o.idx.data, o.idx.count ), o.idx.count };
